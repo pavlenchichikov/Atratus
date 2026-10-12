@@ -60,6 +60,9 @@ echo  RESEARCH
 echo    [RS] Auto-research agent (own menu)         [AN] Analyst agent
 echo    [AL] Autonomous cycle: search, A/B, adopt   [ALS] Its stage / stop it
 echo    [LC] Daily loop cycle
+echo    [ABC] Configure A/B: holdout, basis, floor  [ABR] Run the A/B (hours)
+echo    [AG] Adopt genome   [AS] What is adopted    [AR] Revert
+echo    [PA] Per-asset adoption, step by step
 echo.
 echo  [MORE] Policies, genome adoption, services
 echo.
