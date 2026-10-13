@@ -11,7 +11,10 @@ LABELS = {
     "triple_top_bottom": "Triple top / bottom", "triangle_ascending": "Ascending triangle",
     "triangle_descending": "Descending triangle", "triangle_symmetric": "Symmetric triangle",
     "wedge": "Rising / falling wedge", "rectangle": "Rectangle", "broadening": "Broadening formation",
-    "cup_handle": "Cup and handle", "harmonic_gartley": "Gartley", "harmonic_bat": "Bat",
+    "cup_handle": "Cup and handle", "channel": "Channel (parallel rails) breakout",
+    "diamond": "Diamond", "v_turn": "V-turn", "rounding": "Rounding bottom / top",
+    "island": "Island reversal", "flag": "Flag / pennant after an impulse",
+    "harmonic_gartley": "Gartley", "harmonic_bat": "Bat",
     "harmonic_butterfly": "Butterfly", "harmonic_crab": "Crab",
 }
 
@@ -77,7 +80,7 @@ for _name, _label in LABELS.items():
     fam = "harmonic" if _name.startswith("harmonic") else "pattern"
     SIGNALS[_name] = Signal(_name, fam, _label, _shape(_name))
 
-WITH_TREND = [n for n in LABELS if not n.startswith("harmonic")]
+WITH_TREND = list(LABELS)        # every shape, harmonics and the flag included
 for _name in WITH_TREND:
     for _side, _tag in ((1, "long"), (-1, "short")):
         SIGNALS[f"{_name}_trend_{_tag}"] = Signal(
@@ -87,10 +90,3 @@ for _name in WITH_TREND:
             f"{_name}_trend_{_tag}_vol", "pattern",
             f"{LABELS[_name]}, {_tag} with the 200-day trend, volume-confirmed",
             _with_trend(_name, _side, vol=True), needs_volume=True)
-
-
-def _flag(d):
-    return pd.Series(patterns.flag(d), index=d.index)
-
-
-SIGNALS["flag"] = Signal("flag", "pattern", "Flag / pennant after an impulse", _flag)

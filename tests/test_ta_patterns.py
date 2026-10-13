@@ -25,7 +25,7 @@ def _legs(points, step=1.0):
 
 def test_registry_has_the_wave_three_patterns():
     fams = [s.family for s in signals.SIGNALS.values()]
-    assert fams.count("pattern") == 11 + 40 and fams.count("harmonic") == 4   # + 10 shapes x 2 sides x (plain, volume)
+    assert fams.count("pattern") == 16 + 80 and fams.count("harmonic") == 4   # 16 shapes + 20 x 2 sides x (plain, volume)
 
 
 def test_a_head_and_shoulders_fires_short_on_the_neckline_break():
@@ -56,7 +56,9 @@ def test_random_walk_patterns_are_rare_and_never_crash():
     rng = np.random.default_rng(3)
     d = _frame(100 * np.exp(np.cumsum(rng.normal(0, 0.01, 2000))), wick=0.3)
     shapes = patterns.swing_shapes(d)
-    assert all(np.count_nonzero(v) < 60 for v in shapes.values())
+    # these bars have no open, so half of them "gap": islands are judged on real-looking bars
+    # in test_ta_wave6.test_islands_are_rare_on_a_random_walk_with_real_opens
+    assert all(np.count_nonzero(v) < 60 for k, v in shapes.items() if k != "island")
 
 
 def test_td_setup_fires_on_the_ninth_lower_close():

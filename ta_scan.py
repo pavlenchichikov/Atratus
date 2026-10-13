@@ -289,7 +289,9 @@ def _prove_patterns(rows, alpha):
         for r, qq in zip(rows, ev.bh([r["p"] for r in rows], alpha)):
             r["q"] = qq
     def holds(r):
-        # a volume row is judged on the period after its filter was chosen only: no first half
+        # a volume row is judged on the period after its filter was chosen only: no first half.
+        # edge1 is NaN (not None) when that period is empty, and NaN > 0 is False. With a split
+        # cut later than VOL_CHOSEN_BEFORE, records between the two count in p but not here.
         if r["signal"].endswith("_vol"):
             return r["edge1"] is not None and r["edge1"] > 0
         return r["edge0"] > 0 and r["edge1"] > 0

@@ -2,6 +2,7 @@
 confirmed, and fires on the first close beyond its support or resistance within
 EXPIRY bars; a recognisable shape that never breaks fires nothing."""
 import numpy as np
+import pandas as pd
 
 from core.ta.indicators import atr
 from core.ta.swings import zigzag
@@ -15,7 +16,13 @@ HARMONICS = {   # (AB/XA range, BC/AB range, AD/XA range)
 }
 SHAPES = ("head_shoulders", "double_top_bottom", "triple_top_bottom", "triangle_ascending",
           "triangle_descending", "triangle_symmetric", "wedge", "rectangle", "broadening",
-          "cup_handle", *HARMONICS)
+          "cup_handle", "channel", "diamond", "v_turn", "rounding", "island", "flag", *HARMONICS)
+V_BARS, V_DEPTH = 10, 4.0      # a V: a swing of >= 4 ATR within 10 bars, then a break back
+ROUND_W, ROUND_R2 = 60, 0.8    # a rounding bottom/top: a 60-bar parabola that fits (R2 >= 0.8)
+ISLAND_MAX = 10                # an island: at most 10 bars between the two gaps
+GAP_ATR = 0.5                  # a gap counts from half an ATR, between bars that have a range
+GAP_JUMPS = 3.0                # and from 3x the asset's usual opening jump (median of 60 bars):
+                               # a foreign listing gaps every morning on its home market's move
 
 
 def _break(out, close, start, res, sup, long_ok=True, short_ok=True):
@@ -59,7 +66,7 @@ def swing_shapes(d, geometry=None):
         p = [x["price"] for x in s]
         kinds = "".join(x["kind"] for x in s)
 
-        def fire(name, res, sup, s=s, p=p, **kw):
+        def fire(name, res, sup, s=s, p=p, height=None, **kw):
             t = _break(out[name], close, start, res, sup, **kw)
             if t is None or geometry is None or (name, t) in seen:
                 return
@@ -69,7 +76,7 @@ def swing_shapes(d, geometry=None):
             opp = [x["price"] for x in s if x["kind"] == ("L" if side > 0 else "H")]
             geometry.append({"name": name, "bar": t, "side": side, "level": float(level),
                              "stop": float(opp[-1]) if opp else None,
-                             "target": float(level + side * (max(p) - min(p)))})
+                             "target": float(level + side * (height or (max(p) - min(p))))})
         if len(s) >= 5:
             a, b, c, e, f = p[-5:]                    # H L H L H  or  L H L H L
             if kinds.endswith("HLHLH") and c > a + tol and c > f + tol and _near(a, f, 2 * tol):
@@ -86,7 +93,27 @@ def swing_shapes(d, geometry=None):
                 for name, (r1, r2, r3) in HARMONICS.items():
                     if (r1[0] <= ab / xa <= r1[1] and r2[0] <= bc / ab <= r2[1]
                             and r3[0] <= ad / xa <= r3[1]):
-                        out[name][conf] = 1 if last["kind"] == "L" else -1
+                        side = 1 if last["kind"] == "L" else -1
+                        out[name][conf] = side
+                        if geometry is not None and (name, conf) not in seen:
+                            seen.add((name, conf))
+                            # stop beyond D, target the classic 0.618 retracement of AD
+                            geometry.append({"name": name, "bar": conf, "side": side, "level": float(d_),
+                                             "stop": float(d_), "target": float(d_ + side * 0.618 * ad)})
+            if len(s) >= 6 and kinds[-6:] in ("HLHLHL", "LHLHLH"):
+                six = s[-6:]
+                hs6 = [x["price"] for x in six if x["kind"] == "H"]
+                ls6 = [x["price"] for x in six if x["kind"] == "L"]
+                if (hs6[1] > max(hs6[0], hs6[2]) + tol and ls6[1] < min(ls6[0], ls6[2]) - tol):
+                    fire("diamond", hs6[2], ls6[2], height=max(hs6) - min(ls6))   # widening, then narrowing
+        if len(s) >= 2:
+            x0, x1 = s[-2], s[-1]
+            if x1["i"] - x0["i"] <= V_BARS and abs(x0["price"] - x1["price"]) >= V_DEPTH * A[conf]:
+                depth = abs(x0["price"] - x1["price"])
+                if x0["kind"] == "H":       # a sharp fall: long back above where it began
+                    fire("v_turn", x0["price"], None, height=depth, short_ok=False)
+                else:                       # a sharp rise: short back below where it began
+                    fire("v_turn", None, x0["price"], height=depth, long_ok=False)
         if len(s) >= 3:
             a, b, c = p[-3:]
             if kinds.endswith("HLH") and _near(a, c, tol):
@@ -117,19 +144,148 @@ def swing_shapes(d, geometry=None):
                     fire("rectangle", res, sup)
                 if rising_h and falling_l:
                     fire("broadening", h2, l2)
+                if (rising_h and rising_l or falling_h and falling_l) and _near(h2 - h1, l2 - l1, tol):
+                    _channel_break(out["channel"], close, start,
+                                   [x for x in s[-4:] if x["kind"] == "H"],
+                                   [x for x in s[-4:] if x["kind"] == "L"], geometry, seen)
                 if (kinds.endswith("HLHL") and _near(h1, h2, tol) and h1 - l1 >= 3 * A[conf]
                         and l2 > l1 + 0.5 * (h1 - l1)):
                     fire("cup_handle", max(h1, h2), None, short_ok=False)
+    _one_per_move(out["channel"], "channel", geometry)
+    _rounding(d, out["rounding"], A, geometry)
+    _island(d, out["island"], A, geometry)
+    out["flag"] = flag(d, geometry=geometry, A=A)
     return out
 
 
-def flag(d, impulse_bars=10, pause_bars=5):
+def _one_per_move(out, name, geometry):
+    """Keep a break only if no break of the same side came in the EXPIRY bars before it;
+    walked in time order, so a kept event depends on earlier ones only (no look-ahead)."""
+    last = {1: -10 ** 9, -1: -10 ** 9}
+    drop = set()
+    for t in np.flatnonzero(out):
+        side = int(out[t])
+        if t - last[side] <= EXPIRY:
+            out[t] = 0
+            drop.add(int(t))
+        else:
+            last[side] = t
+    if geometry is not None and drop:
+        geometry[:] = [g for g in geometry if not (g["name"] == name and g["bar"] in drop)]
+
+
+def _channel_break(out, close, start, hsw, lsw, geometry, seen):
+    """A close beyond a channel's SLOPED rail (each rail through its two swings, projected
+    to the bar), first within EXPIRY bars; a rail already crossed on the confirming bar is a
+    stale break. Stop at the other rail, target one channel width beyond the broken one."""
+    (ih1, h1), (ih2, h2) = [(x["i"], x["price"]) for x in hsw]
+    (il1, l1), (il2, l2) = [(x["i"], x["price"]) for x in lsw]
+    sh, sl = (h2 - h1) / max(ih2 - ih1, 1), (l2 - l1) / max(il2 - il1, 1)
+
+    def rails(t):
+        return h2 + sh * (t - ih2), l2 + sl * (t - il2)
+    if not 1 <= start < len(close):
+        return
+    up0, lo0 = rails(start - 1)
+    long_ok, short_ok = close[start - 1] <= up0, close[start - 1] >= lo0
+    for t in range(start, min(start + EXPIRY + 1, len(close))):
+        up, lo = rails(t)
+        side = 1 if long_ok and close[t] > up else -1 if short_ok and close[t] < lo else 0
+        if not side:
+            continue
+        out[t] = side
+        if geometry is not None and ("channel", t) not in seen:
+            seen.add(("channel", t))
+            level, other = (up, lo) if side > 0 else (lo, up)
+            geometry.append({"name": "channel", "bar": t, "side": side, "level": float(level),
+                             "stop": float(other), "target": float(level + side * abs(up - lo))})
+        return
+
+
+def _rounding(d, out, A, geometry):
+    """A ROUND_W-bar parabola of closes before bar t (R2 >= ROUND_R2, vertex in the middle
+    40%, depth >= 3 ATR) fires on the first close beyond its rim (the extreme of its first
+    10 bars). Stop at the bowl's extreme, target the depth again beyond the rim."""
+    c = d.close.to_numpy(dtype=float)
+    n, w = len(c), ROUND_W
+    if n <= w + 1:
+        return
+    x = np.linspace(-1, 1, w)
+    X = np.c_[np.ones(w), x, x * x]
+    win = np.lib.stride_tricks.sliding_window_view(c, w)[:-1]     # row j = bars j .. j+w-1
+    coef = win @ np.linalg.pinv(X).T
+    fit = coef @ X.T
+    ss = ((win - win.mean(axis=1, keepdims=True)) ** 2).sum(axis=1)
+    r2 = 1 - ((win - fit) ** 2).sum(axis=1) / np.where(ss > 0, ss, np.nan)
+    last = -w
+    for j in range(len(win)):
+        t = j + w
+        a2, a1 = coef[j, 2], coef[j, 1]
+        if t - last < w or not r2[j] >= ROUND_R2 or a2 == 0 or abs(-a1 / (2 * a2)) > 0.4:
+            continue
+        if not A[t - 1] > 0:
+            continue
+        side = 1 if a2 > 0 else -1
+        rim = win[j, :10].max() if side > 0 else win[j, :10].min()
+        ext = win[j].min() if side > 0 else win[j].max()
+        if side * (rim - ext) < 3 * A[t - 1]:
+            continue
+        if side * (c[t] - rim) > 0 and side * (c[t - 1] - rim) <= 0:
+            out[t], last = side, t
+            if geometry is not None:
+                geometry.append({"name": "rounding", "bar": t, "side": side, "level": float(rim),
+                                 "stop": float(ext), "target": float(rim + (rim - ext))})
+
+
+def _island(d, out, A, geometry):
+    """A gap, at most ISLAND_MAX bars, and a gap back the other way that leaves those bars
+    alone: short on the gap down from an island top, long on the gap up from an island
+    bottom. Stop beyond the island, target one stop distance."""
+    h, lo, c = (d[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
+    o = d["open"].to_numpy(dtype=float) if "open" in d else c
+    ranged = h > lo           # a close-only bar makes every move look like a gap
+    jump = (pd.Series(np.abs(o - np.r_[np.nan, c[:-1]])).rolling(60, min_periods=20).median()
+            .shift().to_numpy())          # the usual opening jump, bars before t only
+
+    def big(size, t):       # no usual-jump history yet: no gap can be judged
+        return jump[t] >= 0 and size >= GAP_ATR * A[t] and size >= GAP_JUMPS * jump[t]
+
+    def gap_up(t):            # bar t opens a real gap above bar t-1
+        return ranged[t] and ranged[t - 1] and big(lo[t] - h[t - 1], t)
+
+    def gap_down(t):
+        return ranged[t] and ranged[t - 1] and big(lo[t - 1] - h[t], t)
+
+    for t in range(2, len(c)):
+        if not A[t] > 0:
+            continue
+        for side in (-1, 1):
+            if side < 0 and not gap_down(t) or side > 0 and not gap_up(t):
+                continue
+            for g in range(t - 1, max(0, t - 1 - ISLAND_MAX), -1):
+                isl_lo, isl_hi = lo[g:t].min(), h[g:t].max()
+                if side < 0 and gap_up(g) and isl_lo > h[g - 1] and h[t] < isl_lo:
+                    level, stop = isl_lo, isl_hi
+                elif side > 0 and gap_down(g) and isl_hi < lo[g - 1] and lo[t] > isl_hi:
+                    level, stop = isl_hi, isl_lo
+                else:
+                    continue
+                out[t] = side
+                if geometry is not None:     # level = the island's edge the gap left behind
+                    geometry.append({"name": "island", "bar": t, "side": side, "level": float(level),
+                                     "stop": float(stop), "target": float(level + side * (isl_hi - isl_lo))})
+                break
+
+
+def flag(d, impulse_bars=10, pause_bars=5, geometry=None, A=None):
     """Impulse of at least 3 ATR within `impulse_bars`, then `pause_bars` of range under half
-    of it; fires on the first close beyond the pause in the impulse's direction."""
+    of it; fires on the first close beyond the pause in the impulse's direction. Stop at the
+    pause's other side, target the pole again from the break."""
     c, h, lo = (d[k].to_numpy(dtype=float) for k in ("close", "high", "low"))
-    A = atr(d.high, d.low, d.close).to_numpy()
+    A = atr(d.high, d.low, d.close).to_numpy() if A is None else A
     out = np.zeros(len(c), dtype="int8")
     t0 = impulse_bars + pause_bars
+    last = {1: -10 ** 9, -1: -10 ** 9}     # one flag per move: no refire within a flag's span
     for t in range(t0, len(c)):
         if np.isnan(A[t - pause_bars - 1]):
             continue
@@ -138,8 +294,16 @@ def flag(d, impulse_bars=10, pause_bars=5):
         hi_p, lo_p = h[p0:p1 + 1].max(), lo[p0:p1 + 1].min()
         if abs(imp) < 3 * A[p0 - 1] or (hi_p - lo_p) > 0.5 * abs(imp):
             continue
-        if imp > 0 and c[t] > hi_p and out[t - 1] != 1:
+        if imp > 0 and c[t] > hi_p and t - last[1] > t0:
             out[t] = 1
-        elif imp < 0 and c[t] < lo_p and out[t - 1] != -1:
+        elif imp < 0 and c[t] < lo_p and t - last[-1] > t0:
             out[t] = -1
+        else:
+            continue
+        last[int(out[t])] = t
+        if geometry is not None:
+            side = int(out[t])
+            level, stop = (hi_p, lo_p) if side > 0 else (lo_p, hi_p)
+            geometry.append({"name": "flag", "bar": t, "side": side, "level": float(level),
+                             "stop": float(stop), "target": float(level + side * abs(imp))})
     return out
