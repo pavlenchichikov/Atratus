@@ -173,6 +173,33 @@ def _refresh_bars(names):
         print(f"[fetch] {line}")
 
 
+def _score_recommendations():
+    """Resolve matured recommendation rows and finished hourly states. Never raises."""
+    try:
+        import performance_tracker
+        performance_tracker.update_recommendation_outcomes()
+        performance_tracker.update_rec_intraday_outcomes()
+    except Exception as e:
+        logger.warning("Recommendation scoring failed: %s", e)
+
+
+def _journal_recommendations(bar_dates):
+    """Journal today's ticket of every asset this run logged, and only those.
+
+    A ticket is dated by its asset's last journal row; an asset this run did not
+    reach would otherwise be written under an old date with today's prices."""
+    try:
+        import performance_tracker
+        from core import recommendation
+        from policy_status import forex_assets
+        tickets = recommendation.build_tickets(
+            forex=forex_assets(), journal_record=performance_tracker.recommendation_record)
+        performance_tracker.log_recommendations(
+            {a: t for a, t in tickets.items() if bar_dates.get(a) == t.get("date")})
+    except Exception as e:
+        logger.warning("Log recommendations failed: %s", e)
+
+
 def run_radar(names=None):
     """Scan `names` (default: every asset in the map) and journal the signals."""
     t0 = time.time()
@@ -201,6 +228,9 @@ def run_radar(names=None):
     except Exception as e:
         logger.warning("Actuals update failed: %s", e)
         _do_log = False
+    # Recommendations resolve over their hold and hourly states at their session
+    # close; scored apart so a fault here can never stop today's logging.
+    _score_recommendations()
 
     now = datetime.now().strftime('%Y-%m-%d %H:%M')
     print()
@@ -213,6 +243,7 @@ def run_radar(names=None):
     total = len(all_names)
     results = {}
     logged = 0
+    bar_dates = {}
 
     for idx, name in enumerate(all_names, 1):
         sys.stdout.write(f"\r  Scanning {idx}/{total}  {name:<12}")
@@ -243,6 +274,7 @@ def run_radar(names=None):
                                    har_ratio=(res.get("har") or {}).get("ratio"),
                                    date=res["bar_date"])
                     logged += 1
+                    bar_dates[name] = res["bar_date"]
                     # The side the TIMING LAYER is on, which is the side
                     # train_levels fits against: the journal has to record what
                     # the fit assumes or the levels are measured for trades
@@ -268,6 +300,11 @@ def run_radar(names=None):
                     log_intraday_reach(name)
                 except Exception as e:
                     logger.debug("Log prediction failed for %s: %s", name, e)
+
+    # Today's recommendation per asset, as shown on /today and the card, goes to
+    # the journal once the whole day is logged: its record pools every asset.
+    if _do_log and bar_dates:
+        _journal_recommendations(bar_dates)
 
     sys.stdout.write("\r" + " " * 45 + "\r")
     sys.stdout.flush()

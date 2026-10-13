@@ -60,7 +60,7 @@ def _warm_heavy_pages():
                  dashboard.sector_momentum, dashboard.sector_heatmap,
                  dashboard.correlation_stress, dashboard.correlation_heatmap,
                  dashboard.tail_index, dashboard.top_movers, dashboard.signal_noise,
-                 dashboard.range_index,
+                 dashboard.range_index, dashboard.recommendations,
                  dashboard.global_regime):
         try:
             warm()
@@ -628,6 +628,36 @@ def radar(request: Request):
     })
 
 
+# Headlines that ask for an action come first, then an open position, then the
+# FLAT rows where the models wanted in, then the rest.
+_TODAY_ORDER = {"ENTER LONG": 0, "ENTER SHORT": 0, "EXIT": 1, "HOLD": 2}
+
+
+@app.get("/today", response_class=HTMLResponse)
+def today_page(request: Request, cat: str = "all", actionable: int = 0):
+    """Every asset's recommendation on one sheet, actionable rows first."""
+    import intraday_fetch
+    from core import recommendation
+    tickets = [dict(t) for t in (dashboard.recommendations() or {}).values()]
+    for t in tickets:
+        t["cat"] = radar_category(t["asset"])
+        leans = ((t.get("raw") or {}).get("timing_action") or "").startswith("ENTER")
+        t["rank"] = _TODAY_ORDER.get(t["headline"], 3 if leans else 4)
+    if cat != "all":
+        tickets = [t for t in tickets if t["cat"] == cat]
+    if actionable:
+        tickets = [t for t in tickets if t["rank"] < 3]
+    tickets.sort(key=lambda t: (t["rank"], t["asset"]))
+    # one query for every asset's newest hourly bar; never a fetch from this page
+    last = intraday_fetch.last_bars()
+    for t in tickets:
+        bar = last.get(t["asset"])
+        t["now"] = recommendation.intraday_state(t, [bar]) if bar else None
+    return templates.TemplateResponse(request, "today.html", {
+        "tickets": tickets, "cat": cat, "actionable": actionable,
+        "cats": sorted({radar_category(a) for a in FULL_ASSET_MAP})})
+
+
 @app.get("/asset/{name}", response_class=HTMLResponse)
 def asset_page(request: Request, name: str):
     name = name.upper()
@@ -763,7 +793,30 @@ def asset_page(request: Request, name: str):
         asset_levels["fill"] = levels_mod.fill_chance(history, side, best,
                                                       weekdays_only=moex)
 
+    # The recommendation, with this card's own fresh levels: the cached ticket
+    # can be up to half an hour old, and the card must not quote two entries.
+    ticket = dict((dashboard.recommendations() or {}).get(name) or {}) or None
+    rec_now = None
+    if ticket:
+        if asset_levels.get("status") == "ok":
+            for k in ("entry_low", "entry_high", "stop"):
+                ticket[k] = asset_levels.get(k)
+        try:
+            import intraday_fetch
+            from core import recommendation
+            rec_now = recommendation.intraday_state(ticket, intraday_fetch.load(name)[-1:])
+        except Exception:
+            rec_now = None
+    try:
+        import performance_tracker
+        rec_journal = performance_tracker.recommendation_rows(name, limit=30)
+    except Exception:
+        rec_journal = []
+
     return templates.TemplateResponse(request, "asset.html", {
+        "ticket": ticket,
+        "rec_now": rec_now,
+        "rec_journal": rec_journal,
         "asset": name,
         "ticker": FULL_ASSET_MAP[name],
         "levels": asset_levels,
@@ -818,9 +871,33 @@ def api_intraday_refresh(asset: str):
     import intraday_fetch
 
     result = intraday_fetch.fetch_all([asset], mode="top_up", log=lambda *a: None)[asset]
-    dashboard.cache_clear()
+    # the daily tickets do not change with hourly bars and take ~20 s to rebuild
+    dashboard.cache_clear(keep=("recommendations",))
+    _journal_intraday_state(asset, intraday_fetch)
     return {"asset": asset, "result": result,
             "last_bar": intraday_fetch.last_ts(asset)}
+
+
+def _journal_intraday_state(asset, intraday_fetch):
+    """Record where the fresh hourly price stands against the recommendation,
+    so the card's "now" line can later be checked against the session close.
+    A journal failure must never fail the refresh the owner asked for."""
+    try:
+        import performance_tracker
+        from core import recommendation
+        ticket = ((dashboard.recommendations() or {}).get(asset)
+                  or recommendation.build_tickets(assets=[asset]).get(asset))
+        if not ticket:
+            return
+        st = recommendation.intraday_state(ticket, intraday_fetch.load(asset))
+        lo, hi = ticket.get("entry_low"), ticket.get("entry_high")
+        st |= {"side": ticket.get("side"), "stop": ticket.get("stop"),
+               "plan_entry": (lo + hi) / 2 if lo is not None and hi is not None else None}
+        performance_tracker.log_rec_intraday(asset, st)
+    except Exception as exc:
+        from core.logger import get_logger
+        get_logger("webapp").debug("intraday recommendation journal failed for %s: %s",
+                                   asset, exc)
 
 
 @app.get("/models", response_class=HTMLResponse)
@@ -1360,7 +1437,12 @@ def performance_page(request: Request):
         har = performance_tracker.range_summary()
     except Exception:
         har = {"n": 0}
+    try:
+        recs = performance_tracker.recommendation_summary()
+    except Exception:
+        recs = {"n": 0, "rows": []}
     context = {
+        "recs": recs,
         "har": har,
         "series": dashboard.accuracy_timeseries(),
         "leaderboard": dashboard.top_leaderboard(limit=20),

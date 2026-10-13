@@ -55,6 +55,28 @@
 </section>
 {% endif %}
 
+{# What /today and the asset card recommended, against what the market then did
+   (performance_tracker.recommendation_summary). #}
+<section class="panel fade">
+  <div class="panel-head"><h2>Recommendations vs fact</h2>
+    <span class="dim mono">matured rows of the recommendation journal</span></div>
+  {% if recs.n %}
+  <table class="grid mono">
+    <thead><tr><th>Shown</th><th>n</th><th>Right</th><th>95% band</th></tr></thead>
+    <tbody>{% for r in recs.rows %}<tr><td>{{ r.kind }}</td><td>{{ r.n }}</td>
+      <td>{% if r.acc is not none %}{{ "%.0f"|format(r.acc * 100) }}%{% else %}-{% endif %}</td>
+      <td>{% if r.lo is not none %}{{ "%.0f"|format(r.lo * 100) }} - {{ "%.0f"|format(r.hi * 100) }}%{% else %}-{% endif %}</td></tr>{% endfor %}</tbody>
+  </table>
+  <p class="dim">Stop touched in {{ "%.0f"|format((recs.stop_share or 0) * 100) }}% of matured rows,
+  target in {{ "%.0f"|format((recs.target_share or 0) * 100) }}%. RAW ENTER is how often the
+  models' own entry paid after costs over the same hold; FLAT is right when the entry it stood
+  aside from would have lost.</p>
+  {% else %}
+  <p class="empty">No matured recommendations yet: predict.py journals one row per asset a day,
+  and each resolves after its holding period.</p>
+  {% endif %}
+</section>
+
 {# The HAR range forecast logged beside every signal, against the range that then
    happened (performance_tracker.range_summary). #}
 <section class="panel fade">

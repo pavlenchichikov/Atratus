@@ -1868,7 +1868,7 @@ def test_api_intraday_refresh_tops_up_one_asset(client, monkeypatch):
                         lambda assets, mode=None, log=None: seen.update(a=assets, m=mode)
                         or {assets[0]: "12 rows"})
     monkeypatch.setattr(intraday_fetch, "last_ts", lambda a: "2026-09-16T15:00:00+00:00")
-    monkeypatch.setattr(dash, "cache_clear", lambda: seen.update(cleared=True))
+    monkeypatch.setattr(dash, "cache_clear", lambda *a, **k: seen.update(cleared=True))
 
     r = client.post("/api/intraday/btc/refresh")
     assert r.status_code == 200
@@ -2022,3 +2022,91 @@ def test_positions_are_recorded_closed_and_shown_on_the_levels_page(client, monk
     assert client.post("/api/fills/SBER/close", json={"price": 281}).status_code == 200
     assert client.post("/api/fills/SBER/close", json={"price": 281}).status_code == 404
     assert fills.open_fills() == {}
+
+
+def test_intraday_refresh_journals_the_price_state(client, monkeypatch):
+    import intraday_fetch
+    import performance_tracker
+    calls = []
+    monkeypatch.setattr(intraday_fetch, "fetch_all",
+                        lambda assets, mode, log: {assets[0]: {"status": "ok"}})
+    monkeypatch.setattr(intraday_fetch, "last_ts", lambda a: "2026-06-10 10:00:00")
+    monkeypatch.setattr(intraday_fetch, "load",
+                        lambda a: [{"ts": "2026-06-10 10:00:00", "close": 1.0}])
+    monkeypatch.setattr(performance_tracker, "log_rec_intraday",
+                        lambda asset, state, date=None: calls.append((asset, state["state"])))
+    r = client.post("/api/intraday/BTC/refresh")
+    assert r.status_code == 200 and calls and calls[0][0] == "BTC"
+
+
+def _today_ticket():
+    return {"asset": "BTC", "date": "2026-06-10", "headline": "FLAT",
+            "reason": "no proven edge: entry hit 51% (n=212), needs 56% for a 5-bar hold",
+            "side": 0, "raw": {"signal": "BUY", "probability": 0.62,
+                               "timing_action": "ENTER:+1"},
+            "record": {"hit": 0.51, "n": 212, "lower": 0.44, "pooled": False,
+                       "source": "replay"},
+            "hold": 5, "move": 0.041, "acc_needed": 0.561, "close": 100.0,
+            "entry_low": 99.0, "entry_high": 100.0, "stop": 97.0, "target": None,
+            "position": {"state": "FLAT"}}
+
+
+def test_today_renders_with_tickets_and_with_none(client, monkeypatch):
+    from core import dashboard
+    monkeypatch.setattr(dashboard, "recommendations", lambda: {"BTC": _today_ticket()})
+    r = client.get("/today")
+    assert r.status_code == 200 and "no proven edge" in r.text and "BTC" in r.text
+    monkeypatch.setattr(dashboard, "recommendations", dict)
+    assert client.get("/today").status_code == 200
+
+
+def test_today_actionable_filter_drops_flat_rows(client, monkeypatch):
+    from core import dashboard
+    monkeypatch.setattr(dashboard, "recommendations", lambda: {"BTC": _today_ticket()})
+    r = client.get("/today?actionable=1")
+    assert r.status_code == 200 and "no proven edge" not in r.text
+
+
+def test_today_is_in_the_menu(client, monkeypatch):
+    from core import dashboard
+    monkeypatch.setattr(dashboard, "recommendations", dict)
+    assert 'href="/today"' in client.get("/today").text
+
+
+def test_card_shows_the_recommendation_and_its_journal(client, monkeypatch):
+    import performance_tracker
+    from core import dashboard
+    monkeypatch.setattr(dashboard, "recommendations", lambda: {"BTC": _today_ticket()})
+    monkeypatch.setattr(performance_tracker, "recommendation_rows",
+                        lambda asset=None, limit=60: [{"date": "2026-06-09", "headline": "EXIT",
+                                                       "correct": 1, "actual_ret": -0.01,
+                                                       "hit_first": "neither"}])
+    r = client.get("/asset/BTC")
+    assert r.status_code == 200
+    assert "no proven edge" in r.text and "All model outputs" in r.text
+    assert "Recommendation journal" in r.text and "correct" in r.text
+
+
+def test_card_renders_without_a_ticket_or_hourly_bars(client, monkeypatch):
+    from core import dashboard
+    monkeypatch.setattr(dashboard, "recommendations", dict)
+    r = client.get("/asset/BTC")
+    assert r.status_code == 200 and "All model outputs" not in r.text
+
+
+def test_accuracy_page_has_the_recommendations_panel(client):
+    r = client.get("/performance")
+    assert r.status_code == 200 and "Recommendations vs fact" in r.text
+
+
+def test_intraday_refresh_keeps_the_cached_tickets(client, monkeypatch):
+    import intraday_fetch
+    from core import dashboard
+    kept = []
+    monkeypatch.setattr(intraday_fetch, "fetch_all",
+                        lambda assets, mode, log: {assets[0]: {"status": "ok"}})
+    monkeypatch.setattr(intraday_fetch, "last_ts", lambda a: None)
+    monkeypatch.setattr(intraday_fetch, "load", lambda a: [])
+    monkeypatch.setattr(dashboard, "cache_clear", lambda *n, keep=(): kept.append(keep))
+    client.post("/api/intraday/BTC/refresh")
+    assert kept and "recommendations" in kept[0]

@@ -155,6 +155,28 @@ def last_ts(asset, db_path=None):
         con.close()
 
 
+def last_bars(db_path=None):
+    """{asset: {ts, close}} of every asset's newest bar, in ONE query.
+
+    For pages that show "where is the price now" across the universe: last_ts
+    and load per asset cost ~1700 connections and all ~514k rows per request.
+    Like load(), it never creates the database."""
+    path = db_path or DB_PATH
+    if not os.path.exists(path):
+        return {}
+    con = sqlite3.connect(path)
+    try:
+        if not con.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                           "AND name='bars_1h'").fetchone():
+            return {}
+        rows = con.execute("SELECT b.asset, b.ts, b.close FROM bars_1h b JOIN "
+                           "(SELECT asset, max(ts) AS ts FROM bars_1h GROUP BY asset) m "
+                           "ON b.asset = m.asset AND b.ts = m.ts").fetchall()
+        return {a: {"ts": ts, "close": c} for a, ts, c in rows}
+    finally:
+        con.close()
+
+
 def load(asset, db_path=None):
     """Every stored bar for one asset, oldest first, or [] when there is none.
 

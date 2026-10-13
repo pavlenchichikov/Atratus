@@ -1364,6 +1364,13 @@ body { padding-bottom: 30px; }
 .pos-state { font-weight: 700; font-size: 20px; letter-spacing: 0.04em; }
 .pos-long .pos-state { color: var(--green); }
 .pos-short .pos-state { color: var(--red); }
+
+/* Recommendation headline: the gated decision on /today and the asset card. */
+.rec { font-size: 1.05em; letter-spacing: .02em; }
+.rec-enter-long, .rec-hold { color: var(--green); }
+.rec-enter-short, .rec-exit { color: var(--red); }
+.rec-flat { color: var(--dim); }
+.rec-head { display: flex; gap: .8em; align-items: baseline; flex-wrap: wrap; margin: .2em 0 .6em; }
 .pos-flat .pos-state { color: #7f8aa0; }
 .pos-detail { color: #aeb8cc; font-size: 14px; }
 .pos-guide { font-size: 13px; }

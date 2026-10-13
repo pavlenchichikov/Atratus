@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Today - Atratus{% endblock %}
+{% block content %}
+<h1 class="fade">Today <span class="dim">what to do with each asset</span></h1>
+
+<div class="toolbar fade">
+  <form method="get">
+    <select name="cat" onchange="this.form.submit()">
+      <option value="all" {% if cat == 'all' %}selected{% endif %}>All classes</option>
+      {% for c in cats %}<option value="{{ c }}" {% if cat == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+    </select>
+    <label><input type="checkbox" name="actionable" value="1" {% if actionable %}checked{% endif %}
+      onchange="this.form.submit()"> actionable only</label>
+  </form>
+</div>
+
+<section class="panel fade">
+  {% if tickets %}
+  <table class="grid">
+    <thead><tr><th>Asset</th><th>Recommendation</th><th>Models</th><th>Entry record</th>
+      <th>Move / hold</th><th>Entry zone</th><th>Stop</th><th>Now</th><th>Date</th></tr></thead>
+    <tbody>
+    {% for t in tickets %}
+      <tr>
+        <td><a href="/asset/{{ t.asset }}">{{ t.asset }}</a> <span class="dim">{{ t.cat }}</span></td>
+        <td><b class="rec rec-{{ t.headline|replace(' ', '-')|lower }}">{{ t.headline }}</b>
+          <div class="dim">{{ t.reason }}</div></td>
+        <td class="mono">{{ t.raw.signal or '-' }}{% if t.raw.probability is not none %} {{ "%.2f"|format(t.raw.probability) }}{% endif %}</td>
+        <td class="mono">{% if t.record.hit is not none %}{{ "%.0f"|format(t.record.hit * 100) }}% (n={{ t.record.n }}{% if t.record.pooled %}, all assets{% endif %}){% else %}-{% endif %}{% if t.acc_needed %}<div class="dim">needs {{ "%.0f"|format(t.acc_needed * 100) }}%</div>{% endif %}</td>
+        <td class="mono">{% if t.move %}{{ "%.1f"|format(t.move * 100) }}%{% else %}-{% endif %} / {{ t.hold }}d</td>
+        <td class="mono">{% if t.entry_low is not none and t.entry_high is not none %}{{ "%.4g"|format(t.entry_low) }} - {{ "%.4g"|format(t.entry_high) }}{% else %}-{% endif %}</td>
+        <td class="mono">{% if t.stop is not none %}{{ "%.4g"|format(t.stop) }}{% else %}-{% endif %}</td>
+        <td class="mono">{% if t.now %}{{ t.now.state|replace('_', ' ') }}{% if t.now.stale %} <span class="dim">(stale)</span>{% endif %}{% else %}-{% endif %}</td>
+        <td class="mono">{{ t.date }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No recommendations yet: the journal is empty or still being read.</p>
+  {% endif %}
+  <p class="help">The headline is FLAT unless this asset's past ENTER decisions were right
+  often enough over the holding period to clear the break-even accuracy after costs
+  ("needs"). With fewer than 30 entries of its own, the record of all assets is used.
+  The Models column is the raw call it was derived from. Now is where the last hourly
+  price stands against the entry zone and stop; refresh the hourly bars on the asset card.</p>
+</section>
+{% endblock %}

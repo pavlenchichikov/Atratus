@@ -67,11 +67,14 @@ def ttl_cache(ttl_seconds, stale_ok=False):
     return deco
 
 
-def cache_clear(*names):
+def cache_clear(*names, keep=()):
     """Drop cached values: all of them, or only those of the named accessors
-    (a fill changes the levels pages, not the news digest)."""
+    (a fill changes the levels pages, not the news digest). `keep` names
+    accessors to spare when clearing everything (an hourly top-up does not
+    change the daily recommendation tickets, which take ~20 s to rebuild)."""
     if not names:
-        _CACHE.clear()
+        for key in [k for k in _CACHE if k[0] not in keep]:
+            _CACHE.pop(key, None)
         return
     for key in [k for k in _CACHE if k[0] in names]:
         _CACHE.pop(key, None)
@@ -719,6 +722,21 @@ def signal_noise():
         return sn.noise_report()
     except Exception:
         return None
+
+
+@ttl_cache(1800, stale_ok=True)
+def recommendations():
+    """Every asset's recommendation ticket (core.recommendation). Heavy: it reads
+    the whole journal and computes levels per asset, so it is cached, warmed at
+    web startup, and dropped by predict.py after a new day is journaled."""
+    try:
+        import performance_tracker
+        from core import recommendation
+        from policy_status import forex_assets
+        return recommendation.build_tickets(
+            forex=forex_assets(), journal_record=performance_tracker.recommendation_record)
+    except Exception:
+        return {}
 
 
 @ttl_cache(300, stale_ok=True)

@@ -1132,6 +1132,250 @@ def update_level_outcomes():
 CALIBRATION_BUCKETS = ((0.55, 0.60), (0.60, 0.70), (0.70, 1.01))
 
 
+_REC_COLS = ("date TEXT, asset TEXT, rule_version TEXT, headline TEXT, reason TEXT, "
+             "side INTEGER, raw_signal TEXT, raw_prob REAL, timing_action TEXT, "
+             "hold INTEGER, expected_move REAL, acc_needed REAL, record_hit REAL, "
+             "record_n INTEGER, record_pooled INTEGER, entry_low REAL, entry_high REAL, "
+             "stop REAL, target REAL, close REAL, actual_ret REAL, correct INTEGER, "
+             "entry_touched INTEGER, stop_hit INTEGER, target_hit INTEGER, hit_first TEXT, "
+             "bars_to_outcome INTEGER, raw_counterfactual_ret REAL")
+
+
+def _ensure_rec_table(cur):
+    cur.execute(f"CREATE TABLE IF NOT EXISTS recommendation_log ({_REC_COLS})")
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_rec_log "
+                "ON recommendation_log (date, asset, rule_version)")
+
+
+def log_recommendations(tickets, date=None):
+    """Record what each asset's recommendation said today; returns rows written.
+
+    One row per asset per day per rule version, so a second predict run on one
+    day changes nothing and a new rule version starts its own record."""
+    written = 0
+    with _conn() as con:
+        cur = con.cursor()
+        _ensure_rec_table(cur)
+        for t in tickets.values():
+            day = date or t.get("date")
+            raw, rec = t.get("raw") or {}, t.get("record") or {}
+            cur.execute(
+                "INSERT OR IGNORE INTO recommendation_log (date, asset, rule_version, "
+                "headline, reason, side, raw_signal, raw_prob, timing_action, hold, "
+                "expected_move, acc_needed, record_hit, record_n, record_pooled, entry_low, "
+                "entry_high, stop, target, close) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (day, t["asset"], t["rule"], t["headline"], t["reason"], t.get("side") or 0,
+                 raw.get("signal"), raw.get("probability"), raw.get("timing_action"),
+                 t.get("hold"), t.get("move"), t.get("acc_needed"), rec.get("hit"),
+                 rec.get("n"), 1 if rec.get("pooled") else 0, t.get("entry_low"),
+                 t.get("entry_high"), t.get("stop"), t.get("target"), t.get("close")))
+            written += cur.rowcount
+        con.commit()
+    return written
+
+
+def _rec_outcome(row, df):
+    """Outcome fields of one journal row once its hold has elapsed, else None.
+
+    `correct` answers the question the shown headline asked: ENTER and HOLD
+    were right when the close moved in their side, EXIT when it moved against
+    the side that was left, FLAT over a raw entry when that entry would have
+    lost after costs. A FLAT with nothing to enter has no verdict."""
+    from core.recommendation import entry_side, round_trip_cost
+    from policy_status import forex_assets
+    day = pd.Timestamp(row["date"]).normalize()
+    if df is None or day not in df.index:
+        return None
+    i = df.index.get_loc(day)
+    hold = int(row["hold"] or 1)
+    if i + hold >= len(df):
+        return None
+    path = df.iloc[i + 1:i + hold + 1]
+    start, end = float(df["close"].iloc[i]), float(path["close"].iloc[-1])
+    ret = end / start - 1
+    side = int(row["side"] or 0)
+    raw_side = entry_side(row["timing_action"])
+    cost = round_trip_cost(row["asset"], forex_assets())
+    out = {"actual_ret": ret, "bars_to_outcome": hold,
+           "raw_counterfactual_ret": (raw_side * ret - cost) if raw_side else None}
+    lo, hi, stop, target = row["entry_low"], row["entry_high"], row["stop"], row["target"]
+    first = "neither"
+    touched = stop_hit = target_hit = 0
+    for _, b in path.iterrows():
+        if lo is not None and hi is not None and b["low"] <= hi and b["high"] >= lo:
+            touched = 1
+        s_hit = bool(stop is not None and side
+                     and ((b["low"] <= stop) if side > 0 else (b["high"] >= stop)))
+        t_hit = bool(target is not None and side
+                     and ((b["high"] >= target) if side > 0 else (b["low"] <= target)))
+        if first == "neither" and (s_hit or t_hit):
+            # both inside one daily bar: the stop is assumed to have come first
+            first = "stop" if s_hit else "target"
+        stop_hit |= int(s_hit)
+        target_hit |= int(t_hit)
+    head = row["headline"]
+    if head in ("ENTER LONG", "ENTER SHORT", "HOLD"):
+        correct = int(side * ret > 0)
+    elif head == "EXIT":
+        correct = int(side * ret < 0)
+    elif raw_side:
+        correct = int(out["raw_counterfactual_ret"] <= 0)
+    else:
+        correct = None
+    return out | {"correct": correct, "entry_touched": touched, "stop_hit": stop_hit,
+                  "target_hit": target_hit, "hit_first": first}
+
+
+def update_recommendation_outcomes():
+    """Fill outcomes for rows whose hold has elapsed; returns rows resolved."""
+    done, cache = 0, {}
+    with _conn() as con:
+        con.row_factory = sqlite3.Row
+        cur = con.cursor()
+        _ensure_rec_table(cur)
+        rows = cur.execute("SELECT rowid, * FROM recommendation_log "
+                           "WHERE actual_ret IS NULL").fetchall()
+        for r in rows:
+            out = _rec_outcome(r, _load_ohlc(r["asset"], cache))
+            if out is None:
+                continue
+            sets = ", ".join(f"{k}=?" for k in out)
+            cur.execute(f"UPDATE recommendation_log SET {sets} WHERE rowid=?",
+                        (*out.values(), r["rowid"]))
+            done += 1
+        con.commit()
+    return done
+
+
+def recommendation_rows(asset=None, limit=60):
+    """Journal rows newest first, for the card and the Accuracy panel."""
+    with _conn() as con:
+        con.row_factory = sqlite3.Row
+        cur = con.cursor()
+        _ensure_rec_table(cur)
+        q, args = "SELECT * FROM recommendation_log", ()
+        if asset:
+            q, args = q + " WHERE asset=?", (asset,)
+        return [dict(r) for r in cur.execute(q + " ORDER BY date DESC LIMIT ?",
+                                             (*args, limit))]
+
+
+def _ensure_rec_intraday_table(cur):
+    cur.execute("CREATE TABLE IF NOT EXISTS recommendation_intraday_log (date TEXT, "
+                "asset TEXT, bar_ts TEXT, state TEXT, price REAL, side INTEGER, "
+                "plan_entry REAL, stop REAL, close_ret_vs_plan REAL, stop_held INTEGER)")
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_rec_intraday "
+                "ON recommendation_intraday_log (asset, bar_ts)")
+
+
+def log_rec_intraday(asset, state, date=None):
+    """One row per hourly bar a refresh looked at; False when already stored."""
+    if not state or state.get("state") in (None, "no_bars") or not state.get("ts"):
+        return False
+    day = date or str(state["ts"])[:10]
+    with _conn() as con:
+        cur = con.cursor()
+        _ensure_rec_intraday_table(cur)
+        cur.execute("INSERT OR IGNORE INTO recommendation_intraday_log (date, asset, bar_ts, "
+                    "state, price, side, plan_entry, stop) VALUES (?,?,?,?,?,?,?,?)",
+                    (day, asset, str(state["ts"]), state["state"], state.get("price"),
+                     state.get("side"), state.get("plan_entry"), state.get("stop")))
+        con.commit()
+        return cur.rowcount == 1
+
+
+def update_rec_intraday_outcomes():
+    """At the session close: how the close compares with the planned entry, and
+    whether the stop held through the day. Returns rows resolved."""
+    done, cache = 0, {}
+    with _conn() as con:
+        con.row_factory = sqlite3.Row
+        cur = con.cursor()
+        _ensure_rec_intraday_table(cur)
+        rows = cur.execute("SELECT rowid, * FROM recommendation_intraday_log "
+                           "WHERE close_ret_vs_plan IS NULL").fetchall()
+        for r in rows:
+            df = _load_ohlc(r["asset"], cache)
+            day = pd.Timestamp(r["date"]).normalize()
+            # the daily fetcher stores the live session too: wait for it to end
+            if day >= pd.Timestamp(datetime.utcnow().date()):
+                continue
+            if df is None or day not in df.index or not r["plan_entry"]:
+                continue
+            bar = df.loc[day]
+            side = int(r["side"] or 0)
+            held = None if r["stop"] is None or not side else int(
+                (bar["low"] > r["stop"]) if side > 0 else (bar["high"] < r["stop"]))
+            cur.execute("UPDATE recommendation_intraday_log SET close_ret_vs_plan=?, "
+                        "stop_held=? WHERE rowid=?",
+                        (float(bar["close"]) / r["plan_entry"] - 1, held, r["rowid"]))
+            done += 1
+        con.commit()
+    return done
+
+
+def recommendation_record(asset, rule="rec-v1"):
+    """Matured ENTER outcomes of the journal for one asset, oldest first.
+
+    The same question the replay over prediction_log asks: did the close move
+    in the ENTER's side over the hold. It holds for every row whose timing
+    decision was an ENTER, whatever headline was shown over it."""
+    with _conn() as con:
+        cur = con.cursor()
+        _ensure_rec_table(cur)
+        rows = cur.execute(
+            "SELECT CASE WHEN timing_action = 'ENTER:+1' THEN actual_ret > 0 "
+            "ELSE actual_ret < 0 END FROM recommendation_log "
+            "WHERE asset=? AND rule_version=? AND timing_action LIKE 'ENTER:%' "
+            "AND actual_ret IS NOT NULL AND actual_ret != 0 ORDER BY date",
+            (asset, rule)).fetchall()
+    return [bool(c) for (c,) in rows]
+
+
+def recommendation_summary(days=None):
+    """Accuracy of what was shown, split by kind, beside the raw ENTER it came from.
+
+    RAW ENTER is the models' own entry over the same hold, scored on direction
+    like the ENTER headline, so the panel shows what the gate kept and what it
+    threw away on one yardstick."""
+    from core.recommendation import wilson_lower
+    with _conn() as con:
+        cur = con.cursor()
+        _ensure_rec_table(cur)
+        q = ("SELECT headline, correct, timing_action, actual_ret, stop_hit, "
+             "target_hit FROM recommendation_log WHERE actual_ret IS NOT NULL")
+        args = ()
+        if days:
+            q, args = q + " AND date >= ?", (_date_filter(days),)
+        rows = cur.execute(q, args).fetchall()
+
+    def line(kind, xs):
+        n, k = len(xs), sum(xs)
+        if not n:
+            return {"kind": kind, "n": 0, "acc": None, "lo": None, "hi": None}
+        return {"kind": kind, "n": n, "acc": k / n, "lo": wilson_lower(k, n),
+                "hi": 1 - wilson_lower(n - k, n)}
+
+    kinds = {"ENTER": [], "EXIT": [], "HOLD": [], "FLAT": []}
+    raw = []
+    stops = targets = 0
+    for head, corr, act, ret, s_hit, t_hit in rows:
+        key = "ENTER" if (head or "").startswith("ENTER") else head
+        if corr is not None and key in kinds:
+            kinds[key].append(int(corr))
+        # scored like the ENTER headline, on direction before costs, so the two
+        # lines compare the gate and not two different yardsticks
+        if act in ("ENTER:+1", "ENTER:-1") and ret:
+            raw.append(int((ret > 0) == (act == "ENTER:+1")))
+        stops += s_hit or 0
+        targets += t_hit or 0
+    n = len(rows)
+    return {"rows": [line(k, v) for k, v in kinds.items()] + [line("RAW ENTER", raw)],
+            "n": n, "stop_share": stops / n if n else None,
+            "target_share": targets / n if n else None}
+
+
 def calibration(buckets=None, db_path=None):
     """Accuracy per confidence bucket over reconciled predictions.
 

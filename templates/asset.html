@@ -38,6 +38,31 @@
   <span id="asset-scan-msg" class="mono"></span></p>
 
 {% if position %}
+{% if ticket %}
+<section class="panel fade">
+  <div class="panel-head" data-fold="panel"><h2>Recommendation</h2></div>
+  <div class="rec-head"><b class="rec rec-{{ ticket.headline|replace(' ', '-')|lower }}">{{ ticket.headline }}</b>
+    <span class="dim">{{ ticket.reason }}</span></div>
+  <div class="stats">
+    <div class="stat"><span class="stat-label">Entry zone</span><span class="stat-value mono">{% if ticket.entry_low is not none and ticket.entry_high is not none %}{{ "%.4g"|format(ticket.entry_low) }} - {{ "%.4g"|format(ticket.entry_high) }}{% else %}-{% endif %}</span></div>
+    <div class="stat"><span class="stat-label">Stop</span><span class="stat-value mono">{% if ticket.stop is not none %}{{ "%.4g"|format(ticket.stop) }}{% else %}-{% endif %}</span></div>
+    <div class="stat"><span class="stat-label">Target</span><span class="stat-value mono">{% if ticket.target %}{{ "%.4g"|format(ticket.target) }}{% else %}-{% endif %}</span></div>
+    <div class="stat"><span class="stat-label">Typical move / hold</span><span class="stat-value mono">{% if ticket.move %}{{ "%.1f"|format(ticket.move * 100) }}%{% else %}-{% endif %} / {{ ticket.hold }}d</span></div>
+    <div class="stat"><span class="stat-label">Entry record</span><span class="stat-value mono">{% if ticket.record.hit is not none %}{{ "%.0f"|format(ticket.record.hit * 100) }}% (n={{ ticket.record.n }}{% if ticket.record.pooled %}, all assets{% endif %}, {{ ticket.record.source }}){% else %}-{% endif %}{% if ticket.acc_needed %}, needs {{ "%.0f"|format(ticket.acc_needed * 100) }}%{% endif %}</span></div>
+    {% if rec_now %}<div class="stat"><span class="stat-label">Now (hourly)</span><span class="stat-value mono">{{ rec_now.state|replace('_', ' ') }}{% if rec_now.price is not none %} at {{ "%.4g"|format(rec_now.price) }}{% endif %}{% if rec_now.stale %} (stale{% if rec_now.ts %}, {{ rec_now.ts }}{% endif %}, refresh the hourly bars){% endif %}</span></div>{% endif %}
+  </div>
+  <details><summary>All model outputs</summary>
+    <table class="grid mono">
+      {% for k, v in ticket.raw.items() %}<tr><td>{{ k }}</td><td>{% if v is number %}{{ "%.4f"|format(v) }}{% else %}{{ v if v is not none else '-' }}{% endif %}</td></tr>{% endfor %}
+      <tr><td>position</td><td>{{ ticket.position.state }}{% if ticket.position.since %} since {{ ticket.position.since }}{% endif %}</td></tr>
+    </table>
+    <p class="dim">Guru Council and the analyst have their own panels further down this card.</p>
+  </details>
+  <p class="help">FLAT unless this asset's past ENTER decisions were right often enough over
+  the holding period to clear the break-even accuracy after costs. EXIT is always shown.</p>
+</section>
+{% endif %}
+
 <section class="panel fade pos-card pos-{{ position.state|lower }}">
   <div class="pos-main">
     <span class="pos-state">{{ position.state }}</span>
@@ -562,6 +587,20 @@ fetch("/api/ohlc/{{ asset }}?days=120")
   </table>
 </section>
 {% endif %}
+
+<section class="panel fade">
+  <div class="panel-head" data-fold="panel"><h2>Recommendation journal</h2></div>
+  {% if rec_journal %}
+  <table class="grid mono">
+    <thead><tr><th>Date</th><th>Shown</th><th>Outcome</th><th>Return</th><th>First hit</th></tr></thead>
+    <tbody>{% for r in rec_journal %}<tr>
+      <td>{{ r.date }}</td><td>{{ r.headline }}</td>
+      <td>{% if r.correct is none %}{% if r.actual_ret is none %}open{% else %}-{% endif %}{% elif r.correct %}correct{% else %}missed{% endif %}</td>
+      <td>{% if r.actual_ret is not none %}{{ "%+.2f"|format(r.actual_ret * 100) }}%{% else %}-{% endif %}</td>
+      <td>{{ r.hit_first or '-' }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% else %}<p class="empty">Nothing journaled yet: predict.py writes one row a day.</p>{% endif %}
+</section>
 
 <section class="panel fade">
   <div class="panel-head" data-fold="panel"><h2>Signal journal</h2></div>
