@@ -191,6 +191,14 @@ def level_stats(df, levels_per_bar, h, split=0.7, min_n=30, arrays=None, rates=N
 # ---- pooled judgements (wave 4): rare events and trend systems cannot be proven per asset ----
 
 POOLED_H = 20          # horizon of the journal rows of pooled signals
+# Volume confirmation, chosen 10-13 on breakouts before 2022-07-27 only and checked once on
+# the later 30%: holdout +0.128 ATR a trade (t 3.4) against +0.037 unfiltered; it turns
+# long patterns with the trend from 0.00 to +0.175 (holdout +0.144).
+VOL_RATIO = 1.5        # breakout-bar volume against the mean of the 20 bars before
+MIN_HEIGHT_ATR = 3.0   # pattern height (the measured move) in ATR
+VOL_CHOSEN_BEFORE = "2022-07-27"   # the filter was chosen on breakouts before this date
+FAMILIES = ("_trend_long", "_trend_short", "_trend_long_vol", "_trend_short_vol")
+MIN_OWN_T = 1.0        # a pattern proven via its family must still lean its own way
 EXPIRY = 40            # bars a pattern trade may last
 PLACEBO_K = 20
 
@@ -224,12 +232,24 @@ def tradable(g, close, atr):
     return (up, dn) if 0.2 <= up <= 15 and 0.2 <= dn <= 15 else None
 
 
+def confirmed(g, volume, atr):
+    """The breakout bar trades VOL_RATIO x its 20-bar mean volume and the pattern is at
+    least MIN_HEIGHT_ATR tall. False without volume data."""
+    i = g["bar"]
+    if i < 20 or not atr > 0:
+        return False
+    base = float(np.mean(volume[i - 20:i]))
+    return base > 0 and volume[i] >= VOL_RATIO * base and abs(g["target"] - g["level"]) >= MIN_HEIGHT_ATR * atr
+
+
 def pattern_trades(d, geometry, split=0.7, seed=0):
     """One record per breakout taken WITH the 200-day trend: its R (in ATR) and the mean R
     of PLACEBO_K random entries of the same side in the same trend state, same stop and
     target distances in ATR. Records: (signal, side, r, r_placebo, hit, hit_placebo, date)."""
     from core.ta.indicators import atr, sma
     hi, lo, cl = (d[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
+    vol = d["volume"].to_numpy(dtype=float) if "volume" in d else np.zeros(len(d))
+    has_vol = float((vol > 0).mean()) >= 0.9
     a = atr(d.high, d.low, d.close).to_numpy()
     trend = np.sign((d.close - sma(d.close, 200)).to_numpy())
     n = len(cl)
@@ -251,21 +271,46 @@ def pattern_trades(d, geometry, split=0.7, seed=0):
         picks = rng.choice(same, PLACEBO_K)
         rp = [trade_r(hi, lo, cl, j, side, up * a[j], dn * a[j], with_hit=True) for j in picks]
         tag = "long" if side > 0 else "short"
-        out.append((f"{g['name']}_trend_{tag}", side, float(r / a[i]),
-                    float(np.mean([v / a[j] for (v, _h), j in zip(rp, picks)])),
-                    bool(hit), float(np.mean([h for _v, h in rp])), d.index[i]))
+        rec = (f"{g['name']}_trend_{tag}", side, float(r / a[i]),
+               float(np.mean([v / a[j] for (v, _h), j in zip(rp, picks)])),
+               bool(hit), float(np.mean([h for _v, h in rp])), d.index[i])
+        out.append(rec)
+        if has_vol and confirmed(g, vol, a[i]):
+            out.append((rec[0] + "_vol", *rec[1:]))
     return out
 
 
+def _family_of(sig):
+    return next((f for f in FAMILIES if sig.endswith(f)), None)
+
+
 def pooled_patterns(records, min_n=30, split=0.7):
-    """{signal: stats} over all assets' pattern_trades records; the halves are cut at one
-    date for all assets (the split quantile of the event dates), as the trend test does."""
+    """{signal: stats} over all assets' pattern_trades records (an optional 8th element is
+    the asset). Halves are cut at one date for all assets, the split quantile of the plain
+    records' dates. A volume-confirmed row is judged ONLY on breakouts after
+    VOL_CHOSEN_BEFORE: earlier ones chose the filter. A family counts a breakout bar once
+    when several shapes share it (same asset, date and side: their R are averaged)."""
     if not records:
         return {}
-    cut = pd.Series([x[6] for x in records]).quantile(split)
-    by = {}
-    for sig, _side, r, rp, hit, hp, day in records:
-        by.setdefault(sig, []).append((r - rp, hit, hp, int(day >= cut)))
+    plain = [x[6] for x in records if not x[0].endswith("_vol")] or [x[6] for x in records]
+    cut = pd.Series(plain).quantile(split)
+    chosen = pd.Timestamp(VOL_CHOSEN_BEFORE)
+    by, fam_rows = {}, {}
+    for k, rec in enumerate(records):
+        sig, side, r, rp, hit, hp, day = rec[:7]
+        asset = rec[7] if len(rec) > 7 else None
+        vol = sig.endswith("_vol")
+        if vol and pd.Timestamp(day).tz_localize(None) < chosen:
+            continue
+        row = (r - rp, hit, hp, int(day >= cut))
+        by.setdefault(sig, []).append(row)
+        fam = _family_of(sig)
+        if fam:
+            key = (asset, day, side) if asset is not None else ("#", k)
+            fam_rows.setdefault("family" + fam, {}).setdefault(key, []).append(row)
+    for fam, groups in fam_rows.items():
+        by[fam] = [(float(np.mean([g[0] for g in rows])), any(g[1] for g in rows),
+                    float(np.mean([g[2] for g in rows])), rows[0][3]) for rows in groups.values()]
     out = {}
     for sig, rows in by.items():
         if len(rows) < min_n:
@@ -279,5 +324,32 @@ def pooled_patterns(records, min_n=30, split=0.7):
                     "edge1": float(dlt[half == 1].mean()) if (half == 1).any() else float("nan"),
                     "hit": float(np.mean([x[1] for x in rows])),
                     "placebo_hit": float(np.mean([x[2] for x in rows])),
-                    "t": t, "p": float(norm.sf(t))}
+                    "t": t, "p": float(norm.sf(t)), "var": float(sd * sd / len(dlt)),
+                    "kind": "family" if sig.startswith("family_") else "pattern"}
+    _shrink(out)
     return out
+
+
+def _shrink(stats):
+    """Empirical Bayes: each pattern's edge pulled toward its family's mean by how noisy it
+    is against how much the family's members really differ (DerSimonian-Laird tau2, which
+    weights members by precision so a noisy rare member cannot erase the spread). The
+    posterior sd carries the family mean's own uncertainty."""
+    for fam in FAMILIES:
+        members = [k for k, v in stats.items() if v["kind"] == "pattern" and _family_of(k) == fam]
+        if len(members) < 2:
+            continue
+        m = np.array([stats[k]["edge"] for k in members])
+        v = np.array([max(stats[k]["var"], 1e-12) for k in members])
+        w0 = 1 / v
+        mu0 = float(np.sum(w0 * m) / np.sum(w0))
+        q_stat = float(np.sum(w0 * (m - mu0) ** 2))
+        c = float(np.sum(w0) - np.sum(w0 ** 2) / np.sum(w0))
+        tau2 = max((q_stat - (len(m) - 1)) / c, 0.0) if c > 0 else 0.0
+        w = 1 / (v + tau2)
+        mu, var_mu = float(np.sum(w * m) / np.sum(w)), float(1 / np.sum(w))
+        for k, mi, vi in zip(members, m, v):
+            b = vi / (vi + tau2) if tau2 > 0 else 1.0
+            stats[k]["shrunk"] = float(b * mu + (1 - b) * mi)
+            stats[k]["shrunk_sd"] = float(np.sqrt((1 - b) * vi + b * b * var_mu))
+            stats[k]["family"] = "family" + fam

@@ -27,8 +27,8 @@ SIG_COLS = ["asset", "signal", "family", "horizon", "n", "hits", "bar", "p", "q"
 TREND_COLS = ["scope", "system", "kind", "label", "n_assets", "days", "sharpe", "sharpe0", "sharpe1",
               "bench", "bench0", "bench1", "maxdd", "bench_maxdd", "sharpe_low_cost", "t", "p", "q",
               "proven", "scanned_at"]
-PATTERN_COLS = ["signal", "label", "n", "edge", "edge0", "edge1", "hit", "placebo_hit", "t", "p",
-                "q", "proven", "scanned_at"]
+PATTERN_COLS = ["signal", "label", "kind", "n", "edge", "edge0", "edge1", "hit", "placebo_hit", "t",
+                "p", "q", "shrunk", "shrunk_sd", "family", "proven", "proven_by", "scanned_at"]
 LOW_COST = 0.001       # the trend table also states a 0.1% round trip; the verdict uses ours
 MIN_CLASS = 5
 LVL_COLS = ["asset", "kind", "horizon", "n", "held", "placebo", "p", "q", "n0", "held0",
@@ -68,7 +68,7 @@ def _load_with_bench(con, asset):
 
 def _pooled_names():
     from core.ta.signals_patterns import WITH_TREND
-    return {f"{n}_trend_{t}" for n in WITH_TREND for t in ("long", "short")}
+    return {f"{n}_trend_{t}{v}" for n in WITH_TREND for t in ("long", "short") for v in ("", "_vol")}
 
 
 POOLED = _pooled_names()      # pattern-with-trend signals, judged over all assets
@@ -237,7 +237,7 @@ def _class_scopes(assets):
 def _pooled(extras, costs, alpha, now):
     """Trend systems per asset class (>= MIN_CLASS assets) and over all assets, judged by
     money against buy and hold; patterns with the trend over all assets against an
-    in-trend placebo. One BH over the system and pattern tests together; a long-only
+    in-trend placebo. One BH per family (systems, patterns); a long-only
     filter is a drawdown claim with no p, decided by its verdict alone."""
     from scipy.stats import norm
 
@@ -259,22 +259,52 @@ def _pooled(extras, costs, alpha, now):
             trend_rows.append({"scope": scope, "system": name, "kind": kind, "label": label, **st,
                                "sharpe_low_cost": low["sharpe"], "p": float(norm.sf(st["t"])),
                                "q": None, "ok": trend.verdict(st, kind), "scanned_at": now})
-    stats = ev.pooled_patterns([t for x in extras.values() for t in x["patterns"]],
+    stats = ev.pooled_patterns([(*t, a) for a, x in extras.items() for t in x["patterns"]],
                                split=float(_env("GTRADE_TA_SPLIT", "0.7")))
     pattern_rows = []
     for k, v in sorted(stats.items()):
-        base = k.rsplit("_trend_", 1)[0]
-        pattern_rows.append({"signal": k, "label": "%s, %s with the trend" % (LABELS.get(base, base),
-                                                                            k.rsplit("_", 1)[1]),
-                             **v, "scanned_at": now})
-    tested = [r for r in trend_rows if r["kind"] == "edge"] + pattern_rows
-    for r, qq in zip(tested, ev.bh([r["p"] for r in tested], alpha)):
-        r["q"] = qq
+        base, rest = k.rsplit("_trend_", 1)
+        side = rest.split("_")[0]
+        name = "All patterns" if base == "family" else LABELS.get(base, base)
+        label = "%s, %s with the trend%s" % (name, side, ", volume-confirmed" if k.endswith("_vol") else "")
+        pattern_rows.append({"signal": k, "label": label, **v, "scanned_at": now})
+    # one BH per family of hypotheses: ~260 mostly empty trend tests must not dilute the
+    # ~20 pattern tests (10-13: they hid two proven patterns at q 0.012 behind q 0.2)
+    edges = [r for r in trend_rows if r["kind"] == "edge"]
+    for family in (edges, pattern_rows):
+        for r, qq in zip(family, ev.bh([r["p"] for r in family], alpha)):
+            r["q"] = qq
     for r in trend_rows:
         r["proven"] = int(r.pop("ok") and (r["kind"] == "filter" or r["q"] <= alpha))
-    for r in pattern_rows:
-        r["proven"] = int(r["q"] <= alpha and r["edge0"] > 0 and r["edge1"] > 0)
+    _prove_patterns(pattern_rows, alpha)
     return trend_rows, pattern_rows
+
+
+def _prove_patterns(rows, alpha):
+    """Own proof: q within the pattern family and a positive edge in both halves. Family
+    proof for the rest: the family is proven, the pattern's own edge is positive and its
+    family-weighted (shrunk) edge stays above zero by 1.96 sd. q must already be set;
+    when it is not (a direct call), it is computed here within the rows."""
+    if any("q" not in r for r in rows):
+        for r, qq in zip(rows, ev.bh([r["p"] for r in rows], alpha)):
+            r["q"] = qq
+    def holds(r):
+        # a volume row is judged on the period after its filter was chosen only: no first half
+        if r["signal"].endswith("_vol"):
+            return r["edge1"] is not None and r["edge1"] > 0
+        return r["edge0"] > 0 and r["edge1"] > 0
+
+    own = {r["signal"]: bool(r["q"] <= alpha and holds(r)) for r in rows}
+    for r in rows:
+        r["proven"], r["proven_by"] = int(own[r["signal"]]), "own" if own[r["signal"]] else None
+        fam = r.get("family")
+        if r["proven"] or not fam or not own.get(fam):
+            continue
+        # the family lends precision, not a verdict: the pattern must hold up itself in
+        # both halves and lean its own way (t >= MIN_OWN_T) before the family can carry it
+        if (holds(r) and r["t"] >= ev.MIN_OWN_T
+                and r.get("shrunk") is not None and r["shrunk"] - 1.96 * r["shrunk_sd"] > 0):
+            r["proven"], r["proven_by"] = 1, "family"
 
 
 def _mark_pooled(sig, trend_rows, pattern_rows):
@@ -300,20 +330,42 @@ def _mark_pooled(sig, trend_rows, pattern_rows):
             if t is None:
                 r.update(scope="universe", q=1.0, proven=0, bar=None)
                 continue
-            r.update(scope="universe", q=t["q"], proven=t["proven"], bar=None,
-                     evidence=("over %d breakouts on all assets %+.2f ATR a trade against a "
-                               "random entry in the same trend (halves %+.2f/%+.2f), target "
-                               "before stop %.0f%% against %.0f%%"
-                               % (t["n"], t["edge"], t["edge0"], t["edge1"],
-                                  100 * t["hit"], 100 * t["placebo_hit"])))
+            evidence = ("over %d breakouts on all assets %+.2f ATR a trade against a "
+                        "random entry in the same trend (halves %+.2f/%+.2f), target "
+                        "before stop %.0f%% against %.0f%%"
+                        % (t["n"], t["edge"], t["edge0"], t["edge1"],
+                           100 * t["hit"], 100 * t["placebo_hit"]))
+            if t.get("proven_by") == "family" and t.get("family") in pats:
+                f = pats[t["family"]]
+                evidence += ("; proven with its family (%d breakouts, %+.2f ATR), family-weighted "
+                             "%+.2f ATR" % (f["n"], f["edge"], t["shrunk"]))
+            r.update(scope="universe", q=t["q"], proven=t["proven"], bar=None, evidence=evidence)
 
 
 def summary(db_path=None):
     from core.track_record import DB_PATH
     with sqlite3.connect(db_path or DB_PATH) as con:
         try:
-            rows = con.execute("SELECT signal, count(*), sum(proven) FROM ta_signal_stats "
-                               "GROUP BY signal ORDER BY sum(proven) DESC, signal").fetchall()
+            try:
+                rows = con.execute("SELECT signal, count(*), sum(proven), max(scope) FROM ta_signal_stats "
+                                   "GROUP BY signal ORDER BY sum(proven) DESC, signal").fetchall()
+            except sqlite3.Error:       # a scan from before wave 4
+                rows = [(*r, "asset") for r in con.execute(
+                    "SELECT signal, count(*), sum(proven) FROM ta_signal_stats "
+                    "GROUP BY signal ORDER BY sum(proven) DESC, signal")]
+            try:
+                trend_rows = con.execute(
+                    "SELECT scope, system, kind, n_assets, sharpe, bench, maxdd, bench_maxdd, proven "
+                    "FROM ta_trend_stats WHERE proven = 1 ORDER BY kind, scope, sharpe DESC").fetchall()
+                pattern_rows = con.execute(
+                    "SELECT signal, n, edge, hit, placebo_hit, q, proven FROM ta_pattern_stats "
+                    "ORDER BY proven DESC, edge DESC").fetchall()
+                try:
+                    by = dict(con.execute("SELECT signal, proven_by FROM ta_pattern_stats"))
+                except sqlite3.Error:       # a wave-4 table has no proven_by
+                    by = {}
+            except sqlite3.Error:
+                trend_rows, pattern_rows, by = [], [], {}
             lv = con.execute("SELECT kind, count(*), sum(proven) FROM ta_level_stats "
                              "GROUP BY kind ORDER BY sum(proven) DESC, kind").fetchall()
             when = con.execute("SELECT max(scanned_at) FROM ta_signal_stats").fetchone()[0]
@@ -321,9 +373,22 @@ def summary(db_path=None):
             print("No scan yet: run python ta_scan.py")
             return
     print(f"Last scan: {when}")
-    print("signal                 tests  proven")
-    for name, n, p in rows:
-        print(f"{name:22s} {n:6d} {p or 0:7d}")
+    print("signal                 tests  proven   (pooled = one verdict over a class or all assets,")
+    print("                                          shown on every asset it covers)")
+    for name, n, p, scope in rows:
+        tag = "" if scope in (None, "asset") else ("  pooled: proven" if p else "  pooled")
+        print(f"{name:22s} {n:6d} {p or 0:7d}{tag}")
+    print("Trend systems and filters proven by money (class portfolio vs buy and hold):")
+    if not trend_rows:
+        print("  none")
+    for scope, system, kind, n, sh, b, dd, bdd, _p in trend_rows:
+        what = "beats buy and hold" if kind == "edge" else "cuts drawdown"
+        print(f"  {scope[:18]:18s} {system:24s} {n:4d} assets  Sharpe {sh:5.2f} vs {b:5.2f}  "
+              f"max DD {100 * dd:5.1f}% vs {100 * bdd:5.1f}%  {what}")
+    print("Patterns with the trend (R in ATR over a random entry in the same trend):")
+    for sig, n, edge, hit, ph, q, proven in pattern_rows[:24]:
+        how = f"  PROVEN ({by.get(sig) or 'own'})" if proven else ""
+        print(f"  {sig:40s} n {n:6d} edge {edge:+.3f} target first {hit:.0%} vs {ph:.0%} q {q:.3f}{how}")
     print("level kind             tests  proven")
     for name, n, p in lv:
         print(f"{name:22s} {n:6d} {p or 0:7d}")

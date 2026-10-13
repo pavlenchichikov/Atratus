@@ -22,18 +22,22 @@ _MEMO = (None, None)       # one (key, value) tuple: replaced whole, so threads 
 def _computed(d):
     """(shapes, tradable breakout bars) of this frame, once for all its pattern signals."""
     global _MEMO
-    key = (id(d), len(d), d.index[-1] if len(d) else None, float(d.close.sum()))
+    key = (id(d), len(d), d.index[-1] if len(d) else None, float(d.close.sum()),
+           float(d["volume"].sum()) if "volume" in d else 0.0)
     memo = _MEMO
     if memo[0] == key:
         return memo[1]
-    from core.ta.evaluate import tradable
+    from core.ta.evaluate import confirmed, tradable
     from core.ta.indicators import atr
     geo = []
     shapes = patterns.swing_shapes(d, geometry=geo)
     a = atr(d.high, d.low, d.close).to_numpy()
     close = d.close.to_numpy(dtype=float)
+    vol = d["volume"].to_numpy(dtype=float) if "volume" in d else np.zeros(len(d))
     ok = {(g["name"], g["bar"]) for g in geo if tradable(g, close[g["bar"]], a[g["bar"]]) is not None}
-    val = (shapes, ok)
+    ok_vol = {(g["name"], g["bar"]) for g in geo
+              if (g["name"], g["bar"]) in ok and confirmed(g, vol, a[g["bar"]])}
+    val = (shapes, ok, ok_vol)
     _MEMO = (key, val)
     return val
 
@@ -58,9 +62,10 @@ def with_trend(events, close, side):
     return np.where((ev == side) & (trend == side), side, 0)
 
 
-def _with_trend(name, side):
+def _with_trend(name, side, vol=False):
     def rule(d):
-        shapes, ok = _computed(d)
+        shapes, ok, ok_vol = _computed(d)
+        ok = ok_vol if vol else ok
         ev = with_trend(shapes[name], d.close.to_numpy(), side)
         # only breakouts the pooled test takes (stop and target at sane distances)
         keep = np.array([(name, i) in ok for i in range(len(ev))]) if ev.any() else False
@@ -78,6 +83,10 @@ for _name in WITH_TREND:
         SIGNALS[f"{_name}_trend_{_tag}"] = Signal(
             f"{_name}_trend_{_tag}", "pattern", f"{LABELS[_name]}, {_tag} with the 200-day trend",
             _with_trend(_name, _side))
+        SIGNALS[f"{_name}_trend_{_tag}_vol"] = Signal(
+            f"{_name}_trend_{_tag}_vol", "pattern",
+            f"{LABELS[_name]}, {_tag} with the 200-day trend, volume-confirmed",
+            _with_trend(_name, _side, vol=True), needs_volume=True)
 
 
 def _flag(d):

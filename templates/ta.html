@@ -2,7 +2,7 @@
 {% block title %}Technical analysis - Atratus{% endblock %}
 {% block content %}
 <h1 class="fade">Technical analysis <span class="dim">{% if s.scanned_at %}scan {{ s.scanned_at }} UTC{% endif %}</span></h1>
-{% if not s.signals and not s.levels and not s.trend %}
+{% if not s.signals and not s.levels and not s.trend and not s.patterns %}
 <section class="panel fade"><p class="empty">No scan yet: run [TA] in the menu (or python ta_scan.py).</p></section>
 {% else %}
 <section class="panel fade">
@@ -32,12 +32,17 @@
 {% if s.patterns %}
 <section class="panel fade">
   <div class="panel-head"><h2>Patterns with the trend</h2><span class="dim mono">edge = R a trade (in ATR) over a random entry of the same side in the same 200-day trend, stop at the last opposite swing, measured-move target</span></div>
-  <table class="grid mono"><thead><tr><th>Pattern</th><th>Breakouts</th><th>Edge</th><th>Halves</th><th>Target first</th><th>Placebo</th><th>q</th><th>Proven</th></tr></thead>
+  <table class="grid mono"><thead><tr><th>Pattern</th><th>Breakouts</th><th>Edge</th><th>Halves</th><th>Target first</th><th>Placebo</th><th>Family-weighted</th><th>q</th><th>Proven</th></tr></thead>
   <tbody>{% for r in s.patterns %}<tr><td>{{ r.label }}</td><td>{{ r.n }}</td>
     <td>{{ "%+.2f"|format(r.edge) if r.edge is not none else '-' }} ATR</td>
     <td>{{ "%+.2f"|format(r.edge0) if r.edge0 is not none else '-' }} / {{ "%+.2f"|format(r.edge1) if r.edge1 is not none else '-' }}</td>
     <td>{{ "%.0f"|format(r.hit * 100) }}%</td><td>{{ "%.0f"|format(r.placebo_hit * 100) }}%</td>
-    <td>{{ "%.3f"|format(r.q) if r.q is not none else '-' }}</td><td>{{ 'yes' if r.proven else '-' }}</td></tr>{% endfor %}</tbody></table>
+    <td>{{ "%+.2f"|format(r.shrunk) if r.shrunk is number else '-' }}</td>
+    <td>{{ "%.3f"|format(r.q) if r.q is not none else '-' }}</td>
+    <td>{% if r.proven %}<b>yes</b>{% if r.proven_by == 'family' %} via family{% endif %}{% else %}-{% endif %}</td></tr>{% endfor %}</tbody></table>
+  <p class="help">Volume-confirmed: the breakout bar trades at least 1.5x its 20-bar average volume and the
+  pattern is at least 3 ATR tall (chosen on data before mid-2022, checked once on the rest). "Via family": the
+  pattern's own sample is small, so it is judged with all patterns of its side; it must still be positive itself.</p>
 </section>
 {% endif %}
 <section class="panel fade">

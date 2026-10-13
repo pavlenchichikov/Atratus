@@ -256,7 +256,10 @@ def universe_summary(db_path=None):
             out["trend"] = [dict(zip(cols, r)) for r in con.execute(
                 "SELECT %s FROM ta_trend_stats ORDER BY proven DESC, scope = 'ALL' DESC, sharpe - bench DESC"
                 % ", ".join(cols))]
-            pcols = ("signal", "label", "n", "edge", "edge0", "edge1", "hit", "placebo_hit", "q", "proven")
+            pcols = ("signal", "label", "n", "edge", "edge0", "edge1", "hit", "placebo_hit", "q", "proven",
+                     "proven_by", "shrunk", "kind")
+            have = {c[1] for c in con.execute("PRAGMA table_info(ta_pattern_stats)")}
+            pcols = tuple(c for c in pcols if c in have)      # a wave-4 table lacks the newer ones
             out["patterns"] = [dict(zip(pcols, r)) for r in con.execute(
                 "SELECT %s FROM ta_pattern_stats ORDER BY proven DESC, edge DESC" % ", ".join(pcols))]
         except sqlite3.Error:

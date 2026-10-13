@@ -107,3 +107,33 @@ def test_a_close_only_asset_still_gets_trend_rows_only(tmp_path):
     fams = {f for (f,) in con.execute("SELECT DISTINCT family FROM ta_signal_stats WHERE asset='ETH'")}
     con.close()
     assert fams == {"system"}
+
+
+def test_summary_counts_pooled_verdicts_once_and_prints_the_pooled_tables(tmp_path, capsys):
+    path = _trending_db(tmp_path, CRYPTO6)
+    ta_scan.scan(path, assets=CRYPTO6, horizons=[5], holds={})
+    ta_scan.summary(path)
+    out = capsys.readouterr().out
+    assert "Trend systems and filters" in out and "CRYPTO" in out
+    assert "Patterns with the trend" in out
+    line = next(x for x in out.splitlines() if x.startswith("trend_donchian_55_20 "))
+    assert "pooled" in line
+
+
+def test_patterns_get_their_own_bh_family_not_diluted_by_trend_tests():
+    import numpy as np
+    import pandas as pd
+    rng = np.random.default_rng(0)
+    extras = {}
+    for k, name in enumerate(CRYPTO6):
+        c = pd.Series(100 * np.exp(np.cumsum(rng.normal(0, 0.01, 900))),
+                      index=pd.bdate_range("2020-01-01", periods=900))
+        d = pd.DataFrame({"open": c, "high": c * 1.01, "low": c * 0.99, "close": c, "volume": 1.0})
+        x = ta_scan._pooled_inputs(d, None)
+        day = pd.Timestamp("2021-01-01") + pd.Timedelta(days=k)
+        x["patterns"] = [("wedge_trend_short", -1, float(r), 0.0, False, 0.0, day + pd.Timedelta(days=j))
+                         for j, r in enumerate(rng.normal(0.25, 1.0, 60))]
+        extras[name] = x
+    _trend, pats = ta_scan._pooled(extras, {a: 0.005 for a in extras}, 0.05, "now")
+    want = ev.bh([r["p"] for r in pats], 0.05)
+    assert [r["q"] for r in pats] == want

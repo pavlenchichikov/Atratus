@@ -25,7 +25,7 @@ def _legs(points, step=1.0):
 
 def test_registry_has_the_wave_three_patterns():
     fams = [s.family for s in signals.SIGNALS.values()]
-    assert fams.count("pattern") == 11 + 20 and fams.count("harmonic") == 4   # + 10 shapes x 2 sides with the trend
+    assert fams.count("pattern") == 11 + 40 and fams.count("harmonic") == 4   # + 10 shapes x 2 sides x (plain, volume)
 
 
 def test_a_head_and_shoulders_fires_short_on_the_neckline_break():

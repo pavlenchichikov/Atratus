@@ -175,3 +175,7 @@ _analyst_brain_speed.json
 ab_inputs.py
 tests/test_ab_inputs.py
 ab_thr_scale.py
+ab_intraday_ta.py
+_intraday_ta_result.*
+ab_pattern_power.py
+_pattern_power.*
