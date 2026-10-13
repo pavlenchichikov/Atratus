@@ -67,8 +67,10 @@ def _load_with_bench(con, asset):
 
 
 def _pooled_names():
+    from core.ta.signals_bars import BAR_BASES
     from core.ta.signals_patterns import WITH_TREND
-    return {f"{n}_trend_{t}{v}" for n in WITH_TREND for t in ("long", "short") for v in ("", "_vol")}
+    names = list(WITH_TREND) + [f"cdl_{b}" for b in BAR_BASES]
+    return {f"{n}_trend_{t}{v}" for n in names for t in ("long", "short") for v in ("", "_vol")}
 
 
 POOLED = _pooled_names()      # pattern-with-trend signals, judged over all assets
@@ -135,6 +137,10 @@ def _asset_rows_unsafe(args):
         from core.ta import patterns as patterns_mod
         geometry = []
         patterns_mod.swing_shapes(d, geometry=geometry)
+        from core.ta.signals_bars import BAR_BASES
+        for base in BAR_BASES:
+            if base in table:
+                geometry += ev.bar_geometry(d, table[base].fillna(0).to_numpy(), f"cdl_{base}")
     sig_rows, lvl_rows = [], []
     from core.ta.signals_stats import CALENDAR
     for name in table:
@@ -265,13 +271,23 @@ def _pooled(extras, costs, alpha, now):
     for k, v in sorted(stats.items()):
         base, rest = k.rsplit("_trend_", 1)
         side = rest.split("_")[0]
-        name = "All patterns" if base == "family" else LABELS.get(base, base)
+        if base == "family":
+            name = "All patterns"
+        elif base == "family_cdl":
+            name = "All candle and bar patterns"
+        elif base.startswith("cdl_"):
+            sig = signals_mod.SIGNALS.get(base[len("cdl_"):])
+            name = sig.label if sig else base
+        else:
+            name = LABELS.get(base, base)
         label = "%s, %s with the trend%s" % (name, side, ", volume-confirmed" if k.endswith("_vol") else "")
         pattern_rows.append({"signal": k, "label": label, **v, "scanned_at": now})
     # one BH per family of hypotheses: ~260 mostly empty trend tests must not dilute the
     # ~20 pattern tests (10-13: they hid two proven patterns at q 0.012 behind q 0.2)
     edges = [r for r in trend_rows if r["kind"] == "edge"]
-    for family in (edges, pattern_rows):
+    candles = [r for r in pattern_rows if r["signal"].startswith(("cdl_", "family_cdl"))]
+    charts = [r for r in pattern_rows if not r["signal"].startswith(("cdl_", "family_cdl"))]
+    for family in (edges, charts, candles):
         for r, qq in zip(family, ev.bh([r["p"] for r in family], alpha)):
             r["q"] = qq
     for r in trend_rows:
@@ -304,7 +320,8 @@ def _prove_patterns(rows, alpha):
             continue
         # the family lends precision, not a verdict: the pattern must hold up itself in
         # both halves and lean its own way (t >= MIN_OWN_T) before the family can carry it
-        if (holds(r) and r["t"] >= ev.MIN_OWN_T
+        floor = ev.MIN_OWN_T_CDL if r["signal"].startswith("cdl_") else ev.MIN_OWN_T
+        if (holds(r) and r["t"] >= floor
                 and r.get("shrunk") is not None and r["shrunk"] - 1.96 * r["shrunk_sd"] > 0):
             r["proven"], r["proven_by"] = 1, "family"
 
@@ -332,7 +349,7 @@ def _mark_pooled(sig, trend_rows, pattern_rows):
             if t is None:
                 r.update(scope="universe", q=1.0, proven=0, bar=None)
                 continue
-            evidence = ("over %d breakouts on all assets %+.2f ATR a trade against a "
+            evidence = ("over %d signals on all assets %+.2f ATR a trade against a "
                         "random entry in the same trend (halves %+.2f/%+.2f), target "
                         "before stop %.0f%% against %.0f%%"
                         % (t["n"], t["edge"], t["edge0"], t["edge1"],

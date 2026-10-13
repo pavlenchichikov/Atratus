@@ -199,6 +199,8 @@ MIN_HEIGHT_ATR = 3.0   # pattern height (the measured move) in ATR
 VOL_CHOSEN_BEFORE = "2022-07-27"   # the filter was chosen on breakouts before this date
 FAMILIES = ("_trend_long", "_trend_short", "_trend_long_vol", "_trend_short_vol")
 MIN_OWN_T = 1.0        # a pattern proven via its family must still lean its own way
+MIN_OWN_T_CDL = 1.96   # candle members share trades (two bases on one bar = one trade): the
+                       # family lends them less, so they must nearly stand alone
 EXPIRY = 40            # bars a pattern trade may last
 PLACEBO_K = 20
 
@@ -234,12 +236,34 @@ def tradable(g, close, atr):
 
 def confirmed(g, volume, atr):
     """The breakout bar trades VOL_RATIO x its 20-bar mean volume and the pattern is at
-    least MIN_HEIGHT_ATR tall. False without volume data."""
+    least MIN_HEIGHT_ATR tall (a candle or bar pattern has no height: volume alone).
+    False without volume data."""
     i = g["bar"]
     if i < 20 or not atr > 0:
         return False
     base = float(np.mean(volume[i - 20:i]))
-    return base > 0 and volume[i] >= VOL_RATIO * base and abs(g["target"] - g["level"]) >= MIN_HEIGHT_ATR * atr
+    tall = g.get("bar_pattern") or abs(g["target"] - g["level"]) >= MIN_HEIGHT_ATR * atr
+    return base > 0 and volume[i] >= VOL_RATIO * base and bool(tall)
+
+
+BAR_SPAN = 3           # a candle or bar pattern's stop sits beyond its last 3 bars
+BAR_R = 2.0            # and its target is 2 stop distances away (it has no measured move)
+
+
+def bar_geometry(d, events, name):
+    """Stop/target geometry for candle and bar patterns, which have no swings: entry on the
+    signal bar's close, stop beyond the extreme of the pattern's bars, target BAR_R x the
+    stop distance."""
+    hi, lo, cl = (d[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
+    out = []
+    for t in np.flatnonzero(np.asarray(events)):
+        side = int(np.sign(events[t]))
+        a = max(0, t - BAR_SPAN + 1)
+        stop = lo[a:t + 1].min() if side > 0 else hi[a:t + 1].max()
+        out.append({"name": name, "bar": int(t), "side": side, "level": float(cl[t]),
+                    "stop": float(stop), "target": float(cl[t] + side * BAR_R * abs(cl[t] - stop)),
+                    "bar_pattern": True})
+    return out
 
 
 def pattern_trades(d, geometry, split=0.7, seed=0):
@@ -281,7 +305,12 @@ def pattern_trades(d, geometry, split=0.7, seed=0):
 
 
 def _family_of(sig):
-    return next((f for f in FAMILIES if sig.endswith(f)), None)
+    """The family suffix of a pooled signal; candle and bar patterns form their own
+    families ("_cdl_trend_long" ...), apart from the chart patterns."""
+    f = next((f for f in FAMILIES if sig.endswith(f)), None)
+    if f and sig.startswith(("cdl_", "family_cdl")):
+        return "_cdl" + f
+    return f
 
 
 def pooled_patterns(records, min_n=30, split=0.7):
@@ -289,7 +318,11 @@ def pooled_patterns(records, min_n=30, split=0.7):
     the asset). Halves are cut at one date for all assets, the split quantile of the plain
     records' dates. A volume-confirmed row is judged ONLY on breakouts after
     VOL_CHOSEN_BEFORE: earlier ones chose the filter. A family counts a breakout bar once
-    when several shapes share it (same asset, date and side: their R are averaged)."""
+    when several shapes share it (same asset, date and side: their R are averaged).
+
+    t is cluster-robust by (asset, calendar month): trades of one asset opened days apart
+    overlap for most of their 40 bars and are not independent (10-13: naive t was 1.3-1.45x
+    too large on candles). Records without an asset are treated as independent."""
     if not records:
         return {}
     plain = [x[6] for x in records if not x[0].endswith("_vol")] or [x[6] for x in records]
@@ -302,7 +335,9 @@ def pooled_patterns(records, min_n=30, split=0.7):
         vol = sig.endswith("_vol")
         if vol and pd.Timestamp(day).tz_localize(None) < chosen:
             continue
-        row = (r - rp, hit, hp, int(day >= cut))
+        ts = pd.Timestamp(day)
+        cluster = (asset, ts.year, ts.month) if asset is not None else ("#", k)
+        row = (r - rp, hit, hp, int(day >= cut), cluster)
         by.setdefault(sig, []).append(row)
         fam = _family_of(sig)
         if fam:
@@ -310,7 +345,8 @@ def pooled_patterns(records, min_n=30, split=0.7):
             fam_rows.setdefault("family" + fam, {}).setdefault(key, []).append(row)
     for fam, groups in fam_rows.items():
         by[fam] = [(float(np.mean([g[0] for g in rows])), any(g[1] for g in rows),
-                    float(np.mean([g[2] for g in rows])), rows[0][3]) for rows in groups.values()]
+                    float(np.mean([g[2] for g in rows])), rows[0][3], rows[0][4])
+                   for rows in groups.values()]
     out = {}
     for sig, rows in by.items():
         if len(rows) < min_n:
@@ -318,16 +354,28 @@ def pooled_patterns(records, min_n=30, split=0.7):
         dlt = np.array([x[0] for x in rows])
         half = np.array([x[3] for x in rows])
         sd = dlt.std(ddof=1)
-        t = float(dlt.mean() / (sd / np.sqrt(len(dlt)))) if sd > 0 else 0.0
+        var = _cluster_var(dlt, [x[4] for x in rows])
+        t = float(dlt.mean() / np.sqrt(var)) if var > 0 else 0.0
         out[sig] = {"n": len(rows), "edge": float(dlt.mean()),
                     "edge0": float(dlt[half == 0].mean()) if (half == 0).any() else float("nan"),
                     "edge1": float(dlt[half == 1].mean()) if (half == 1).any() else float("nan"),
                     "hit": float(np.mean([x[1] for x in rows])),
                     "placebo_hit": float(np.mean([x[2] for x in rows])),
-                    "t": t, "p": float(norm.sf(t)), "var": float(sd * sd / len(dlt)),
+                    "t": t, "p": float(norm.sf(t)), "var": float(max(var, sd * sd / len(dlt))),
                     "kind": "family" if sig.startswith("family_") else "pattern"}
     _shrink(out)
     return out
+
+
+def _cluster_var(x, clusters):
+    """Variance of the mean of x with errors clustered (CR1): sum over clusters of the
+    squared sum of deviations, over n^2, with the G/(G-1) small-sample factor."""
+    n = len(x)
+    dev = pd.Series(x - x.mean()).groupby(pd.Series(clusters, dtype=object).astype(str).to_numpy()).sum()
+    g = len(dev)
+    if g < 2:
+        return float(np.var(x, ddof=1) / n) if n > 1 else 0.0
+    return float((dev ** 2).sum() / n ** 2 * g / (g - 1))
 
 
 def _shrink(stats):
@@ -335,7 +383,7 @@ def _shrink(stats):
     is against how much the family's members really differ (DerSimonian-Laird tau2, which
     weights members by precision so a noisy rare member cannot erase the spread). The
     posterior sd carries the family mean's own uncertainty."""
-    for fam in FAMILIES:
+    for fam in (*FAMILIES, *("_cdl" + f for f in FAMILIES)):
         members = [k for k, v in stats.items() if v["kind"] == "pattern" and _family_of(k) == fam]
         if len(members) < 2:
             continue

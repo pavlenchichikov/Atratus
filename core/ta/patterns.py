@@ -16,7 +16,8 @@ HARMONICS = {   # (AB/XA range, BC/AB range, AD/XA range)
 }
 SHAPES = ("head_shoulders", "double_top_bottom", "triple_top_bottom", "triangle_ascending",
           "triangle_descending", "triangle_symmetric", "wedge", "rectangle", "broadening",
-          "cup_handle", "channel", "diamond", "v_turn", "rounding", "island", "flag", *HARMONICS)
+          "cup_handle", "channel", "diamond", "v_turn", "rounding", "island", "flag", "abcd",
+          *HARMONICS)
 V_BARS, V_DEPTH = 10, 4.0      # a V: a swing of >= 4 ATR within 10 bars, then a break back
 ROUND_W, ROUND_R2 = 60, 0.8    # a rounding bottom/top: a 60-bar parabola that fits (R2 >= 0.8)
 ISLAND_MAX = 10                # an island: at most 10 bars between the two gaps
@@ -106,6 +107,18 @@ def swing_shapes(d, geometry=None):
                 ls6 = [x["price"] for x in six if x["kind"] == "L"]
                 if (hs6[1] > max(hs6[0], hs6[2]) + tol and ls6[1] < min(ls6[0], ls6[2]) - tol):
                     fire("diamond", hs6[2], ls6[2], height=max(hs6) - min(ls6))   # widening, then narrowing
+        if len(s) >= 4:
+            pa, pb, pc, pd_ = p[-4:]
+            ab_, bc_, cd_ = abs(pb - pa), abs(pc - pb), abs(pd_ - pc)
+            if (ab_ > 0 and 0.382 <= bc_ / ab_ <= 0.886 and 0.9 <= cd_ / ab_ <= 1.1
+                    and (pb - pa) * (pd_ - pc) > 0 and ("abcd", conf) not in seen):
+                # AB = CD: the second leg repeats the first; reversal at D like a harmonic
+                side = 1 if last["kind"] == "L" else -1
+                out["abcd"][conf] = side
+                seen.add(("abcd", conf))
+                if geometry is not None:
+                    geometry.append({"name": "abcd", "bar": conf, "side": side, "level": float(pd_),
+                                     "stop": float(pd_), "target": float(pd_ + side * 0.618 * abs(pd_ - pa))})
         if len(s) >= 2:
             x0, x1 = s[-2], s[-1]
             if x1["i"] - x0["i"] <= V_BARS and abs(x0["price"] - x1["price"]) >= V_DEPTH * A[conf]:

@@ -293,6 +293,7 @@ def _elder_ray(d):
 
 # Wave 2 families register themselves on import; SIGNALS stays the one registry.
 from core.ta import (  # noqa: F401
+    signals_bars,
     signals_candles,
     signals_divergence,
     signals_patterns,

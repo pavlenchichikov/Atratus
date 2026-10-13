@@ -14,6 +14,7 @@ LABELS = {
     "cup_handle": "Cup and handle", "channel": "Channel (parallel rails) breakout",
     "diamond": "Diamond", "v_turn": "V-turn", "rounding": "Rounding bottom / top",
     "island": "Island reversal", "flag": "Flag / pennant after an impulse",
+    "abcd": "AB = CD",
     "harmonic_gartley": "Gartley", "harmonic_bat": "Bat",
     "harmonic_butterfly": "Butterfly", "harmonic_crab": "Crab",
 }
@@ -26,6 +27,7 @@ def _computed(d):
     """(shapes, tradable breakout bars) of this frame, once for all its pattern signals."""
     global _MEMO
     key = (id(d), len(d), d.index[-1] if len(d) else None, float(d.close.sum()),
+           float(d.high.sum()), float(d.low.sum()),
            float(d["volume"].sum()) if "volume" in d else 0.0)
     memo = _MEMO
     if memo[0] == key:
