@@ -269,13 +269,37 @@ def bar_geometry(d, events, name):
     return out
 
 
+def bar_key(d, group=None):
+    """One key per bar: direction (10 = up, 0 = down) plus the tercile of its range in ATR
+    (0 small .. 2 big; 3 = no range, e.g. ATR 0 on a flat stale stretch). A breakout bar is
+    usually a big bar, and a big bar alone moves price on; matching the placebo on this key
+    credits a pattern only with what its shape adds. group (an integer per bar, e.g. the
+    hour) cuts the terciles within each group: the opening hour's bars are big by nature,
+    and one global cut would leave "open hour, small bar" nearly empty."""
+    from core.ta.indicators import atr
+    rng = ((d["high"] - d["low"]) / atr(d.high, d.low, d.close)).to_numpy(dtype=float)
+    ok = np.isfinite(rng)
+    terc = np.full(len(d), 3)
+    groups = np.zeros(len(d), dtype=int) if group is None else np.asarray(group)
+    for g in np.unique(groups):
+        m = ok & (groups == g)
+        if m.sum() > 30:
+            lo, hi = np.percentile(rng[m], [100 / 3, 200 / 3])
+            terc[m] = np.where(rng[m] < lo, 0, np.where(rng[m] < hi, 1, 2))
+        else:
+            terc[m] = 1
+    return (d["close"] >= d["open"]).to_numpy().astype(int) * 10 + terc
+
+
 def pattern_trades(d, geometry, split=0.7, seed=0, match=None):
     """One record per breakout: its R (in ATR) and the mean R of PLACEBO_K random entries
     of the same side in the same trend state, same stop and target distances in ATR. Taken
     with the 200-day trend it is "<name>_trend_<side>", against it "<name>_counter_<side>".
-    Records: (signal, side, r, r_placebo, hit, hit_placebo, date). match (one key per bar,
-    e.g. the hour of day on hourly bars) draws the placebo from bars with the signal's key
-    only, so a time-of-day drift is not credited to the pattern."""
+    Records: (signal, side, r, r_placebo, hit, hit_placebo, date). The placebo bars are
+    also like the signal bar (bar_key: direction, range tercile; 10-14: 42 daily proofs fell
+    to 34 and hourly candle fades from 96 to 22 once matched). match (one key per bar, e.g.
+    the integer hour of day on hourly bars) narrows it further, so a time-of-day drift is not
+    credited to the pattern either."""
     from core.ta.indicators import atr, sma
     hi, lo, cl = (d[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
     vol = d["volume"].to_numpy(dtype=float) if "volume" in d else np.zeros(len(d))
@@ -284,6 +308,7 @@ def pattern_trades(d, geometry, split=0.7, seed=0, match=None):
     trend = np.sign((d.close - sma(d.close, 200)).to_numpy())
     n = len(cl)
     pool = np.arange(30, n - EXPIRY)
+    key = bar_key(d) if match is None else np.asarray(match) * 100 + bar_key(d, group=match)
     rng = np.random.default_rng(seed)
     out = []
     for g in geometry:
@@ -296,8 +321,7 @@ def pattern_trades(d, geometry, split=0.7, seed=0, match=None):
             continue
         up, dn = dist
         same = pool[trend[pool] == trend[i]]
-        if match is not None:
-            same = same[match[same] == match[i]]
+        same = same[key[same] == key[i]]
         if len(same) < 50:
             continue
         r, hit = trade_r(hi, lo, cl, i, side, up * a[i], dn * a[i], with_hit=True)

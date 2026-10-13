@@ -477,7 +477,7 @@ def summary(db_path=None):
         what = "beats buy and hold" if kind == "edge" else "cuts drawdown"
         print(f"  {scope[:18]:18s} {system:24s} {n:4d} assets  Sharpe {sh:5.2f} vs {b:5.2f}  "
               f"max DD {100 * dd:5.1f}% vs {100 * bdd:5.1f}%  {what}")
-    print("Patterns with and against the trend (R in ATR over a random entry in the same trend):")
+    print("Patterns with and against the trend (R in ATR over a random entry in the same trend on a like bar):")
     for sig, n, edge, hit, ph, q, proven in pattern_rows[:24]:
         how = f"  PROVEN ({by.get(sig) or 'own'})" if proven else ""
         print(f"  {sig:40s} n {n:6d} edge {edge:+.3f} target first {hit:.0%} vs {ph:.0%} q {q:.3f}{how}")

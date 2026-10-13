@@ -163,8 +163,8 @@ def test_no_shape_name_can_be_mistaken_for_a_mode_or_side():
 
 def test_the_placebo_can_be_matched_to_the_signal_bar_key():
     # hourly bars: a placebo from any hour mixes in hour-of-day drift; match draws it from the same hour
-    d = _falling(600, 5)
-    i = 400
+    d = _falling(3000, 5)     # the key also carries the bar key (wave 10): needs a longer pool
+    i = 2400
     c = float(d.close.iloc[i])
     g = {"name": "wedge", "bar": i, "side": -1, "level": c, "stop": c * 1.03, "target": c * 0.94}
     key = np.arange(len(d)) % 7

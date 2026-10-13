@@ -31,7 +31,7 @@
 {% endif %}
 {% if s.patterns %}
 <section class="panel fade">
-  <div class="panel-head"><h2>Patterns with and against the trend</h2><span class="dim mono">edge = R a trade (in ATR) over a random entry of the same side in the same 200-day trend, stop at the last opposite swing, measured-move target</span></div>
+  <div class="panel-head"><h2>Patterns with and against the trend</h2><span class="dim mono">edge = R a trade (in ATR) over a random entry of the same side in the same 200-day trend on a bar of the same direction and size, stop at the last opposite swing, measured-move target</span></div>
   <table class="grid mono"><thead><tr><th>Pattern</th><th>Breakouts</th><th>Edge</th><th>Halves</th><th>Target first</th><th>Placebo</th><th>Family-weighted</th><th>q</th><th>Proven</th></tr></thead>
   <tbody>{% for r in s.patterns %}<tr><td>{{ r.label }}</td><td>{{ r.n }}</td>
     <td>{{ "%+.2f"|format(r.edge) if r.edge is not none else '-' }} ATR</td>
