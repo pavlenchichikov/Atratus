@@ -25,7 +25,7 @@ def _legs(points, step=1.0):
 
 def test_registry_has_the_wave_three_patterns():
     fams = [s.family for s in signals.SIGNALS.values()]
-    assert fams.count("pattern") == 11 and fams.count("harmonic") == 4
+    assert fams.count("pattern") == 11 + 20 and fams.count("harmonic") == 4   # + 10 shapes x 2 sides with the trend
 
 
 def test_a_head_and_shoulders_fires_short_on_the_neckline_break():
@@ -108,4 +108,4 @@ def test_one_wide_bar_is_never_both_the_high_and_the_low_swing():
     h[30], lo[30] = 110.0, 90.0     # one bar spanning far more than 2 ATR both ways
     idx = pd.bdate_range("2020-01-01", periods=n)
     pts = zigzag(pd.Series(h, idx), pd.Series(lo, idx), pd.Series(c, idx))
-    assert all(a["i"] != b["i"] for a, b in zip(pts, pts[1:]))
+    assert all(a["i"] != b["i"] for a, b in pairwise(pts))

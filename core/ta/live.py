@@ -26,27 +26,64 @@ def proven_events(db_path=None):
     import performance_tracker
     from core.track_record import DB_PATH
     out = {}
+    sql = ("SELECT l.asset, l.date, l.signal, l.side, s.horizon, s.hits, s.n, s.bar, "
+           "(s.drift0 + s.drift1) / 2.0, s.q, %s FROM ta_signal_log l "
+           "JOIN (SELECT asset, max(date) AS d FROM ta_signal_log GROUP BY asset) m "
+           "ON l.asset = m.asset AND l.date = m.d "
+           "JOIN ta_signal_stats s ON s.asset = l.asset AND s.signal = l.signal "
+           "AND s.horizon = l.horizon WHERE s.proven = 1")
     with closing(sqlite3.connect(db_path or DB_PATH)) as con:
         try:
-            rows = con.execute(
-                "SELECT l.asset, l.date, l.signal, l.side, s.horizon, s.hits, s.n, s.bar, "
-                "(s.drift0 + s.drift1) / 2.0, s.q FROM ta_signal_log l "
-                "JOIN (SELECT asset, max(date) AS d FROM ta_signal_log GROUP BY asset) m "
-                "ON l.asset = m.asset AND l.date = m.d "
-                "JOIN ta_signal_stats s ON s.asset = l.asset AND s.signal = l.signal "
-                "AND s.horizon = l.horizon WHERE s.proven = 1").fetchall()
+            rows = con.execute(sql % "s.evidence").fetchall()
         except sqlite3.Error:
-            return {}
-    for asset, day, sig, side, h, hits, n, bar, drift, q in rows:
+            try:        # a scan from before wave 4 has no evidence column
+                rows = con.execute(sql % "NULL").fetchall()
+            except sqlite3.Error:
+                return {}
+    for asset, day, sig, side, h, hits, n, bar, drift, q, evidence in rows:
         rec = performance_tracker.ta_live_record(asset, sig, h)
         # live hit below the proof bar (drift AND break-even), not only below drift:
-        # above drift but under break-even still loses after costs
+        # above drift but under break-even still loses after costs. A pooled row has no
+        # bar (NULL): a trend system's hit is low by nature, so it is never suspended here
         if suspended(rec, bar):
             continue
         out.setdefault(asset, []).append({
             "signal": sig, "label": signals_mod.SIGNALS[sig].label if sig in signals_mod.SIGNALS else sig,
             "side": side, "horizon": h, "hit": hits / n if n else None, "n": n, "bar": bar,
-            "drift": drift, "q": q, "date": day})
+            "drift": drift, "q": q, "date": day, "evidence": evidence})
+    return out
+
+
+def trend_panel(asset, db_path=None):
+    """Every trend system and filter on this asset: today's state (side, since, the close
+    that ends it) and the pooled verdict of its class (ALL when the class is too small)."""
+    import ta_scan
+    from core.ta import trend
+    from core.ta.data_check import clean_parts
+    with closing(sqlite3.connect(_db(db_path))) as con:
+        df = ta_scan._load(con, asset)
+        try:
+            stats = {(sc, sy): (k, sh, b, md, bmd, low, pr) for sc, sy, k, sh, b, md, bmd, low, pr in con.execute(
+                "SELECT scope, system, kind, sharpe, bench, maxdd, bench_maxdd, sharpe_low_cost, "
+                "proven FROM ta_trend_stats")}
+        except sqlite3.Error:
+            stats = {}
+    if df is None or len(df) < 260:
+        return []
+    full, _start, _status = clean_parts(df)
+    if full is None:
+        stats = {}          # refused by the scan: states only, no verdict it never earned
+    close = signals_mod.prepare(full if full is not None else df)["close"]
+    cls = ta_scan._class_of(asset)
+    out = []
+    for name, (label, _fn) in trend.ALL.items():
+        scope = cls if (cls, name) in stats else "ALL"
+        kind, sh, b, md, bmd, low, pr = stats.get((scope, name), (None,) * 7)
+        out.append({"system": name, "label": label, "kind": kind or (
+                    "filter" if name in trend.FILTERS else "edge"), **trend.state(close, name),
+                    "scope": scope if (scope, name) in stats else None, "sharpe": sh, "bench": b,
+                    "maxdd": md, "bench_maxdd": bmd, "sharpe_low_cost": low, "proven": bool(pr)})
+    out.sort(key=lambda r: (not r["proven"], r["kind"] != "edge", -(r["sharpe"] or -9)))
     return out
 
 
@@ -89,10 +126,12 @@ def today_counts(db_path=None, dates=None):
 
 
 def proven_map(con, asset):
-    """{(signal, horizon): mean drift} of every proven row of the asset, unlimited."""
+    """{(signal, horizon): proof bar} of every proven row of the asset, unlimited. The bar
+    (drift AND break-even) is what live suspension compares with, as in proven_events;
+    a pooled row's bar is NULL and never suspends."""
     try:
-        return {(s, h): dr for s, h, dr in con.execute(
-            "SELECT signal, horizon, (drift0 + drift1) / 2.0 FROM ta_signal_stats "
+        return {(s, h): b for s, h, b in con.execute(
+            "SELECT signal, horizon, bar FROM ta_signal_stats "
             "WHERE asset=? AND proven=1", (asset,))}
     except sqlite3.Error:
         return {}
@@ -125,10 +164,10 @@ def asset_panel(asset, db_path=None):
                      "lower": lo, "proven": bool(p), "drift": dr}
                     for s, h, n, hits, bar, lo, p, dr in stats]
     for e in today_events(d, vol):
-        mine = {h: dr for (sig, h), dr in proven.items() if sig == e["signal"]}
+        mine = {h: bar for (sig, h), bar in proven.items() if sig == e["signal"]}
         e["proven"] = bool(mine)
-        e["suspended"] = any(suspended(performance_tracker.ta_live_record(asset, e["signal"], h), dr)
-                             for h, dr in mine.items())
+        e["suspended"] = any(suspended(performance_tracker.ta_live_record(asset, e["signal"], h), bar)
+                             for h, bar in mine.items())
         out["events"].append(e)
     tail = d.tail(TAIL)
     table = levels_mod.level_table(tail, vol)
@@ -151,6 +190,7 @@ def asset_panel(asset, db_path=None):
     ov["levels"] = [{"price": lv_["price"], "label": lv_["label"], "proven": lv_["proven"]}
                     for lv_ in out["levels"]]
     out["overlay"] = ov
+    out["trend"] = trend_panel(asset, db_path)
     return out
 
 
@@ -186,7 +226,7 @@ def overlay_for(df, has_volume, proven, with_levels=True):
 
 
 def universe_summary(db_path=None):
-    out = {"signals": [], "levels": [], "scanned_at": None}
+    out = {"signals": [], "levels": [], "trend": [], "patterns": [], "scanned_at": None}
     with closing(sqlite3.connect(_db(db_path))) as con:
         try:
             # proven counts ASSETS; "best" lists proven asset:horizon, strongest recent half first
@@ -209,6 +249,18 @@ def universe_summary(db_path=None):
             out["scanned_at"] = con.execute("SELECT max(scanned_at) FROM ta_signal_stats").fetchone()[0]
         except sqlite3.Error:
             return out
+    with closing(sqlite3.connect(_db(db_path))) as con:
+        try:
+            cols = ("scope", "system", "kind", "label", "n_assets", "sharpe", "sharpe0", "sharpe1",
+                    "bench", "bench0", "bench1", "maxdd", "bench_maxdd", "sharpe_low_cost", "q", "proven")
+            out["trend"] = [dict(zip(cols, r)) for r in con.execute(
+                "SELECT %s FROM ta_trend_stats ORDER BY proven DESC, scope = 'ALL' DESC, sharpe - bench DESC"
+                % ", ".join(cols))]
+            pcols = ("signal", "label", "n", "edge", "edge0", "edge1", "hit", "placebo_hit", "q", "proven")
+            out["patterns"] = [dict(zip(pcols, r)) for r in con.execute(
+                "SELECT %s FROM ta_pattern_stats ORDER BY proven DESC, edge DESC" % ", ".join(pcols))]
+        except sqlite3.Error:
+            pass            # a scan from before wave 4
     from core.ta import levels as levels_mod
     for name, fam, assets, tested, proven, edge, best in sig:
         out["signals"].append({"name": name, "family": fam, "assets": assets, "tested": tested,

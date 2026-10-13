@@ -2168,3 +2168,33 @@ def test_ta_tab_renders_with_and_without_data(client, monkeypatch):
 def test_accuracy_page_has_the_ta_panel(client):
     r = client.get("/performance")
     assert r.status_code == 200 and "Technical analysis vs fact" in r.text
+
+
+def test_the_card_renders_the_trend_systems(client, monkeypatch):
+    panel = {"events": [], "stats": [], "levels": [], "nearest": {"support": None, "resistance": None},
+             "overlay": {"levels": [], "events": []},
+             "trend": [{"system": "donchian_55_20", "label": "Donchian 55/20 breakout", "kind": "edge",
+                        "side": 1, "since": "2026-09-01", "exit": 123.4, "scope": "CRYPTO",
+                        "sharpe": 0.83, "bench": 0.70, "maxdd": -0.1, "bench_maxdd": -0.2,
+                        "sharpe_low_cost": 0.9, "proven": True}]}
+    from core.ta import live
+    monkeypatch.setattr(live, "asset_panel", lambda a, db_path=None: panel)
+    r = client.get("/asset/BTC")
+    assert r.status_code == 200 and "Trend systems" in r.text
+    assert "Donchian 55/20 breakout" in r.text and "2026-09-01" in r.text and "0.83" in r.text
+
+
+def test_the_ta_tab_renders_the_pooled_tables(client, monkeypatch):
+    from core import dashboard
+    monkeypatch.setattr(dashboard, "ta_summary", lambda: {
+        "signals": [], "levels": [], "scanned_at": "2026-10-13 09:00",
+        "trend": [{"scope": "RUS EXTRA", "system": "donchian_55_20", "kind": "edge",
+                   "label": "Donchian 55/20 breakout", "n_assets": 124, "sharpe": 0.89, "sharpe0": 0.8,
+                   "sharpe1": 0.9, "bench": 0.65, "bench0": 0.6, "bench1": 0.7, "maxdd": -0.2,
+                   "bench_maxdd": -0.3, "sharpe_low_cost": 1.0, "q": 0.001, "proven": 1}],
+        "patterns": [{"signal": "double_top_bottom_trend_short", "label": "Double top / bottom, short with the trend",
+                      "n": 9579, "edge": 0.144, "edge0": 0.1, "edge1": 0.2, "hit": 0.34, "placebo_hit": 0.32,
+                      "q": 0.001, "proven": 1}]})
+    r = client.get("/ta")
+    assert "Trend systems by asset class" in r.text and "RUS EXTRA" in r.text
+    assert "Patterns with the trend" in r.text and "Double top / bottom, short with the trend" in r.text

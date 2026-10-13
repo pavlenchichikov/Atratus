@@ -19,30 +19,35 @@ SHAPES = ("head_shoulders", "double_top_bottom", "triple_top_bottom", "triangle_
 
 
 def _break(out, close, start, res, sup, long_ok=True, short_ok=True):
-    """First close beyond res (long) or sup (short) in [start, start + EXPIRY].
-    A level the confirming bar had already closed beyond is a stale break, not a
-    breakout: that side does not fire."""
+    """First close beyond res (long) or sup (short) in [start, start + EXPIRY]; returns
+    that bar or None. A level the confirming bar had already closed beyond is a stale
+    break, not a breakout: that side does not fire."""
     prev = close[start - 1]
     long_ok = long_ok and not (res is not None and prev > res)
     short_ok = short_ok and not (sup is not None and prev < sup)
     for t in range(start, min(start + EXPIRY + 1, len(close))):
         if long_ok and res is not None and close[t] > res:
             out[t] = 1
-            return
+            return t
         if short_ok and sup is not None and close[t] < sup:
             out[t] = -1
-            return
+            return t
+    return None
 
 
 def _near(a, b, tol):
     return abs(a - b) <= tol
 
 
-def swing_shapes(d):
+def swing_shapes(d, geometry=None):
+    """{shape: +1/-1/0 per bar}. With a `geometry` list, each breakout also appends
+    {name, bar, side, level, stop, target}: stop = the shape's last swing on the other
+    side, target = the level plus the shape's height (the measured move)."""
     close = d.close.to_numpy(dtype=float)
     A = atr(d.high, d.low, d.close).to_numpy()
     out = {k: np.zeros(len(close), dtype="int8") for k in SHAPES}
     pts = zigzag(d.high, d.low, d.close)
+    seen = set()            # overlapping swing windows can find the same breakout twice
     for k in range(len(pts)):
         last = pts[k]
         conf = last["confirmed"]
@@ -53,16 +58,28 @@ def swing_shapes(d):
         s = pts[max(0, k - 5):k + 1]
         p = [x["price"] for x in s]
         kinds = "".join(x["kind"] for x in s)
+
+        def fire(name, res, sup, s=s, p=p, **kw):
+            t = _break(out[name], close, start, res, sup, **kw)
+            if t is None or geometry is None or (name, t) in seen:
+                return
+            seen.add((name, t))
+            side = int(out[name][t])
+            level = res if side > 0 else sup
+            opp = [x["price"] for x in s if x["kind"] == ("L" if side > 0 else "H")]
+            geometry.append({"name": name, "bar": t, "side": side, "level": float(level),
+                             "stop": float(opp[-1]) if opp else None,
+                             "target": float(level + side * (max(p) - min(p)))})
         if len(s) >= 5:
             a, b, c, e, f = p[-5:]                    # H L H L H  or  L H L H L
             if kinds.endswith("HLHLH") and c > a + tol and c > f + tol and _near(a, f, 2 * tol):
-                _break(out["head_shoulders"], close, start, None, min(b, e), long_ok=False)
+                fire("head_shoulders", None, min(b, e), long_ok=False)
             if kinds.endswith("LHLHL") and c < a - tol and c < f - tol and _near(a, f, 2 * tol):
-                _break(out["head_shoulders"], close, start, max(b, e), None, short_ok=False)
+                fire("head_shoulders", max(b, e), None, short_ok=False)
             if kinds.endswith("HLHLH") and _near(a, c, tol) and _near(c, f, tol):
-                _break(out["triple_top_bottom"], close, start, None, min(b, e), long_ok=False)
+                fire("triple_top_bottom", None, min(b, e), long_ok=False)
             if kinds.endswith("LHLHL") and _near(a, c, tol) and _near(c, f, tol):
-                _break(out["triple_top_bottom"], close, start, max(b, e), None, short_ok=False)
+                fire("triple_top_bottom", max(b, e), None, short_ok=False)
             x_, a_, b_, c_, d_ = p[-5:]
             xa, ab, bc, ad = abs(a_ - x_), abs(b_ - a_), abs(c_ - b_), abs(d_ - a_)
             if xa > 0 and ab > 0:
@@ -73,9 +90,9 @@ def swing_shapes(d):
         if len(s) >= 3:
             a, b, c = p[-3:]
             if kinds.endswith("HLH") and _near(a, c, tol):
-                _break(out["double_top_bottom"], close, start, None, b, long_ok=False)
+                fire("double_top_bottom", None, b, long_ok=False)
             if kinds.endswith("LHL") and _near(a, c, tol):
-                _break(out["double_top_bottom"], close, start, b, None, short_ok=False)
+                fire("double_top_bottom", b, None, short_ok=False)
         if len(s) >= 4:
             hs = [x["price"] for x in s[-4:] if x["kind"] == "H"]
             ls = [x["price"] for x in s[-4:] if x["kind"] == "L"]
@@ -87,22 +104,22 @@ def swing_shapes(d):
                 rising_h, falling_l = h2 > h1 + tol, l2 < l1 - tol
                 res, sup = max(h1, h2), min(l1, l2)
                 if flat_h and rising_l:
-                    _break(out["triangle_ascending"], close, start, res, None, short_ok=False)
+                    fire("triangle_ascending", res, None, short_ok=False)
                 if flat_l and falling_h:
-                    _break(out["triangle_descending"], close, start, None, sup, long_ok=False)
+                    fire("triangle_descending", None, sup, long_ok=False)
                 if falling_h and rising_l:
-                    _break(out["triangle_symmetric"], close, start, h2, l2)
+                    fire("triangle_symmetric", h2, l2)
                 if rising_h and rising_l and (l2 - l1) > (h2 - h1):
-                    _break(out["wedge"], close, start, None, l2, long_ok=False)
+                    fire("wedge", None, l2, long_ok=False)
                 if falling_h and falling_l and (h1 - h2) > (l1 - l2):
-                    _break(out["wedge"], close, start, h2, None, short_ok=False)
+                    fire("wedge", h2, None, short_ok=False)
                 if flat_h and flat_l:
-                    _break(out["rectangle"], close, start, res, sup)
+                    fire("rectangle", res, sup)
                 if rising_h and falling_l:
-                    _break(out["broadening"], close, start, h2, l2)
+                    fire("broadening", h2, l2)
                 if (kinds.endswith("HLHL") and _near(h1, h2, tol) and h1 - l1 >= 3 * A[conf]
                         and l2 > l1 + 0.5 * (h1 - l1)):
-                    _break(out["cup_handle"], close, start, max(h1, h2), None, short_ok=False)
+                    fire("cup_handle", max(h1, h2), None, short_ok=False)
     return out
 
 

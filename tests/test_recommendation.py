@@ -259,7 +259,7 @@ def _ta_event(side=1, sig="rsi_2", hit=0.61, n=84):
 
 
 def test_rule_version_is_rec_v2():
-    assert rec.RULE_VERSION == "rec-v2"
+    assert rec.RULE_VERSION == "rec-v3"
 
 
 def test_a_proven_ta_event_turns_flat_into_enter(tmp_path):

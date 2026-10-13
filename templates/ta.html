@@ -2,7 +2,7 @@
 {% block title %}Technical analysis - Atratus{% endblock %}
 {% block content %}
 <h1 class="fade">Technical analysis <span class="dim">{% if s.scanned_at %}scan {{ s.scanned_at }} UTC{% endif %}</span></h1>
-{% if not s.signals and not s.levels %}
+{% if not s.signals and not s.levels and not s.trend %}
 <section class="panel fade"><p class="empty">No scan yet: run [TA] in the menu (or python ta_scan.py).</p></section>
 {% else %}
 <section class="panel fade">
@@ -13,6 +13,33 @@
     <td>{% if r.edge is not none %}{{ "%+.1f"|format(r.edge * 100) }} pp{% else %}-{% endif %}</td>
     <td>{{ r.best | join(', ') }}</td></tr>{% endfor %}</tbody></table>
 </section>
+{% if s.trend %}
+<section class="panel fade">
+  <div class="panel-head"><h2>Trend systems by asset class</h2><span class="dim mono">portfolio of the class, same risk per asset, after costs; halves = first 70% / last 30% of dates</span></div>
+  <table class="grid mono"><thead><tr><th>Class</th><th>System</th><th>Assets</th><th>Sharpe</th><th>Halves</th>
+    <th>Buy and hold</th><th>Halves</th><th>Max DD</th><th>Sharpe at 0.1%</th><th>q</th><th>Verdict</th></tr></thead>
+  <tbody>{% for r in s.trend %}<tr><td>{{ r.scope }}</td><td>{{ r.label }}</td><td>{{ r.n_assets }}</td>
+    <td>{{ "%.2f"|format(r.sharpe) if r.sharpe is not none else '-' }}</td>
+    <td>{{ "%.2f"|format(r.sharpe0) if r.sharpe0 is not none else '-' }} / {{ "%.2f"|format(r.sharpe1) if r.sharpe1 is not none else '-' }}</td>
+    <td>{{ "%.2f"|format(r.bench) if r.bench is not none else '-' }}</td>
+    <td>{{ "%.2f"|format(r.bench0) if r.bench0 is not none else '-' }} / {{ "%.2f"|format(r.bench1) if r.bench1 is not none else '-' }}</td>
+    <td>{% if r.maxdd is not none and r.bench_maxdd is not none %}{{ "%.0f"|format(r.maxdd * 100) }}% / {{ "%.0f"|format(r.bench_maxdd * 100) }}%{% else %}-{% endif %}</td>
+    <td>{{ "%.2f"|format(r.sharpe_low_cost) if r.sharpe_low_cost is not none else '-' }}</td>
+    <td>{{ "%.3f"|format(r.q) if r.q is not none else '-' }}</td>
+    <td>{% if r.proven %}<b>{{ 'beats buy and hold' if r.kind == 'edge' else 'cuts drawdown' }}</b>{% else %}-{% endif %}</td></tr>{% endfor %}</tbody></table>
+</section>
+{% endif %}
+{% if s.patterns %}
+<section class="panel fade">
+  <div class="panel-head"><h2>Patterns with the trend</h2><span class="dim mono">edge = R a trade (in ATR) over a random entry of the same side in the same 200-day trend, stop at the last opposite swing, measured-move target</span></div>
+  <table class="grid mono"><thead><tr><th>Pattern</th><th>Breakouts</th><th>Edge</th><th>Halves</th><th>Target first</th><th>Placebo</th><th>q</th><th>Proven</th></tr></thead>
+  <tbody>{% for r in s.patterns %}<tr><td>{{ r.label }}</td><td>{{ r.n }}</td>
+    <td>{{ "%+.2f"|format(r.edge) if r.edge is not none else '-' }} ATR</td>
+    <td>{{ "%+.2f"|format(r.edge0) if r.edge0 is not none else '-' }} / {{ "%+.2f"|format(r.edge1) if r.edge1 is not none else '-' }}</td>
+    <td>{{ "%.0f"|format(r.hit * 100) }}%</td><td>{{ "%.0f"|format(r.placebo_hit * 100) }}%</td>
+    <td>{{ "%.3f"|format(r.q) if r.q is not none else '-' }}</td><td>{{ 'yes' if r.proven else '-' }}</td></tr>{% endfor %}</tbody></table>
+</section>
+{% endif %}
 <section class="panel fade">
   <div class="panel-head"><h2>Levels</h2><span class="dim mono">edge = mean hold rate minus the placebo at the same distance</span></div>
   <table class="grid mono"><thead><tr><th>Level</th><th>Assets</th><th>Proven</th><th>Edge</th><th>Proven on</th></tr></thead>

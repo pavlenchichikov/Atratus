@@ -298,6 +298,7 @@ from core.ta import (  # noqa: F401
     signals_patterns,
     signals_stats,
     signals_structure,
+    signals_trend,
     signals_volatility,
     signals_volume,
 )

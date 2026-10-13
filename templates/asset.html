@@ -84,6 +84,22 @@
     <td>{% if s.lower is not none %}{{ "%.0f"|format(s.lower * 100) }}%{% else %}-{% endif %}</td>
     <td>{{ 'yes' if s.proven else '-' }}</td></tr>{% endfor %}</tbody></table></details>
   {% endif %}
+  {% if ta.trend %}
+  <details open><summary>Trend systems (judged by money over the asset class)</summary>
+  <table class="grid mono"><thead><tr><th>System</th><th>Now</th><th>Since</th><th>Exit at</th>
+    <th>Sharpe</th><th>Buy and hold</th><th>Max DD</th><th>Verdict</th></tr></thead>
+    <tbody>{% for t in ta.trend %}<tr><td>{{ t.label }}</td>
+    <td>{% if t.side > 0 %}LONG{% elif t.side < 0 %}SHORT{% else %}{{ 'cash' if t.kind == 'filter' else 'flat' }}{% endif %}</td>
+    <td>{{ t.since or '-' }}</td><td>{% if t.exit is not none %}{{ "%.4g"|format(t.exit) }}{% else %}-{% endif %}</td>
+    <td>{% if t.sharpe is not none %}{{ "%.2f"|format(t.sharpe) }}{% else %}-{% endif %}</td>
+    <td>{% if t.bench is not none %}{{ "%.2f"|format(t.bench) }}{% else %}-{% endif %}</td>
+    <td>{% if t.maxdd is not none %}{{ "%.0f"|format(t.maxdd * 100) }}% / {{ "%.0f"|format(t.bench_maxdd * 100) }}%{% else %}-{% endif %}</td>
+    <td>{% if t.proven %}<b>{{ 'beats buy and hold' if t.kind == 'edge' else 'cuts drawdown' }}</b> ({{ t.scope }}){% elif t.scope %}not proven ({{ t.scope }}){% else %}no scan{% endif %}</td></tr>{% endfor %}</tbody></table>
+  <p class="help">Each system is tested as a portfolio of its asset class: same risk per asset, costs on every
+  entry and exit, both halves of history, against buy and hold of the same assets. A trend system is right on
+  fewer than half of its trades and earns on the size of the winners, so its hit rate is not shown here.</p>
+  </details>
+  {% endif %}
   {% if ta.levels %}
   <details><summary>Levels within 3 ATR</summary>
   <table class="grid mono"><tbody>{% for l in ta.levels %}<tr><td>{{ l.label }}</td><td>{{ l.side }}</td>

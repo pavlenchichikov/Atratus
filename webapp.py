@@ -671,7 +671,7 @@ def today_page(request: Request, cat: str = "all", actionable: int = 0,
 @app.get("/ta", response_class=HTMLResponse)
 def ta_page(request: Request):
     s = dashboard.ta_summary()
-    if not s["signals"] and not s["levels"]:
+    if not s["signals"] and not s["levels"] and not s.get("trend"):
         # an empty cached result (warmed before the first scan) must not hide a fresh one
         from core.ta import live as ta_live
         s = ta_live.universe_summary()

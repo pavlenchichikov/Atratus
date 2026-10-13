@@ -1,6 +1,7 @@
 """Is a TA signal or level worth anything on this asset? Proof against the drift,
 the break-even after costs, a 70/30 split and the number of tests made."""
 import numpy as np
+import pandas as pd
 from scipy.stats import binom, norm
 
 from core.recommendation import acc_needed, typical_move, wilson_lower
@@ -184,4 +185,99 @@ def level_stats(df, levels_per_bar, h, split=0.7, min_n=30, arrays=None, rates=N
     for tag, part in (("0", p0), ("1", p1)):
         out |= {f"n{tag}": part["n"], f"held{tag}": part["held"], f"placebo{tag}": part["placebo"],
                 f"lower{tag}": part["lower"], f"pass{tag}": part["pass"]}
+    return out
+
+
+# ---- pooled judgements (wave 4): rare events and trend systems cannot be proven per asset ----
+
+POOLED_H = 20          # horizon of the journal rows of pooled signals
+EXPIRY = 40            # bars a pattern trade may last
+PLACEBO_K = 20
+
+
+def trade_r(hi, lo, cl, i, side, up, dn, expiry=EXPIRY, with_hit=False):
+    """Result in price units of a trade entered on close i: +up when the target is touched
+    first, -dn when the stop is, else the close at expiry. A bar touching both is a stop.
+    with_hit: (result, target touched first)."""
+    c0, end = cl[i], min(len(cl) - 1, i + expiry)
+    out, hit = side * (cl[end] - c0), False
+    for j in range(i + 1, end + 1):
+        fav = (hi[j] - c0) if side > 0 else (c0 - lo[j])
+        adv = (c0 - lo[j]) if side > 0 else (hi[j] - c0)
+        if adv >= dn:
+            out = -dn
+            break
+        if fav >= up:
+            out, hit = up, True
+            break
+    return (out, hit) if with_hit else out
+
+
+def tradable(g, close, atr):
+    """(target, stop) distances in ATR of a breakout, or None when the test does not take
+    it: no stop, or a target or stop nearer than 0.2 or beyond 15 ATR (price already past
+    the measured target, a stop on the wrong side)."""
+    if g.get("stop") is None or not atr > 0:
+        return None
+    up = g["side"] * (g["target"] - close) / atr
+    dn = g["side"] * (close - g["stop"]) / atr
+    return (up, dn) if 0.2 <= up <= 15 and 0.2 <= dn <= 15 else None
+
+
+def pattern_trades(d, geometry, split=0.7, seed=0):
+    """One record per breakout taken WITH the 200-day trend: its R (in ATR) and the mean R
+    of PLACEBO_K random entries of the same side in the same trend state, same stop and
+    target distances in ATR. Records: (signal, side, r, r_placebo, hit, hit_placebo, date)."""
+    from core.ta.indicators import atr, sma
+    hi, lo, cl = (d[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
+    a = atr(d.high, d.low, d.close).to_numpy()
+    trend = np.sign((d.close - sma(d.close, 200)).to_numpy())
+    n = len(cl)
+    pool = np.arange(30, n - EXPIRY)
+    rng = np.random.default_rng(seed)
+    out = []
+    for g in geometry:
+        i, side = g["bar"], g["side"]
+        if i + EXPIRY >= n or trend[i] != side:
+            continue
+        dist = tradable(g, cl[i], a[i])
+        if dist is None:
+            continue
+        up, dn = dist
+        same = pool[trend[pool] == side]
+        if len(same) < 50:
+            continue
+        r, hit = trade_r(hi, lo, cl, i, side, up * a[i], dn * a[i], with_hit=True)
+        picks = rng.choice(same, PLACEBO_K)
+        rp = [trade_r(hi, lo, cl, j, side, up * a[j], dn * a[j], with_hit=True) for j in picks]
+        tag = "long" if side > 0 else "short"
+        out.append((f"{g['name']}_trend_{tag}", side, float(r / a[i]),
+                    float(np.mean([v / a[j] for (v, _h), j in zip(rp, picks)])),
+                    bool(hit), float(np.mean([h for _v, h in rp])), d.index[i]))
+    return out
+
+
+def pooled_patterns(records, min_n=30, split=0.7):
+    """{signal: stats} over all assets' pattern_trades records; the halves are cut at one
+    date for all assets (the split quantile of the event dates), as the trend test does."""
+    if not records:
+        return {}
+    cut = pd.Series([x[6] for x in records]).quantile(split)
+    by = {}
+    for sig, _side, r, rp, hit, hp, day in records:
+        by.setdefault(sig, []).append((r - rp, hit, hp, int(day >= cut)))
+    out = {}
+    for sig, rows in by.items():
+        if len(rows) < min_n:
+            continue
+        dlt = np.array([x[0] for x in rows])
+        half = np.array([x[3] for x in rows])
+        sd = dlt.std(ddof=1)
+        t = float(dlt.mean() / (sd / np.sqrt(len(dlt)))) if sd > 0 else 0.0
+        out[sig] = {"n": len(rows), "edge": float(dlt.mean()),
+                    "edge0": float(dlt[half == 0].mean()) if (half == 0).any() else float("nan"),
+                    "edge1": float(dlt[half == 1].mean()) if (half == 1).any() else float("nan"),
+                    "hit": float(np.mean([x[1] for x in rows])),
+                    "placebo_hit": float(np.mean([x[2] for x in rows])),
+                    "t": t, "p": float(norm.sf(t))}
     return out

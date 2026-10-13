@@ -74,7 +74,7 @@ def test_proven_map_is_not_cut_by_the_display_limit(db):
     rows.append(("XX", "rsi_2", 5, 80, 50, 0.55, 0.01, 0.5, 0.5, 0.58, 1))
     _stats_db(db, rows)
     with sqlite3.connect(db) as con:
-        assert live.proven_map(con, "XX") == {("rsi_2", 5): 0.5}
+        assert live.proven_map(con, "XX") == {("rsi_2", 5): 0.55}   # the proof bar, not the drift
 
 
 def test_overlay_lists_only_proven_events():
@@ -87,7 +87,8 @@ def test_overlay_lists_only_proven_events():
 
 def test_universe_summary_before_and_after_a_scan(db):
     from core.ta import live as lv
-    assert lv.universe_summary(db) == {"signals": [], "levels": [], "scanned_at": None}
+    assert lv.universe_summary(db) == {"signals": [], "levels": [], "trend": [], "patterns": [],
+                                       "scanned_at": None}
 
 
 def test_ta_live_summary_groups_by_family(db):

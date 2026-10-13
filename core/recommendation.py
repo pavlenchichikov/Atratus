@@ -12,7 +12,7 @@ import sqlite3
 from contextlib import closing
 from statistics import median
 
-RULE_VERSION = "rec-v2"
+RULE_VERSION = "rec-v3"
 MIN_RECORD = 30
 MIN_POSITIONS = 10
 MOVE_WINDOW = 250
@@ -138,6 +138,11 @@ def ta_headline(events):
         return "FLAT", "conflicting proven signals: %s" % names, 0, None
     best = max(events, key=lambda e: (e.get("hit") or 0, e.get("n") or 0))
     side = best["side"]
+    if best.get("evidence"):
+        # proven pooled (trend systems, patterns with the trend): the pooled numbers are
+        # the proof, the asset's own thin hit rate is not
+        reason = "TA: %s. %s" % (best["label"], best["evidence"])
+        return ("ENTER LONG" if side > 0 else "ENTER SHORT"), reason, side, int(best["horizon"])
     reason = ("TA: %s, hit %.0f%% (n=%d) on this asset, needs %.0f%%, drift %.0f%%, "
               "both halves, q=%.2f" % (best["label"], (best["hit"] or 0) * 100, best["n"] or 0,
                                        (best["bar"] or 0) * 100, (best["drift"] or 0) * 100,
@@ -342,7 +347,11 @@ def merge_card_levels(ticket, levels):
 
 def ta_ticket_numbers(event):
     """The record and break-even a TA-driven ticket states: the event's own, so
-    the reason and the ticket quote one set of numbers."""
+    the reason and the ticket quote one set of numbers. A pooled event's proof is in its
+    evidence (the reason); the asset's own few events are not a record to show."""
+    if event.get("evidence"):
+        return {"acc_needed": None,
+                "record": {"hit": None, "n": None, "lower": None, "pooled": True, "source": "pooled"}}
     return {"acc_needed": event.get("bar"),
             "record": {"hit": event.get("hit"), "n": event.get("n"), "lower": None,
                        "pooled": False, "source": "ta"}}

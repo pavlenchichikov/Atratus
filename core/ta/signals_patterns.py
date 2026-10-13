@@ -1,7 +1,9 @@
 """Chart patterns and harmonics as TA signals (swing-based, event on breakout)."""
+import numpy as np
 import pandas as pd
 
 from core.ta import patterns
+from core.ta.indicators import sma
 from core.ta.signals import SIGNALS, Signal
 
 LABELS = {
@@ -14,15 +16,68 @@ LABELS = {
 }
 
 
+_MEMO = (None, None)       # one (key, value) tuple: replaced whole, so threads never mix
+
+
+def _computed(d):
+    """(shapes, tradable breakout bars) of this frame, once for all its pattern signals."""
+    global _MEMO
+    key = (id(d), len(d), d.index[-1] if len(d) else None, float(d.close.sum()))
+    memo = _MEMO
+    if memo[0] == key:
+        return memo[1]
+    from core.ta.evaluate import tradable
+    from core.ta.indicators import atr
+    geo = []
+    shapes = patterns.swing_shapes(d, geometry=geo)
+    a = atr(d.high, d.low, d.close).to_numpy()
+    close = d.close.to_numpy(dtype=float)
+    ok = {(g["name"], g["bar"]) for g in geo if tradable(g, close[g["bar"]], a[g["bar"]]) is not None}
+    val = (shapes, ok)
+    _MEMO = (key, val)
+    return val
+
+
+def _shapes(d):
+    return _computed(d)[0]
+
+
 def _shape(name):
     def rule(d):
-        return pd.Series(patterns.swing_shapes(d)[name], index=d.index)
+        return pd.Series(_shapes(d)[name], index=d.index)
+    return rule
+
+
+def with_trend(events, close, side):
+    """The events of `side` taken where the close is on that side of its 200-day SMA.
+    Found 10-13 over 176k breakouts: a pattern with the trend beats a random entry in
+    the same trend, against the trend it loses (+0.05 against -0.13 ATR)."""
+    ev = np.asarray(events)
+    c = pd.Series(np.asarray(close, dtype=float))
+    trend = np.sign((c - sma(c, 200)).to_numpy())
+    return np.where((ev == side) & (trend == side), side, 0)
+
+
+def _with_trend(name, side):
+    def rule(d):
+        shapes, ok = _computed(d)
+        ev = with_trend(shapes[name], d.close.to_numpy(), side)
+        # only breakouts the pooled test takes (stop and target at sane distances)
+        keep = np.array([(name, i) in ok for i in range(len(ev))]) if ev.any() else False
+        return pd.Series(np.where(keep, ev, 0), index=d.index)
     return rule
 
 
 for _name, _label in LABELS.items():
     fam = "harmonic" if _name.startswith("harmonic") else "pattern"
     SIGNALS[_name] = Signal(_name, fam, _label, _shape(_name))
+
+WITH_TREND = [n for n in LABELS if not n.startswith("harmonic")]
+for _name in WITH_TREND:
+    for _side, _tag in ((1, "long"), (-1, "short")):
+        SIGNALS[f"{_name}_trend_{_tag}"] = Signal(
+            f"{_name}_trend_{_tag}", "pattern", f"{LABELS[_name]}, {_tag} with the 200-day trend",
+            _with_trend(_name, _side))
 
 
 def _flag(d):
