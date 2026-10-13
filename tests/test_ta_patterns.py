@@ -98,3 +98,14 @@ def test_rs_rule_zero_without_a_benchmark_and_bounded_fill():
     b = pd.DataFrame({"close": np.linspace(50, 60, 100)}, index=d.index[:100])
     j = with_bench(d, b)
     assert j["bench"].iloc[104] == j["bench"].iloc[99] and np.isnan(j["bench"].iloc[106])
+
+
+def test_one_wide_bar_is_never_both_the_high_and_the_low_swing():
+    from core.ta.swings import zigzag
+    n = 80
+    c = np.r_[np.full(30, 100.0), 100.0, np.tile([99.0, 101.0, 98.5, 101.5], 13)[:n - 31]]
+    h, lo = c + 0.5, c - 0.5
+    h[30], lo[30] = 110.0, 90.0     # one bar spanning far more than 2 ATR both ways
+    idx = pd.bdate_range("2020-01-01", periods=n)
+    pts = zigzag(pd.Series(h, idx), pd.Series(lo, idx), pd.Series(c, idx))
+    assert all(a["i"] != b["i"] for a, b in zip(pts, pts[1:]))

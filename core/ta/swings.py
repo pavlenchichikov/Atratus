@@ -24,9 +24,9 @@ def zigzag(h, lo, c, k=2.0, n=14):
         if mode >= 0 and hi_i < i and H[hi_i] - L[i] >= k * a[i]:
             out.append({"i": hi_i, "price": H[hi_i], "kind": "H", "confirmed": i})
             mode = -1
-            lo_i = hi_i + int(np.argmin(L[hi_i:i + 1]))
+            lo_i = hi_i + 1 + int(np.argmin(L[hi_i + 1:i + 1]))    # never the swing's own bar
         elif mode <= 0 and lo_i < i and H[i] - L[lo_i] >= k * a[i]:
             out.append({"i": lo_i, "price": L[lo_i], "kind": "L", "confirmed": i})
             mode = 1
-            hi_i = lo_i + int(np.argmax(H[lo_i:i + 1]))
+            hi_i = lo_i + 1 + int(np.argmax(H[lo_i + 1:i + 1]))
     return out
