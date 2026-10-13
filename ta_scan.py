@@ -61,6 +61,13 @@ def _asset_rows_unsafe(args):
         df = _load(con, asset)
     if df is None or len(df) < 260:
         return [], [], "short"
+    from core.ta.data_check import LEAK_LIMIT, monday_close_leak
+    leak = monday_close_leak(df)
+    if leak > LEAK_LIMIT:
+        import sys
+        print(f"[ta_scan] {asset} refused: {leak:.0%} of Monday closes equal the next Sunday's "
+              f"close (look-ahead in the stored bars)", file=sys.stderr, flush=True)
+        return [], [], "corrupt"
     d = signals_mod.prepare(df)
     has_volume = float((d["volume"] > 0).mean()) >= 0.9
     cost = round_trip_cost(asset, forex)
@@ -69,12 +76,13 @@ def _asset_rows_unsafe(args):
     table = signals_mod.signal_table(d, has_volume)
     close = d["close"].to_numpy(dtype=float)
     sig_rows, lvl_rows = [], []
+    from core.ta.signals_stats import CALENDAR
     for name in table:
         fam = signals_mod.SIGNALS[name].family
-        for h in horizons:
+        for h in ([1] if name in CALENDAR else horizons):
             s = ev.signal_stats(close, table[name].to_numpy(), h, cost, split, min_n)
             sig_rows.append({"asset": asset, "signal": name, "family": fam, "horizon": h, **s})
-    lv = levels_mod.level_table(d)
+    lv = levels_mod.level_table(d, has_volume)
     arrays = ev.level_arrays(d)
     rates = {h: ev.placebo_rates(*arrays, h, 0, len(d)) for h in horizons}
     for kind, per_bar in lv.items():
@@ -105,6 +113,7 @@ def scan(db_path=None, assets=None, horizons=None, jobs=1, holds=None):
     sig = [r for s, _lv, _st in results for r in s]
     lvl = [r for _s, lv, _st in results for r in lv]
     skipped = sum(1 for *_x, st in results if st != "ok")
+    corrupt = [w[1] for w, (*_x, st) in zip(work, results) if st == "corrupt"]
     alpha = float(_env("GTRADE_TA_ALPHA", "0.05"))
     q = ev.bh([r["p"] for r in sig] + [r["p"] for r in lvl], alpha)
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M")
@@ -123,7 +132,8 @@ def scan(db_path=None, assets=None, horizons=None, jobs=1, holds=None):
         con.execute("CREATE INDEX IF NOT EXISTS ix_ta_lvl_asset ON ta_level_stats (asset)")
         con.commit()
     proven = sum(r["proven"] for r in sig + lvl)
-    return {"signals": len(sig), "levels": len(lvl), "proven": proven, "skipped": skipped}
+    return {"signals": len(sig), "levels": len(lvl), "proven": proven, "skipped": skipped,
+            "corrupt": corrupt}
 
 
 def summary(db_path=None):

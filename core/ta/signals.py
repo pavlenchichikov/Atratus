@@ -287,3 +287,13 @@ def _elder_ray(d):
     up, down = e.diff() > 0, e.diff() < 0
     return sides(first(up & (bear < 0) & (bear.diff() > 0)),
                  first(down & (bull > 0) & (bull.diff() < 0)))
+
+
+# Wave 2 families register themselves on import; SIGNALS stays the one registry.
+from core.ta import (  # noqa: F401
+    signals_candles,
+    signals_divergence,
+    signals_stats,
+    signals_volatility,
+    signals_volume,
+)

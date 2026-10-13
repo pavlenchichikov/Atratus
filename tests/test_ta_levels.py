@@ -37,3 +37,26 @@ def test_every_level_kind_is_causal(kind):
 def test_short_data_gives_empty_levels():
     table = levels.level_table(_ohlcv(n=10))
     assert all(len(v) == 10 for v in table.values())
+
+
+def test_twenty_level_kinds_and_volume_kinds_dropped_without_volume():
+    assert len(levels.LEVEL_KINDS) == 20
+    t = levels.level_table(_ohlcv(n=400), has_volume=False)
+    assert not levels.VOLUME_KINDS & set(t)
+
+
+def test_round_steps_for_small_and_large_prices():
+    assert levels.round_step(0.0934) == pytest.approx(0.001)
+    assert levels.round_step(285.0) == pytest.approx(5.0)
+    assert levels.round_step(65000.0) == pytest.approx(1000.0)
+    assert levels.round_step(0.0) > 0
+
+
+def test_prev_day_and_unfilled_gap_levels():
+    idx = pd.bdate_range("2026-03-02", periods=6)
+    df = pd.DataFrame({"open": [10, 10, 12, 12, 12, 12], "high": [10.5, 10.5, 12.5, 12.5, 12.5, 12.5],
+                       "low": [9.5, 9.5, 11.5, 11.5, 11.5, 11.5], "close": [10, 10, 12, 12, 12, 12],
+                       "volume": 1.0}, index=idx)
+    t = levels.level_table(df)
+    assert t["prev_day_hl"][3] == pytest.approx([12.5, 11.5])
+    assert 10.5 in t["unfilled_gaps"][5]           # the gap up from 10.5 to 11.5 is still open

@@ -243,3 +243,95 @@ def fisher(h, lo, n=10):
 def elder(h, lo, c, n=13):
     e = ema(c, n)
     return e, h - e, lo - e
+
+
+def bollinger(c, n=20, k=2.0):
+    mid = sma(c, n)
+    sd = c.rolling(n, min_periods=n).std(ddof=0)
+    up, lo = mid + k * sd, mid - k * sd
+    return mid, up, lo, (up - lo) / _nz(mid)
+
+
+def keltner(h, lo, c, n=20, m=2.0):
+    mid = ema(c, n)
+    a = atr(h, lo, c, 10)
+    return mid, mid + m * a, mid - m * a
+
+
+def chandelier(h, lo, c, n=22, m=3.0):
+    a = atr(h, lo, c, n)
+    long_stop = (h.rolling(n, min_periods=n).max() - m * a).to_numpy()
+    short_stop = (lo.rolling(n, min_periods=n).min() + m * a).to_numpy()
+    cl = c.to_numpy(dtype=float)
+    out = np.full(len(cl), np.nan)
+    d = np.nan
+    for i in range(1, len(cl)):
+        if np.isnan(long_stop[i - 1]) or np.isnan(short_stop[i - 1]):
+            continue
+        # a state machine: a long leaves only through the long stop, a short only
+        # through the short stop; both can be crossed at once in a wide range
+        if d == 1:
+            if cl[i] < long_stop[i - 1]:
+                d = -1
+        elif d == -1:
+            if cl[i] > short_stop[i - 1]:
+                d = 1
+        elif cl[i] > short_stop[i - 1]:
+            d = 1
+        elif cl[i] < long_stop[i - 1]:
+            d = -1
+        else:
+            continue
+        out[i] = d
+    return pd.Series(out, index=c.index)
+
+
+def obv(c, v):
+    return (np.sign(c.diff()).fillna(0) * v).cumsum()
+
+
+def mfi(h, lo, c, v, n=14):
+    tp = (h + lo + c) / 3
+    flow = tp * v
+    up = flow.where(tp > tp.shift(1), 0.0).rolling(n, min_periods=n).sum()
+    dn = flow.where(tp < tp.shift(1), 0.0).rolling(n, min_periods=n).sum()
+    out = 100 - 100 / (1 + up / _nz(dn))
+    return out.where(dn != 0, 100.0).where(up.notna() & ((up + dn) != 0))
+
+
+def _clv(h, lo, c):
+    return (((c - lo) - (h - c)) / _nz(h - lo)).fillna(0.0)
+
+
+def adl(h, lo, c, v):
+    return (_clv(h, lo, c) * v).cumsum()
+
+
+def cmf(h, lo, c, v, n=20):
+    return (_clv(h, lo, c) * v).rolling(n, min_periods=n).sum() / _nz(v.rolling(n, min_periods=n).sum())
+
+
+def chaikin_osc(h, lo, c, v):
+    a = adl(h, lo, c, v)
+    return ema(a, 3) - ema(a, 10)
+
+
+def force_index(c, v, n=13):
+    return ema(c.diff() * v, n)
+
+
+def eom(h, lo, v, n=14):
+    dm = ((h + lo) / 2).diff()
+    box = (v / 1e6) / _nz(h - lo)
+    return sma(dm / _nz(box), n)
+
+
+def klinger(h, lo, c, v):
+    vf = v * np.sign((h + lo + c).diff()).fillna(0)
+    kvo = ema(vf, 34) - ema(vf, 55)
+    return kvo, ema(kvo, 13)
+
+
+def vwap(h, lo, c, v, n=20):
+    tp = (h + lo + c) / 3
+    return (tp * v).rolling(n, min_periods=n).sum() / _nz(v.rolling(n, min_periods=n).sum())

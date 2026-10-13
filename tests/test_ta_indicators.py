@@ -60,3 +60,39 @@ def test_flat_prices_give_no_infinities():
                 ind.dmi(c, c, c), ind.fisher(c, c), ind.ultimate(c, c, c)):
         for s in (out if isinstance(out, tuple) else (out,)):
             assert not np.isinf(s.to_numpy(dtype=float)).any()
+
+
+def test_bollinger_and_keltner_bands_bracket_the_middle():
+    c = _s([100 + (i % 5) for i in range(80)])
+    mid, up, lo, width = ind.bollinger(c)
+    assert (up.dropna() >= mid.dropna()).all() and (lo.dropna() <= mid.dropna()).all()
+    assert width.dropna().gt(0).all()
+    kmid, kup, klo = ind.keltner(c + 0.5, c - 0.5, c)
+    assert kup.iloc[-1] > kmid.iloc[-1] > klo.iloc[-1]
+
+
+def test_obv_adds_volume_on_up_closes_and_subtracts_on_down():
+    c = _s([1, 2, 1, 1, 3])
+    v = _s([10, 10, 10, 10, 10])
+    assert ind.obv(c, v).tolist() == [0.0, 10.0, 0.0, 0.0, 10.0]
+
+
+def test_volume_indicators_survive_zero_volume_and_zero_range():
+    c = _s([10] * 60)
+    v = _s([0] * 60)
+    for out in (ind.mfi(c, c, c, v), ind.cmf(c, c, c, v), ind.eom(c, c, v), ind.vwap(c, c, c, v),
+                ind.chaikin_osc(c, c, c, v), ind.force_index(c, v), ind.klinger(c, c, c, v)):
+        for s in (out if isinstance(out, tuple) else (out,)):
+            assert not np.isinf(s.to_numpy(dtype=float)).any()
+
+
+def test_mfi_is_100_when_every_bar_rises():
+    c = _s(range(1, 40))
+    assert ind.mfi(c + 0.5, c - 0.5, c, _s([100] * 39)).iloc[-1] == pytest.approx(100.0)
+
+
+def test_chandelier_flips_when_the_trend_turns():
+    path = [100 + i for i in range(60)] + [159 - 2 * i for i in range(40)]
+    c = _s(path)
+    d = ind.chandelier(c + 0.5, c - 0.5, c)
+    assert d.iloc[55] == 1 and d.iloc[-1] == -1

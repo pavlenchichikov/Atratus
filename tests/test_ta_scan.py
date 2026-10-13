@@ -40,9 +40,11 @@ def test_forex_gets_no_volume_rows_and_short_history_no_crash(tmp_path):
     ta_scan.scan(path, assets=["FXX", "MISSING"], horizons=[5], holds={})
     con = sqlite3.connect(path)
     fams = {r[0] for r in con.execute("SELECT DISTINCT family FROM ta_signal_stats")}
-    assert "volume" not in fams
+    sigs = {r[0] for r in con.execute("SELECT DISTINCT signal FROM ta_signal_stats")}
+    kinds = {r[0] for r in con.execute("SELECT DISTINCT kind FROM ta_level_stats")}
     con.close()
-
+    assert "volume" not in fams and not {"obv_div", "mfi_div"} & sigs
+    assert not {"anchored_vwap", "volume_poc"} & kinds
 
 def test_one_broken_asset_does_not_abort_the_scan(tmp_path, monkeypatch):
     path = _db(tmp_path, [("AAA", 1000.0), ("BBB", 1000.0)])

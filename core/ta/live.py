@@ -131,7 +131,7 @@ def asset_panel(asset, db_path=None):
                              for h, dr in mine.items())
         out["events"].append(e)
     tail = d.tail(TAIL)
-    table = levels_mod.level_table(tail)
+    table = levels_mod.level_table(tail, vol)
     a = float(atr(tail.high, tail.low, tail.close).iloc[-1])
     close = float(tail.close.iloc[-1])
     for kind, per_bar in table.items():
