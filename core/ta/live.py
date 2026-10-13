@@ -105,7 +105,7 @@ def asset_panel(asset, db_path=None):
     from core.ta.indicators import atr
     out = {"events": [], "stats": [], "levels": [], "nearest": {"support": None, "resistance": None}}
     with closing(sqlite3.connect(_db(db_path))) as con:
-        df = ta_scan._load(con, asset)
+        df = ta_scan._load_with_bench(con, asset)
         if df is None:
             return out
         d = signals_mod.prepare(df)
@@ -146,4 +146,77 @@ def asset_panel(asset, db_path=None):
                     if cur is None or abs(price - close) < abs(cur[0] - close):
                         out["nearest"][side] = (price, kind, held / n if n else None, plc)
     out["levels"].sort(key=lambda x: abs(x["price"] - close))
+    # the card's own levels (with their proof flag by kind), not a second computation
+    ov = overlay_for(df, vol, {sig for (sig, _h) in proven}, with_levels=False)
+    ov["levels"] = [{"price": lv_["price"], "label": lv_["label"], "proven": lv_["proven"]}
+                    for lv_ in out["levels"]]
+    out["overlay"] = ov
+    return out
+
+
+OVERLAY_BARS = 120
+
+
+def overlay_for(df, has_volume, proven, with_levels=True):
+    """Levels within 3 ATR of the last close and recent events of proven signals."""
+    from core.ta import levels as levels_mod
+    from core.ta.indicators import atr
+    d = signals_mod.prepare(df).tail(TAIL)
+    out = {"levels": [], "events": []}
+    if d.empty:
+        return out
+    table = signals_mod.signal_table(d, has_volume)
+    recent = table.tail(OVERLAY_BARS)
+    for name in sorted(proven):
+        if name not in recent:
+            continue
+        for day, side in recent[name][recent[name] != 0].items():
+            out["events"].append({"date": str(day.date()), "side": int(side),
+                                  "label": signals_mod.SIGNALS[name].label})
+    if not with_levels:
+        return out
+    a = float(atr(d.high, d.low, d.close).iloc[-1])
+    close = float(d.close.iloc[-1])
+    for kind, per_bar in levels_mod.level_table(d, has_volume).items():
+        for price in per_bar[-1]:
+            if abs(price - close) <= 3 * a:
+                out["levels"].append({"price": float(price), "label": levels_mod.LEVEL_KINDS[kind],
+                                      "proven": False})
+    return out
+
+
+def universe_summary(db_path=None):
+    out = {"signals": [], "levels": [], "scanned_at": None}
+    with closing(sqlite3.connect(_db(db_path))) as con:
+        try:
+            # proven counts ASSETS; "best" lists proven asset:horizon, strongest recent half first
+            sig = con.execute(
+                "SELECT s.signal, s.family, count(DISTINCT s.asset), count(*), "
+                "count(DISTINCT CASE WHEN s.proven = 1 THEN s.asset END), "
+                "avg(CASE WHEN s.n >= 30 THEN 1.0 * s.hits / s.n - s.bar END), "
+                "(SELECT group_concat(x, ',') FROM (SELECT asset || ':' || horizon AS x "
+                " FROM ta_signal_stats b WHERE b.signal = s.signal AND b.proven = 1 "
+                " ORDER BY b.lower1 DESC LIMIT 3)) "
+                "FROM ta_signal_stats s GROUP BY s.signal, s.family ORDER BY 5 DESC, 6 DESC").fetchall()
+            lvl = con.execute(
+                "SELECT s.kind, count(DISTINCT s.asset), "
+                "count(DISTINCT CASE WHEN s.proven = 1 THEN s.asset END), "
+                "avg(CASE WHEN s.n >= 30 THEN 1.0 * s.held / s.n - s.placebo END), "
+                "(SELECT group_concat(x, ',') FROM (SELECT asset || ':' || horizon AS x "
+                " FROM ta_level_stats b WHERE b.kind = s.kind AND b.proven = 1 "
+                " ORDER BY b.lower1 DESC LIMIT 3)) "
+                "FROM ta_level_stats s GROUP BY s.kind ORDER BY 3 DESC, 4 DESC").fetchall()
+            out["scanned_at"] = con.execute("SELECT max(scanned_at) FROM ta_signal_stats").fetchone()[0]
+        except sqlite3.Error:
+            return out
+    from core.ta import levels as levels_mod
+    for name, fam, assets, tested, proven, edge, best in sig:
+        out["signals"].append({"name": name, "family": fam, "assets": assets, "tested": tested,
+                               "proven": proven or 0, "edge": edge,
+                               "label": signals_mod.SIGNALS[name].label if name in signals_mod.SIGNALS else name,
+                               "best": (best or "").split(",")[:3] if best else []})
+    for kind, assets, proven, edge, best in lvl:
+        out["levels"].append({"kind": kind, "label": levels_mod.LEVEL_KINDS.get(kind, kind),
+                              "assets": assets, "proven": proven or 0, "edge": edge,
+                              "best": (best or "").split(",")[:3] if best else []})
     return out

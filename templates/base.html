@@ -30,6 +30,7 @@
       <nav>
         <a href="/" {% if request.url.path == '/' %}class="active"{% endif %}>Radar</a>
         <a href="/today" {% if request.url.path == '/today' %}class="active"{% endif %}>Today</a>
+        <a href="/ta" {% if request.url.path == '/ta' %}class="active"{% endif %}>TA</a>
         <a href="/market" {% if request.url.path == '/market' %}class="active"{% endif %}>Market</a>
         <a href="/sectors" {% if request.url.path == '/sectors' %}class="active"{% endif %}>Sectors</a>
         <a href="/correlations" {% if request.url.path == '/correlations' %}class="active"{% endif %}>Correlations</a>

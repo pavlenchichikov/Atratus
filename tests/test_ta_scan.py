@@ -67,3 +67,12 @@ def _first_close(path, table):
     v = con.execute(f'SELECT close FROM "{table}" ORDER BY Date LIMIT 1').fetchone()[0]
     con.close()
     return v
+
+
+def test_load_with_bench_joins_the_index_close(tmp_path):
+    path = _db(tmp_path, [("AAPL", 1000.0), ("SP500", 1000.0), ("EURUSD", 0.0)])
+    with sqlite3.connect(path) as con:
+        aapl = ta_scan._load_with_bench(con, "AAPL")
+        fx = ta_scan._load_with_bench(con, "EURUSD")
+    assert "bench" in aapl and aapl["bench"].notna().all()
+    assert "bench" not in fx

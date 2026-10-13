@@ -1469,6 +1469,34 @@ def ta_live_record(asset, signal, horizon):
     return [bool(c) for (c,) in rows]
 
 
+def ta_live_summary():
+    """Live hit of journaled TA events by family, beside the drift the scan measured."""
+    with _conn() as con:
+        cur = con.cursor()
+        if not (_has_table(cur, "ta_signal_log") and _has_table(cur, "ta_signal_stats")):
+            return {"rows": [], "n": 0}
+        rows = cur.execute(
+            "SELECT s.family, l.correct, (s.drift0 + s.drift1) / 2.0, s.proven "
+            "FROM ta_signal_log l JOIN ta_signal_stats s ON s.asset = l.asset AND s.signal = l.signal "
+            "AND s.horizon = l.horizon WHERE l.correct IS NOT NULL").fetchall()
+    by = {}
+    for fam, corr, drift, proven in rows:
+        b = by.setdefault(fam, {"family": fam, "c": [], "d": [], "pc": []})
+        b["c"].append(int(corr))
+        if drift is not None:
+            b["d"].append(drift)
+        if proven:
+            b["pc"].append(int(corr))
+    out = []
+    for b in by.values():
+        out.append({"family": b["family"], "n": len(b["c"]), "hit": sum(b["c"]) / len(b["c"]),
+                    "drift": sum(b["d"]) / len(b["d"]) if b["d"] else None,
+                    "proven_n": len(b["pc"]),
+                    "proven_hit": sum(b["pc"]) / len(b["pc"]) if b["pc"] else None})
+    out.sort(key=lambda r: -r["n"])
+    return {"rows": out, "n": len(rows)}
+
+
 def calibration(buckets=None, db_path=None):
     """Accuracy per confidence bucket over reconciled predictions.
 

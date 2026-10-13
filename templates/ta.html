@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Technical analysis - Atratus{% endblock %}
+{% block content %}
+<h1 class="fade">Technical analysis <span class="dim">{% if s.scanned_at %}scan {{ s.scanned_at }} UTC{% endif %}</span></h1>
+{% if not s.signals and not s.levels %}
+<section class="panel fade"><p class="empty">No scan yet: run [TA] in the menu (or python ta_scan.py).</p></section>
+{% else %}
+<section class="panel fade">
+  <div class="panel-head"><h2>Signals</h2><span class="dim mono">edge = mean hit minus its bar (drift and break-even), n >= 30</span></div>
+  <table class="grid mono"><thead><tr><th>Signal</th><th>Family</th><th>Assets</th><th>Tests</th><th>Proven</th><th>Edge</th><th>Proven on</th></tr></thead>
+  <tbody>{% for r in s.signals %}<tr><td>{{ r.label }}</td><td>{{ r.family }}</td><td>{{ r.assets }}</td><td>{{ r.tested }}</td>
+    <td>{% if r.proven %}<b>{{ r.proven }}</b>{% else %}0{% endif %}</td>
+    <td>{% if r.edge is not none %}{{ "%+.1f"|format(r.edge * 100) }} pp{% else %}-{% endif %}</td>
+    <td>{{ r.best | join(', ') }}</td></tr>{% endfor %}</tbody></table>
+</section>
+<section class="panel fade">
+  <div class="panel-head"><h2>Levels</h2><span class="dim mono">edge = mean hold rate minus the placebo at the same distance</span></div>
+  <table class="grid mono"><thead><tr><th>Level</th><th>Assets</th><th>Proven</th><th>Edge</th><th>Proven on</th></tr></thead>
+  <tbody>{% for r in s.levels %}<tr><td>{{ r.label }}</td><td>{{ r.assets }}</td>
+    <td>{% if r.proven %}<b>{{ r.proven }}</b>{% else %}0{% endif %}</td>
+    <td>{% if r.edge is not none %}{{ "%+.1f"|format(r.edge * 100) }} pp{% else %}-{% endif %}</td>
+    <td>{{ r.best | join(', ') }}</td></tr>{% endfor %}</tbody></table>
+</section>
+{% endif %}
+{% endblock %}

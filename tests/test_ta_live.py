@@ -75,3 +75,39 @@ def test_proven_map_is_not_cut_by_the_display_limit(db):
     _stats_db(db, rows)
     with sqlite3.connect(db) as con:
         assert live.proven_map(con, "XX") == {("rsi_2", 5): 0.5}
+
+
+def test_overlay_lists_only_proven_events():
+    from core.ta import live as lv
+    df = _ohlcv(n=600)
+    ov = lv.overlay_for(df, has_volume=True, proven={"rsi_14"})
+    assert all(e["label"].startswith("RSI(14)") for e in ov["events"])
+    assert all(set(e) == {"date", "side", "label"} for e in ov["events"])
+
+
+def test_universe_summary_before_and_after_a_scan(db):
+    from core.ta import live as lv
+    assert lv.universe_summary(db) == {"signals": [], "levels": [], "scanned_at": None}
+
+
+def test_ta_live_summary_groups_by_family(db):
+    import sqlite3
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE ta_signal_stats (asset, signal, family, horizon, n, hits, bar, p, q, n0, hits0, "
+                "drift0, need0, lower0, pass0, n1, hits1, drift1, need1, lower1, pass1, proven, scanned_at)")
+    con.execute("INSERT INTO ta_signal_stats (asset, signal, family, horizon, drift0, drift1, proven) "
+                "VALUES ('XX','rsi_2','oscillator',5,0.5,0.5,1)")
+    con.commit()
+    con.close()
+    pt.log_ta_events([{"date": "2026-01-01", "asset": "XX", "signal": "rsi_2", "side": 1, "horizon": 5}])
+    con = sqlite3.connect(db)
+    con.execute("UPDATE ta_signal_log SET actual_ret=0.01, correct=1")
+    con.commit()
+    con.close()
+    s = pt.ta_live_summary()
+    row = s["rows"][0]
+    assert s["n"] == 1 and row["family"] == "oscillator" and row["hit"] == 1.0 and row["proven_n"] == 1
+
+
+def test_ta_live_summary_without_tables(db):
+    assert pt.ta_live_summary() == {"rows": [], "n": 0}

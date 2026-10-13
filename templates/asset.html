@@ -744,9 +744,11 @@ fetch("/api/ohlc/{{ asset }}?days=120")
 })();
 </script>
 <script id="markers-data" type="application/json">{{ markers_json | safe }}</script>
+<script id="ta-overlay-data" type="application/json">{{ (ta.overlay if ta and ta.overlay else {"levels": [], "events": []}) | tojson }}</script>
 <script>
 const ASSET = {{ asset | tojson }};
 const MARKERS = JSON.parse(document.getElementById('markers-data').textContent);
+const TA = JSON.parse(document.getElementById('ta-overlay-data').textContent);
 const host = document.getElementById('chart-host');
 const msg = document.getElementById('chart-msg');
 const tip = document.getElementById('tip');
@@ -814,6 +816,27 @@ function render() {
     t.textContent = `${enter ? 'ENTER' : 'EXIT'} ${side.toUpperCase()} | ${m.date}`;
     tri.appendChild(t);
     svg.appendChild(tri);
+  }
+
+  for (const lv of TA.levels) {
+    if (lv.price < lo || lv.price > hi) continue;
+    const gy = y(lv.price);
+    const ln = el('line', {x1: pad.l, x2: W - pad.r, y1: gy, y2: gy,
+                           class: lv.proven ? 'ta-level ta-proven' : 'ta-level'});
+    const t = el('title', {});
+    t.textContent = `${lv.label}: ${fmt(lv.price)}${lv.proven ? ' (proven here)' : ''}`;
+    ln.appendChild(t);
+    svg.appendChild(ln);
+  }
+  for (const ev of TA.events) {
+    const i = byDate[ev.date];
+    if (i === undefined) continue;
+    const c = el('circle', {cx: x(i), cy: y(series[i].close), r: 3.5,
+                            class: ev.side > 0 ? 'ta-ev ta-ev-long' : 'ta-ev ta-ev-short'});
+    const t = el('title', {});
+    t.textContent = `${ev.label} ${ev.side > 0 ? 'LONG' : 'SHORT'} | ${ev.date}`;
+    c.appendChild(t);
+    svg.appendChild(c);
   }
 
   const cursor = el('line', {y1: pad.t, y2: H - pad.b, class: 'cursor-line', visibility: 'hidden'});

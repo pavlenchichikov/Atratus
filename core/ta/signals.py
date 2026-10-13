@@ -31,6 +31,8 @@ def prepare(df):
     d = df.rename(columns=str.lower)
     out = d[["open", "high", "low", "close"]].astype(float)
     out["volume"] = d["volume"].astype(float) if "volume" in d else 0.0
+    if "bench" in d:
+        out["bench"] = d["bench"].astype(float)
     return out
 
 
@@ -293,7 +295,9 @@ def _elder_ray(d):
 from core.ta import (  # noqa: F401
     signals_candles,
     signals_divergence,
+    signals_patterns,
     signals_stats,
+    signals_structure,
     signals_volatility,
     signals_volume,
 )

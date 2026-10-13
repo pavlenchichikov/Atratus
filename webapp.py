@@ -60,7 +60,7 @@ def _warm_heavy_pages():
                  dashboard.sector_momentum, dashboard.sector_heatmap,
                  dashboard.correlation_stress, dashboard.correlation_heatmap,
                  dashboard.tail_index, dashboard.top_movers, dashboard.signal_noise,
-                 dashboard.range_index, dashboard.recommendations,
+                 dashboard.range_index, dashboard.recommendations, dashboard.ta_summary,
                  dashboard.global_regime):
         try:
             warm()
@@ -666,6 +666,16 @@ def today_page(request: Request, cat: str = "all", actionable: int = 0,
     return templates.TemplateResponse(request, "today.html", {
         "tickets": tickets, "cat": cat, "actionable": actionable, "proven_ta": proven_ta,
         "cats": sorted({radar_category(a) for a in FULL_ASSET_MAP})})
+
+
+@app.get("/ta", response_class=HTMLResponse)
+def ta_page(request: Request):
+    s = dashboard.ta_summary()
+    if not s["signals"] and not s["levels"]:
+        # an empty cached result (warmed before the first scan) must not hide a fresh one
+        from core.ta import live as ta_live
+        s = ta_live.universe_summary()
+    return templates.TemplateResponse(request, "ta.html", {"s": s})
 
 
 @app.get("/asset/{name}", response_class=HTMLResponse)
@@ -1457,7 +1467,12 @@ def performance_page(request: Request):
         recs = performance_tracker.recommendation_summary()
     except Exception:
         recs = {"n": 0, "rows": []}
+    try:
+        ta_live = performance_tracker.ta_live_summary()
+    except Exception:
+        ta_live = {"rows": [], "n": 0}
     context = {
+        "ta_live": ta_live,
         "recs": recs,
         "har": har,
         "series": dashboard.accuracy_timeseries(),

@@ -227,7 +227,7 @@ def _journal_ta_events(bar_dates):
             except sqlite3.Error:
                 pass
             for asset, day in bar_dates.items():
-                df = ta_scan._load(con, asset)
+                df = ta_scan._load_with_bench(con, asset)
                 if df is None or str(df.index[-1].date()) != day:
                     continue
                 vol = float((signals.prepare(df)["volume"] > 0).mean()) >= 0.9

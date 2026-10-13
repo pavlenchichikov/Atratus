@@ -892,3 +892,12 @@ def levels_sheet(equity=0.0):
     con.close()
     rows.sort(key=lambda r: (r["status"] != "ok", r["asset"]))
     return rows
+
+
+@ttl_cache(1800, stale_ok=True)
+def ta_summary():
+    try:
+        from core.ta import live as ta_live
+        return ta_live.universe_summary()
+    except Exception:
+        return {"signals": [], "levels": [], "scanned_at": None}

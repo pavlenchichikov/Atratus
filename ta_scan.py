@@ -44,6 +44,20 @@ def _load(con, asset):
     return df[~df.index.duplicated(keep="last")]
 
 
+def _load_with_bench(con, asset):
+    """The asset's bars with its index's close in `bench`, when it has an index."""
+    from core.ta.bench import benchmark_of, with_bench
+    df = _load(con, asset)
+    b = benchmark_of(asset)
+    if df is None or not b:
+        return df
+    bdf = _load(con, b)
+    from core.ta.data_check import LEAK_LIMIT, monday_close_leak
+    if bdf is None or monday_close_leak(bdf) > LEAK_LIMIT:
+        return df
+    return with_bench(df, bdf)
+
+
 def _asset_rows(args):
     """One asset's rows; a broken asset is reported and skipped, never the whole scan."""
     try:
@@ -58,7 +72,7 @@ def _asset_rows_unsafe(args):
     db_path, asset, horizons, forex = args
     from core.recommendation import round_trip_cost
     with sqlite3.connect(db_path) as con:
-        df = _load(con, asset)
+        df = _load_with_bench(con, asset)
     if df is None or len(df) < 260:
         return [], [], "short"
     from core.ta.data_check import LEAK_LIMIT, monday_close_leak

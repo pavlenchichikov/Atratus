@@ -2133,3 +2133,38 @@ def test_card_and_today_render_before_any_scan(client, monkeypatch):
     monkeypatch.setattr(dashboard, "recommendations", lambda: {"BTC": _today_ticket()})
     assert client.get("/asset/BTC").status_code == 200
     assert client.get("/today?proven_ta=1").status_code == 200
+
+
+def test_card_embeds_the_ta_overlay_json(client, monkeypatch):
+    from core.ta import live
+    monkeypatch.setattr(live, "asset_panel", lambda a, db_path=None: {
+        "events": [], "stats": [], "levels": [], "nearest": {"support": None, "resistance": None},
+        "overlay": {"levels": [{"price": 1.0, "label": "Donchian 20 bounds", "proven": True}],
+                    "events": [{"date": "2026-06-09", "side": 1, "label": "RSI(14)"}]}})
+    r = client.get("/asset/BTC")
+    assert r.status_code == 200 and 'id="ta-overlay-data"' in r.text and "Donchian 20 bounds" in r.text
+
+
+def test_card_without_ta_has_an_empty_overlay(client, monkeypatch):
+    from core.ta import live
+    monkeypatch.setattr(live, "asset_panel", lambda a, db_path=None: None)
+    r = client.get("/asset/BTC")
+    assert r.status_code == 200 and 'id="ta-overlay-data"' in r.text
+
+
+def test_ta_tab_renders_with_and_without_data(client, monkeypatch):
+    from core import dashboard
+    monkeypatch.setattr(dashboard, "ta_summary", lambda: {"signals": [], "levels": [], "scanned_at": None})
+    r = client.get("/ta")
+    assert r.status_code == 200 and "No scan yet" in r.text and 'href="/ta"' in r.text
+    monkeypatch.setattr(dashboard, "ta_summary", lambda: {
+        "signals": [{"name": "rsi_2", "label": "Connors RSI(2)", "family": "oscillator", "assets": 845,
+                     "tested": 3299, "proven": 2, "edge": -0.12, "best": ["COIN:2"]}],
+        "levels": [], "scanned_at": "2026-10-13 09:00"})
+    r = client.get("/ta")
+    assert "Connors RSI(2)" in r.text and "COIN:2" in r.text
+
+
+def test_accuracy_page_has_the_ta_panel(client):
+    r = client.get("/performance")
+    assert r.status_code == 200 and "Technical analysis vs fact" in r.text

@@ -77,6 +77,18 @@
   {% endif %}
 </section>
 
+<section class="panel fade">
+  <div class="panel-head"><h2>Technical analysis vs fact</h2>
+    <span class="dim mono">journaled TA events with an outcome, by family</span></div>
+  {% if ta_live.n %}
+  <table class="grid mono"><thead><tr><th>Family</th><th>n</th><th>Right</th><th>Drift</th><th>Proven: n</th><th>Proven: right</th></tr></thead>
+  <tbody>{% for r in ta_live.rows %}<tr><td>{{ r.family }}</td><td>{{ r.n }}</td><td>{{ "%.0f"|format(r.hit * 100) }}%</td>
+    <td>{% if r.drift is not none %}{{ "%.0f"|format(r.drift * 100) }}%{% else %}-{% endif %}</td>
+    <td>{{ r.proven_n }}</td><td>{% if r.proven_hit is not none %}{{ "%.0f"|format(r.proven_hit * 100) }}%{% else %}-{% endif %}</td></tr>{% endfor %}</tbody></table>
+  <p class="dim">A family earns nothing unless "Right" beats "Drift"; the proven columns are what may drive a recommendation.</p>
+  {% else %}<p class="empty">No matured TA events yet: predict.py journals them daily.</p>{% endif %}
+</section>
+
 {# The HAR range forecast logged beside every signal, against the range that then
    happened (performance_tracker.range_summary). #}
 <section class="panel fade">
