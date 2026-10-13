@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
@@ -50,6 +50,11 @@ THRESHOLDS_PATH = os.path.join(MODEL_DIR, "tuned_thresholds.json")
 # MODEL_DIR like the two paths above.
 PAYOFF_STATS_PATH = os.path.join(BASE_DIR, "payoff_stats.json")
 
+def _warm_ta_found():
+    from core.ta import found
+    found.found_universe(5)         # starts the background pass and returns at once
+
+
 def _warm_heavy_pages():
     """Compute the slow accessors once at startup, off the request path, so the
     first visitor to /levels or /news does not wait tens of seconds for them.
@@ -61,7 +66,7 @@ def _warm_heavy_pages():
                  dashboard.correlation_stress, dashboard.correlation_heatmap,
                  dashboard.tail_index, dashboard.top_movers, dashboard.signal_noise,
                  dashboard.range_index, dashboard.recommendations, dashboard.ta_summary,
-                 dashboard.global_regime):
+                 dashboard.global_regime, _warm_ta_found):
         try:
             warm()
         except Exception:
@@ -675,7 +680,44 @@ def ta_page(request: Request):
         # an empty cached result (warmed before the first scan) must not hide a fresh one
         from core.ta import live as ta_live
         s = ta_live.universe_summary()
+    s = dict(s)
+    try:
+        s["scan_stale"] = bool(s.get("scanned_at")) and (
+            datetime.now(UTC) - datetime.strptime(s["scanned_at"], "%Y-%m-%d %H:%M").replace(tzinfo=UTC)).days >= 7
+    except (TypeError, ValueError):
+        s["scan_stale"] = False
     return templates.TemplateResponse(request, "ta.html", {"s": s})
+
+
+@app.get("/api/ta/found")
+def api_ta_found(days: int = 5):
+    """Patterns found over all assets in the last `days` bars (1, 5 or 20); ready is False
+    while the background pass computes them (about a minute after new bars or a scan)."""
+    from core.ta import found
+    rows, ready = found.found_universe(days if days in found.WINDOWS else 5)
+    return {"rows": rows, "ready": ready, "error": found.last_error()}
+
+
+@app.get("/api/ta/chart/{name}")
+def api_ta_chart(name: str, days: int = 20):
+    name = name.upper()
+    if name not in FULL_ASSET_MAP:
+        raise HTTPException(404, f"Unknown asset: {name}")
+    from core.ta import found
+    return found.chart(name, days if days in found.WINDOWS else 20)
+
+
+@app.get("/api/ta/scan")
+def api_ta_scan_status():
+    from core.ta import scan_runner
+    return scan_runner.status()
+
+
+@app.post("/api/ta/scan")
+def api_ta_scan_start():
+    from core.ta import scan_runner
+    ok, why = scan_runner.start()
+    return {"started": ok, "why": why, **scan_runner.status()}
 
 
 @app.get("/asset/{name}", response_class=HTMLResponse)

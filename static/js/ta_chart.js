@@ -1,0 +1,144 @@
+// TA chart: candles plus the found patterns of one asset; clicking a pattern draws its
+// pivots, its entry, stop and target, and zooms to it. Data from /api/ta/chart/<asset>.
+var TA_GREEN = "#00ffa3", TA_RED = "#ff3b5c", TA_GREY = "#7a8aa0";
+
+function taFmt(v) {
+  if (v === null || v === undefined) return "-";
+  var a = Math.abs(v);
+  return a >= 1000 ? v.toFixed(0) : a >= 10 ? v.toFixed(2) : a >= 1 ? v.toFixed(3) : v.toPrecision(4);
+}
+
+function taStateText(f) {
+  var s = f.state === "target" ? "target hit" : f.state === "stop" ? "stopped out" : "open";
+  if (f.state === "open" && f.moved_atr !== null) s += " (" + (f.moved_atr >= 0 ? "+" : "") + f.moved_atr.toFixed(1) + " ATR)";
+  return s;
+}
+
+function taNice(edge, v, dir) {
+  // pad the axis edge by 3% of the range and round to a tidy step
+  var pad = (v.max - v.min || Math.abs(edge) || 1) * 0.03, x = edge + dir * pad;
+  var step = Math.pow(10, Math.floor(Math.log10(Math.abs(v.max - v.min) || 1)) - 1);
+  return (dir < 0 ? Math.floor(x / step) : Math.ceil(x / step)) * step;
+}
+
+function taOverlay(f, dates) {
+  // echarts series drawing one found pattern
+  var col = f.proven ? (f.side > 0 ? TA_GREEN : TA_RED) : TA_GREY;
+  var dash = f.proven ? "solid" : "dashed";
+  var out = [];
+  var line = function (pts, smooth) {
+    out.push({ type: "line", data: pts.map(function (p) { return [p[0], p[1]]; }), smooth: !!smooth,
+      symbol: "circle", symbolSize: 6, z: 5, lineStyle: { color: col, width: 2, type: dash },
+      itemStyle: { color: col }, tooltip: { show: false } });
+  };
+  if (f.draw === "rails") {
+    line(f.points.filter(function (p) { return p[2] === "H"; }));
+    line(f.points.filter(function (p) { return p[2] === "L"; }));
+  } else if (f.points.length) {
+    line(f.points, f.draw === "curve");
+  }
+  var last = dates[dates.length - 1];
+  var lv = function (y, name, c, type) {
+    return [{ coord: [f.date, y], name: name, lineStyle: { color: c, type: type, width: 1.5 },
+              label: { formatter: name + " " + taFmt(y), color: c, position: "end" } }, { coord: [last, y] }];
+  };
+  var lines = [lv(f.entry, "entry", col, "solid"), lv(f.target, "target", TA_GREEN, "dotted")];
+  if (f.stop !== null) lines.push(lv(f.stop, "stop", TA_RED, "dotted"));
+  var mark = { type: "line", data: [], z: 6, tooltip: { show: false },
+    markLine: { symbol: "none", data: lines },
+    markPoint: { symbol: f.side > 0 ? "triangle" : "pin", symbolSize: 14, itemStyle: { color: col },
+      data: [{ coord: [f.date, f.entry], value: f.side > 0 ? "L" : "S" }] } };
+  if (f.box) {
+    mark.markArea = { itemStyle: { color: col, opacity: 0.12, borderColor: col, borderWidth: 1 },
+      data: [[{ coord: [f.box[0], f.box[2]] }, { coord: [f.box[1], f.box[3]] }]] };
+  }
+  out.push(mark);
+  return out;
+}
+
+function taChart(hostId, listId, asset) {
+  var host = document.getElementById(hostId), list = document.getElementById(listId);
+  if (!host || !list || typeof echarts === "undefined") return;
+  var chart = echarts.init(host, null, { renderer: "canvas" });
+  var state = { days: 20, provenOnly: false, data: null, pick: null };
+  var dates = [];
+
+  function draw() {
+    var d = state.data;
+    dates = d.bars.map(function (b) { return b[0]; });
+    var series = [{ type: "candlestick", data: d.bars.map(function (b) { return [b[1], b[2], b[3], b[4]]; }),
+      itemStyle: { color: TA_GREEN, color0: TA_RED, borderColor: TA_GREEN, borderColor0: TA_RED } }];
+    var f = state.pick;
+    if (f) series = series.concat(taOverlay(f, dates));
+    // the entry, stop and target must fit on the price axis even when price is far from them
+    var lv = f ? [f.entry, f.target].concat(f.stop !== null ? [f.stop] : []) : [];
+    var start = 0;
+    if (f) {
+      var first = f.points.length ? f.points[0][0] : f.box ? f.box[0] : f.date;
+      var i = Math.max(0, dates.indexOf(first) - 10);
+      start = 100 * i / Math.max(1, dates.length - 1);
+    }
+    chart.setOption({
+      animation: false, backgroundColor: "transparent",
+      grid: { left: 8, right: 70, top: 16, bottom: 48, containLabel: true },
+      tooltip: { trigger: "axis", axisPointer: { type: "cross" } },
+      xAxis: { type: "category", data: dates, axisLine: { lineStyle: { color: "#3a4558" } } },
+      yAxis: { scale: true, position: "right", splitLine: { lineStyle: { color: "#1c2230" } },
+               min: function (v) { return taNice(Math.min.apply(null, [v.min].concat(lv)), v, -1); },
+               max: function (v) { return taNice(Math.max.apply(null, [v.max].concat(lv)), v, 1); },
+               axisLine: { lineStyle: { color: "#3a4558" } } },
+      dataZoom: [{ type: "inside", start: start, end: 100 }, { type: "slider", start: start, end: 100, height: 18 }],
+      series: series,
+    }, true);
+  }
+
+  function renderList() {
+    var rows = state.data.found.filter(function (f) { return !state.provenOnly || f.proven; });
+    list.innerHTML = "";
+    if (!rows.length) {
+      list.innerHTML = '<p class="empty">No pattern broke out in the last ' + state.days + " bar(s).</p>";
+      return;
+    }
+    rows.forEach(function (f) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "ta-found" + (f.proven ? " ta-found-proven" : "") + (state.pick === f ? " is-on" : "");
+      var side = f.side > 0 ? '<span class="t-buy">LONG</span>' : '<span class="t-sell">SHORT</span>';
+      var proof = f.proven ? "<b>proven</b>" + (f.edge !== null && f.edge !== undefined ? " " + (f.edge >= 0 ? "+" : "") + f.edge.toFixed(2) + " ATR" : "")
+                           : '<span class="dim">no better than chance</span>';
+      b.innerHTML = '<span class="ta-found-name">' + f.label + "</span> " + side +
+        ' <span class="dim">' + (f.mode === "counter" ? "against trend" : f.mode === "trend" ? "with trend" : "") +
+        "</span><br><span class=\"mono dim\">" + f.date + " | entry " + taFmt(f.entry) + " | stop " + taFmt(f.stop) +
+        " | target " + taFmt(f.target) + " | " + taStateText(f) + "</span><br>" + proof;
+      b.addEventListener("click", function () { state.pick = f; renderList(); draw(); });
+      list.appendChild(b);
+    });
+  }
+
+  function load() {
+    fetch("/api/ta/chart/" + encodeURIComponent(asset) + "?days=" + state.days)
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        state.data = d;
+        var want = (location.hash.match(/^#ta-(.+)$/) || [])[1];
+        state.pick = d.found.find(function (f) { return want && (f.name + "-" + f.date) === want; }) ||
+                     d.found.find(function (f) { return f.proven; }) || null;
+        renderList();
+        draw();
+      })
+      .catch(function () { list.innerHTML = '<p class="empty">TA chart failed to load.</p>'; });
+  }
+
+  document.querySelectorAll("[data-ta-days]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      state.days = +b.getAttribute("data-ta-days");
+      document.querySelectorAll("[data-ta-days]").forEach(function (x) { x.classList.toggle("active", x === b); });
+      load();
+    });
+  });
+  var only = document.getElementById("ta-proven-only");
+  if (only) only.addEventListener("change", function () { state.provenOnly = only.checked; renderList(); });
+  window.addEventListener("resize", function () { chart.resize(); });
+  load();
+  return chart;
+}

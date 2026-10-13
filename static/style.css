@@ -1390,3 +1390,18 @@ body { padding-bottom: 30px; }
 .pm { stroke: var(--panel); stroke-width: 1; }
 .pm-long { fill: var(--green); }
 .pm-short { fill: var(--red); }
+
+/* TA: found patterns on a candle chart (asset page) and the "Found now" table (/ta) */
+.ta-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0 10px; }
+.ta-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px; }
+@media (max-width: 900px) { .ta-wrap { grid-template-columns: minmax(0, 1fr); } }
+.ta-chart { width: 100%; height: 380px; min-width: 0; }
+.ta-found-list { max-height: 380px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.ta-found { text-align: left; font: inherit; font-size: 12px; color: var(--text); background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; cursor: pointer; opacity: 0.7; }
+.ta-found-proven { opacity: 1; border-color: rgba(0, 255, 163, 0.35); }
+.ta-found.is-on { outline: 1px solid var(--amber); opacity: 1; }
+.ta-found-name { font-weight: 600; }
+.ta-dim-row td { opacity: 0.6; }
+#found-table a { color: var(--cyan); text-decoration: none; }
+#found-table a:hover { text-decoration: underline; }

@@ -12,6 +12,7 @@ import argparse
 import os
 import sqlite3
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
 from datetime import UTC, datetime
 
 import numpy as np
@@ -165,6 +166,9 @@ def _asset_rows_unsafe(args):
     return sig_rows, lvl_rows, "ok", extra
 
 
+PROGRESS_EVERY = 25
+
+
 def scan(db_path=None, assets=None, horizons=None, jobs=1, holds=None):
     from config import FULL_ASSET_MAP
     from core.track_record import DB_PATH
@@ -179,11 +183,12 @@ def scan(db_path=None, assets=None, horizons=None, jobs=1, holds=None):
     forex = forex_assets()
     work = [(db_path, a, sorted(set(base) | ({holds[a]} if a in holds else set())), forex)
             for a in assets]
-    if jobs > 1:
-        with ProcessPoolExecutor(jobs) as pool:
-            results = list(pool.map(_asset_rows, work))
-    else:
-        results = [_asset_rows(w) for w in work]
+    results = []
+    with ProcessPoolExecutor(jobs) if jobs > 1 else nullcontext() as pool:
+        for k, r in enumerate(pool.map(_asset_rows, work) if pool else map(_asset_rows, work), 1):
+            results.append(r)
+            if k % PROGRESS_EVERY == 0 or k == len(work):     # read by the web UI's scan status
+                print(f"[ta_scan] progress {k}/{len(work)}", flush=True)
     sig = [r for s, _lv, _st, _x in results for r in s]
     lvl = [r for _s, lv, _st, _x in results for r in lv]
     status = [st for _s, _lv, st, _x in results]
@@ -497,6 +502,7 @@ def main():
         return
     assets = [a.strip().upper() for a in args.assets.split(",") if a.strip()] or None
     print(scan(assets=assets, jobs=args.jobs))
+    print("[ta_scan] done", flush=True)       # the web UI's "finished": after the write, not before
     summary()
 
 

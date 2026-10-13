@@ -33,6 +33,7 @@ market_data/
 
 # Logs
 *.log
+ta_scan.lock
 *.log.*
 catboost_info/
 

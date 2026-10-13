@@ -2198,3 +2198,49 @@ def test_the_ta_tab_renders_the_pooled_tables(client, monkeypatch):
     r = client.get("/ta")
     assert "Trend systems by asset class" in r.text and "RUS EXTRA" in r.text
     assert "Patterns with and against the trend" in r.text and "Double top / bottom, short with the trend" in r.text
+
+
+def test_the_ta_tab_has_found_now_and_the_scan_button_and_flags_an_old_scan(client, monkeypatch):
+    from core import dashboard
+    monkeypatch.setattr(dashboard, "ta_summary", lambda: {
+        "signals": [{"name": "rsi_2", "label": "Connors RSI(2)", "family": "oscillator", "assets": 1,
+                     "tested": 1, "proven": 0, "edge": None, "best": []}],
+        "levels": [], "scanned_at": "2020-01-01 09:00"})
+    r = client.get("/ta")
+    assert r.status_code == 200 and "Found now" in r.text and 'id="ta-scan-btn"' in r.text
+    assert "older than 7 days" in r.text and "/static/js/ta_found.js" in r.text
+
+
+def test_the_found_api_passes_the_window_and_readiness(client, monkeypatch):
+    from core.ta import found
+    seen = []
+    monkeypatch.setattr(found, "found_universe", lambda days=5, db_path=None, wait=False: (
+        seen.append(days) or ([{"asset": "BTC", "proven": True}], False)))
+    monkeypatch.setattr(found, "last_error", lambda: None)
+    assert client.get("/api/ta/found?days=20").json() == {
+        "rows": [{"asset": "BTC", "proven": True}], "ready": False, "error": None}
+    client.get("/api/ta/found?days=7")
+    assert seen == [20, 5]          # an unknown window falls back to 5
+
+
+def test_the_chart_api_knows_only_listed_assets(client, monkeypatch):
+    from core.ta import found
+    monkeypatch.setattr(found, "chart", lambda a, days=20, db_path=None: {"bars": [], "found": [], "asset": a})
+    assert client.get("/api/ta/chart/nope").status_code == 404
+    assert client.get("/api/ta/chart/btc").json()["asset"] == "BTC"
+
+
+def test_the_scan_api_starts_through_the_runner(client, monkeypatch):
+    from core.ta import scan_runner
+    monkeypatch.setattr(scan_runner, "start", lambda: (False, "a scan is already running"))
+    monkeypatch.setattr(scan_runner, "status", lambda: {"running": True, "done": 3, "total": 9})
+    r = client.post("/api/ta/scan").json()
+    assert r["started"] is False and r["why"] == "a scan is already running" and r["done"] == 3
+
+
+def test_the_card_carries_the_ta_chart(client, monkeypatch):
+    from core.ta import live
+    monkeypatch.setattr(live, "asset_panel", lambda a, db_path=None: {
+        "events": [], "stats": [], "levels": [], "nearest": {"support": None, "resistance": None}})
+    r = client.get("/asset/BTC")
+    assert r.status_code == 200 and 'id="ta-chart"' in r.text and 'taChart("ta-chart", "ta-found-list", "BTC")' in r.text

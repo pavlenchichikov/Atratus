@@ -70,6 +70,18 @@
 {% if ta %}
 <section class="panel fade">
   <div class="panel-head" data-fold="panel"><h2>Technical analysis</h2></div>
+  <div class="ta-bar">
+    <span class="dim">patterns that broke out in the last</span>
+    <div class="filters">{% for n in (1, 5, 20) %}<button type="button" class="fbtn{% if n == 20 %} active{% endif %}" data-ta-days="{{ n }}">{{ n }} d</button>{% endfor %}</div>
+    <label class="dim"><input type="checkbox" id="ta-proven-only"> proven only</label>
+  </div>
+  <div class="ta-wrap">
+    <div id="ta-chart" class="ta-chart"></div>
+    <div id="ta-found-list" class="ta-found-list"><p class="empty">loading...</p></div>
+  </div>
+  <p class="help">Click a pattern to draw it: its pivots, the breakout (the marker), the entry, the stop and the
+  measured target. Bright = proven: across all assets (or its class) its trades beat random entries on bars of the
+  same direction and size, in both halves of history. Grey dashed = recognised, but no better than chance.</p>
   {% if ta.events %}
   <table class="grid mono"><thead><tr><th>Fired today</th><th>Side</th><th>Status</th></tr></thead>
     <tbody>{% for e in ta.events %}<tr><td>{{ e.label }}</td><td>{{ 'LONG' if e.side > 0 else 'SHORT' }}</td>
@@ -479,6 +491,8 @@
 </section>
 <script src="/static/echarts.min.js"></script>
 <script src="/static/js/charts.js"></script>
+<script src="/static/js/ta_chart.js"></script>
+<script>taChart("ta-chart", "ta-found-list", {{ asset | tojson }});</script>
 <script>
 fetch("/api/ohlc/{{ asset }}?days=120")
   .then(function (r) { return r.json(); })

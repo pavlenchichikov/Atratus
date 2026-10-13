@@ -265,7 +265,8 @@ def bar_geometry(d, events, name):
         stop = lo[a:t + 1].min() if side > 0 else hi[a:t + 1].max()
         out.append({"name": name, "bar": int(t), "side": side, "level": float(cl[t]),
                     "stop": float(stop), "target": float(cl[t] + side * BAR_R * abs(cl[t] - stop)),
-                    "bar_pattern": True})
+                    "bar_pattern": True, "points": [], "draw": "box",
+                    "box": [int(a), int(t), float(lo[a:t + 1].min()), float(hi[a:t + 1].max())]})
     return out
 
 

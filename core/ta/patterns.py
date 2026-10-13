@@ -18,6 +18,13 @@ SHAPES = ("head_shoulders", "double_top_bottom", "triple_top_bottom", "triangle_
           "triangle_descending", "triangle_symmetric", "wedge", "rectangle", "broadening",
           "cup_handle", "channel", "diamond", "v_turn", "rounding", "island", "flag", "abcd",
           *HARMONICS)
+# drawing in the web UI: the pivots that form each shape and how to join them ("rails": a
+# line through the highs and one through the lows; "zigzag": pivot to pivot)
+PIVOTS = {"head_shoulders": 5, "triple_top_bottom": 5, "diamond": 6, "v_turn": 2, "double_top_bottom": 3,
+          "triangle_ascending": 4, "triangle_descending": 4, "triangle_symmetric": 4, "wedge": 4,
+          "rectangle": 4, "broadening": 4, "cup_handle": 4}
+RAILS = {"triangle_ascending", "triangle_descending", "triangle_symmetric", "wedge", "rectangle",
+         "broadening", "channel"}
 V_BARS, V_DEPTH = 10, 4.0      # a V: a swing of >= 4 ATR within 10 bars, then a break back
 ROUND_W, ROUND_R2 = 60, 0.8    # a rounding bottom/top: a 60-bar parabola that fits (R2 >= 0.8)
 ISLAND_MAX = 10                # an island: at most 10 bars between the two gaps
@@ -49,8 +56,9 @@ def _near(a, b, tol):
 
 def swing_shapes(d, geometry=None):
     """{shape: +1/-1/0 per bar}. With a `geometry` list, each breakout also appends
-    {name, bar, side, level, stop, target}: stop = the shape's last swing on the other
-    side, target = the level plus the shape's height (the measured move)."""
+    {name, bar, side, level, stop, target, points, draw}: stop = the shape's last swing on
+    the other side, target = the level plus the shape's height (the measured move); points
+    [[bar, price, "H"|"L"], ...] are the pivots that form it, for drawing only."""
     close = d.close.to_numpy(dtype=float)
     A = atr(d.high, d.low, d.close).to_numpy()
     out = {k: np.zeros(len(close), dtype="int8") for k in SHAPES}
@@ -77,7 +85,8 @@ def swing_shapes(d, geometry=None):
             opp = [x["price"] for x in s if x["kind"] == ("L" if side > 0 else "H")]
             geometry.append({"name": name, "bar": t, "side": side, "level": float(level),
                              "stop": float(opp[-1]) if opp else None,
-                             "target": float(level + side * (height or (max(p) - min(p))))})
+                             "target": float(level + side * (height or (max(p) - min(p)))),
+                             **_drawing(name, s[-PIVOTS[name]:])})
         if len(s) >= 5:
             a, b, c, e, f = p[-5:]                    # H L H L H  or  L H L H L
             if kinds.endswith("HLHLH") and c > a + tol and c > f + tol and _near(a, f, 2 * tol):
@@ -100,7 +109,8 @@ def swing_shapes(d, geometry=None):
                             seen.add((name, conf))
                             # stop beyond D, target the classic 0.618 retracement of AD
                             geometry.append({"name": name, "bar": conf, "side": side, "level": float(d_),
-                                             "stop": float(d_), "target": float(d_ + side * 0.618 * ad)})
+                                             "stop": float(d_), "target": float(d_ + side * 0.618 * ad),
+                                             **_drawing(name, s[-5:])})
             if len(s) >= 6 and kinds[-6:] in ("HLHLHL", "LHLHLH"):
                 six = s[-6:]
                 hs6 = [x["price"] for x in six if x["kind"] == "H"]
@@ -118,7 +128,8 @@ def swing_shapes(d, geometry=None):
                 seen.add(("abcd", conf))
                 if geometry is not None:
                     geometry.append({"name": "abcd", "bar": conf, "side": side, "level": float(pd_),
-                                     "stop": float(pd_), "target": float(pd_ + side * 0.618 * abs(pd_ - pa))})
+                                     "stop": float(pd_), "target": float(pd_ + side * 0.618 * abs(pd_ - pa)),
+                                     **_drawing("abcd", s[-4:])})
         if len(s) >= 2:
             x0, x1 = s[-2], s[-1]
             if x1["i"] - x0["i"] <= V_BARS and abs(x0["price"] - x1["price"]) >= V_DEPTH * A[conf]:
@@ -171,6 +182,11 @@ def swing_shapes(d, geometry=None):
     return out
 
 
+def _drawing(name, pivots):
+    return {"points": [[int(x["i"]), float(x["price"]), x["kind"]] for x in pivots],
+            "draw": "rails" if name in RAILS else "zigzag"}
+
+
 def _one_per_move(out, name, geometry):
     """Keep a break only if no break of the same side came in the EXPIRY bars before it;
     walked in time order, so a kept event depends on earlier ones only (no look-ahead)."""
@@ -211,7 +227,8 @@ def _channel_break(out, close, start, hsw, lsw, geometry, seen):
             seen.add(("channel", t))
             level, other = (up, lo) if side > 0 else (lo, up)
             geometry.append({"name": "channel", "bar": t, "side": side, "level": float(level),
-                             "stop": float(other), "target": float(level + side * abs(up - lo))})
+                             "stop": float(other), "target": float(level + side * abs(up - lo)),
+                             **_drawing("channel", sorted(hsw + lsw, key=lambda x: x["i"]))})
         return
 
 
@@ -246,8 +263,10 @@ def _rounding(d, out, A, geometry):
         if side * (c[t] - rim) > 0 and side * (c[t - 1] - rim) <= 0:
             out[t], last = side, t
             if geometry is not None:
+                ks = np.linspace(0, w - 1, 9).astype(int)       # the fitted bowl, for drawing
                 geometry.append({"name": "rounding", "bar": t, "side": side, "level": float(rim),
-                                 "stop": float(ext), "target": float(rim + (rim - ext))})
+                                 "stop": float(ext), "target": float(rim + (rim - ext)),
+                                 "points": [[int(j + k), float(fit[j, k]), ""] for k in ks], "draw": "curve"})
 
 
 def _island(d, out, A, geometry):
@@ -286,7 +305,9 @@ def _island(d, out, A, geometry):
                 out[t] = side
                 if geometry is not None:     # level = the island's edge the gap left behind
                     geometry.append({"name": "island", "bar": t, "side": side, "level": float(level),
-                                     "stop": float(stop), "target": float(level + side * (isl_hi - isl_lo))})
+                                     "stop": float(stop), "target": float(level + side * (isl_hi - isl_lo)),
+                                     "points": [], "draw": "box",
+                                     "box": [int(g), int(t - 1), float(isl_lo), float(isl_hi)]})
                 break
 
 
@@ -317,6 +338,9 @@ def flag(d, impulse_bars=10, pause_bars=5, geometry=None, A=None):
         if geometry is not None:
             side = int(out[t])
             level, stop = (hi_p, lo_p) if side > 0 else (lo_p, hi_p)
+            a0 = p0 - 1 - impulse_bars          # the pole, then the pause as a box
             geometry.append({"name": "flag", "bar": t, "side": side, "level": float(level),
-                             "stop": float(stop), "target": float(level + side * abs(imp))})
+                             "stop": float(stop), "target": float(level + side * abs(imp)),
+                             "points": [[int(a0), float(c[a0]), ""], [int(p0 - 1), float(c[p0 - 1]), ""]],
+                             "draw": "zigzag", "box": [int(p0), int(p1), float(lo_p), float(hi_p)]})
     return out
