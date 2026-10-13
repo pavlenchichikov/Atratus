@@ -199,6 +199,8 @@ MIN_HEIGHT_ATR = 3.0   # pattern height (the measured move) in ATR
 VOL_CHOSEN_BEFORE = "2022-07-27"   # the filter was chosen on breakouts before this date
 FAMILIES = ("_trend_long", "_trend_short", "_trend_long_vol", "_trend_short_vol")
 MIN_OWN_T = 1.0        # a pattern proven via its family must still lean its own way
+MIN_SIDE_T = 1.645     # a side carried by its shape's both-sides test: one-sided 5% itself (10-13:
+                       # at 1.0 a null side next to a real one was carried ~9% of the time)
 MIN_OWN_T_CDL = 1.96   # candle members share trades (two bases on one bar = one trade): the
                        # family lends them less, so they must nearly stand alone
 EXPIRY = 40            # bars a pattern trade may last
@@ -322,7 +324,10 @@ def pooled_patterns(records, min_n=30, split=0.7):
 
     t is cluster-robust by (asset, calendar month): trades of one asset opened days apart
     overlap for most of their 40 bars and are not independent (10-13: naive t was 1.3-1.45x
-    too large on candles). Records without an asset are treated as independent."""
+    too large on candles). Records without an asset are treated as independent.
+
+    Each shape also gets a both-sides row ("<shape>_trend_both[_vol]", kind "sides"): its long
+    and short trades in one test, twice the sample. The sides share no trade."""
     if not records:
         return {}
     plain = [x[6] for x in records if not x[0].endswith("_vol")] or [x[6] for x in records]
@@ -339,6 +344,9 @@ def pooled_patterns(records, min_n=30, split=0.7):
         cluster = (asset, ts.year, ts.month) if asset is not None else ("#", k)
         row = (r - rp, hit, hp, int(day >= cut), cluster)
         by.setdefault(sig, []).append(row)
+        both = _both_of(sig)
+        if both:
+            by.setdefault(both, []).append(row)
         fam = _family_of(sig)
         if fam:
             key = (asset, day, side) if asset is not None else ("#", k)
@@ -362,9 +370,20 @@ def pooled_patterns(records, min_n=30, split=0.7):
                     "hit": float(np.mean([x[1] for x in rows])),
                     "placebo_hit": float(np.mean([x[2] for x in rows])),
                     "t": t, "p": float(norm.sf(t)), "var": float(max(var, sd * sd / len(dlt))),
-                    "kind": "family" if sig.startswith("family_") else "pattern"}
+                    "kind": ("family" if sig.startswith("family_")
+                             else "sides" if "_trend_both" in sig else "pattern")}
     _shrink(out)
     return out
+
+
+def _both_of(sig):
+    """The both-sides row of a pattern's side row, None for family rows."""
+    if sig.startswith("family_"):
+        return None
+    for s in ("_trend_long", "_trend_short"):
+        if s in sig:
+            return sig.replace(s, "_trend_both")
+    return None
 
 
 def _cluster_var(x, clusters):

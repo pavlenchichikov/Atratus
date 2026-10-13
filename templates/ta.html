@@ -39,10 +39,13 @@
     <td>{{ "%.0f"|format(r.hit * 100) }}%</td><td>{{ "%.0f"|format(r.placebo_hit * 100) }}%</td>
     <td>{{ "%+.2f"|format(r.shrunk) if r.shrunk is number else '-' }}</td>
     <td>{{ "%.3f"|format(r.q) if r.q is not none else '-' }}</td>
-    <td>{% if r.proven %}<b>yes</b>{% if r.proven_by == 'family' %} via family{% endif %}{% else %}-{% endif %}</td></tr>{% endfor %}</tbody></table>
+    <td>{% if r.kind == 'sides' %}{{ 'pool holds' if r.proven else '-' }}{% elif r.proven %}<b>yes</b>{% if r.proven_by == 'family' %} via family{% elif r.proven_by == 'sides' %} via both sides{% endif %}{% else %}-{% endif %}</td></tr>{% endfor %}</tbody></table>
   <p class="help">Volume-confirmed: the breakout bar trades at least 1.5x its 20-bar average volume and the
   pattern is at least 3 ATR tall (chosen on data before mid-2022, checked once on the rest). "Via family": the
-  pattern's own sample is small, so it is judged with all patterns of its side; it must still be positive itself.</p>
+  pattern's own sample is small, so it is judged with all patterns of its side; it must still be positive itself.
+  "Both sides": the shape's long and short trades in one test, not a signal itself ("pool holds" when it passes);
+  "via both sides": a side proven by it, positive in both halves, one-sided 5% itself and not different from the
+  other side.</p>
 </section>
 {% endif %}
 <section class="panel fade">

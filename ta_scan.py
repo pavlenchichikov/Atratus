@@ -219,7 +219,7 @@ def scan(db_path=None, assets=None, horizons=None, jobs=1, holds=None):
     return {"signals": len(sig), "levels": len(lvl), "proven": proven, "skipped": skipped,
             "corrupt": corrupt, "rangeless": rangeless,
             "trend_proven": sum(r["proven"] for r in trend_rows),
-            "pattern_proven": sum(r["proven"] for r in pattern_rows)}
+            "pattern_proven": sum(r["proven"] for r in pattern_rows if r["kind"] != "sides")}
 
 
 def _class_of(asset):
@@ -280,14 +280,18 @@ def _pooled(extras, costs, alpha, now):
             name = sig.label if sig else base
         else:
             name = LABELS.get(base, base)
+        side = "both sides" if side == "both" else side
         label = "%s, %s with the trend%s" % (name, side, ", volume-confirmed" if k.endswith("_vol") else "")
         pattern_rows.append({"signal": k, "label": label, **v, "scanned_at": now})
     # one BH per family of hypotheses: ~260 mostly empty trend tests must not dilute the
     # ~20 pattern tests (10-13: they hid two proven patterns at q 0.012 behind q 0.2)
     edges = [r for r in trend_rows if r["kind"] == "edge"]
-    candles = [r for r in pattern_rows if r["signal"].startswith(("cdl_", "family_cdl"))]
-    charts = [r for r in pattern_rows if not r["signal"].startswith(("cdl_", "family_cdl"))]
-    for family in (edges, charts, candles):
+    # both-sides rows pool rows already tested: their own family, so they cannot dilute the sides
+    pools = [r for r in pattern_rows if r["kind"] == "sides"]
+    sides = [r for r in pattern_rows if r["kind"] != "sides"]
+    candles = [r for r in sides if r["signal"].startswith(("cdl_", "family_cdl"))]
+    charts = [r for r in sides if not r["signal"].startswith(("cdl_", "family_cdl"))]
+    for family in (edges, charts, candles, pools):
         for r, qq in zip(family, ev.bh([r["p"] for r in family], alpha)):
             r["q"] = qq
     for r in trend_rows:
@@ -299,7 +303,9 @@ def _pooled(extras, costs, alpha, now):
 def _prove_patterns(rows, alpha):
     """Own proof: q within the pattern family and a positive edge in both halves. Family
     proof for the rest: the family is proven, the pattern's own edge is positive and its
-    family-weighted (shrunk) edge stays above zero by 1.96 sd. q must already be set;
+    family-weighted (shrunk) edge stays above zero by 1.96 sd. Sides proof: the shape's
+    both-sides test is proven, the side holds in both halves with t >= MIN_SIDE_T and does
+    not differ from the other side by 1.96 sd. q must already be set;
     when it is not (a direct call), it is computed here within the rows."""
     if any("q" not in r for r in rows):
         for r, qq in zip(rows, ev.bh([r["p"] for r in rows], alpha)):
@@ -324,6 +330,20 @@ def _prove_patterns(rows, alpha):
         if (holds(r) and r["t"] >= floor
                 and r.get("shrunk") is not None and r["shrunk"] - 1.96 * r["shrunk_sd"] > 0):
             r["proven"], r["proven_by"] = 1, "family"
+    by = {r["signal"]: r for r in rows}
+    for r in rows:
+        both = ev._both_of(r["signal"])
+        if r["proven"] or r.get("kind") != "pattern" or not both or not own.get(both):
+            continue
+        # the other side lends trades, not a verdict: this side must hold up itself and the
+        # two must not differ, or one strong side would carry a dead one
+        other = by.get(r["signal"].replace("_trend_long", "_trend_SIDE").replace("_trend_short", "_trend_long")
+                       .replace("_trend_SIDE", "_trend_short"))
+        if other is None or not (r.get("var") and other.get("var")):
+            continue            # nothing to compare with: the pool is mostly this side
+        same = abs(r["edge"] - other["edge"]) < 1.96 * (r["var"] + other["var"]) ** 0.5
+        if holds(r) and r["t"] >= ev.MIN_SIDE_T and same:
+            r["proven"], r["proven_by"] = 1, "sides"
 
 
 def _mark_pooled(sig, trend_rows, pattern_rows):
@@ -358,6 +378,10 @@ def _mark_pooled(sig, trend_rows, pattern_rows):
                 f = pats[t["family"]]
                 evidence += ("; proven with its family (%d breakouts, %+.2f ATR), family-weighted "
                              "%+.2f ATR" % (f["n"], f["edge"], t["shrunk"]))
+            b = pats.get(ev._both_of(r["signal"]) or "")
+            if t.get("proven_by") == "sides" and b is not None:
+                evidence += ("; proven with both sides of the shape (%d signals, %+.2f ATR, halves "
+                             "%+.2f/%+.2f)" % (b["n"], b["edge"], b["edge0"], b["edge1"]))
             r.update(scope="universe", q=t["q"], proven=t["proven"], bar=None, evidence=evidence)
 
 
@@ -378,6 +402,7 @@ def summary(db_path=None):
                     "FROM ta_trend_stats WHERE proven = 1 ORDER BY kind, scope, sharpe DESC").fetchall()
                 pattern_rows = con.execute(
                     "SELECT signal, n, edge, hit, placebo_hit, q, proven FROM ta_pattern_stats "
+                    "WHERE signal NOT LIKE '%\\_trend\\_both%' ESCAPE '\\' "
                     "ORDER BY proven DESC, edge DESC").fetchall()
                 try:
                     by = dict(con.execute("SELECT signal, proven_by FROM ta_pattern_stats"))
