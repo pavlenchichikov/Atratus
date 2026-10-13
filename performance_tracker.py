@@ -1202,18 +1202,29 @@ def _rec_outcome(row, df):
     lo, hi, stop, target = row["entry_low"], row["entry_high"], row["stop"], row["target"]
     first = "neither"
     touched = stop_hit = target_hit = 0
-    for _, b in path.iterrows():
-        if lo is not None and hi is not None and b["low"] <= hi and b["high"] >= lo:
-            touched = 1
+    no_zone = lo is None or hi is None
+    for k, (_, b) in enumerate(path.iterrows(), start=1):
+        touch_bar = False
+        if not touched and (no_zone or (b["low"] <= hi and b["high"] >= lo)):
+            touched, touch_bar = 1, True
+        if not touched:
+            # no position until the entry zone is reached: a stop or target hit
+            # before then belongs to a trade that was never opened
+            continue
         s_hit = bool(stop is not None and side
                      and ((b["low"] <= stop) if side > 0 else (b["high"] >= stop)))
-        t_hit = bool(target is not None and side
+        # on the bar that fills the entry, a target print may have come first:
+        # only the stop is credited there (the conservative order)
+        t_hit = bool(target is not None and side and not touch_bar
                      and ((b["high"] >= target) if side > 0 else (b["low"] <= target)))
         if first == "neither" and (s_hit or t_hit):
             # both inside one daily bar: the stop is assumed to have come first
             first = "stop" if s_hit else "target"
+            out["bars_to_outcome"] = k
         stop_hit |= int(s_hit)
         target_hit |= int(t_hit)
+    if no_zone:
+        touched = 0
     head = row["headline"]
     if head in ("ENTER LONG", "ENTER SHORT", "HOLD"):
         correct = int(side * ret > 0)
@@ -1234,10 +1245,17 @@ def update_recommendation_outcomes():
         con.row_factory = sqlite3.Row
         cur = con.cursor()
         _ensure_rec_table(cur)
-        rows = cur.execute("SELECT rowid, * FROM recommendation_log "
-                           "WHERE actual_ret IS NULL").fetchall()
+        rows = cur.execute("SELECT rowid, * FROM recommendation_log WHERE actual_ret IS NULL "
+                           "AND (hit_first IS NULL OR hit_first != 'no_bar')").fetchall()
         for r in rows:
-            out = _rec_outcome(r, _load_ohlc(r["asset"], cache))
+            df = _load_ohlc(r["asset"], cache)
+            day = pd.Timestamp(r["date"]).normalize()
+            if df is not None and len(df) and day not in df.index and day < df.index[-1]:
+                # dated on a day the asset never traded: nothing can ever score it
+                cur.execute("UPDATE recommendation_log SET hit_first='no_bar' WHERE rowid=?",
+                            (r["rowid"],))
+                continue
+            out = _rec_outcome(r, df)
             if out is None:
                 continue
             sets = ", ".join(f"{k}=?" for k in out)
@@ -1248,12 +1266,18 @@ def update_recommendation_outcomes():
     return done
 
 
+def _has_table(cur, name):
+    return cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                       (name,)).fetchone() is not None
+
+
 def recommendation_rows(asset=None, limit=60):
     """Journal rows newest first, for the card and the Accuracy panel."""
     with _conn() as con:
         con.row_factory = sqlite3.Row
         cur = con.cursor()
-        _ensure_rec_table(cur)
+        if not _has_table(cur, "recommendation_log"):
+            return []
         q, args = "SELECT * FROM recommendation_log", ()
         if asset:
             q, args = q + " WHERE asset=?", (asset,)
@@ -1315,15 +1339,18 @@ def update_rec_intraday_outcomes():
     return done
 
 
-def recommendation_record(asset, rule="rec-v1"):
+def recommendation_record(asset, rule=None):
     """Matured ENTER outcomes of the journal for one asset, oldest first.
 
     The same question the replay over prediction_log asks: did the close move
     in the ENTER's side over the hold. It holds for every row whose timing
     decision was an ENTER, whatever headline was shown over it."""
+    from core.recommendation import RULE_VERSION
+    rule = rule or RULE_VERSION
     with _conn() as con:
         cur = con.cursor()
-        _ensure_rec_table(cur)
+        if not _has_table(cur, "recommendation_log"):
+            return []
         rows = cur.execute(
             "SELECT CASE WHEN timing_action = 'ENTER:+1' THEN actual_ret > 0 "
             "ELSE actual_ret < 0 END FROM recommendation_log "
@@ -1342,13 +1369,14 @@ def recommendation_summary(days=None):
     from core.recommendation import wilson_lower
     with _conn() as con:
         cur = con.cursor()
-        _ensure_rec_table(cur)
-        q = ("SELECT headline, correct, timing_action, actual_ret, stop_hit, "
-             "target_hit FROM recommendation_log WHERE actual_ret IS NOT NULL")
-        args = ()
-        if days:
-            q, args = q + " AND date >= ?", (_date_filter(days),)
-        rows = cur.execute(q, args).fetchall()
+        rows = []
+        if _has_table(cur, "recommendation_log"):
+            q = ("SELECT headline, correct, timing_action, actual_ret, stop_hit, target_hit, "
+                 "side, stop, target FROM recommendation_log WHERE actual_ret IS NOT NULL")
+            args = ()
+            if days:
+                q, args = q + " AND date >= ?", (_date_filter(days),)
+            rows = cur.execute(q, args).fetchall()
 
     def line(kind, xs):
         n, k = len(xs), sum(xs)
@@ -1360,7 +1388,8 @@ def recommendation_summary(days=None):
     kinds = {"ENTER": [], "EXIT": [], "HOLD": [], "FLAT": []}
     raw = []
     stops = targets = 0
-    for head, corr, act, ret, s_hit, t_hit in rows:
+    with_stop = with_target = 0
+    for head, corr, act, ret, s_hit, t_hit, side, stop, target in rows:
         key = "ENTER" if (head or "").startswith("ENTER") else head
         if corr is not None and key in kinds:
             kinds[key].append(int(corr))
@@ -1368,12 +1397,76 @@ def recommendation_summary(days=None):
         # lines compare the gate and not two different yardsticks
         if act in ("ENTER:+1", "ENTER:-1") and ret:
             raw.append(int((ret > 0) == (act == "ENTER:+1")))
-        stops += s_hit or 0
-        targets += t_hit or 0
+        # shares among rows that had a position side and the level in question
+        if side and stop is not None:
+            with_stop += 1
+            stops += s_hit or 0
+        if side and target is not None:
+            with_target += 1
+            targets += t_hit or 0
     n = len(rows)
     return {"rows": [line(k, v) for k, v in kinds.items()] + [line("RAW ENTER", raw)],
-            "n": n, "stop_share": stops / n if n else None,
-            "target_share": targets / n if n else None}
+            "n": n, "stop_share": stops / with_stop if with_stop else None,
+            "target_share": targets / with_target if with_target else None}
+
+
+def _ensure_ta_log(cur):
+    cur.execute("CREATE TABLE IF NOT EXISTS ta_signal_log (date TEXT, asset TEXT, signal TEXT, "
+                "side INTEGER, horizon INTEGER, actual_ret REAL, correct INTEGER)")
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_ta_log "
+                "ON ta_signal_log (date, asset, signal, horizon)")
+
+
+def log_ta_events(rows):
+    """Journal today's TA events, one row per signal and horizon; returns rows written."""
+    written = 0
+    with _conn() as con:
+        cur = con.cursor()
+        _ensure_ta_log(cur)
+        for r in rows:
+            cur.execute("INSERT OR IGNORE INTO ta_signal_log (date, asset, signal, side, horizon) "
+                        "VALUES (?,?,?,?,?)",
+                        (r["date"], r["asset"], r["signal"], int(r["side"]), int(r["horizon"])))
+            written += cur.rowcount
+        con.commit()
+    return written
+
+
+def update_ta_outcomes():
+    """Score TA events whose horizon has elapsed; returns rows resolved."""
+    done, cache = 0, {}
+    with _conn() as con:
+        con.row_factory = sqlite3.Row
+        cur = con.cursor()
+        _ensure_ta_log(cur)
+        rows = cur.execute("SELECT rowid, * FROM ta_signal_log WHERE actual_ret IS NULL").fetchall()
+        for r in rows:
+            df = _load_ohlc(r["asset"], cache)
+            day = pd.Timestamp(r["date"]).normalize()
+            if df is None or day not in df.index:
+                continue
+            i = df.index.get_loc(day)
+            if i + r["horizon"] >= len(df):
+                continue
+            ret = float(df["close"].iloc[i + r["horizon"]]) / float(df["close"].iloc[i]) - 1
+            correct = None if ret == 0 else int((ret > 0) == (r["side"] > 0))
+            cur.execute("UPDATE ta_signal_log SET actual_ret=?, correct=? WHERE rowid=?",
+                        (ret, correct, r["rowid"]))
+            done += 1
+        con.commit()
+    return done
+
+
+def ta_live_record(asset, signal, horizon):
+    """Matured outcomes of one signal on one asset and horizon, oldest first."""
+    with _conn() as con:
+        cur = con.cursor()
+        if not _has_table(cur, "ta_signal_log"):
+            return []
+        rows = cur.execute("SELECT correct FROM ta_signal_log WHERE asset=? AND signal=? AND "
+                           "horizon=? AND correct IS NOT NULL ORDER BY date",
+                           (asset, signal, horizon)).fetchall()
+    return [bool(c) for (c,) in rows]
 
 
 def calibration(buckets=None, db_path=None):

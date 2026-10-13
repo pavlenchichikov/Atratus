@@ -1,0 +1,77 @@
+"""Live TA: today's events, a journal reconciled against fact, and suspension."""
+import sqlite3
+
+import pandas as pd
+import pytest
+
+import performance_tracker as pt
+from core.ta import live
+from tests.test_ta_signals import _ohlcv
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    path = str(tmp_path / "market.db")
+    monkeypatch.setattr(pt, "DB_PATH", path)
+    monkeypatch.setattr(pt, "_ENGINE", None)
+    return path
+
+
+def test_today_events_match_the_full_history_on_the_last_bar():
+    from core.ta import signals
+    df = _ohlcv(n=1500)
+    full = signals.signal_table(df, True).iloc[-1]
+    got = {e["signal"]: e["side"] for e in live.today_events(df, True)}
+    want = {k: int(v) for k, v in full.items() if v}
+    assert got == want
+
+
+def test_journal_reconciles_and_never_doubles(db):
+    rows = [{"date": "2026-01-01", "asset": "XX", "signal": "rsi_14", "side": 1, "horizon": 2}]
+    assert pt.log_ta_events(rows) == 1 and pt.log_ta_events(rows) == 0
+    con = sqlite3.connect(db)
+    pd.DataFrame({"Date": ["2026-01-01", "2026-01-02", "2026-01-05"], "Open": [1, 1, 1],
+                  "High": [1, 1, 1], "Low": [1, 1, 1], "Close": [100, 101, 103]}).to_sql("xx", con, index=False)
+    con.commit()
+    con.close()
+    assert pt.update_ta_outcomes() == 1
+    assert pt.ta_live_record("XX", "rsi_14", 2) == [True]
+
+
+def test_suspension_needs_thirty_events_below_drift():
+    assert not live.suspended([False] * 29, 0.5)
+    assert live.suspended([False] * 20 + [True] * 10, 0.5)
+    assert not live.suspended([True] * 20 + [False] * 10, 0.5)
+
+
+def test_proven_events_empty_before_any_scan(db):
+    assert live.proven_events(db) == {}
+
+
+def _stats_db(path, rows):
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE ta_signal_stats (asset, signal, family, horizon, n, hits, bar, p, q, "
+                "n0, hits0, drift0, need0, lower0, pass0, n1, hits1, drift1, need1, lower1, pass1, "
+                "proven, scanned_at)")
+    for r in rows:
+        con.execute("INSERT INTO ta_signal_stats (asset, signal, horizon, n, hits, bar, q, drift0, "
+                    "drift1, lower1, proven) VALUES (?,?,?,?,?,?,?,?,?,?,?)", r)
+    con.commit()
+    con.close()
+
+
+def test_proven_events_carry_their_date_and_counts_only_match_the_ticket_date(db):
+    _stats_db(db, [("XX", "rsi_2", 5, 80, 50, 0.55, 0.01, 0.5, 0.5, 0.58, 1)])
+    pt.log_ta_events([{"date": "2026-10-12", "asset": "XX", "signal": "rsi_2", "side": 1, "horizon": 5}])
+    ev = live.proven_events(db)["XX"][0]
+    assert ev["date"] == "2026-10-12"
+    assert live.today_counts(db, dates={"XX": "2026-10-13"}) == {}
+    assert live.today_counts(db, dates={"XX": "2026-10-12"})["XX"]["up"] == 1
+
+
+def test_proven_map_is_not_cut_by_the_display_limit(db):
+    rows = [("XX", f"s{i}", 5, 80, 60, 0.6, 0.5, 0.5, 0.5, 0.70, 0) for i in range(20)]
+    rows.append(("XX", "rsi_2", 5, 80, 50, 0.55, 0.01, 0.5, 0.5, 0.58, 1))
+    _stats_db(db, rows)
+    with sqlite3.connect(db) as con:
+        assert live.proven_map(con, "XX") == {("rsi_2", 5): 0.5}

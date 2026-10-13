@@ -2110,3 +2110,26 @@ def test_intraday_refresh_keeps_the_cached_tickets(client, monkeypatch):
     monkeypatch.setattr(dashboard, "cache_clear", lambda *n, keep=(): kept.append(keep))
     client.post("/api/intraday/BTC/refresh")
     assert kept and "recommendations" in kept[0]
+
+
+def test_card_shows_the_ta_panel_and_today_the_ta_column(client, monkeypatch):
+    from core import dashboard
+    from core.ta import live
+    monkeypatch.setattr(dashboard, "recommendations", lambda: {"BTC": _today_ticket()})
+    monkeypatch.setattr(live, "asset_panel", lambda a, db_path=None: {
+        "events": [{"signal": "rsi_14", "label": "RSI(14) back out of 30 / 70", "side": 1,
+                    "proven": False, "suspended": False}],
+        "stats": [], "levels": [], "nearest": {"support": None, "resistance": None}})
+    monkeypatch.setattr(live, "today_counts",
+                        lambda db_path=None, dates=None: {"BTC": {"up": 3, "down": 1, "proven": 0}})
+    r = client.get("/asset/BTC")
+    assert r.status_code == 200 and "Technical analysis" in r.text and "RSI(14) back out" in r.text
+    t = client.get("/today")
+    assert t.status_code == 200 and "3 up 1 down" in t.text
+
+
+def test_card_and_today_render_before_any_scan(client, monkeypatch):
+    from core import dashboard
+    monkeypatch.setattr(dashboard, "recommendations", lambda: {"BTC": _today_ticket()})
+    assert client.get("/asset/BTC").status_code == 200
+    assert client.get("/today?proven_ta=1").status_code == 200

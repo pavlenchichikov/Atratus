@@ -46,6 +46,10 @@
   <div class="stats">
     <div class="stat"><span class="stat-label">Entry zone</span><span class="stat-value mono">{% if ticket.entry_low is not none and ticket.entry_high is not none %}{{ "%.4g"|format(ticket.entry_low) }} - {{ "%.4g"|format(ticket.entry_high) }}{% else %}-{% endif %}</span></div>
     <div class="stat"><span class="stat-label">Stop</span><span class="stat-value mono">{% if ticket.stop is not none %}{{ "%.4g"|format(ticket.stop) }}{% else %}-{% endif %}</span></div>
+{% if ta and (ta.nearest.support or ta.nearest.resistance) %}<div class="stat"><span class="stat-label">TA levels</span><span class="stat-value mono">
+{% if ta.nearest.support %}support {{ "%.4g"|format(ta.nearest.support[0]) }} (holds {{ "%.0f"|format((ta.nearest.support[2] or 0) * 100) }}% vs {{ "%.0f"|format((ta.nearest.support[3] or 0) * 100) }}% placebo){% endif %}
+{% if ta.nearest.resistance %} resistance {{ "%.4g"|format(ta.nearest.resistance[0]) }} (holds {{ "%.0f"|format((ta.nearest.resistance[2] or 0) * 100) }}% vs {{ "%.0f"|format((ta.nearest.resistance[3] or 0) * 100) }}% placebo){% endif %}
+</span></div>{% endif %}
     <div class="stat"><span class="stat-label">Target</span><span class="stat-value mono">{% if ticket.target %}{{ "%.4g"|format(ticket.target) }}{% else %}-{% endif %}</span></div>
     <div class="stat"><span class="stat-label">Typical move / hold</span><span class="stat-value mono">{% if ticket.move %}{{ "%.1f"|format(ticket.move * 100) }}%{% else %}-{% endif %} / {{ ticket.hold }}d</span></div>
     <div class="stat"><span class="stat-label">Entry record</span><span class="stat-value mono">{% if ticket.record.hit is not none %}{{ "%.0f"|format(ticket.record.hit * 100) }}% (n={{ ticket.record.n }}{% if ticket.record.pooled %}, all assets{% endif %}, {{ ticket.record.source }}){% else %}-{% endif %}{% if ticket.acc_needed %}, needs {{ "%.0f"|format(ticket.acc_needed * 100) }}%{% endif %}</span></div>
@@ -60,6 +64,34 @@
   </details>
   <p class="help">FLAT unless this asset's past ENTER decisions were right often enough over
   the holding period to clear the break-even accuracy after costs. EXIT is always shown.</p>
+</section>
+{% endif %}
+
+{% if ta %}
+<section class="panel fade">
+  <div class="panel-head" data-fold="panel"><h2>Technical analysis</h2></div>
+  {% if ta.events %}
+  <table class="grid mono"><thead><tr><th>Fired today</th><th>Side</th><th>Status</th></tr></thead>
+    <tbody>{% for e in ta.events %}<tr><td>{{ e.label }}</td><td>{{ 'LONG' if e.side > 0 else 'SHORT' }}</td>
+    <td>{% if e.suspended %}suspended{% elif e.proven %}<b>proven</b>{% else %}not proven{% endif %}</td></tr>{% endfor %}</tbody></table>
+  {% else %}<p class="empty">No TA signal fired on the latest bar.</p>{% endif %}
+  {% if ta.stats %}
+  <details><summary>This asset's TA record (best first)</summary>
+  <table class="grid mono"><thead><tr><th>Signal</th><th>h</th><th>n</th><th>Hit</th><th>Needs</th><th>Recent lower</th><th>Proven</th></tr></thead>
+    <tbody>{% for s in ta.stats %}<tr><td>{{ s.label }}</td><td>{{ s.horizon }}</td><td>{{ s.n }}</td>
+    <td>{% if s.hit is not none %}{{ "%.0f"|format(s.hit * 100) }}%{% else %}-{% endif %}</td>
+    <td>{% if s.bar is not none %}{{ "%.0f"|format(s.bar * 100) }}%{% else %}-{% endif %}</td>
+    <td>{% if s.lower is not none %}{{ "%.0f"|format(s.lower * 100) }}%{% else %}-{% endif %}</td>
+    <td>{{ 'yes' if s.proven else '-' }}</td></tr>{% endfor %}</tbody></table></details>
+  {% endif %}
+  {% if ta.levels %}
+  <details><summary>Levels within 3 ATR</summary>
+  <table class="grid mono"><tbody>{% for l in ta.levels %}<tr><td>{{ l.label }}</td><td>{{ l.side }}</td>
+    <td>{{ "%.4g"|format(l.price) }}</td><td>{{ 'proven' if l.proven else '' }}</td></tr>{% endfor %}</tbody></table></details>
+  {% endif %}
+  <p class="help">A TA signal drives the recommendation only when it is proven on this asset (both halves of
+  its history, after the drift and costs, and after correcting for the number of tests) and has not stopped
+  working live. Everything else here is information.</p>
 </section>
 {% endif %}
 

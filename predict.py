@@ -179,6 +179,7 @@ def _score_recommendations():
         import performance_tracker
         performance_tracker.update_recommendation_outcomes()
         performance_tracker.update_rec_intraday_outcomes()
+        performance_tracker.update_ta_outcomes()
     except Exception as e:
         logger.warning("Recommendation scoring failed: %s", e)
 
@@ -191,13 +192,52 @@ def _journal_recommendations(bar_dates):
     try:
         import performance_tracker
         from core import recommendation
+        from core.ta import live as ta_live
         from policy_status import forex_assets
+        try:
+            ta = ta_live.proven_events()
+        except Exception as e:
+            logger.warning("TA events unavailable for the recommendation journal: %s", e)
+            ta = {}
         tickets = recommendation.build_tickets(
-            forex=forex_assets(), journal_record=performance_tracker.recommendation_record)
+            forex=forex_assets(), journal_record=performance_tracker.recommendation_record,
+            ta_fn=lambda a: ta.get(a, []))
         performance_tracker.log_recommendations(
             {a: t for a, t in tickets.items() if bar_dates.get(a) == t.get("date")})
     except Exception as e:
         logger.warning("Log recommendations failed: %s", e)
+
+
+def _journal_ta_events(bar_dates):
+    """Journal today's TA events of every asset this run logged. Never raises."""
+    try:
+        import sqlite3
+        from contextlib import closing
+
+        import performance_tracker
+        import ta_scan
+        from core.ta import live, signals
+        from core.track_record import DB_PATH
+        rows = []
+        with closing(sqlite3.connect(DB_PATH)) as con:
+            horizons = {}
+            try:
+                for a, h in con.execute("SELECT DISTINCT asset, horizon FROM ta_signal_stats"):
+                    horizons.setdefault(a, set()).add(h)
+            except sqlite3.Error:
+                pass
+            for asset, day in bar_dates.items():
+                df = ta_scan._load(con, asset)
+                if df is None or str(df.index[-1].date()) != day:
+                    continue
+                vol = float((signals.prepare(df)["volume"] > 0).mean()) >= 0.9
+                for e in live.today_events(df, vol):
+                    for h in sorted(horizons.get(asset, {1, 5, 20})):
+                        rows.append({"date": day, "asset": asset, "signal": e["signal"],
+                                     "side": e["side"], "horizon": h})
+        performance_tracker.log_ta_events(rows)
+    except Exception as e:
+        logger.warning("Log TA events failed: %s", e)
 
 
 def run_radar(names=None):
@@ -304,6 +344,8 @@ def run_radar(names=None):
     # Today's recommendation per asset, as shown on /today and the card, goes to
     # the journal once the whole day is logged: its record pools every asset.
     if _do_log and bar_dates:
+        # TA events first: the day's recommendations read them
+        _journal_ta_events(bar_dates)
         _journal_recommendations(bar_dates)
 
     sys.stdout.write("\r" + " " * 45 + "\r")

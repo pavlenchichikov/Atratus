@@ -732,9 +732,15 @@ def recommendations():
     try:
         import performance_tracker
         from core import recommendation
+        from core.ta import live as ta_live
         from policy_status import forex_assets
+        try:
+            ta = ta_live.proven_events()
+        except Exception:
+            ta = {}
         return recommendation.build_tickets(
-            forex=forex_assets(), journal_record=performance_tracker.recommendation_record)
+            forex=forex_assets(), journal_record=performance_tracker.recommendation_record,
+            ta_fn=lambda a: ta.get(a, []))
     except Exception:
         return {}
 

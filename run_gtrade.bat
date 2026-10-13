@@ -60,6 +60,7 @@ echo  RESEARCH
 echo    [RS] Auto-research agent (own menu)         [AN] Analyst agent
 echo    [AL] Autonomous cycle: search, A/B, adopt   [ALS] Its stage / stop it
 echo    [LC] Daily loop cycle
+echo    [TA] Technical analysis: scan, summary, settings
 echo    [ABC] Configure A/B: holdout, basis, floor  [ABR] Run the A/B (hours)
 echo    [AG] Adopt genome   [AS] What is adopted    [AR] Revert
 echo    [PA] Per-asset adoption, step by step
@@ -110,6 +111,7 @@ if /i "%choice%"=="AS" goto adopt_show
 if /i "%choice%"=="AR" goto adopt_revert
 if /i "%choice%"=="RS" goto auto_research
 if /i "%choice%"=="AN" goto analyst
+if /i "%choice%"=="TA" goto ta_menu
 if /i "%choice%"=="MORE" goto more_menu
 if /i "%choice%"=="ALS" goto auto_loop_status
 if /i "%choice%"=="AL" goto auto_loop
@@ -208,6 +210,8 @@ echo                        scored against baselines. Costs money per run.
 echo   [AL]  Autonomous     search, then A/B, then adopt, cycling unattended.
 echo                        STOPS before the retrain and hands you the report.
 echo   [ALS] Its stage      where that cycle stands, and how to stop it.
+echo   [TA]  Technical analysis  scores TA signals and levels per asset; proven
+echo                        ones may drive the recommendation.
 echo   [LC]  Daily loop     data, predict, reconcile, plus a drift scan.
 echo                        Proposals land on the /loop page for approval.
 echo.
@@ -2098,6 +2102,52 @@ echo [What-If] Assets: %WI_ASSETS% ^| Days: %WI_DAYS% ^| Capital: $%WI_CAP%
 python whatif_simulator.py %WI_ASSETS% --days %WI_DAYS% --capital %WI_CAP%
 pause
 goto menu
+
+:ta_menu
+cls
+if not defined GTRADE_TA_JOBS set "GTRADE_TA_JOBS=6"
+echo =======================================================
+echo   TECHNICAL ANALYSIS
+echo =======================================================
+echo.
+echo  Scores every TA signal and level kind on every asset: 70/30 split,
+echo  drift and break-even after costs, Benjamini-Hochberg over all tests.
+echo  Proven ones may drive the recommendation (rule rec-v2).
+echo.
+echo    [1] Run the scan (whole universe, minutes)
+echo    [2] Show the last scan's summary
+echo    [3] Settings, then run the scan
+echo    [0] Back
+echo.
+set "ta="
+set /p ta="Select: "
+if "%ta%"=="1" goto ta_run
+if "%ta%"=="2" goto ta_summary
+if "%ta%"=="3" goto ta_settings
+goto menu
+
+:ta_settings
+set "GTRADE_TA_HORIZONS=1,5,20"
+set /p "GTRADE_TA_HORIZONS=    horizons in bars [1,5,20]: "
+set "GTRADE_TA_SPLIT=0.7"
+set /p "GTRADE_TA_SPLIT=    share of history for discovery [0.7]: "
+set "GTRADE_TA_ALPHA=0.05"
+set /p "GTRADE_TA_ALPHA=    Benjamini-Hochberg level [0.05]: "
+set "GTRADE_TA_JOBS=6"
+set /p "GTRADE_TA_JOBS=    processes [6]: "
+set "GTRADE_TA_MIN_N=30"
+set /p "GTRADE_TA_MIN_N=    events needed in each half [30]: "
+goto ta_run
+
+:ta_run
+python ta_scan.py
+pause
+goto ta_menu
+
+:ta_summary
+python ta_scan.py --summary
+pause
+goto ta_menu
 
 :more_menu
 cls

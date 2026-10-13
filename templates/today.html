@@ -11,13 +11,15 @@
     </select>
     <label><input type="checkbox" name="actionable" value="1" {% if actionable %}checked{% endif %}
       onchange="this.form.submit()"> actionable only</label>
+    <label><input type="checkbox" name="proven_ta" value="1" {% if proven_ta %}checked{% endif %}
+      onchange="this.form.submit()"> only proven TA</label>
   </form>
 </div>
 
 <section class="panel fade">
   {% if tickets %}
   <table class="grid">
-    <thead><tr><th>Asset</th><th>Recommendation</th><th>Models</th><th>Entry record</th>
+    <thead><tr><th>Asset</th><th>Recommendation</th><th>Models</th><th>TA</th><th>Entry record</th>
       <th>Move / hold</th><th>Entry zone</th><th>Stop</th><th>Now</th><th>Date</th></tr></thead>
     <tbody>
     {% for t in tickets %}
@@ -26,6 +28,7 @@
         <td><b class="rec rec-{{ t.headline|replace(' ', '-')|lower }}">{{ t.headline }}</b>
           <div class="dim">{{ t.reason }}</div></td>
         <td class="mono">{{ t.raw.signal or '-' }}{% if t.raw.probability is not none %} {{ "%.2f"|format(t.raw.probability) }}{% endif %}</td>
+        <td class="mono">{% if t.ta_counts %}{{ t.ta_counts.up }} up {{ t.ta_counts.down }} down{% if t.ta_counts.proven %} <b>({{ t.ta_counts.proven }} proven)</b>{% endif %}{% else %}-{% endif %}</td>
         <td class="mono">{% if t.record.hit is not none %}{{ "%.0f"|format(t.record.hit * 100) }}% (n={{ t.record.n }}{% if t.record.pooled %}, all assets{% endif %}){% else %}-{% endif %}{% if t.acc_needed %}<div class="dim">needs {{ "%.0f"|format(t.acc_needed * 100) }}%</div>{% endif %}</td>
         <td class="mono">{% if t.move %}{{ "%.1f"|format(t.move * 100) }}%{% else %}-{% endif %} / {{ t.hold }}d</td>
         <td class="mono">{% if t.entry_low is not none and t.entry_high is not none %}{{ "%.4g"|format(t.entry_low) }} - {{ "%.4g"|format(t.entry_high) }}{% else %}-{% endif %}</td>

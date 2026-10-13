@@ -634,7 +634,8 @@ _TODAY_ORDER = {"ENTER LONG": 0, "ENTER SHORT": 0, "EXIT": 1, "HOLD": 2}
 
 
 @app.get("/today", response_class=HTMLResponse)
-def today_page(request: Request, cat: str = "all", actionable: int = 0):
+def today_page(request: Request, cat: str = "all", actionable: int = 0,
+               proven_ta: int = 0):
     """Every asset's recommendation on one sheet, actionable rows first."""
     import intraday_fetch
     from core import recommendation
@@ -647,6 +648,15 @@ def today_page(request: Request, cat: str = "all", actionable: int = 0):
         tickets = [t for t in tickets if t["cat"] == cat]
     if actionable:
         tickets = [t for t in tickets if t["rank"] < 3]
+    try:
+        from core.ta import live as ta_live
+        counts = ta_live.today_counts(dates={t["asset"]: t["date"] for t in tickets})
+    except Exception:
+        counts = {}
+    for t in tickets:
+        t["ta_counts"] = counts.get(t["asset"])
+    if proven_ta:
+        tickets = [t for t in tickets if t["ta_counts"] and t["ta_counts"]["proven"]]
     tickets.sort(key=lambda t: (t["rank"], t["asset"]))
     # one query for every asset's newest hourly bar; never a fetch from this page
     last = intraday_fetch.last_bars()
@@ -654,7 +664,7 @@ def today_page(request: Request, cat: str = "all", actionable: int = 0):
         bar = last.get(t["asset"])
         t["now"] = recommendation.intraday_state(t, [bar]) if bar else None
     return templates.TemplateResponse(request, "today.html", {
-        "tickets": tickets, "cat": cat, "actionable": actionable,
+        "tickets": tickets, "cat": cat, "actionable": actionable, "proven_ta": proven_ta,
         "cats": sorted({radar_category(a) for a in FULL_ASSET_MAP})})
 
 
@@ -798,9 +808,8 @@ def asset_page(request: Request, name: str):
     ticket = dict((dashboard.recommendations() or {}).get(name) or {}) or None
     rec_now = None
     if ticket:
-        if asset_levels.get("status") == "ok":
-            for k in ("entry_low", "entry_high", "stop"):
-                ticket[k] = asset_levels.get(k)
+        from core import recommendation as _rec
+        _rec.merge_card_levels(ticket, asset_levels)
         try:
             import intraday_fetch
             from core import recommendation
@@ -813,7 +822,14 @@ def asset_page(request: Request, name: str):
     except Exception:
         rec_journal = []
 
+    try:
+        from core.ta import live as ta_live
+        ta = ta_live.asset_panel(name)
+    except Exception:
+        ta = None
+
     return templates.TemplateResponse(request, "asset.html", {
+        "ta": ta,
         "ticket": ticket,
         "rec_now": rec_now,
         "rec_journal": rec_journal,

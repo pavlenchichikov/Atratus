@@ -251,3 +251,61 @@ def test_the_ticket_close_is_the_close_of_its_own_date(tmp_path):
     con.close()
     t = rec.build_tickets(path, levels_fn=_no_levels)["XX"]
     assert t["date"] == dates[16] and t["close"] == closes[16]
+
+
+def _ta_event(side=1, sig="rsi_2", hit=0.61, n=84):
+    return {"signal": sig, "label": "Connors RSI(2) below 10 / above 90", "side": side,
+            "horizon": 5, "hit": hit, "n": n, "bar": 0.56, "drift": 0.52, "q": 0.01}
+
+
+def test_rule_version_is_rec_v2():
+    assert rec.RULE_VERSION == "rec-v2"
+
+
+def test_a_proven_ta_event_turns_flat_into_enter(tmp_path):
+    closes = [100 * (1.01 if i % 2 else 1.0) for i in range(200)]
+    path, _ = _journal_db(tmp_path, "XX", closes, ["STAY_OUT"] * 200)
+    t = rec.build_tickets(path, levels_fn=_no_levels, ta_fn=lambda a: [_ta_event()])["XX"]
+    assert t["headline"] == "ENTER LONG" and t["reason"].startswith("TA: ")
+    assert t["hold"] == 5 and "61%" in t["reason"]
+
+
+def test_conflicting_proven_ta_events_stay_flat():
+    head = rec.ta_headline([_ta_event(1), _ta_event(-1, sig="cci_100")])
+    assert head[0] == "FLAT" and "conflicting" in head[1]
+
+
+def test_exit_keeps_priority_over_ta(tmp_path):
+    closes = [100.0 + i for i in range(12)]
+    actions = ["ENTER:+1", "HOLD", "HOLD"] + ["STAY_OUT"] * 8 + ["EXIT"]
+    path, _ = _journal_db(tmp_path, "XX", closes, actions)
+    t = rec.build_tickets(path, levels_fn=_no_levels, ta_fn=lambda a: [_ta_event(-1)])["XX"]
+    assert t["headline"] == "EXIT"
+
+
+def test_no_ta_data_behaves_like_rec_v1(tmp_path):
+    closes = [100 * (1.01 if i % 2 else 1.0) for i in range(200)]
+    path, _ = _journal_db(tmp_path, "XX", closes, ["ENTER:+1"] * 200)
+    t = rec.build_tickets(path, levels_fn=_no_levels, ta_fn=lambda a: [])["XX"]
+    assert t["headline"] == "FLAT" and t["ta"] == []
+
+
+def test_a_ta_event_from_an_earlier_day_does_not_drive_today(tmp_path):
+    closes = [100 * (1.01 if i % 2 else 1.0) for i in range(200)]
+    path, dates = _journal_db(tmp_path, "XX", closes, ["STAY_OUT"] * 200)
+    old = _ta_event() | {"date": dates[-2]}
+    t = rec.build_tickets(path, levels_fn=_no_levels, ta_fn=lambda a: [old])["XX"]
+    assert t["headline"] == "FLAT" and t["ta"] == []
+
+
+def test_a_ta_entry_gets_levels_for_its_own_side(tmp_path):
+    closes = [100 * (1.01 if i % 2 else 1.0) for i in range(200)]
+    path, _ = _journal_db(tmp_path, "XX", closes, ["ENTER:+1"] * 200)
+    rows = []
+
+    def levels(asset, row, segment):
+        rows.append(dict(row))
+        return {"status": "ok", "entry_low": 1.0, "entry_high": 2.0, "stop": 3.0}
+    t = rec.build_tickets(path, levels_fn=levels, ta_fn=lambda a: [_ta_event(-1)])["XX"]
+    assert t["headline"] == "ENTER SHORT"
+    assert rows[-1]["timing_action"] == "ENTER:-1" and rows[-1]["sig_shown"] == "SELL"

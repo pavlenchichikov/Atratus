@@ -12,7 +12,7 @@ import sqlite3
 from contextlib import closing
 from statistics import median
 
-RULE_VERSION = "rec-v1"
+RULE_VERSION = "rec-v2"
 MIN_RECORD = 30
 MIN_POSITIONS = 10
 MOVE_WINDOW = 250
@@ -49,8 +49,11 @@ def wilson_lower(hits, n, z=Z):
 
 def typical_move(closes, hold, window=MOVE_WINDOW):
     """Median absolute close-to-close move over `hold` bars, last `window` bars."""
-    xs = [c for c in closes if c][-(window + hold):]
-    moves = [abs(xs[i + hold] / xs[i] - 1) for i in range(len(xs) - hold)]
+    xs = list(closes)[-(window + hold):]
+    # pairs keep their positions: a missing close drops its pairs, it does not
+    # shift every later pair by one bar
+    moves = [abs(b / a - 1) for a, b in zip(xs, xs[hold:])
+             if a and b and not (math.isnan(a) or math.isnan(b))]
     return median(moves) if moves else None
 
 
@@ -121,6 +124,26 @@ def headline(action, position_state, record, need, hold):
     return "FLAT", "no timing decision on the latest bar"
 
 
+
+def ta_headline(events):
+    """(headline, reason, side, hold) from today's proven TA events, or None.
+
+    Only consulted when the models' headline is FLAT: EXIT, HOLD and a proven
+    model entry keep priority."""
+    if not events:
+        return None
+    sides = {e["side"] for e in events}
+    if len(sides) > 1:
+        names = ", ".join(sorted(e["signal"] for e in events))
+        return "FLAT", "conflicting proven signals: %s" % names, 0, None
+    best = max(events, key=lambda e: (e.get("hit") or 0, e.get("n") or 0))
+    side = best["side"]
+    reason = ("TA: %s, hit %.0f%% (n=%d) on this asset, needs %.0f%%, drift %.0f%%, "
+              "both halves, q=%.2f" % (best["label"], (best["hit"] or 0) * 100, best["n"] or 0,
+                                       (best["bar"] or 0) * 100, (best["drift"] or 0) * 100,
+                                       best["q"] or 0))
+    return ("ENTER LONG" if side > 0 else "ENTER SHORT"), reason, side, int(best["horizon"])
+
 _RAW = ("signal", "probability", "cb_prob", "lstm_prob", "tf_prob", "tcn_prob",
         "meta_prob", "model_prob", "timing_action", "timing_reason", "shadow_action",
         "gate_reason", "har_typical", "har_q90")
@@ -168,7 +191,7 @@ def _closes(con, asset):
 
 
 def build_tickets(db_path=None, assets=None, levels_fn=None, forex=(),
-                  journal_record=None):
+                  journal_record=None, ta_fn=None):
     """{asset: ticket} for every asset in the journal (or only `assets`).
 
     The pooled record and the pooled hold need every asset's history, so the
@@ -216,6 +239,28 @@ def build_tickets(db_path=None, assets=None, levels_fn=None, forex=(),
         position = p["pos"]["current"]
         head, reason = headline(last.get("timing_action"), position.get("state"),
                                 record, need, hold)
+        # only events of this ticket's own bar: a quiet day must not repeat the last loud one
+        ta = []
+        if ta_fn is not None:
+            ta = [e for e in (ta_fn(asset) or []) if e.get("date") in (None, last["date"])]
+        lv_row = last
+        if head == "FLAT" and ta:
+            got = ta_headline(ta)
+            if got:
+                head, reason = got[0], got[1]
+                if got[2]:
+                    # levels for the TA side, not for whatever the timing layer leaned to
+                    lv_row = {**last, "timing_action": "ENTER:%+d" % got[2],
+                              "sig_shown": "BUY" if got[2] > 0 else "SELL"}
+                if got[3]:
+                    hold = got[3]
+                    move = typical_move(closes, hold)
+                    need = acc_needed(cost, move)
+                if got[2]:
+                    best = max((e for e in ta if e["side"] == got[2]),
+                               key=lambda e: (e.get("hit") or 0, e.get("n") or 0))
+                    nums = ta_ticket_numbers(best)
+                    need, record = nums["acc_needed"], nums["record"]
         side = ({"ENTER LONG": 1, "ENTER SHORT": -1}.get(head)
                 or {"LONG": 1, "SHORT": -1}.get(position.get("state"), 0))
         if head == "EXIT":
@@ -226,7 +271,7 @@ def build_tickets(db_path=None, assets=None, levels_fn=None, forex=(),
         segs = p["pos"]["segments"]
         segment = segs[-1] if segs and segs[-1].get("open") else None
         try:
-            lv = levels_fn(asset, last, segment) or {}
+            lv = levels_fn(asset, lv_row, segment) or {}
         except Exception:
             lv = {}
         # the close of the journal row's own bar, not of a later one
@@ -241,6 +286,7 @@ def build_tickets(db_path=None, assets=None, levels_fn=None, forex=(),
             "entry_low": lv.get("entry_low"), "entry_high": lv.get("entry_high"),
             "stop": lv.get("stop"), "trailing": bool(lv.get("trailing")),
             "target": close * (1 + side * move) if close and move and side else None,
+            "ta": ta,
         }
     return out
 
@@ -257,11 +303,17 @@ def intraday_state(ticket, bars, now=None, stale_hours=24):
         return {"state": "no_bars", "price": None, "ts": None, "stale": True}
     last = bars[-1]
     price, ts = last.get("close"), last.get("ts")
-    stamp = pd.Timestamp(ts)
-    if stamp.tzinfo is None:
-        stamp = stamp.tz_localize("UTC")
+    try:
+        stamp = pd.Timestamp(ts)
+    except (TypeError, ValueError):
+        stamp = pd.NaT
     now = now if now is not None else pd.Timestamp.now(tz="UTC")
-    stale = (now - stamp).total_seconds() > stale_hours * 3600
+    if pd.isna(stamp):
+        stale = True                      # a bar we cannot date is not a fresh bar
+    else:
+        if stamp.tzinfo is None:
+            stamp = stamp.tz_localize("UTC")
+        stale = (now - stamp).total_seconds() > stale_hours * 3600
     out = {"price": price, "ts": ts, "stale": stale}
     side = ticket.get("side") or 0
     low, high = ticket.get("entry_low"), ticket.get("entry_high")
@@ -276,3 +328,21 @@ def intraday_state(ticket, bars, now=None, stale_hours=24):
         return out | {"state": "in_entry_zone"}
     beyond = price > high if side > 0 else price < low
     return out | {"state": "chasing" if beyond else "before_zone"}
+
+
+def merge_card_levels(ticket, levels):
+    """The card's fresh levels in place of the cached ticket's, but only for the
+    ticket's own side: a zone and stop computed for the other side would put the
+    stop on the wrong side of the price."""
+    if levels.get("status") == "ok" and levels.get("side") == ticket.get("side"):
+        for k in ("entry_low", "entry_high", "stop"):
+            ticket[k] = levels.get(k)
+    return ticket
+
+
+def ta_ticket_numbers(event):
+    """The record and break-even a TA-driven ticket states: the event's own, so
+    the reason and the ticket quote one set of numbers."""
+    return {"acc_needed": event.get("bar"),
+            "record": {"hit": event.get("hit"), "n": event.get("n"), "lower": None,
+                       "pooled": False, "source": "ta"}}

@@ -41,8 +41,10 @@ def test_target_hit_first_is_recorded(db):
     assert pt.log_recommendations({"XX": _ticket()}, date="2026-01-01") == 0   # no duplicate
     assert pt.update_recommendation_outcomes() == 1
     r = pt.recommendation_rows("XX")[0]
+    # the entry fills on 01-02, whose high also prints the target: on the fill bar only
+    # the stop is credited; 01-05 then touches both, and the stop is assumed first
     assert r["entry_touched"] == 1 and r["target_hit"] == 1 and r["stop_hit"] == 1
-    assert r["hit_first"] == "target" and r["correct"] == 1
+    assert r["hit_first"] == "stop" and r["correct"] == 1 and r["bars_to_outcome"] == 2
     assert r["actual_ret"] == pytest.approx(0.01)
 
 
@@ -93,7 +95,7 @@ def test_summary_splits_by_kind_and_compares_with_the_raw_call(db):
                                                ("FLAT", 1, -0.02), ("EXIT", 1, None)]):
         cur.execute("INSERT INTO recommendation_log (date, asset, rule_version, headline, "
                     "timing_action, actual_ret, correct, raw_counterfactual_ret, stop_hit, "
-                    "target_hit) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    "target_hit, side, target) VALUES (?,?,?,?,?,?,?,?,?,?,1,104)",
                     (f"2026-01-0{i + 1}", "XX", "rec-v1", head,
                      "ENTER:+1" if raw_ret is not None else "EXIT",
                      raw_ret if raw_ret is not None else 0.01, corr, raw_ret, 0, 1))
@@ -168,3 +170,35 @@ def test_last_bars_reads_every_assets_newest_hourly_bar_in_one_query(tmp_path):
     assert got == {"A": {"ts": "2026-10-12 10:00:00", "close": 2.0},
                    "B": {"ts": "2026-10-11 15:00:00", "close": 3.0}}
     assert intraday_fetch.last_bars(str(tmp_path / "missing.db")) == {}
+
+
+def test_the_journal_records_the_same_ta_aware_headline_the_screen_shows(monkeypatch):
+    import predict
+    from core import recommendation
+    from core.ta import live
+    ev = {"signal": "rsi_2", "side": 1}
+    monkeypatch.setattr(live, "proven_events", lambda db_path=None: {"A": [ev]})
+    seen = {}
+
+    def fake_build(**kw):
+        seen.update(kw)
+        return {}
+    monkeypatch.setattr(recommendation, "build_tickets", fake_build)
+    monkeypatch.setattr(pt, "log_recommendations", lambda t: None)
+    predict._journal_recommendations({"A": "2026-10-12"})
+    assert seen["ta_fn"]("A") == [ev] and seen["ta_fn"]("B") == []
+
+
+def test_a_failing_ta_source_does_not_stop_the_recommendation_journal(monkeypatch):
+    import predict
+    from core import recommendation
+    from core.ta import live
+
+    def boom(db_path=None):
+        raise RuntimeError("locked")
+    monkeypatch.setattr(live, "proven_events", boom)
+    monkeypatch.setattr(recommendation, "build_tickets", lambda **k: {"A": {"date": "2026-10-12"}})
+    seen = {}
+    monkeypatch.setattr(pt, "log_recommendations", lambda t: seen.update(t))
+    predict._journal_recommendations({"A": "2026-10-12"})
+    assert list(seen) == ["A"]
