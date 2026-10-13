@@ -88,5 +88,5 @@ def test_both_sides_rows_do_not_dilute_the_side_bh():
                          for j, r in enumerate(rng.normal(0.1 if i == 0 else 0.0, 1.0, 40))]
         extras[name] = x
     _t, pats = ta_scan._pooled(extras, {a: 0.005 for a in extras}, 0.05, "now")
-    sides = [r for r in pats if r["kind"] != "sides"]           # the side rows and their families
+    sides = [r for r in pats if r["kind"] != "sides" and r["scope"] == "ALL"]           # the side rows and their families
     assert [r["q"] for r in sides] == ev.bh([r["p"] for r in sides], 0.05)

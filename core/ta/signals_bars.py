@@ -66,24 +66,26 @@ def _computed(d):
     return val
 
 
-def _variant(base, side, vol):
+def _variant(base, side, vol, counter=False):
     def rule(d):
         from core.ta.signals_patterns import with_trend
         ev, ok, ok_vol = _computed(d)[base]
         keep = ok_vol if vol else ok
-        out = with_trend(ev, d.close.to_numpy(), side)
+        out = with_trend(ev, d.close.to_numpy(), side, counter)
         mask = np.array([i in keep for i in range(len(out))]) if out.any() else False
         return pd.Series(np.where(mask, out, 0), index=d.index)
     return rule
 
 
 for _base in BAR_BASES:
-    for _side, _tag in ((1, "long"), (-1, "short")):
-        _label = SIGNALS[_base].label if _base in SIGNALS else _base
-        SIGNALS[f"cdl_{_base}_trend_{_tag}"] = Signal(
-            f"cdl_{_base}_trend_{_tag}", "candle", f"{_label}, {_tag} with the 200-day trend",
-            _variant(_base, _side, False))
-        SIGNALS[f"cdl_{_base}_trend_{_tag}_vol"] = Signal(
-            f"cdl_{_base}_trend_{_tag}_vol", "candle",
-            f"{_label}, {_tag} with the 200-day trend, volume-confirmed",
-            _variant(_base, _side, True), needs_volume=True)
+    _label = SIGNALS[_base].label if _base in SIGNALS else _base
+    for _mode, _word in (("trend", "with"), ("counter", "against")):
+        for _side, _tag in ((1, "long"), (-1, "short")):
+            _c = _mode == "counter"
+            SIGNALS[f"cdl_{_base}_{_mode}_{_tag}"] = Signal(
+                f"cdl_{_base}_{_mode}_{_tag}", "candle", f"{_label}, {_tag} {_word} the 200-day trend",
+                _variant(_base, _side, False, _c))
+            SIGNALS[f"cdl_{_base}_{_mode}_{_tag}_vol"] = Signal(
+                f"cdl_{_base}_{_mode}_{_tag}_vol", "candle",
+                f"{_label}, {_tag} {_word} the 200-day trend, volume-confirmed",
+                _variant(_base, _side, True, _c), needs_volume=True)

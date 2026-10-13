@@ -257,11 +257,13 @@ def universe_summary(db_path=None):
                 "SELECT %s FROM ta_trend_stats ORDER BY proven DESC, scope = 'ALL' DESC, sharpe - bench DESC"
                 % ", ".join(cols))]
             pcols = ("signal", "label", "n", "edge", "edge0", "edge1", "hit", "placebo_hit", "q", "proven",
-                     "proven_by", "shrunk", "kind")
+                     "proven_by", "shrunk", "kind", "scope")
             have = {c[1] for c in con.execute("PRAGMA table_info(ta_pattern_stats)")}
             pcols = tuple(c for c in pcols if c in have)      # a wave-4 table lacks the newer ones
-            out["patterns"] = [dict(zip(pcols, r)) for r in con.execute(
+            rows = [dict(zip(pcols, r)) for r in con.execute(
                 "SELECT %s FROM ta_pattern_stats ORDER BY proven DESC, edge DESC" % ", ".join(pcols))]
+            # a class row is shown only where it proves something all assets do not
+            out["patterns"] = [r for r in rows if r.get("scope", "ALL") == "ALL" or r["proven"]]
         except sqlite3.Error:
             pass            # a scan from before wave 4
     from core.ta import levels as levels_mod

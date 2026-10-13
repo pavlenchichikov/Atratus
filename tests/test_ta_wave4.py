@@ -115,7 +115,7 @@ def test_summary_counts_pooled_verdicts_once_and_prints_the_pooled_tables(tmp_pa
     ta_scan.summary(path)
     out = capsys.readouterr().out
     assert "Trend systems and filters" in out and "CRYPTO" in out
-    assert "Patterns with the trend" in out
+    assert "Patterns with and against the trend" in out
     line = next(x for x in out.splitlines() if x.startswith("trend_donchian_55_20 "))
     assert "pooled" in line
 
@@ -135,5 +135,6 @@ def test_patterns_get_their_own_bh_family_not_diluted_by_trend_tests():
                          for j, r in enumerate(rng.normal(0.25, 1.0, 60))]
         extras[name] = x
     _trend, pats = ta_scan._pooled(extras, {a: 0.005 for a in extras}, 0.05, "now")
+    pats = [r for r in pats if r["scope"] == "ALL"]       # the class rows are a family of their own
     want = ev.bh([r["p"] for r in pats], 0.05)
     assert [r["q"] for r in pats] == want

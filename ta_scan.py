@@ -27,7 +27,7 @@ SIG_COLS = ["asset", "signal", "family", "horizon", "n", "hits", "bar", "p", "q"
 TREND_COLS = ["scope", "system", "kind", "label", "n_assets", "days", "sharpe", "sharpe0", "sharpe1",
               "bench", "bench0", "bench1", "maxdd", "bench_maxdd", "sharpe_low_cost", "t", "p", "q",
               "proven", "scanned_at"]
-PATTERN_COLS = ["signal", "label", "kind", "n", "edge", "edge0", "edge1", "hit", "placebo_hit", "t",
+PATTERN_COLS = ["scope", "signal", "label", "kind", "n", "edge", "edge0", "edge1", "hit", "placebo_hit", "t",
                 "p", "q", "shrunk", "shrunk_sd", "family", "proven", "proven_by", "scanned_at"]
 LOW_COST = 0.001       # the trend table also states a 0.1% round trip; the verdict uses ours
 MIN_CLASS = 5
@@ -70,7 +70,8 @@ def _pooled_names():
     from core.ta.signals_bars import BAR_BASES
     from core.ta.signals_patterns import WITH_TREND
     names = list(WITH_TREND) + [f"cdl_{b}" for b in BAR_BASES]
-    return {f"{n}_trend_{t}{v}" for n in names for t in ("long", "short") for v in ("", "_vol")}
+    return {f"{n}_{m}_{t}{v}" for n in names for m in ev.MODES for t in ("long", "short")
+            for v in ("", "_vol")}
 
 
 POOLED = _pooled_names()      # pattern-with-trend signals, judged over all assets
@@ -248,7 +249,6 @@ def _pooled(extras, costs, alpha, now):
     from scipy.stats import norm
 
     from core.ta import trend
-    from core.ta.signals_patterns import LABELS
     groups = {"ALL": list(extras), **_class_scopes(extras)}
     trend_rows = []
     for scope, members in groups.items():
@@ -265,11 +265,48 @@ def _pooled(extras, costs, alpha, now):
             trend_rows.append({"scope": scope, "system": name, "kind": kind, "label": label, **st,
                                "sharpe_low_cost": low["sharpe"], "p": float(norm.sf(st["t"])),
                                "q": None, "ok": trend.verdict(st, kind), "scanned_at": now})
-    stats = ev.pooled_patterns([(*t, a) for a, x in extras.items() for t in x["patterns"]],
-                               split=float(_env("GTRADE_TA_SPLIT", "0.7")))
     pattern_rows = []
+    for scope, members in groups.items():
+        if not members or (scope != "ALL" and len(members) < MIN_CLASS):
+            continue
+        stats = ev.pooled_patterns([(*t, a) for a in members for t in extras[a]["patterns"]],
+                                   split=float(_env("GTRADE_TA_SPLIT", "0.7")), by_month=scope != "ALL")
+        pattern_rows += _pattern_rows(scope, stats, now)
+    # one BH per family of hypotheses: ~260 mostly empty trend tests must not dilute the
+    # ~20 pattern tests (10-13: they hid two proven patterns at q 0.012 behind q 0.2); for
+    # patterns one family per scope, mode (with / against the trend) and kind (chart, candle,
+    # both-sides pool), so the counter-trend tests cannot dilute the others. All classes share
+    # one family per mode and kind (10-13 review: a family per class made ~128 families and
+    # ~4-5 false proofs a scan), and a class row is proven on its own only
+    edges = [r for r in trend_rows if r["kind"] == "edge"]
+    for r, qq in zip(edges, ev.bh([r["p"] for r in edges], alpha)):
+        r["q"] = qq
+    for r in trend_rows:
+        r["proven"] = int(r.pop("ok") and (r["kind"] == "filter" or r["q"] <= alpha))
+    fams = {}
+    for r in pattern_rows:
+        fams.setdefault(_bh_family(r), []).append(r)
+    for rows in fams.values():
+        for r, qq in zip(rows, ev.bh([r["p"] for r in rows], alpha)):
+            r["q"] = qq
+    for scope in {r["scope"] for r in pattern_rows}:
+        _prove_patterns([r for r in pattern_rows if r["scope"] == scope], alpha, routes=scope == "ALL")
+    return trend_rows, pattern_rows
+
+
+def _bh_family(r):
+    kind = "pool" if r["kind"] == "sides" else "cdl" if r["signal"].startswith(("cdl_", "family_cdl")) else "chart"
+    scope = "ALL" if r["scope"] == "ALL" else "CLASS"
+    return scope, "counter" if "_counter_" in r["signal"] else "trend", kind
+
+
+def _pattern_rows(scope, stats, now):
+    import re
+
+    from core.ta.signals_patterns import LABELS
+    out = []
     for k, v in sorted(stats.items()):
-        base, rest = k.rsplit("_trend_", 1)
+        base, mode, rest = re.match(r"(.*)_(trend|counter)_(.*)", k).groups()
         side = rest.split("_")[0]
         if base == "family":
             name = "All patterns"
@@ -281,26 +318,14 @@ def _pooled(extras, costs, alpha, now):
         else:
             name = LABELS.get(base, base)
         side = "both sides" if side == "both" else side
-        label = "%s, %s with the trend%s" % (name, side, ", volume-confirmed" if k.endswith("_vol") else "")
-        pattern_rows.append({"signal": k, "label": label, **v, "scanned_at": now})
-    # one BH per family of hypotheses: ~260 mostly empty trend tests must not dilute the
-    # ~20 pattern tests (10-13: they hid two proven patterns at q 0.012 behind q 0.2)
-    edges = [r for r in trend_rows if r["kind"] == "edge"]
-    # both-sides rows pool rows already tested: their own family, so they cannot dilute the sides
-    pools = [r for r in pattern_rows if r["kind"] == "sides"]
-    sides = [r for r in pattern_rows if r["kind"] != "sides"]
-    candles = [r for r in sides if r["signal"].startswith(("cdl_", "family_cdl"))]
-    charts = [r for r in sides if not r["signal"].startswith(("cdl_", "family_cdl"))]
-    for family in (edges, charts, candles, pools):
-        for r, qq in zip(family, ev.bh([r["p"] for r in family], alpha)):
-            r["q"] = qq
-    for r in trend_rows:
-        r["proven"] = int(r.pop("ok") and (r["kind"] == "filter" or r["q"] <= alpha))
-    _prove_patterns(pattern_rows, alpha)
-    return trend_rows, pattern_rows
+        label = "%s, %s %s the trend%s%s" % (name, side, "with" if mode == "trend" else "against",
+                                             ", volume-confirmed" if k.endswith("_vol") else "",
+                                             "" if scope == "ALL" else " [%s]" % scope)
+        out.append({"scope": scope, "signal": k, "label": label, **v, "scanned_at": now})
+    return out
 
 
-def _prove_patterns(rows, alpha):
+def _prove_patterns(rows, alpha, routes=True):
     """Own proof: q within the pattern family and a positive edge in both halves. Family
     proof for the rest: the family is proven, the pattern's own edge is positive and its
     family-weighted (shrunk) edge stays above zero by 1.96 sd. Sides proof: the shape's
@@ -322,7 +347,7 @@ def _prove_patterns(rows, alpha):
     for r in rows:
         r["proven"], r["proven_by"] = int(own[r["signal"]]), "own" if own[r["signal"]] else None
         fam = r.get("family")
-        if r["proven"] or not fam or not own.get(fam):
+        if r["proven"] or not routes or not fam or not own.get(fam):
             continue
         # the family lends precision, not a verdict: the pattern must hold up itself in
         # both halves and lean its own way (t >= MIN_OWN_T) before the family can carry it
@@ -330,6 +355,8 @@ def _prove_patterns(rows, alpha):
         if (holds(r) and r["t"] >= floor
                 and r.get("shrunk") is not None and r["shrunk"] - 1.96 * r["shrunk_sd"] > 0):
             r["proven"], r["proven_by"] = 1, "family"
+    if not routes:          # a class row: own proof only, no family or sides route
+        return
     by = {r["signal"]: r for r in rows}
     for r in rows:
         both = ev._both_of(r["signal"])
@@ -337,8 +364,7 @@ def _prove_patterns(rows, alpha):
             continue
         # the other side lends trades, not a verdict: this side must hold up itself and the
         # two must not differ, or one strong side would carry a dead one
-        other = by.get(r["signal"].replace("_trend_long", "_trend_SIDE").replace("_trend_short", "_trend_long")
-                       .replace("_trend_SIDE", "_trend_short"))
+        other = by.get(ev.other_side(r["signal"]))
         if other is None or not (r.get("var") and other.get("var")):
             continue            # nothing to compare with: the pool is mostly this side
         same = abs(r["edge"] - other["edge"]) < 1.96 * (r["var"] + other["var"]) ** 0.5
@@ -347,11 +373,12 @@ def _prove_patterns(rows, alpha):
 
 
 def _mark_pooled(sig, trend_rows, pattern_rows):
-    """Pooled signals take the verdict of the pooled test that covers the asset: its class,
-    or ALL when the class is too small to judge. bar is NULL: a trend system's live hit is
-    low by nature and must not suspend it; the evidence is what the ticket quotes."""
+    """Pooled signals take the verdict of the pooled test that covers the asset. Trend
+    systems: its class, or ALL when the class is too small to judge. Patterns: ALL, or its
+    class when ALL does not prove it. bar is NULL: a trend system's live hit is low by
+    nature and must not suspend it; the evidence is what the ticket quotes."""
     systems = {(r["scope"], r["system"]): r for r in trend_rows if r["kind"] == "edge"}
-    pats = {r["signal"]: r for r in pattern_rows}
+    scoped = {(r.get("scope", "ALL"), r["signal"]): r for r in pattern_rows}
     for r in sig:
         if r["family"] == "system":
             name = r["signal"][len("trend_"):]
@@ -365,15 +392,20 @@ def _mark_pooled(sig, trend_rows, pattern_rows):
                                % (t["scope"], t["sharpe"], t["bench"], t["sharpe0"], t["sharpe1"],
                                   t["bench0"], t["bench1"], t["n_assets"])))
         elif r["signal"] in POOLED:
-            t = pats.get(r["signal"])
+            # all assets first; the asset's class when all assets do not prove it
+            t_all = scoped.get(("ALL", r["signal"]))
+            t_cls = scoped.get((_class_of(r["asset"]), r["signal"]))
+            t = t_all if (t_all and t_all["proven"]) or not (t_cls and t_cls["proven"]) else t_cls
             if t is None:
                 r.update(scope="universe", q=1.0, proven=0, bar=None)
                 continue
-            evidence = ("over %d signals on all assets %+.2f ATR a trade against a "
+            scope = t.get("scope", "ALL")
+            pats = {s: x for (sc, s), x in scoped.items() if sc == scope}
+            evidence = ("over %d signals on %s %+.2f ATR a trade against a "
                         "random entry in the same trend (halves %+.2f/%+.2f), target "
                         "before stop %.0f%% against %.0f%%"
-                        % (t["n"], t["edge"], t["edge0"], t["edge1"],
-                           100 * t["hit"], 100 * t["placebo_hit"]))
+                        % (t["n"], "all assets" if scope == "ALL" else scope + " assets", t["edge"],
+                           t["edge0"], t["edge1"], 100 * t["hit"], 100 * t["placebo_hit"]))
             if t.get("proven_by") == "family" and t.get("family") in pats:
                 f = pats[t["family"]]
                 evidence += ("; proven with its family (%d breakouts, %+.2f ATR), family-weighted "
@@ -382,7 +414,8 @@ def _mark_pooled(sig, trend_rows, pattern_rows):
             if t.get("proven_by") == "sides" and b is not None:
                 evidence += ("; proven with both sides of the shape (%d signals, %+.2f ATR, halves "
                              "%+.2f/%+.2f)" % (b["n"], b["edge"], b["edge0"], b["edge1"]))
-            r.update(scope="universe", q=t["q"], proven=t["proven"], bar=None, evidence=evidence)
+            r.update(scope="universe" if scope == "ALL" else scope, q=t["q"], proven=t["proven"],
+                     bar=None, evidence=evidence)
 
 
 def summary(db_path=None):
@@ -400,14 +433,29 @@ def summary(db_path=None):
                 trend_rows = con.execute(
                     "SELECT scope, system, kind, n_assets, sharpe, bench, maxdd, bench_maxdd, proven "
                     "FROM ta_trend_stats WHERE proven = 1 ORDER BY kind, scope, sharpe DESC").fetchall()
-                pattern_rows = con.execute(
-                    "SELECT signal, n, edge, hit, placebo_hit, q, proven FROM ta_pattern_stats "
-                    "WHERE signal NOT LIKE '%\\_trend\\_both%' ESCAPE '\\' "
-                    "ORDER BY proven DESC, edge DESC").fetchall()
-                try:
-                    by = dict(con.execute("SELECT signal, proven_by FROM ta_pattern_stats"))
-                except sqlite3.Error:       # a wave-4 table has no proven_by
-                    by = {}
+                try:        # wave 9: a row per scope; classes shown only where they prove
+                    got = con.execute(
+                        "SELECT CASE WHEN scope = 'ALL' THEN signal ELSE signal || ' [' || scope || ']' END, "
+                        "n, edge, hit, placebo_hit, q, proven, proven_by FROM ta_pattern_stats "
+                        "WHERE kind != 'sides' AND (scope = 'ALL' OR proven = 1) "
+                        "ORDER BY proven DESC, edge DESC").fetchall()
+                except sqlite3.Error:
+                    got = None
+                if got is None:             # waves 5-8: no scope, no counter rows
+                    try:
+                        got = con.execute(
+                            "SELECT signal, n, edge, hit, placebo_hit, q, proven, proven_by FROM ta_pattern_stats "
+                            "WHERE signal NOT LIKE '%\\_trend\\_both%' ESCAPE '\\' "
+                            "ORDER BY proven DESC, edge DESC").fetchall()
+                    except sqlite3.Error:
+                        got = None
+                if got is None:             # wave 4: no kind, no proven_by
+                    got = [(*r, None) for r in con.execute(
+                        "SELECT signal, n, edge, hit, placebo_hit, q, proven FROM ta_pattern_stats "
+                        "WHERE signal NOT LIKE '%\\_trend\\_both%' ESCAPE '\\' "
+                        "ORDER BY proven DESC, edge DESC")]
+                pattern_rows = [r[:7] for r in got]
+                by = {r[0]: r[7] for r in got}
             except sqlite3.Error:
                 trend_rows, pattern_rows, by = [], [], {}
             lv = con.execute("SELECT kind, count(*), sum(proven) FROM ta_level_stats "
@@ -429,7 +477,7 @@ def summary(db_path=None):
         what = "beats buy and hold" if kind == "edge" else "cuts drawdown"
         print(f"  {scope[:18]:18s} {system:24s} {n:4d} assets  Sharpe {sh:5.2f} vs {b:5.2f}  "
               f"max DD {100 * dd:5.1f}% vs {100 * bdd:5.1f}%  {what}")
-    print("Patterns with the trend (R in ATR over a random entry in the same trend):")
+    print("Patterns with and against the trend (R in ATR over a random entry in the same trend):")
     for sig, n, edge, hit, ph, q, proven in pattern_rows[:24]:
         how = f"  PROVEN ({by.get(sig) or 'own'})" if proven else ""
         print(f"  {sig:40s} n {n:6d} edge {edge:+.3f} target first {hit:.0%} vs {ph:.0%} q {q:.3f}{how}")

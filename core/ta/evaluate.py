@@ -197,7 +197,8 @@ POOLED_H = 20          # horizon of the journal rows of pooled signals
 VOL_RATIO = 1.5        # breakout-bar volume against the mean of the 20 bars before
 MIN_HEIGHT_ATR = 3.0   # pattern height (the measured move) in ATR
 VOL_CHOSEN_BEFORE = "2022-07-27"   # the filter was chosen on breakouts before this date
-FAMILIES = ("_trend_long", "_trend_short", "_trend_long_vol", "_trend_short_vol")
+MODES = ("trend", "counter")     # with the 200-day trend, or against it (classical reversal use)
+FAMILIES = tuple(f"_{m}_{s}{v}" for m in MODES for s in ("long", "short") for v in ("", "_vol"))
 MIN_OWN_T = 1.0        # a pattern proven via its family must still lean its own way
 MIN_SIDE_T = 1.645     # a side carried by its shape's both-sides test: one-sided 5% itself (10-13:
                        # at 1.0 a null side next to a real one was carried ~9% of the time)
@@ -268,10 +269,13 @@ def bar_geometry(d, events, name):
     return out
 
 
-def pattern_trades(d, geometry, split=0.7, seed=0):
-    """One record per breakout taken WITH the 200-day trend: its R (in ATR) and the mean R
-    of PLACEBO_K random entries of the same side in the same trend state, same stop and
-    target distances in ATR. Records: (signal, side, r, r_placebo, hit, hit_placebo, date)."""
+def pattern_trades(d, geometry, split=0.7, seed=0, match=None):
+    """One record per breakout: its R (in ATR) and the mean R of PLACEBO_K random entries
+    of the same side in the same trend state, same stop and target distances in ATR. Taken
+    with the 200-day trend it is "<name>_trend_<side>", against it "<name>_counter_<side>".
+    Records: (signal, side, r, r_placebo, hit, hit_placebo, date). match (one key per bar,
+    e.g. the hour of day on hourly bars) draws the placebo from bars with the signal's key
+    only, so a time-of-day drift is not credited to the pattern."""
     from core.ta.indicators import atr, sma
     hi, lo, cl = (d[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
     vol = d["volume"].to_numpy(dtype=float) if "volume" in d else np.zeros(len(d))
@@ -284,20 +288,23 @@ def pattern_trades(d, geometry, split=0.7, seed=0):
     out = []
     for g in geometry:
         i, side = g["bar"], g["side"]
-        if i + EXPIRY >= n or trend[i] != side:
+        if i + EXPIRY >= n or trend[i] not in (1, -1):     # no trend state yet (NaN) or on the line
             continue
+        mode = "trend" if trend[i] == side else "counter"
         dist = tradable(g, cl[i], a[i])
         if dist is None:
             continue
         up, dn = dist
-        same = pool[trend[pool] == side]
+        same = pool[trend[pool] == trend[i]]
+        if match is not None:
+            same = same[match[same] == match[i]]
         if len(same) < 50:
             continue
         r, hit = trade_r(hi, lo, cl, i, side, up * a[i], dn * a[i], with_hit=True)
         picks = rng.choice(same, PLACEBO_K)
         rp = [trade_r(hi, lo, cl, j, side, up * a[j], dn * a[j], with_hit=True) for j in picks]
         tag = "long" if side > 0 else "short"
-        rec = (f"{g['name']}_trend_{tag}", side, float(r / a[i]),
+        rec = (f"{g['name']}_{mode}_{tag}", side, float(r / a[i]),
                float(np.mean([v / a[j] for (v, _h), j in zip(rp, picks)])),
                bool(hit), float(np.mean([h for _v, h in rp])), d.index[i])
         out.append(rec)
@@ -315,7 +322,7 @@ def _family_of(sig):
     return f
 
 
-def pooled_patterns(records, min_n=30, split=0.7):
+def pooled_patterns(records, min_n=30, split=0.7, by_month=False):
     """{signal: stats} over all assets' pattern_trades records (an optional 8th element is
     the asset). Halves are cut at one date for all assets, the split quantile of the plain
     records' dates. A volume-confirmed row is judged ONLY on breakouts after
@@ -324,9 +331,11 @@ def pooled_patterns(records, min_n=30, split=0.7):
 
     t is cluster-robust by (asset, calendar month): trades of one asset opened days apart
     overlap for most of their 40 bars and are not independent (10-13: naive t was 1.3-1.45x
-    too large on candles). Records without an asset are treated as independent.
+    too large on candles). Records without an asset are treated as independent. by_month
+    clusters by calendar month alone: within one asset class the assets move together, so
+    breakouts on the same days of ten correlated names are one market event.
 
-    Each shape also gets a both-sides row ("<shape>_trend_both[_vol]", kind "sides"): its long
+    Each shape also gets a both-sides row ("<shape>_<mode>_both[_vol]", kind "sides"): its long
     and short trades in one test, twice the sample. The sides share no trade."""
     if not records:
         return {}
@@ -341,7 +350,8 @@ def pooled_patterns(records, min_n=30, split=0.7):
         if vol and pd.Timestamp(day).tz_localize(None) < chosen:
             continue
         ts = pd.Timestamp(day)
-        cluster = (asset, ts.year, ts.month) if asset is not None else ("#", k)
+        cluster = ((ts.year, ts.month) if by_month else (asset, ts.year, ts.month)) \
+            if asset is not None else ("#", k)
         row = (r - rp, hit, hp, int(day >= cut), cluster)
         by.setdefault(sig, []).append(row)
         both = _both_of(sig)
@@ -371,7 +381,7 @@ def pooled_patterns(records, min_n=30, split=0.7):
                     "placebo_hit": float(np.mean([x[2] for x in rows])),
                     "t": t, "p": float(norm.sf(t)), "var": float(max(var, sd * sd / len(dlt))),
                     "kind": ("family" if sig.startswith("family_")
-                             else "sides" if "_trend_both" in sig else "pattern")}
+                             else "sides" if any(f"_{m}_both" in sig for m in MODES) else "pattern")}
     _shrink(out)
     return out
 
@@ -380,10 +390,18 @@ def _both_of(sig):
     """The both-sides row of a pattern's side row, None for family rows."""
     if sig.startswith("family_"):
         return None
-    for s in ("_trend_long", "_trend_short"):
-        if s in sig:
-            return sig.replace(s, "_trend_both")
+    for m in MODES:
+        for s in ("long", "short"):
+            if f"_{m}_{s}" in sig:
+                return sig.replace(f"_{m}_{s}", f"_{m}_both")
     return None
+
+
+def other_side(sig):
+    """The same shape, mode and confirmation on the other side."""
+    import re
+    return re.sub(r"_(trend|counter)_(long|short)",
+                  lambda m: f"_{m.group(1)}_{'short' if m.group(2) == 'long' else 'long'}", sig, count=1)
 
 
 def _cluster_var(x, clusters):

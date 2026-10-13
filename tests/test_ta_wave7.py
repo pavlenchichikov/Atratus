@@ -64,7 +64,8 @@ def test_candle_tests_do_not_dilute_the_chart_pattern_bh():
                           for i in range(8) for j, r in enumerate(rng.normal(0.0, 1.0, 40))]
         extras[name] = x
     _t, pats = ta_scan._pooled(extras, {a: 0.005 for a in extras}, 0.05, "now")
-    chart = [r for r in pats if not r["signal"].startswith(("cdl_", "family_cdl")) and r["kind"] != "sides"]
+    chart = [r for r in pats if not r["signal"].startswith(("cdl_", "family_cdl")) and r["kind"] != "sides"
+             and r["scope"] == "ALL"]
     assert [r["q"] for r in chart] == ev.bh([r["p"] for r in chart], 0.05)
 
 

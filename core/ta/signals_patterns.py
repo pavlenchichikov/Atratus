@@ -57,21 +57,22 @@ def _shape(name):
     return rule
 
 
-def with_trend(events, close, side):
+def with_trend(events, close, side, counter=False):
     """The events of `side` taken where the close is on that side of its 200-day SMA.
     Found 10-13 over 176k breakouts: a pattern with the trend beats a random entry in
-    the same trend, against the trend it loses (+0.05 against -0.13 ATR)."""
+    the same trend, against the trend it loses (+0.05 against -0.13 ATR). counter=True takes
+    them where the close is on the other side (a reversal against the trend), judged apart."""
     ev = np.asarray(events)
     c = pd.Series(np.asarray(close, dtype=float))
     trend = np.sign((c - sma(c, 200)).to_numpy())
-    return np.where((ev == side) & (trend == side), side, 0)
+    return np.where((ev == side) & (trend == (-side if counter else side)), side, 0)
 
 
-def _with_trend(name, side, vol=False):
+def _with_trend(name, side, vol=False, counter=False):
     def rule(d):
         shapes, ok, ok_vol = _computed(d)
         ok = ok_vol if vol else ok
-        ev = with_trend(shapes[name], d.close.to_numpy(), side)
+        ev = with_trend(shapes[name], d.close.to_numpy(), side, counter)
         # only breakouts the pooled test takes (stop and target at sane distances)
         keep = np.array([(name, i) in ok for i in range(len(ev))]) if ev.any() else False
         return pd.Series(np.where(keep, ev, 0), index=d.index)
@@ -83,12 +84,15 @@ for _name, _label in LABELS.items():
     SIGNALS[_name] = Signal(_name, fam, _label, _shape(_name))
 
 WITH_TREND = list(LABELS)        # every shape, harmonics and the flag included
+MODE_WORDS = {"trend": "with", "counter": "against"}
 for _name in WITH_TREND:
-    for _side, _tag in ((1, "long"), (-1, "short")):
-        SIGNALS[f"{_name}_trend_{_tag}"] = Signal(
-            f"{_name}_trend_{_tag}", "pattern", f"{LABELS[_name]}, {_tag} with the 200-day trend",
-            _with_trend(_name, _side))
-        SIGNALS[f"{_name}_trend_{_tag}_vol"] = Signal(
-            f"{_name}_trend_{_tag}_vol", "pattern",
-            f"{LABELS[_name]}, {_tag} with the 200-day trend, volume-confirmed",
-            _with_trend(_name, _side, vol=True), needs_volume=True)
+    for _mode, _word in MODE_WORDS.items():
+        for _side, _tag in ((1, "long"), (-1, "short")):
+            _c = _mode == "counter"
+            SIGNALS[f"{_name}_{_mode}_{_tag}"] = Signal(
+                f"{_name}_{_mode}_{_tag}", "pattern", f"{LABELS[_name]}, {_tag} {_word} the 200-day trend",
+                _with_trend(_name, _side, counter=_c))
+            SIGNALS[f"{_name}_{_mode}_{_tag}_vol"] = Signal(
+                f"{_name}_{_mode}_{_tag}_vol", "pattern",
+                f"{LABELS[_name]}, {_tag} {_word} the 200-day trend, volume-confirmed",
+                _with_trend(_name, _side, vol=True, counter=_c), needs_volume=True)

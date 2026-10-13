@@ -121,7 +121,7 @@ def _bars(rows):
 def test_candle_family_size():
     base = [n for n in _family("candle") if not n.startswith("cdl_")]
     assert len(base) == 16                                   # 15 candles + gap and go
-    assert len(_family("candle")) == 16 + 18 * 4             # + 18 bases x 2 sides x (plain, volume)
+    assert len(_family("candle")) == 16 + 18 * 8             # + 18 bases x 2 modes x 2 sides x (plain, volume)
 
 
 def test_a_bullish_engulfing_after_a_fall_fires_long():

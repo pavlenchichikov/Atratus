@@ -2197,4 +2197,4 @@ def test_the_ta_tab_renders_the_pooled_tables(client, monkeypatch):
                       "q": 0.001, "proven": 1}]})
     r = client.get("/ta")
     assert "Trend systems by asset class" in r.text and "RUS EXTRA" in r.text
-    assert "Patterns with the trend" in r.text and "Double top / bottom, short with the trend" in r.text
+    assert "Patterns with and against the trend" in r.text and "Double top / bottom, short with the trend" in r.text
