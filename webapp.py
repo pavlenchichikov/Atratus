@@ -16,6 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -81,6 +82,8 @@ async def _lifespan(_app):
 
 
 app = FastAPI(title="Atratus", lifespan=_lifespan)
+# the radar alone is about 1 MB of HTML; compressed it is a tenth (phones, the mobile app)
+app.add_middleware(GZipMiddleware, minimum_size=2048)
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
 
 

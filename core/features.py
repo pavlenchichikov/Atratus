@@ -451,6 +451,26 @@ _CROSS_REFS = [
 _CROSS_SKIP = {'btc', 'sp500', 'dxy', 'vix'}
 
 
+_SHARED = None       # {sql: frame} once cache_shared_reads() is called; None = read every time
+
+
+def cache_shared_reads():
+    """Keep the tables every asset reads (BTC, SP500, VIX, DXY, TNX closes, breadth) for the
+    rest of this process. For the radar: 850 assets read the same nine tables, about a tenth
+    of its time. Training does not call it and reads as it always did."""
+    global _SHARED
+    if _SHARED is None:
+        _SHARED = {}
+
+
+def _read_shared(sql, engine, **kw):
+    if _SHARED is None:
+        return pd.read_sql(sql, engine, **kw)
+    if sql not in _SHARED:
+        _SHARED[sql] = pd.read_sql(sql, engine, **kw)
+    return _SHARED[sql].copy()
+
+
 def add_crossasset_features(df: pd.DataFrame, table: str, engine) -> pd.DataFrame:
     """Add 20-day rolling correlation with BTC, SP500, DXY as features."""
     if table in _CROSS_SKIP:
@@ -465,7 +485,7 @@ def add_crossasset_features(df: pd.DataFrame, table: str, engine) -> pd.DataFram
         if ref_table == table:
             continue
         try:
-            ref = pd.read_sql(
+            ref = _read_shared(
                 f"SELECT Date, Close FROM {ref_table}", engine,
                 index_col="Date", parse_dates=["Date"],
             )
@@ -515,8 +535,8 @@ def add_macro_features(df: pd.DataFrame, engine) -> pd.DataFrame:
 
     def _close(table):
         try:
-            ref = pd.read_sql(f"SELECT Date, Close FROM {table}", engine,
-                              index_col="Date", parse_dates=["Date"])
+            ref = _read_shared(f"SELECT Date, Close FROM {table}", engine,
+                               index_col="Date", parse_dates=["Date"])
             ref.index = pd.to_datetime(ref.index).normalize()
             ref.columns = [c.lower() for c in ref.columns]
             ref = ref[~ref.index.duplicated(keep='last')].sort_index()
@@ -578,9 +598,9 @@ def add_breadth_features(df: pd.DataFrame, engine) -> pd.DataFrame:
     df.index = pd.to_datetime(df.index)
     df = df.sort_index()
     try:
-        b = pd.read_sql("SELECT Date, above_sma50_pct, positive_20d_pct "
-                        "FROM market_breadth", engine,
-                        index_col="Date", parse_dates=["Date"])
+        b = _read_shared("SELECT Date, above_sma50_pct, positive_20d_pct "
+                         "FROM market_breadth", engine,
+                         index_col="Date", parse_dates=["Date"])
         b.index = pd.to_datetime(b.index).normalize()
         b = b[~b.index.duplicated(keep='last')].sort_index()
     except Exception:
@@ -760,8 +780,8 @@ def add_cross_lag_features(df: pd.DataFrame, engine) -> pd.DataFrame:
 
     def _close(table):
         try:
-            ref = pd.read_sql(f"SELECT Date, Close FROM {table}", engine,
-                              index_col="Date", parse_dates=["Date"])
+            ref = _read_shared(f"SELECT Date, Close FROM {table}", engine,
+                               index_col="Date", parse_dates=["Date"])
             ref.index = pd.to_datetime(ref.index).normalize()
             ref.columns = [c.lower() for c in ref.columns]
             ref = ref[~ref.index.duplicated(keep='last')].sort_index()

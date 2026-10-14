@@ -2271,3 +2271,8 @@ def test_the_intraday_tab_renders_without_a_scan_and_with_one(client, monkeypatc
     r = client.get("/intraday")
     assert "2026-10-13 20:00" in r.text and "newest hourly bar 2026-10-13 22:00 UTC" in r.text
     assert "bars through 2026-10-13 19:00" in r.text
+
+
+def test_big_pages_are_sent_compressed(client):
+    r = client.get("/", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200 and r.headers.get("content-encoding") == "gzip"

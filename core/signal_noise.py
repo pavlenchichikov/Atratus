@@ -37,14 +37,26 @@ def _score(frame):
     return {"n": n, "acc": acc, "lo": acc - 2 * se, "hi": acc + 2 * se}
 
 
-def _noise_bands(con, assets):
-    """{asset: Series of the noise band by date string}."""
+def _noise_bands(con, assets, since=None):
+    """{asset: Series of the noise band by date string}. `since` {asset: first date the
+    caller needs}: only the bars from NOISE_WINDOW sessions before it are read (the whole
+    history of 800 assets was 6 of the panel's 6.3 seconds)."""
     from core.track_record import _table_name
 
     out = {}
     for a in assets:
+        start = (since or {}).get(a)
         try:
-            d = pd.read_sql('SELECT Date, close FROM "%s"' % _table_name(a), con)
+            t = _table_name(a)
+            lead = None
+            if start:       # NOISE_WINDOW + 5 bars before the first needed date, counted in bars
+                row = con.execute('SELECT Date FROM "%s" WHERE Date < ? ORDER BY Date DESC LIMIT 1 OFFSET ?' % t,
+                                  (start, NOISE_WINDOW + 5)).fetchone()
+                lead = row[0] if row else None
+            if lead is not None:
+                d = pd.read_sql('SELECT Date, close FROM "%s" WHERE Date >= ?' % t, con, params=(lead,))
+            else:
+                d = pd.read_sql('SELECT Date, close FROM "%s"' % t, con)
         except Exception:
             continue
         s = pd.Series(d["close"].to_numpy(), index=d["Date"].astype(str).str[:10])
@@ -106,7 +118,8 @@ def noise_report(db_path=None, since=None):
         j = pd.read_sql(sql + " ORDER BY asset, date", con, params=params)
         if j.empty:
             return empty
-        bands = _noise_bands(con, j["asset"].unique())
+        first = j.groupby("asset")["date"].min().astype(str).str[:10].to_dict()
+        bands = _noise_bands(con, j["asset"].unique(), since=first)
     j["band"] = [bands[a].get(d) if a in bands else None
                  for a, d in zip(j["asset"], j["date"].astype(str).str[:10])]
     j["streak"] = j.groupby("asset")["signal"].transform(

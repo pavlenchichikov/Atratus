@@ -247,23 +247,29 @@ def universe_summary(db_path=None):
     out = {"signals": [], "levels": [], "trend": [], "patterns": [], "scanned_at": None}
     with closing(sqlite3.connect(_db(db_path))) as con:
         try:
-            # proven counts ASSETS; "best" lists proven asset:horizon, strongest recent half first
-            sig = con.execute(
-                "SELECT s.signal, s.family, count(DISTINCT s.asset), count(*), "
-                "count(DISTINCT CASE WHEN s.proven = 1 THEN s.asset END), "
-                "avg(CASE WHEN s.n >= 30 THEN 1.0 * s.hits / s.n - s.bar END), "
-                "(SELECT group_concat(x, ',') FROM (SELECT asset || ':' || horizon AS x "
-                " FROM ta_signal_stats b WHERE b.signal = s.signal AND b.proven = 1 "
-                " ORDER BY b.lower1 DESC LIMIT 3)) "
-                "FROM ta_signal_stats s GROUP BY s.signal, s.family ORDER BY 5 DESC, 6 DESC").fetchall()
-            lvl = con.execute(
-                "SELECT s.kind, count(DISTINCT s.asset), "
-                "count(DISTINCT CASE WHEN s.proven = 1 THEN s.asset END), "
-                "avg(CASE WHEN s.n >= 30 THEN 1.0 * s.held / s.n - s.placebo END), "
-                "(SELECT group_concat(x, ',') FROM (SELECT asset || ':' || horizon AS x "
-                " FROM ta_level_stats b WHERE b.kind = s.kind AND b.proven = 1 "
-                " ORDER BY b.lower1 DESC LIMIT 3)) "
-                "FROM ta_level_stats s GROUP BY s.kind ORDER BY 3 DESC, 4 DESC").fetchall()
+            # proven counts ASSETS; "best" lists proven asset:horizon, strongest recent half first.
+            # "best" comes from one ranked read: a subquery per signal walked all 420k rows
+            # once per signal (15 s for the tab, 0.7 s now)
+            def best_of(table, key):
+                got = {}
+                for k, x in con.execute(
+                        f"SELECT {key}, x FROM (SELECT {key}, asset || ':' || horizon AS x, ROW_NUMBER() "
+                        f"OVER (PARTITION BY {key} ORDER BY lower1 DESC) AS rn FROM {table} "
+                        "WHERE proven = 1) WHERE rn <= 3 ORDER BY rn"):
+                    got.setdefault(k, []).append(x)
+                return got
+            top = best_of("ta_signal_stats", "signal")
+            sig = [(*r, ",".join(top.get(r[0], [])) or None) for r in con.execute(
+                "SELECT signal, family, count(DISTINCT asset), count(*), "
+                "count(DISTINCT CASE WHEN proven = 1 THEN asset END), "
+                "avg(CASE WHEN n >= 30 THEN 1.0 * hits / n - bar END) "
+                "FROM ta_signal_stats GROUP BY signal, family ORDER BY 5 DESC, 6 DESC")]
+            top = best_of("ta_level_stats", "kind")
+            lvl = [(*r, ",".join(top.get(r[0], [])) or None) for r in con.execute(
+                "SELECT kind, count(DISTINCT asset), "
+                "count(DISTINCT CASE WHEN proven = 1 THEN asset END), "
+                "avg(CASE WHEN n >= 30 THEN 1.0 * held / n - placebo END) "
+                "FROM ta_level_stats GROUP BY kind ORDER BY 3 DESC, 4 DESC")]
             out["scanned_at"] = con.execute("SELECT max(scanned_at) FROM ta_signal_stats").fetchone()[0]
         except sqlite3.Error:
             return out

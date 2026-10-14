@@ -40,3 +40,24 @@ def test_the_scan_keeps_the_order_and_attaches_ta_events(monkeypatch):
     assert got[0][1]["ta_events"] == [("b", 1)]
     # too few assets to be worth starting processes: the same in-process path
     assert [n for n, _ in predict._scan(["B", "A"], jobs=4)] == ["B", "A"]
+
+
+def test_shared_tables_are_read_once_per_run_when_asked(monkeypatch):
+    import pandas as pd
+
+    from core import features
+    calls = []
+
+    def fake(sql, engine, **kw):
+        calls.append(sql)
+        return pd.DataFrame({"Close": [1.0, 2.0]}, index=pd.to_datetime(["2026-01-01", "2026-01-02"]))
+    monkeypatch.setattr(features.pd, "read_sql", fake)
+    monkeypatch.setattr(features, "_SHARED", None)
+    features._read_shared("SELECT Date, Close FROM vix", None)
+    features._read_shared("SELECT Date, Close FROM vix", None)
+    assert len(calls) == 2                              # off by default: training reads as it did
+    features.cache_shared_reads()
+    a = features._read_shared("SELECT Date, Close FROM vix", None)
+    a.iloc[0, 0] = 99.0                                 # a caller's change must not reach the next
+    b = features._read_shared("SELECT Date, Close FROM vix", None)
+    assert len(calls) == 3 and b.iloc[0, 0] == 1.0

@@ -263,6 +263,8 @@ _SCAN_STATE = {}
 
 
 def _scan_init():
+    from core import features
+    features.cache_shared_reads()       # nine tables every asset reads, once per process
     _SCAN_STATE["registry"] = _load_json(REGISTRY_PATH)
     _SCAN_STATE["thresholds"] = _load_json(THRESHOLDS_PATH)
 
@@ -349,6 +351,8 @@ def run_radar(names=None, jobs=1):
     bar_dates = {}
     ta_events = {}
     _SCAN_STATE.update(registry=registry, thresholds=thresholds)
+    from core import features
+    features.cache_shared_reads()
 
     for idx, (name, res) in enumerate(_scan(all_names, jobs), 1):
         sys.stdout.write(f"\r  Scanned {idx}/{total}  {name:<12}")
