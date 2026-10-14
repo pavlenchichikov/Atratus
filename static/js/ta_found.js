@@ -25,7 +25,8 @@
       var since = r.state === "target" ? "target hit" : r.state === "stop" ? "stopped" :
         "open" + (r.moved_atr !== null ? " " + (r.moved_atr >= 0 ? "+" : "") + r.moved_atr.toFixed(1) + " ATR" : "");
       var proof = r.proven ? "<b>proven</b>" + (r.edge != null ? " " + (r.edge >= 0 ? "+" : "") + r.edge.toFixed(2) + " ATR" : "") : "-";
-      return '<tr class="' + (r.proven ? "" : "ta-dim-row") + '"><td><a href="/asset/' + encodeURIComponent(r.asset) +
+      return '<tr class="ta-row' + (r.proven ? "" : " ta-dim-row") + '" data-asset="' + esc(r.asset) +
+        '" data-want="' + esc(r.name + "-" + r.date) + '"><td><a href="/asset/' + encodeURIComponent(r.asset) +
         "#ta" + (tf === "1h" ? "1h" : "") + "-" + encodeURIComponent(r.name + "-" + r.date) + '">' + esc(r.asset) + "</a></td><td>" + esc(r.label) + "</td>" +
         "<td>" + (r.side > 0 ? '<span class="t-buy">LONG</span>' : '<span class="t-sell">SHORT</span>') + "</td>" +
         "<td>" + (r.mode === "trend" ? "with" : r.mode === "counter" ? "against" : "-") + "</td><td>" + r.date + "</td>" +
@@ -56,6 +57,20 @@
       document.querySelectorAll("[data-found-days]").forEach(function (x) { x.classList.toggle("active", x === b); });
       load();
     });
+  });
+  // a row opens its chart under the table, the pattern drawn; the asset link opens the card
+  var preview = document.getElementById("found-preview");
+  tbody.addEventListener("click", function (ev) {
+    if (ev.target.closest("a")) return;
+    var tr = ev.target.closest("tr[data-asset]");
+    if (!tr || !preview || typeof taChart === "undefined") return;
+    tbody.querySelectorAll("tr.is-on").forEach(function (x) { x.classList.remove("is-on"); });
+    tr.classList.add("is-on");
+    preview.hidden = false;
+    document.getElementById("found-preview-title").textContent = tr.getAttribute("data-asset");
+    taChart("found-preview-chart", "found-preview-list", tr.getAttribute("data-asset"),
+            { tf: tf, want: tr.getAttribute("data-want") });
+    preview.scrollIntoView({ behavior: "smooth", block: "nearest" });
   });
   only.addEventListener("change", render);
   cls.addEventListener("change", render);

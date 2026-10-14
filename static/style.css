@@ -1405,3 +1405,7 @@ body { padding-bottom: 30px; }
 .ta-dim-row td { opacity: 0.6; }
 #found-table a { color: var(--cyan); text-decoration: none; }
 #found-table a:hover { text-decoration: underline; }
+#found-table tr.ta-row { cursor: pointer; }
+#found-table tr.ta-row:hover td { background: var(--panel-2); }
+#found-table tr.is-on td { background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--amber); }
+.ta-preview { margin-top: 14px; }

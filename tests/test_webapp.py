@@ -2276,3 +2276,12 @@ def test_the_intraday_tab_renders_without_a_scan_and_with_one(client, monkeypatc
 def test_big_pages_are_sent_compressed(client):
     r = client.get("/", headers={"Accept-Encoding": "gzip"})
     assert r.status_code == 200 and r.headers.get("content-encoding") == "gzip"
+
+
+def test_the_found_now_tables_open_a_chart_under_them(client, monkeypatch):
+    from core import dashboard
+    monkeypatch.setattr(dashboard, "ta_summary", lambda: {"signals": [], "levels": [], "scanned_at": None})
+    for page in ("/ta", "/intraday"):
+        r = client.get(page)
+        assert 'id="found-preview-chart"' in r.text and "/static/js/ta_chart.js" in r.text, page
+        assert r.text.index("ta_chart.js") < r.text.index("ta_found.js"), page

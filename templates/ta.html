@@ -23,6 +23,10 @@
   <div style="overflow-x:auto"><table class="grid mono" id="found-table" data-tf="d" data-days="5"><thead><tr><th>Asset</th><th>Pattern</th><th>Side</th>
     <th>Trend</th><th>Breakout</th><th>Entry</th><th>Stop</th><th>Target</th><th>Since</th><th>Proof</th></tr></thead>
     <tbody><tr><td colspan="10" class="empty">loading...</td></tr></tbody></table></div>
+  <div id="found-preview" class="ta-preview" hidden>
+    <div class="panel-head"><h2 id="found-preview-title"></h2><span class="dim mono">click a row to draw its pattern; the asset link opens its card</span></div>
+    <div class="ta-wrap"><div id="found-preview-chart" class="ta-chart"></div><div id="found-preview-list" class="ta-found-list"></div></div>
+  </div>
   <p class="help">Every chart, candle and bar pattern that broke out in the window. Proven = across all assets
   (or the asset's class) its trades beat random entries on bars of the same direction and size in both halves
   of history; the edge is in ATR per trade. Unproven ones are recognised but no better than chance. The asset
@@ -86,5 +90,7 @@
     <td>{{ r.best | join(', ') }}</td></tr>{% endfor %}</tbody></table>
 </section>
 {% endif %}
+<script src="/static/echarts.min.js"></script>
+<script src="/static/js/ta_chart.js"></script>
 <script src="/static/js/ta_found.js"></script>
 {% endblock %}

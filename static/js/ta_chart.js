@@ -49,20 +49,33 @@ function taOverlay(f, dates) {
     markPoint: { symbol: f.side > 0 ? "triangle" : "pin", symbolSize: 14, itemStyle: { color: col },
       data: [{ coord: [f.date, f.entry], value: f.side > 0 ? "L" : "S" }] } };
   if (f.box) {
-    mark.markArea = { itemStyle: { color: col, opacity: 0.12, borderColor: col, borderWidth: 1 },
+    var candle = f.name.indexOf("cdl_") === 0;
+    var boxCol = f.proven ? col : "#b8c4d6";       // unproven: a light frame, still easy to see
+    mark.markArea = { silent: true,
+      itemStyle: { color: boxCol, opacity: candle ? 0.22 : 0.14, borderColor: boxCol, borderWidth: 2,
+                   borderType: f.proven ? "solid" : "dashed" },
+      label: { show: true, position: "top", color: boxCol, fontSize: 11,
+               formatter: candle ? f.label.split(" (")[0].split(" /")[0] : "" },
       data: [[{ coord: [f.box[0], f.box[2]] }, { coord: [f.box[1], f.box[3]] }]] };
   }
   out.push(mark);
   return out;
 }
 
-function taChart(hostId, listId, asset) {
+function taChart(hostId, listId, asset, open) {
+  // open {tf, want}: draw that pattern now (the preview under the Found now table); without
+  // it the page hash "#ta-<name>-<date>" or "#ta1h-<name>-<stamp>" says which
   var host = document.getElementById(hostId), list = document.getElementById(listId);
   if (!host || !list || typeof echarts === "undefined") return;
+  var old = echarts.getInstanceByDom(host);
+  if (old) old.dispose();
   var chart = echarts.init(host, null, { renderer: "canvas" });
-  // "#ta-<name>-<date>" opens a daily pattern, "#ta1h-<name>-<stamp>" an hourly one
   var hash = [];
-  try { hash = decodeURIComponent(location.hash).match(/^#ta(1h)?-(.+)$/) || []; } catch (e) { hash = []; }
+  if (open) {
+    hash = [null, open.tf === "1h" ? "1h" : undefined, open.want];
+  } else {
+    try { hash = decodeURIComponent(location.hash).match(/^#ta(1h)?-(.+)$/) || []; } catch (e) { hash = []; }
+  }
   var WINDOWS = { d: [1, 5, 20], "1h": [1, 8, 24] };
   var state = { tf: hash[1] ? "1h" : "d", days: 0, provenOnly: false, data: null, pick: null };
   state.days = WINDOWS[state.tf][2];
@@ -166,7 +179,7 @@ function taChart(hostId, listId, asset) {
   daysButtons();
   var only = document.getElementById("ta-proven-only");
   if (only) only.addEventListener("change", function () { state.provenOnly = only.checked; renderList(); });
-  window.addEventListener("resize", function () { chart.resize(); });
+  window.addEventListener("resize", function () { if (!chart.isDisposed()) chart.resize(); });
   load();
   return chart;
 }
