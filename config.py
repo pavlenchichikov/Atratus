@@ -80,7 +80,9 @@ FULL_ASSET_MAP = {
 
     # COMMODITIES
     'GOLD': 'GC=F', 'SILVER': 'SI=F', 'OIL': 'CL=F', 'GAS': 'NG=F',
-    'BRENT': 'BZ=F', 'COPPER': 'HG=F', 'PLATINUM': 'PL=F', 'PALLADIUM': 'PA=F',
+    # PALLADIUM = PALL (physical palladium fund): Yahoo's PA=F follows the delivery month nobody
+    # trades, so its bars carry no high-low range (2026-10-14)
+    'BRENT': 'BZ=F', 'COPPER': 'HG=F', 'PLATINUM': 'PL=F', 'PALLADIUM': 'PALL',
     'WHEAT': 'ZW=F', 'CORN': 'ZC=F', 'SOYBEAN': 'ZS=F',
     'COFFEE': 'KC=F', 'SUGAR': 'SB=F', 'COCOA': 'CC=F',
 
