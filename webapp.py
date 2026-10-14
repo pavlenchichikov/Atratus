@@ -1644,7 +1644,7 @@ def api_guru_recalculate(asset: str):
     """Live re-score of one asset, persisted as the new latest guru_log verdict.
 
     Reuses guru_report.py's fundamentals resolution and core.guru's scoring
-    engine - the same logic the console report and app.py use - so this never
+    engine - the same logic the console report uses - so this never
     drifts into a second implementation of guru scoring.
     """
     asset = asset.upper()

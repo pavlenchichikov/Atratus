@@ -12,6 +12,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-# Default: run Streamlit dashboard
-EXPOSE 8501
-CMD ["streamlit", "run", "app.py", "--server.address", "0.0.0.0", "--server.port", "8501"]
+# Default: run the web UI
+EXPOSE 8000
+CMD ["uvicorn", "webapp:app", "--host", "0.0.0.0", "--port", "8000"]

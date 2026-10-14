@@ -72,7 +72,7 @@
 
 Вспомогательные слои: value-оверлей **"Совет гуру"** (`guru_report.py`, показывается только для активов с реальной фундаменталкой), сентимент новостей (`news_analyzer.py`), чтение рыночного режима / fear-greed и `db_check.py` - read-only аудит `market.db` (свежесть, корректность OHLC, пропуски, покрытие).
 
-`app.py` - дашборд на Streamlit; Telegram-бот шлёт сигналы каждый час.
+Telegram-бот шлёт сигналы каждый час.
 
 ## Веб-интерфейс
 
@@ -872,7 +872,7 @@ python push_signals.py          # или пункт [SG] в run_gtrade.bat
 
 - **Язык:** Python 3.12
 - **ML:** CatBoost, TensorFlow / Keras (LSTM, Transformer, TCN), scikit-learn, Optuna, scipy
-- **Обслуживание / UI:** FastAPI + Uvicorn (веб-интерфейс), Streamlit (`app.py`), Jinja2
+- **Обслуживание / UI:** FastAPI + Uvicorn (веб-интерфейс), Jinja2
 - **Мобильное:** тонкий клиент на Flutter (Android) поверх Supabase; Firebase Cloud Messaging
 - **Данные:** SQLite (`market.db`), pandas / numpy, Yahoo Finance + MOEX
 - **Исследовательский агент:** поиск quality-diversity MAP-Elites; подключаемый LLM-предлагатель (Anthropic / OpenAI / локальный Ollama)
@@ -966,7 +966,7 @@ cp .env.example .env          # токен telegram, прокси при нео�
 python data_engine.py         # скачать рыночные данные
 python train_hybrid.py        # обучить модели
 python predict.py             # сигналы в консоль
-streamlit run app.py          # дашборд
+uvicorn webapp:app --port 8000  # веб-интерфейс
 ```
 
 `run_gtrade.bat` открывает текстовое меню над всем вышеперечисленным (полный цикл, дашборд, веб-интерфейс, predict, аудит БД и не только). `python db_check.py` гоняет read-only аудит `market.db` (`--fix` чинит дубликаты и форматы дат). `python scheduler.py` работает демоном: данные каждые 6ч, предсказания каждые 4ч, ежедневная проверка БД.
@@ -1089,7 +1089,6 @@ Champion-challenger правомерно оставил действующего
 | Клавиша | Запускает | Примечание |
 | --- | --- | --- |
 | `1` | `data_engine.py`, затем `train_hybrid.py`, затем `predict.py` | Полный цикл. Часы. |
-| `2` | `streamlit run app.py` | Дашборд на Streamlit. |
 | `3` | `predict.py` | Считает все активы и пишет `prediction_log`. |
 | `4` | `data_engine.py` | Только сегодняшние бары. |
 | `WU` | `uvicorn webapp:app --port 8000` | Веб-интерфейс на FastAPI, открывается на дашборде. |
@@ -1625,7 +1624,7 @@ train_levels.py       подбор и гейт политики уровней (
 fills.py              запись того, что реально исполнено у брокера
 predict.py            радар сигналов в консоли
 backtest.py           оценка на отложенных данных (PnL, Sharpe, Brier, альфа)
-webapp.py             дашборд на FastAPI (app.py = Streamlit)
+webapp.py             веб-интерфейс на FastAPI
 analyst.py            CLI аналитического агента: run / score / backfill
 core/analyst/         его досье, разбор суждения, лог, калибровка и скорер
 train_payoff.py       подгонка payoff_stats.json: чего стоила позиция, в единицах ATR

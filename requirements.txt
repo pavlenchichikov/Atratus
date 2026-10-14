@@ -17,11 +17,9 @@ sqlalchemy>=2.0,<3
 # Market data APIs
 yfinance>=1.1,<2
 requests>=2.32,<3
-lxml>=5.3,<6  # parser backend for pd.read_html() (guru_report.py, app.py smart-lab scrape)
+lxml>=5.3,<6  # parser backend for pd.read_html() (guru_report.py smart-lab scrape)
 
 # Visualization & UI
-streamlit>=1.51,<2
-plotly>=6.3,<7
 fastapi>=0.115,<1
 uvicorn>=0.30,<1
 jinja2>=3.1,<4

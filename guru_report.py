@@ -67,7 +67,7 @@ SECTORS = {
     "INDEX": {"SP500", "NASDAQ", "DOW", "IMOEX", "VIX", "DXY", "TNX"},
 }
 
-# -- BACKUP fundamentals (same as app.py) --
+# -- BACKUP fundamentals --
 GLOBAL_BACKUP = {
     'SBER': {'pe': 4.2, 'roe': 0.24, 'debt': 0.0, 'div': 11.5},
     'GAZP': {'pe': 3.5, 'roe': 0.04, 'debt': 1.8, 'div': 0.0},
@@ -603,7 +603,7 @@ def _bar(val, max_val=100, width=20):
 
 # ==============================================================================
 # GURU ALGORITHMS - delegated to core.guru (single source of truth, shared
-# with app.py) so this report's verdicts never drift from the live terminal's.
+# with the web UI) so this report's verdicts never drift from the live ones.
 # ==============================================================================
 
 def run_guru(name, fund, tech):

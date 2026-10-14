@@ -36,7 +36,7 @@ echo =======================================================
 echo.
 echo  DAILY
 echo    [1] Full Cycle      [3] Predict (Radar)     [4] Data Update
-echo    [2] Dashboard       [WU] Web UI (FastAPI)   [4H] Hourly bars
+echo    [WU] Web UI (FastAPI)   [4H] Hourly bars
 echo.
 echo  TRAINING
 echo    [5] Train Models    [5C] Chunked            [5R] Chosen assets
@@ -74,7 +74,6 @@ set /p choice="Select: "
 
 :dispatch
 if "%choice%"=="1" goto full_run
-if "%choice%"=="2" goto dashboard
 if /i "%choice%"=="WU" goto webui_root
 if "%choice%"=="3" goto predict
 if "%choice%"=="4" goto data_only
@@ -149,14 +148,13 @@ echo   WHAT EVERY MENU ITEM IS FOR            page 1 of 2
 echo =======================================================
 echo.
 echo  DAILY
-echo   [1]  Full Cycle   data update, then training, then the dashboard.
+echo   [1]  Full Cycle   data update, then training, then the web UI.
 echo   [3]  Predict      scores every asset from the champions on disk, prints
 echo                     the radar and writes today's calls to the journal. It
 echo                     ALSO scores yesterday's calls, so accuracy only ever
 echo                     accrues by running this.
 echo   [4]  Data Update  fetches new bars and repairs two known defects first.
 echo                     Run it before [3] or [3] re-scores the same day.
-echo   [2]  Dashboard    the older Streamlit view.
 echo   [WU] Web UI       the FastAPI site on port 8000: radar, asset cards,
 echo                     levels, accuracy, research. The main interface.
 echo   [4H] Hourly bars  tops up intraday.db, which feeds the "reaches up
@@ -256,21 +254,13 @@ goto menu
 
 :full_run
 cls
-REM Mixed on purpose: data and the dashboard stay on the base env, only the
+REM Mixed on purpose: data and the web UI stay on the base env, only the
 REM training step moves to the GPU one. Until the migration retrain has covered
-REM every asset the dashboard will warn about champions it cannot read, which is
+REM every asset the web UI will warn about champions it cannot read, which is
 REM the correct signal rather than a silent downgrade.
 python data_engine.py
 cmd /c ""%~dp0run_in_env.bat" python train_hybrid.py"
-python -m streamlit run app.py
-pause
-goto menu
-
-:dashboard
-cls
-python -m streamlit run app.py
-pause
-goto menu
+goto webui_root
 
 :webui_root
 set "WU_PATH="
@@ -282,7 +272,7 @@ goto webui
 
 :webui
 cls
-REM  WU_PATH is the page to land on, empty for the dashboard. Every entry
+REM  WU_PATH is the page to land on, empty for the radar. Every entry
 REM  point sets it before jumping here, INCLUDING the one that wants the
 REM  root: the menu loops, so a value left over from an earlier visit would
 REM  otherwise send the next [WU] to whatever page was opened last.

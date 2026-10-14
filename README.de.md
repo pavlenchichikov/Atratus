@@ -65,7 +65,7 @@
 data_engine.py    Tagesbalken von Yahoo Finance und MOEX -> market.db
 train_hybrid.py   vier Mitglieder je Wert, Walk-Forward-Auswahl -> models/
 predict.py        bewertet jeden Wert, schreibt prediction_log
-webapp.py         FastAPI-Dashboard; app.py ist die Streamlit-Fassung
+webapp.py         FastAPI-Weboberfläche
 ```
 
 Der Kern ist ein Ensemble je Wert. Die vier Mitglieder sehen dieselben Merkmale und stimmen ab; ein Meta-Modell lernt auf den Validierungsfalten, wie stark jedes zählt. Heraus kommt eine kalibrierte Wahrscheinlichkeit, die über wertspezifische Schwellen in ein Signal übersetzt und anschließend durch Regime, Risiko-Gate und die angepassten Politiken (Timing, Positionsgröße, Einstiegsniveaus) gefiltert wird.
@@ -179,7 +179,7 @@ cp .env.example .env          # Telegram-Token, Proxy falls nötig
 python data_engine.py         # Marktdaten laden
 python train_hybrid.py        # Modelle trainieren
 python predict.py             # Signale in der Konsole
-streamlit run app.py          # Dashboard
+uvicorn webapp:app --port 8000  # Weboberfläche
 ```
 
 `run_gtrade.bat` öffnet ein Textmenü über all das. `python db_check.py` prüft `market.db` schreibgeschützt (`--fix` repariert Duplikate und Datumsformate). `python scheduler.py` läuft als Dienst: Daten alle 6 h, Vorhersagen alle 4 h, täglich eine Datenbankprüfung.
@@ -193,7 +193,6 @@ streamlit run app.py          # Dashboard
 | Taste | Startet | Anmerkungen |
 | --- | --- | --- |
 | `1` | `data_engine.py`, dann `train_hybrid.py`, dann `predict.py` | Der vollständige Zyklus. Mehrere Stunden. |
-| `2` | `streamlit run app.py` | Das Streamlit-Dashboard. |
 | `3` | `predict.py` | Bewertet jeden Wert und schreibt `prediction_log`. |
 | `4` | `data_engine.py` | Nur die heutigen Balken. |
 | `WU` | `uvicorn webapp:app --port 8000` | Die FastAPI-Oberfläche, geöffnet auf dem Dashboard. |
@@ -341,7 +340,7 @@ train_hybrid.py       trainiert das Ensemble je Wert + Walk-Forward-Auswahl
 train_chunked.py      RAM-schonendes vollständiges Nachtraining
 predict.py            Signalradar in der Konsole
 backtest.py           Auswertung außerhalb der Stichprobe
-webapp.py             FastAPI-Dashboard (app.py = Streamlit)
+webapp.py             FastAPI-Weboberfläche
 analyst.py            CLI des Analystenagenten: run / score / backfill
 core/analyst/         sein Dossier, der Urteilsparser, die Werkzeug-
                       registrierung, das Protokoll, Kalibrierung und Bewertung

@@ -72,7 +72,7 @@
 
 Supporting layers: a **Guru Council** value overlay (`guru_report.py`, shown only for assets with real fundamentals), news sentiment (`news_analyzer.py`), a market regime / fear-greed read, and `db_check.py`, a read-only audit of `market.db` (freshness, OHLC sanity, gaps, coverage).
 
-`app.py` is a Streamlit dashboard; the Telegram bot sends signals every hour.
+The Telegram bot sends signals every hour.
 
 ## Web UI
 
@@ -1195,7 +1195,7 @@ notification when signals change, opening the Today screen. The Supabase schema 
 
 - **Language:** Python 3.12
 - **ML:** CatBoost, TensorFlow / Keras (LSTM, Transformer, TCN), scikit-learn, Optuna, scipy
-- **Serving / UI:** FastAPI + Uvicorn (web UI), Streamlit (`app.py`), Jinja2
+- **Serving / UI:** FastAPI + Uvicorn (web UI), Jinja2
 - **Mobile:** Flutter (Android) thin client over Supabase; Firebase Cloud Messaging
 - **Data:** SQLite (`market.db`), pandas / numpy, Yahoo Finance + MOEX
 - **Research agent:** MAP-Elites quality-diversity search; pluggable LLM proposer (Anthropic / OpenAI / local Ollama)
@@ -1289,7 +1289,7 @@ cp .env.example .env          # telegram token, proxy if needed
 python data_engine.py         # download market data
 python train_hybrid.py        # train models
 python predict.py             # console signals
-streamlit run app.py          # dashboard
+uvicorn webapp:app --port 8000  # web UI
 ```
 
 `run_gtrade.bat` opens a text menu over all of the above (full cycle, dashboard, web UI, predict, DB audit, and more). `python db_check.py` runs a read-only audit of `market.db` (`--fix` repairs duplicates and date formats). `python scheduler.py` runs as a daemon: data every 6h, predictions every 4h, a daily DB check.
@@ -1305,7 +1305,6 @@ Keys are case-insensitive. Enter on its own at a sub-prompt takes the default sh
 | Key | Runs | Notes |
 | --- | --- | --- |
 | `1` | `data_engine.py`, then `train_hybrid.py`, then `predict.py` | The whole cycle. Hours. |
-| `2` | `streamlit run app.py` | The Streamlit dashboard. |
 | `3` | `predict.py` | Scores every asset and writes `prediction_log`. |
 | `4` | `data_engine.py` | Today's bars only. |
 | `WU` | `uvicorn webapp:app --port 8000` | The FastAPI web UI, opened on the dashboard. |
@@ -1929,7 +1928,7 @@ train_levels.py       fit + gate the trade-levels policy (entry zone, stop)
 fills.py              record what you actually filled at the broker
 predict.py            console signal radar
 backtest.py           held-out evaluation (PnL, Sharpe, Brier, alpha)
-webapp.py             FastAPI dashboard (app.py = Streamlit)
+webapp.py             FastAPI web UI
 analyst.py            analyst agent CLI: run / score / backfill / intraday / intraday-score
 core/analyst/         its dossier, judgment parser, tool registry, log,
                       calibration and scorer

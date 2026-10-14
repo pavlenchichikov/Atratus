@@ -65,7 +65,7 @@
 data_engine.py    barres quotidiennes depuis Yahoo Finance et MOEX -> market.db
 train_hybrid.py   quatre membres par actif, sélection walk-forward -> models/
 predict.py        note chaque actif, écrit prediction_log
-webapp.py         tableau de bord FastAPI ; app.py est la version Streamlit
+webapp.py         interface web FastAPI
 ```
 
 Le cœur du système est un ensemble par actif. Les quatre membres voient les mêmes caractéristiques et votent ; un méta-modèle apprend le poids de chacun sur les plis de validation. Le résultat est une probabilité calibrée, convertie en signal par des seuils propres à chaque actif, puis filtrée par le régime, la porte de risque et les politiques ajustées (timing, dimensionnement, niveaux d'entrée).
@@ -179,7 +179,7 @@ cp .env.example .env          # jeton Telegram, proxy si nécessaire
 python data_engine.py         # télécharger les données de marché
 python train_hybrid.py        # entraîner les modèles
 python predict.py             # signaux en console
-streamlit run app.py          # tableau de bord
+uvicorn webapp:app --port 8000  # interface web
 ```
 
 `run_gtrade.bat` ouvre un menu texte au-dessus de tout cela. `python db_check.py` réalise un audit en lecture seule de `market.db` (`--fix` répare les doublons et les formats de date). `python scheduler.py` tourne en démon : données toutes les 6 h, prédictions toutes les 4 h, un contrôle de base quotidien.
@@ -193,7 +193,6 @@ streamlit run app.py          # tableau de bord
 | Touche | Lance | Notes |
 | --- | --- | --- |
 | `1` | `data_engine.py`, puis `train_hybrid.py`, puis `predict.py` | Le cycle complet. Plusieurs heures. |
-| `2` | `streamlit run app.py` | Le tableau de bord Streamlit. |
 | `3` | `predict.py` | Note chaque actif et écrit `prediction_log`. |
 | `4` | `data_engine.py` | Les barres du jour uniquement. |
 | `WU` | `uvicorn webapp:app --port 8000` | L'interface FastAPI, ouverte sur le tableau de bord. |
@@ -341,7 +340,7 @@ train_hybrid.py       entraîne l'ensemble par actif + sélection walk-forward
 train_chunked.py      réentraînement complet économe en RAM
 predict.py            radar de signaux en console
 backtest.py           évaluation hors échantillon
-webapp.py             tableau de bord FastAPI (app.py = Streamlit)
+webapp.py             interface web FastAPI
 analyst.py            CLI de l'agent analyste : run / score / backfill
 core/analyst/         son dossier, l'analyseur de jugements, le registre
                       d'outils, le journal, la calibration et le scoreur
