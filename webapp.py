@@ -52,6 +52,7 @@ PAYOFF_STATS_PATH = os.path.join(BASE_DIR, "payoff_stats.json")
 
 def _warm_ta_found():
     from core.ta import found
+    found.ISOLATE = True            # its passes run in a child process, not on the server's GIL
     found.found_universe()          # starts the background pass and returns at once
 
 

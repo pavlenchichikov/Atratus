@@ -218,7 +218,8 @@ def scan(db_path=None, assets=None, horizons=None, jobs=1, holds=None):
             con.execute(f"CREATE TABLE {name} ({', '.join(cols)})")
             con.executemany(f"INSERT INTO {name} VALUES ({','.join('?' * len(cols))})",
                             [tuple(r.get(c) for c in cols) for r in rows])
-        con.execute("CREATE INDEX IF NOT EXISTS ix_ta_sig_asset ON ta_signal_stats (asset)")
+        # the journal joins on all three; (asset) alone left ~500 rows to walk per lookup
+        con.execute("CREATE INDEX IF NOT EXISTS ix_ta_sig_asset ON ta_signal_stats (asset, signal, horizon)")
         con.execute("CREATE INDEX IF NOT EXISTS ix_ta_lvl_asset ON ta_level_stats (asset)")
         con.commit()
     proven = sum(r["proven"] for r in sig + lvl)

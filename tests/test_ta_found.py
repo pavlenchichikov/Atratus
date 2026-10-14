@@ -189,3 +189,52 @@ def test_a_breakout_with_no_distance_to_its_stop_or_target_is_not_listed(monkeyp
         return geo
     got = found.found_for(d, True, 200, geometry=flat)
     assert got and not any(f["name"].startswith("cdl_") for f in got)
+
+
+def test_an_isolated_pass_is_handed_to_a_child_process(monkeypatch):
+    import concurrent.futures as cf
+    monkeypatch.setattr(found, "ISOLATE", True)
+    monkeypatch.setattr(found, "_CACHE", {tf: {"key": None, "rows": None, "busy": False, "error": None}
+                                          for tf in found.WINDOWS})
+    monkeypatch.setattr(found, "_rows", lambda db, tf: 1 / 0)       # must not run in this process
+    sent = []
+
+    class Pool:
+        def __init__(self, n):
+            sent.append(n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def submit(self, fn, *args):
+            sent.append(args)
+            return type("F", (), {"result": lambda self: [{"asset": "X", "bars_ago": 0}]})()
+    monkeypatch.setattr(cf, "ProcessPoolExecutor", Pool)
+    found._compute("db", ("k",), "1h")
+    assert sent == [1, ("db", "1h")]
+    assert found._CACHE["1h"]["rows"] == [{"asset": "X", "bars_ago": 0}] and found._CACHE["1h"]["error"] is None
+
+
+def test_an_asset_whose_bars_stopped_is_not_found_now(monkeypatch):
+    rows = [{"asset": "LIVE", "bars_ago": 0, "last": "2026-10-13"},
+            {"asset": "DEAD", "bars_ago": 0, "last": "2026-09-10"},
+            {"asset": "HOLIDAY", "bars_ago": 0, "last": "2026-10-09"}]
+    assert [r["asset"] for r in found._fresh(rows)] == ["LIVE", "HOLIDAY"]
+    hourly = [{"asset": "A", "bars_ago": 0, "last": "2026-10-13 22:00"},
+              {"asset": "B", "bars_ago": 0, "last": "2026-10-01 10:00"}]
+    assert [r["asset"] for r in found._fresh(hourly)] == ["A"]
+    assert found._fresh([]) == []
+
+
+def test_the_move_since_the_breakout_is_measured_from_its_close():
+    d = _bars(700, 1)
+    f = next(x for x in found.found_for(d, True, 200) if x["bars_ago"] > 3 and x["moved_atr"] is not None)
+    i = len(d.tail(found.TAIL)) - 1 - f["bars_ago"]
+    tail = found.signals_mod.prepare(d).tail(found.TAIL)
+    from core.ta.indicators import atr
+    a = float(atr(tail.high, tail.low, tail.close).iloc[-1])
+    want = f["side"] * (float(tail.close.iloc[-1]) - float(tail.close.iloc[i])) / a
+    assert abs(f["moved_atr"] - want) < 1e-9 and f["last"] == str(d.index[-1].date())

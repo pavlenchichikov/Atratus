@@ -180,3 +180,26 @@ def test_today_events_agree_with_the_full_history_over_many_cutoffs():
             want = {k: int(v) for k, v in full.iloc[t].items() if v}
             bad += got != want
     assert bad == 0
+
+
+def test_all_assets_records_in_one_read_match_the_per_asset_ones(tmp_path, monkeypatch):
+    import sqlite3
+
+    import performance_tracker as pt
+    from core.recommendation import RULE_VERSION
+    path = str(tmp_path / "m.db")
+    monkeypatch.setattr(pt, "DB_PATH", path)
+    monkeypatch.setattr(pt, "_ENGINE", None)
+    assert pt.recommendation_records() == {}
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE recommendation_log (date, asset, rule_version, timing_action, actual_ret)")
+    con.executemany("INSERT INTO recommendation_log VALUES (?,?,?,?,?)", [
+        ("2026-01-02", "AA", RULE_VERSION, "ENTER:+1", 0.02), ("2026-01-01", "AA", RULE_VERSION, "ENTER:-1", 0.01),
+        ("2026-01-03", "AA", RULE_VERSION, "ENTER:+1", None), ("2026-01-03", "AA", "old", "ENTER:+1", 0.5),
+        ("2026-01-01", "BB", RULE_VERSION, "ENTER:-1", -0.03), ("2026-01-02", "BB", RULE_VERSION, "HOLD", 0.03),
+        ("2026-01-04", "BB", RULE_VERSION, "ENTER:+1", 0.0)])
+    con.commit()
+    con.close()
+    got = pt.recommendation_records()
+    assert got == {"AA": [False, True], "BB": [True]}
+    assert all(got[a] == pt.recommendation_record(a) for a in got)

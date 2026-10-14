@@ -7,11 +7,17 @@ from core.ta import signals as signals_mod
 TAIL = 450     # enough warm-up for SMA 200 and Ichimoku 52+26
 
 
-def today_events(df, has_volume):
-    d = signals_mod.prepare(df).tail(TAIL)
-    if d.empty:
+def today_events(df, has_volume, table=None):
+    """Signals that fired on the latest bar. `table` is the signal table of the last TAIL
+    bars when the caller already has it (the card builds it once for this and the overlay)."""
+    if table is None:
+        d = signals_mod.prepare(df).tail(TAIL)
+        if d.empty:
+            return []
+        table = signals_mod.signal_table(d, has_volume)
+    if table.empty:
         return []
-    last = signals_mod.signal_table(d, has_volume).iloc[-1]
+    last = table.iloc[-1]
     return [{"signal": k, "family": signals_mod.SIGNALS[k].family,
              "label": signals_mod.SIGNALS[k].label, "side": int(v)}
             for k, v in last.items() if v]
@@ -98,14 +104,23 @@ def today_counts(db_path=None, dates=None):
     with no events must count nothing, not repeat the last day that had some.
     A signal counts as proven only on a horizon where it is proven and not suspended."""
     import performance_tracker
+    # two plain reads joined here: the SQL join looked every journal row up among its asset's
+    # ~500 stats rows (1.6 s on four journaled days), and the journal grows by a day a run
+    days = sorted(set(dates.values())) if dates else []
     with closing(sqlite3.connect(_db(db_path))) as con:
         try:
-            rows = con.execute(
-                "SELECT l.asset, l.date, l.signal, l.side, l.horizon, s.proven, s.bar "
-                "FROM ta_signal_log l LEFT JOIN ta_signal_stats s ON s.asset = l.asset "
-                "AND s.signal = l.signal AND s.horizon = l.horizon").fetchall()
+            log = con.execute(
+                "SELECT asset, date, signal, side, horizon FROM ta_signal_log"
+                + (" WHERE date IN (%s)" % ",".join("?" * len(days)) if days else ""), days).fetchall()
         except sqlite3.Error:
             return {}
+        try:
+            bars = {(a, s, h): b for a, s, h, b in con.execute(
+                "SELECT asset, signal, horizon, bar FROM ta_signal_stats WHERE proven=1")}
+        except sqlite3.Error:
+            bars = {}
+    rows = [(a, day, sig, side, h, (a, sig, h) in bars, bars.get((a, sig, h)))
+            for a, day, sig, side, h in log]
     if dates is None:
         dates = {}
         for asset, day, *_ in rows:
@@ -163,7 +178,9 @@ def asset_panel(asset, db_path=None):
                      "horizon": h, "n": n, "hit": hits / n if n else None, "bar": bar,
                      "lower": lo, "proven": bool(p), "drift": dr}
                     for s, h, n, hits, bar, lo, p, dr in stats]
-    for e in today_events(d, vol):
+    # one signal table of the last TAIL bars for today's events and for the chart overlay
+    sig_table = signals_mod.signal_table(d.tail(TAIL), vol)
+    for e in today_events(d, vol, sig_table):
         mine = {h: bar for (sig, h), bar in proven.items() if sig == e["signal"]}
         e["proven"] = bool(mine)
         e["suspended"] = any(suspended(performance_tracker.ta_live_record(asset, e["signal"], h), bar)
@@ -186,7 +203,7 @@ def asset_panel(asset, db_path=None):
                         out["nearest"][side] = (price, kind, held / n if n else None, plc)
     out["levels"].sort(key=lambda x: abs(x["price"] - close))
     # the card's own levels (with their proof flag by kind), not a second computation
-    ov = overlay_for(df, vol, {sig for (sig, _h) in proven}, with_levels=False)
+    ov = overlay_for(df, vol, {sig for (sig, _h) in proven}, with_levels=False, table=sig_table)
     ov["levels"] = [{"price": lv_["price"], "label": lv_["label"], "proven": lv_["proven"]}
                     for lv_ in out["levels"]]
     out["overlay"] = ov
@@ -197,7 +214,7 @@ def asset_panel(asset, db_path=None):
 OVERLAY_BARS = 120
 
 
-def overlay_for(df, has_volume, proven, with_levels=True):
+def overlay_for(df, has_volume, proven, with_levels=True, table=None):
     """Levels within 3 ATR of the last close and recent events of proven signals."""
     from core.ta import levels as levels_mod
     from core.ta.indicators import atr
@@ -205,7 +222,8 @@ def overlay_for(df, has_volume, proven, with_levels=True):
     out = {"levels": [], "events": []}
     if d.empty:
         return out
-    table = signals_mod.signal_table(d, has_volume)
+    if table is None:
+        table = signals_mod.signal_table(d, has_volume)
     recent = table.tail(OVERLAY_BARS)
     for name in sorted(proven):
         if name not in recent:

@@ -297,6 +297,14 @@ goto menu
 
 :predict
 cls
+if not defined GTRADE_PREDICT_JOBS set "GTRADE_PREDICT_JOBS=4"
+echo Radar: scores every asset and journals the signals.
+echo.
+echo Assets are scored in several processes: loading an asset's networks is most
+echo of the run and uses one core. Each process holds about 1.5 GB of RAM, so 4
+echo suits 16 GB; 1 is the old single-process run.
+echo.
+set /p "GTRADE_PREDICT_JOBS=    processes [%GTRADE_PREDICT_JOBS%]: "
 python predict.py
 pause
 goto menu
@@ -2110,13 +2118,22 @@ echo =======================================================
 echo   TECHNICAL ANALYSIS
 echo =======================================================
 echo.
-echo  Scores every TA signal and level kind on every asset: 70/30 split,
-echo  drift and break-even after costs, Benjamini-Hochberg over all tests.
-echo  Proven ones may drive the recommendation (rule rec-v2).
+echo  Daily scan: scores every TA signal and level kind on every asset (70/30
+echo  split, drift and break-even after costs, Benjamini-Hochberg), and judges
+echo  every chart, candle and bar pattern pooled over all assets and per class
+echo  against random entries on bars of the same direction and size. Proven
+echo  ones may drive the recommendation and are marked on the TA tab.
 echo.
-echo    [1] Run the scan (whole universe, minutes)
-echo    [2] Show the last scan's summary
-echo    [3] Settings, then run the scan
+echo  Hourly scan: the same pattern test on 1-hour bars (intraday.db), for the
+echo  Intraday tab. Update the hourly bars first ([4H] in the main menu).
+echo.
+echo  Both can also be started from the web UI (TA and Intraday tabs).
+echo.
+echo    [1] Run the daily scan (whole universe, about an hour)
+echo    [2] Show the last daily scan's summary
+echo    [3] Settings, then run the daily scan
+echo    [4] Run the hourly scan (about 25 minutes)
+echo    [5] Show the last hourly scan's summary
 echo    [0] Back
 echo.
 set "ta="
@@ -2124,6 +2141,8 @@ set /p ta="Select: "
 if "%ta%"=="1" goto ta_run
 if "%ta%"=="2" goto ta_summary
 if "%ta%"=="3" goto ta_settings
+if "%ta%"=="4" goto ta_hourly
+if "%ta%"=="5" goto ta_hourly_summary
 goto menu
 
 :ta_settings
@@ -2146,6 +2165,16 @@ goto ta_menu
 
 :ta_summary
 python ta_scan.py --summary
+pause
+goto ta_menu
+
+:ta_hourly
+python ta_scan_hourly.py
+pause
+goto ta_menu
+
+:ta_hourly_summary
+python ta_scan_hourly.py --summary
 pause
 goto ta_menu
 

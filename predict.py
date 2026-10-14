@@ -200,7 +200,7 @@ def _journal_recommendations(bar_dates):
             logger.warning("TA events unavailable for the recommendation journal: %s", e)
             ta = {}
         tickets = recommendation.build_tickets(
-            forex=forex_assets(), journal_record=performance_tracker.recommendation_record,
+            forex=forex_assets(), journal_record=performance_tracker.recommendation_records().get,
             ta_fn=lambda a: ta.get(a, []))
         performance_tracker.log_recommendations(
             {a: t for a, t in tickets.items() if bar_dates.get(a) == t.get("date")})
@@ -208,40 +208,103 @@ def _journal_recommendations(bar_dates):
         logger.warning("Log recommendations failed: %s", e)
 
 
-def _journal_ta_events(bar_dates):
+def _ta_events(name, day):
+    """Today's TA events of one asset, [(signal, side)], when its newest bar is `day`.
+    Computed with the prediction (in the worker), since the full signal table costs
+    about half a second an asset. Never raises."""
+    try:
+        import sqlite3
+        from contextlib import closing
+
+        import ta_scan
+        from core.ta import live, signals
+        from core.track_record import DB_PATH
+        with closing(sqlite3.connect(DB_PATH)) as con:
+            df = ta_scan._load_with_bench(con, name)
+        if df is None or str(df.index[-1].date()) != day:
+            return []
+        vol = float((signals.prepare(df)["volume"] > 0).mean()) >= 0.9
+        return [(e["signal"], e["side"]) for e in live.today_events(df, vol)]
+    except Exception as e:
+        logger.debug("TA events failed for %s: %s", name, e)
+        return []
+
+
+def _ta_rows(events, bar_dates, horizons):
+    """Journal rows: every event of every logged asset, once per horizon the scan judged
+    for that asset (1, 5 and 20 bars when it has none)."""
+    return [{"date": bar_dates[asset], "asset": asset, "signal": sig, "side": side, "horizon": h}
+            for asset, evs in events.items() if asset in bar_dates
+            for sig, side in evs
+            for h in sorted(horizons.get(asset, {1, 5, 20}))]
+
+
+def _journal_ta_events(bar_dates, events):
     """Journal today's TA events of every asset this run logged. Never raises."""
     try:
         import sqlite3
         from contextlib import closing
 
         import performance_tracker
-        import ta_scan
-        from core.ta import live, signals
         from core.track_record import DB_PATH
-        rows = []
+        horizons = {}
         with closing(sqlite3.connect(DB_PATH)) as con:
-            horizons = {}
             try:
                 for a, h in con.execute("SELECT DISTINCT asset, horizon FROM ta_signal_stats"):
                     horizons.setdefault(a, set()).add(h)
             except sqlite3.Error:
                 pass
-            for asset, day in bar_dates.items():
-                df = ta_scan._load_with_bench(con, asset)
-                if df is None or str(df.index[-1].date()) != day:
-                    continue
-                vol = float((signals.prepare(df)["volume"] > 0).mean()) >= 0.9
-                for e in live.today_events(df, vol):
-                    for h in sorted(horizons.get(asset, {1, 5, 20})):
-                        rows.append({"date": day, "asset": asset, "signal": e["signal"],
-                                     "side": e["side"], "horizon": h})
-        performance_tracker.log_ta_events(rows)
+        performance_tracker.log_ta_events(_ta_rows(events, bar_dates, horizons))
     except Exception as e:
         logger.warning("Log TA events failed: %s", e)
 
 
-def run_radar(names=None):
-    """Scan `names` (default: every asset in the map) and journal the signals."""
+_SCAN_STATE = {}
+
+
+def _scan_init():
+    _SCAN_STATE["registry"] = _load_json(REGISTRY_PATH)
+    _SCAN_STATE["thresholds"] = _load_json(THRESHOLDS_PATH)
+
+
+def _worker_init():
+    """One TensorFlow thread a worker: the processes are the parallelism, and N workers
+    each spreading over every core only fight for them."""
+    try:
+        tf.config.threading.set_intra_op_parallelism_threads(1)
+        tf.config.threading.set_inter_op_parallelism_threads(1)
+    except RuntimeError:        # the runtime already started: keep its threads
+        pass
+    _scan_init()
+
+
+def _scan_one(name):
+    """(name, scoring dict or None) of one asset, with its TA events attached. Runs in a
+    worker process under --jobs; reads only, the parent journals."""
+    if not _SCAN_STATE:
+        _scan_init()
+    res = _predict_asset(name, _SCAN_STATE["registry"], _SCAN_STATE["thresholds"])
+    if res:
+        res["ta_events"] = _ta_events(name, res["bar_date"])
+    # three networks an asset stay in the Keras session otherwise: 3 GB by the last asset
+    tf.keras.backend.clear_session()
+    return name, res
+
+
+def _scan(names, jobs=1):
+    """Yield (name, result) in the order of `names`. jobs > 1 scores assets in that many
+    processes: loading an asset's networks is most of the run and uses one core."""
+    if jobs <= 1 or len(names) < 2 * jobs:
+        yield from map(_scan_one, names)
+        return
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(jobs, initializer=_worker_init) as pool:
+        yield from pool.map(_scan_one, names)
+
+
+def run_radar(names=None, jobs=1):
+    """Scan `names` (default: every asset in the map) and journal the signals. The
+    journal is written here, in one process, whatever `jobs` is."""
     t0 = time.time()
     registry = _load_json(REGISTRY_PATH)
     thresholds = _load_json(THRESHOLDS_PATH)
@@ -284,12 +347,14 @@ def run_radar(names=None):
     results = {}
     logged = 0
     bar_dates = {}
+    ta_events = {}
+    _SCAN_STATE.update(registry=registry, thresholds=thresholds)
 
-    for idx, name in enumerate(all_names, 1):
-        sys.stdout.write(f"\r  Scanning {idx}/{total}  {name:<12}")
+    for idx, (name, res) in enumerate(_scan(all_names, jobs), 1):
+        sys.stdout.write(f"\r  Scanned {idx}/{total}  {name:<12}")
         sys.stdout.flush()
-        res = _predict_asset(name, registry, thresholds)
         if res:
+            ta_events[name] = res.pop("ta_events", [])
             # display tuple keeps the OLD shape so the print section is untouched;
             # sig is the GATED signal (what the user acts on)
             results[name] = (res["sig"], res["prob"], res["price"], res["mode"],
@@ -345,7 +410,7 @@ def run_radar(names=None):
     # the journal once the whole day is logged: its record pools every asset.
     if _do_log and bar_dates:
         # TA events first: the day's recommendations read them
-        _journal_ta_events(bar_dates)
+        _journal_ta_events(bar_dates, ta_events)
         _journal_recommendations(bar_dates)
 
     sys.stdout.write("\r" + " " * 45 + "\r")
@@ -393,6 +458,9 @@ if __name__ == "__main__":
     ap.add_argument("--assets", help="comma-separated names; default is every asset")
     ap.add_argument("--fetch", action="store_true",
                     help="fetch these assets' bars first (needs --assets)")
+    ap.add_argument("--jobs", type=int, default=int(os.environ.get("GTRADE_PREDICT_JOBS", "4")),
+                    help="processes scoring assets (default GTRADE_PREDICT_JOBS or 4; "
+                         "each holds about 1.5 GB)")
     args = ap.parse_args()
     names = [a.strip().upper() for a in (args.assets or "").split(",") if a.strip()]
     unknown = [n for n in names if n not in FULL_ASSET_MAP]
@@ -402,4 +470,4 @@ if __name__ == "__main__":
         sys.exit("--fetch refreshes named assets only; the full refresh is data_engine.py")
     if args.fetch:
         _refresh_bars(names)
-    run_radar(names)
+    run_radar(names, jobs=args.jobs)

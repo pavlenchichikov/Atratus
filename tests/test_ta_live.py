@@ -112,3 +112,39 @@ def test_ta_live_summary_groups_by_family(db):
 
 def test_ta_live_summary_without_tables(db):
     assert pt.ta_live_summary() == {"rows": [], "n": 0}
+
+
+def test_the_card_builds_the_signal_table_once(db, monkeypatch):
+    import ta_scan
+    from core.ta import signals
+    df = _ohlcv(n=700)
+    monkeypatch.setattr(ta_scan, "_load_with_bench", lambda con, asset: df)
+    monkeypatch.setattr(live, "trend_panel", lambda asset, db_path=None: [])
+    calls = []
+    real = signals.signal_table
+
+    def spy(d, has_volume):
+        calls.append(len(d))
+        return real(d, has_volume)
+    monkeypatch.setattr(signals, "signal_table", spy)
+    panel = live.asset_panel("XX", db)
+    assert calls == [live.TAIL]
+    want = {e["signal"] for e in live.today_events(df, True)}
+    assert {e["signal"] for e in panel["events"]} == want and "overlay" in panel
+
+
+def test_counts_do_not_depend_on_an_index_and_read_only_the_dates_asked(db):
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE ta_signal_log (date TEXT, asset TEXT, signal TEXT, side INTEGER, horizon INTEGER, "
+                "actual_ret REAL, correct INTEGER)")
+    con.execute("CREATE TABLE ta_signal_stats (asset, signal, horizon, bar, proven)")
+    con.executemany("INSERT INTO ta_signal_log VALUES (?,?,?,?,?,NULL,NULL)", [
+        ("2026-10-12", "XX", "rsi_14", 1, 5), ("2026-10-13", "XX", "rsi_14", -1, 5),
+        ("2026-10-13", "XX", "wedge_trend_long", 1, 5), ("2026-10-13", "YY", "rsi_14", 1, 5)])
+    con.executemany("INSERT INTO ta_signal_stats VALUES (?,?,?,?,?)", [
+        ("XX", "wedge_trend_long", 5, None, 1), ("XX", "rsi_14", 5, 0.5, 0), ("YY", "rsi_14", 5, 0.5, 0)])
+    con.commit()
+    con.close()
+    got = live.today_counts(db, dates={"XX": "2026-10-13", "YY": "2026-10-12"})
+    assert got == {"XX": {"up": 1, "down": 1, "proven": 1}}
+    assert live.today_counts(db)["YY"] == {"up": 1, "down": 0, "proven": 0}      # each asset's latest day

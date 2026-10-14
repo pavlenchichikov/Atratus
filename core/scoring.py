@@ -118,6 +118,13 @@ def combine_members(reg_entry, meta_path, cb_prob, lstm_prob, tf_prob, tcn_prob,
     return cb_prob, None
 
 
+def _forward(model, x_seq):
+    """One sample through a network. A direct call, not model.predict: predict builds a
+    tf.data pipeline and traces a function for every freshly loaded model, about 0.25 s a
+    network, which was a tenth of a full radar run."""
+    return float(np.asarray(model(x_seq.astype("float32"), training=False)).flatten()[0])
+
+
 def score_asset(df, name, table, reg_entry, thresholds, model_dir):
     """Score one asset from an already feature-engineered df.
 
@@ -187,7 +194,7 @@ def score_asset(df, name, table, reg_entry, thresholds, model_dir):
             if lstm_model is not None:
                 try:
                     X_seq = X_all[-lookback:].reshape(1, lookback, len(features))
-                    lstm_prob = float(lstm_model.predict(X_seq, verbose=0)[0][0])
+                    lstm_prob = _forward(lstm_model, X_seq)
                 except Exception as e:
                     logger.debug("LSTM predict failed for %s: %s", table, e)
                     lstm_prob = None
@@ -206,7 +213,7 @@ def score_asset(df, name, table, reg_entry, thresholds, model_dir):
                 if tf_model is not None:
                     tf_lookback = tf_model.input_shape[1] or lookback
                     X_seq = X_all[-tf_lookback:].reshape(1, tf_lookback, len(features))
-                    tf_prob = float(tf_model.predict(X_seq.astype("float32"), verbose=0).flatten()[0])
+                    tf_prob = _forward(tf_model, X_seq)
             except Exception as e:
                 logger.debug("Transformer predict failed for %s: %s", table, e)
                 tf_prob = None
@@ -225,7 +232,7 @@ def score_asset(df, name, table, reg_entry, thresholds, model_dir):
                 if tcn_model is not None:
                     tcn_lb = tcn_model.input_shape[1] or lookback
                     X_seq = X_all[-tcn_lb:].reshape(1, tcn_lb, len(features))
-                    tcn_prob = float(tcn_model.predict(X_seq.astype("float32"), verbose=0).flatten()[0])
+                    tcn_prob = _forward(tcn_model, X_seq)
             except Exception as e:
                 logger.debug("TCN predict failed for %s: %s", table, e)
                 tcn_prob = None

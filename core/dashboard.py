@@ -739,7 +739,7 @@ def recommendations():
         except Exception:
             ta = {}
         return recommendation.build_tickets(
-            forex=forex_assets(), journal_record=performance_tracker.recommendation_record,
+            forex=forex_assets(), journal_record=performance_tracker.recommendation_records().get,
             ta_fn=lambda a: ta.get(a, []))
     except Exception:
         return {}

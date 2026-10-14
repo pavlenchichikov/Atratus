@@ -86,7 +86,9 @@ def found_for(df, has_volume, days, proven=frozenset(), edges=None, stamps=None,
             "mode": mode, "date": day[i], "bars_ago": n - 1 - i,
             "entry": g["level"], "stop": g.get("stop"), "target": g["target"],
             "state": state(d, g),
-            "moved_atr": float(side * (close[-1] - g["level"]) / a[-1]) if a[-1] > 0 else None,
+            # from the breakout bar's close: where a trade taken on the signal stands
+            "moved_atr": float(side * (close[-1] - close[i]) / a[-1]) if a[-1] > 0 else None,
+            "last": day[-1],
             "proven": sig in proven, "edge": edges.get(sig),
             "draw": g.get("draw", "box"),
             "points": [[day[p[0]], p[1], p[2]] for p in g.get("points", [])],
@@ -250,16 +252,43 @@ def _rows_hourly(db_path):
     return rows
 
 
+ISOLATE = False     # the web UI sets it: run the pass in a child process, off its own GIL
+
+
+def _rows(db_path, timeframe):
+    return (_rows_hourly if timeframe == "1h" else _rows_daily)(db_path)
+
+
 def _compute(db_path, key, timeframe):
     rows, ok, err = [], False, None
     try:
-        rows = (_rows_hourly if timeframe == "1h" else _rows_daily)(db_path)
+        if ISOLATE:
+            # the pass is a minute of pure Python: in a thread of the server it would hold
+            # the GIL and every page would crawl until it ended
+            from concurrent.futures import ProcessPoolExecutor
+            with ProcessPoolExecutor(1) as pool:
+                rows = pool.submit(_rows, db_path, timeframe).result()
+        else:
+            rows = _rows(db_path, timeframe)
         ok = True
     except Exception as e:      # shown on the page; the next request tries again
         err = f"{type(e).__name__}: {e}"
     finally:
         with _LOCK:         # a pass that failed (a locked database) is not kept as the answer
             _CACHE[timeframe].update(busy=False, error=err, **({"key": key, "rows": rows} if ok else {}))
+
+
+STALE_DAYS = 7
+
+
+def _fresh(rows):
+    """Rows of assets whose newest bar is within STALE_DAYS of the universe's newest: an
+    asset whose data stopped would otherwise sit in "found now" for ever."""
+    import datetime as dt
+    if not rows:
+        return []
+    newest = dt.date.fromisoformat(max(r["last"] for r in rows)[:10])
+    return [r for r in rows if (newest - dt.date.fromisoformat(r["last"][:10])).days <= STALE_DAYS]
 
 
 def last_error(timeframe="d"):
@@ -287,4 +316,4 @@ def found_universe(days=None, db_path=None, wait=False, timeframe="d"):
         rows, ready = cache["rows"], cache["key"] == key
     if rows is None:
         return [], False
-    return [r for r in rows if r["bars_ago"] < days], ready
+    return [r for r in _fresh(rows) if r["bars_ago"] < days], ready

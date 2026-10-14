@@ -154,14 +154,23 @@ _RAW = ("signal", "probability", "cb_prob", "lstm_prob", "tf_prob", "tcn_prob",
         "gate_reason", "har_typical", "har_q90")
 
 
-def _default_levels(asset, row, segment):
-    """The same levels the card and the Levels sheet quote (dashboard.levels_sheet)."""
+def _default_levels(asset, row, segment, con=None):
+    """The same levels the card and the Levels sheet quote (dashboard.levels_sheet). `con`
+    is one connection for a whole build: a new one per asset cost 13 ms of schema parse."""
     from core import dashboard, track_record
     from core import levels as levels_mod
     side = levels_mod.acting_side(row.get("sig_shown") or row.get("signal"), asset,
                                   row.get("timing_action"))
-    taleb_hi, risky = dashboard.regime_flags(asset)
-    return levels_mod.levels(track_record.ohlc_series(asset, days=60), side,
+    taleb = None
+    if con is not None:     # the tail index from the shared connection too (847 x 15 ms)
+        from core import features
+        try:
+            taleb = features.latest_taleb_risk(
+                [r["close"] for r in track_record.price_series(asset, days=120, con=con)])
+        except Exception:
+            taleb = None
+    taleb_hi, risky = dashboard.regime_flags(asset, taleb) if taleb is not None else dashboard.regime_flags(asset)
+    return levels_mod.levels(track_record.ohlc_series(asset, days=60, con=con), side,
                              segment=segment, taleb_hi=taleb_hi, risky=risky)
 
 
@@ -203,10 +212,22 @@ def build_tickets(db_path=None, assets=None, levels_fn=None, forex=(),
     whole journal is read even when `assets` names one. `journal_record(asset)`
     returns the asset's matured ENTER outcomes from recommendation_log; from
     MIN_RECORD of them on, they replace the replay over prediction_log."""
-    from core import positions as positions_mod
     from core.track_record import DB_PATH
-    levels_fn = levels_fn or _default_levels
-    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+    bars_con = None
+    if levels_fn is None:
+        from functools import partial
+        bars_con = sqlite3.connect(db_path or DB_PATH)
+        levels_fn = partial(_default_levels, con=bars_con)
+    try:
+        return _build_tickets(db_path or DB_PATH, assets, levels_fn, forex, journal_record, ta_fn)
+    finally:
+        if bars_con is not None:
+            bars_con.close()
+
+
+def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn):
+    from core import positions as positions_mod
+    with closing(sqlite3.connect(db_path)) as con:
         journal = _journal(con)
         prices = {a: _closes(con, a) for a in journal}
     per = {}

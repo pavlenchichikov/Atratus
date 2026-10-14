@@ -1360,6 +1360,26 @@ def recommendation_record(asset, rule=None):
     return [bool(c) for (c,) in rows]
 
 
+def recommendation_records(rule=None):
+    """{asset: matured ENTER outcomes, oldest first} for every asset in one read: what
+    recommendation_record gives one asset at a time (a connection each, which was 11 of
+    the 47 seconds the tickets took to build)."""
+    from core.recommendation import RULE_VERSION
+    rule = rule or RULE_VERSION
+    out = {}
+    with _conn() as con:
+        cur = con.cursor()
+        if not _has_table(cur, "recommendation_log"):
+            return out
+        for asset, hit in cur.execute(
+                "SELECT asset, CASE WHEN timing_action = 'ENTER:+1' THEN actual_ret > 0 "
+                "ELSE actual_ret < 0 END FROM recommendation_log "
+                "WHERE rule_version=? AND timing_action LIKE 'ENTER:%' "
+                "AND actual_ret IS NOT NULL AND actual_ret != 0 ORDER BY asset, date", (rule,)):
+            out.setdefault(asset, []).append(bool(hit))
+    return out
+
+
 def recommendation_summary(days=None):
     """Accuracy of what was shown, split by kind, beside the raw ENTER it came from.
 
