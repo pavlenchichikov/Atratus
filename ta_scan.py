@@ -270,13 +270,7 @@ def _pooled(extras, costs, alpha, now):
             trend_rows.append({"scope": scope, "system": name, "kind": kind, "label": label, **st,
                                "sharpe_low_cost": low["sharpe"], "p": float(norm.sf(st["t"])),
                                "q": None, "ok": trend.verdict(st, kind), "scanned_at": now})
-    pattern_rows = []
-    for scope, members in groups.items():
-        if not members or (scope != "ALL" and len(members) < MIN_CLASS):
-            continue
-        stats = ev.pooled_patterns([(*t, a) for a in members for t in extras[a]["patterns"]],
-                                   split=float(_env("GTRADE_TA_SPLIT", "0.7")), by_month=scope != "ALL")
-        pattern_rows += _pattern_rows(scope, stats, now)
+    pattern_rows = pattern_verdicts({a: [(*t, a) for t in extras[a]["patterns"]] for a in extras}, alpha, now)
     # one BH per family of hypotheses: ~260 mostly empty trend tests must not dilute the
     # ~20 pattern tests (10-13: they hid two proven patterns at q 0.012 behind q 0.2); for
     # patterns one family per scope, mode (with / against the trend) and kind (chart, candle,
@@ -288,6 +282,20 @@ def _pooled(extras, costs, alpha, now):
         r["q"] = qq
     for r in trend_rows:
         r["proven"] = int(r.pop("ok") and (r["kind"] == "filter" or r["q"] <= alpha))
+    return trend_rows, pattern_rows
+
+
+def pattern_verdicts(trades, alpha, now, vol_first_half=False):
+    """Pattern rows over ALL and every class of MIN_CLASS+ assets from {asset: pattern
+    trades (the asset appended)}, with q per BH family and the proofs. The daily and the
+    hourly scan share it."""
+    pattern_rows = []
+    for scope, members in {"ALL": list(trades), **_class_scopes(trades)}.items():
+        if not members or (scope != "ALL" and len(members) < MIN_CLASS):
+            continue
+        stats = ev.pooled_patterns([t for a in members for t in trades[a]],
+                                   split=float(_env("GTRADE_TA_SPLIT", "0.7")), by_month=scope != "ALL")
+        pattern_rows += _pattern_rows(scope, stats, now)
     fams = {}
     for r in pattern_rows:
         fams.setdefault(_bh_family(r), []).append(r)
@@ -295,8 +303,9 @@ def _pooled(extras, costs, alpha, now):
         for r, qq in zip(rows, ev.bh([r["p"] for r in rows], alpha)):
             r["q"] = qq
     for scope in {r["scope"] for r in pattern_rows}:
-        _prove_patterns([r for r in pattern_rows if r["scope"] == scope], alpha, routes=scope == "ALL")
-    return trend_rows, pattern_rows
+        _prove_patterns([r for r in pattern_rows if r["scope"] == scope], alpha, routes=scope == "ALL",
+                        vol_first_half=vol_first_half)
+    return pattern_rows
 
 
 def _bh_family(r):
@@ -317,6 +326,9 @@ def _pattern_rows(scope, stats, now):
             name = "All patterns"
         elif base == "family_cdl":
             name = "All candle and bar patterns"
+        elif base.startswith("cdl_fade_"):       # hourly scan: the candle taken the other way
+            sig = signals_mod.SIGNALS.get(base[len("cdl_fade_"):])
+            name = (sig.label if sig else base) + " (reversed)"
         elif base.startswith("cdl_"):
             sig = signals_mod.SIGNALS.get(base[len("cdl_"):])
             name = sig.label if sig else base
@@ -330,7 +342,7 @@ def _pattern_rows(scope, stats, now):
     return out
 
 
-def _prove_patterns(rows, alpha, routes=True):
+def _prove_patterns(rows, alpha, routes=True, vol_first_half=False):
     """Own proof: q within the pattern family and a positive edge in both halves. Family
     proof for the rest: the family is proven, the pattern's own edge is positive and its
     family-weighted (shrunk) edge stays above zero by 1.96 sd. Sides proof: the shape's
@@ -344,8 +356,12 @@ def _prove_patterns(rows, alpha, routes=True):
         # a volume row is judged on the period after its filter was chosen only: no first half.
         # edge1 is NaN (not None) when that period is empty, and NaN > 0 is False. With a split
         # cut later than VOL_CHOSEN_BEFORE, records between the two count in p but not here.
-        if r["signal"].endswith("_vol"):
+        # The hourly scan asks for both halves (vol_first_half): its history mostly starts
+        # after the filter was chosen, so its first half is out of sample too.
+        if r["signal"].endswith("_vol") and not vol_first_half:
             return r["edge1"] is not None and r["edge1"] > 0
+        if r["edge0"] is None or r["edge1"] is None:
+            return False
         return r["edge0"] > 0 and r["edge1"] > 0
 
     own = {r["signal"]: bool(r["q"] <= alpha and holds(r)) for r in rows}

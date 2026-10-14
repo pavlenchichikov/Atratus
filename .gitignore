@@ -34,6 +34,7 @@ market_data/
 # Logs
 *.log
 ta_scan.lock
+ta_job_*.lock
 *.log.*
 catboost_info/
 

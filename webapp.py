@@ -52,7 +52,7 @@ PAYOFF_STATS_PATH = os.path.join(BASE_DIR, "payoff_stats.json")
 
 def _warm_ta_found():
     from core.ta import found
-    found.found_universe(5)         # starts the background pass and returns at once
+    found.found_universe()          # starts the background pass and returns at once
 
 
 def _warm_heavy_pages():
@@ -689,35 +689,75 @@ def ta_page(request: Request):
     return templates.TemplateResponse(request, "ta.html", {"s": s})
 
 
-@app.get("/api/ta/found")
-def api_ta_found(days: int = 5):
-    """Patterns found over all assets in the last `days` bars (1, 5 or 20); ready is False
-    while the background pass computes them (about a minute after new bars or a scan)."""
+def _ta_tf(timeframe):
     from core.ta import found
-    rows, ready = found.found_universe(days if days in found.WINDOWS else 5)
-    return {"rows": rows, "ready": ready, "error": found.last_error()}
+    return timeframe if timeframe in found.WINDOWS else "d"
+
+
+@app.get("/api/ta/found")
+def api_ta_found(days: int = 0, timeframe: str = "d"):
+    """Patterns found over all assets in the last `days` bars of the timeframe ("d": 1, 5 or
+    20 days; "1h": 1, 8 or 24 hours); ready is False while the background pass computes
+    them (a minute or two after new bars or a scan)."""
+    from core.ta import found
+    tf = _ta_tf(timeframe)
+    rows, ready = found.found_universe(days if days in found.WINDOWS[tf] else None, timeframe=tf)
+    return {"rows": rows, "ready": ready, "error": found.last_error(tf)}
 
 
 @app.get("/api/ta/chart/{name}")
-def api_ta_chart(name: str, days: int = 20):
+def api_ta_chart(name: str, days: int = 0, timeframe: str = "d"):
     name = name.upper()
     if name not in FULL_ASSET_MAP:
         raise HTTPException(404, f"Unknown asset: {name}")
     from core.ta import found
-    return found.chart(name, days if days in found.WINDOWS else 20)
+    tf = _ta_tf(timeframe)
+    return found.chart(name, days if days in found.WINDOWS[tf] else None, timeframe=tf)
+
+
+def _ta_job(timeframe):
+    return "ta1h" if timeframe == "1h" else "ta"
 
 
 @app.get("/api/ta/scan")
-def api_ta_scan_status():
+def api_ta_scan_status(timeframe: str = "d"):
     from core.ta import scan_runner
-    return scan_runner.status()
+    return scan_runner.status(_ta_job(timeframe))
 
 
 @app.post("/api/ta/scan")
-def api_ta_scan_start():
+def api_ta_scan_start(timeframe: str = "d"):
     from core.ta import scan_runner
-    ok, why = scan_runner.start()
-    return {"started": ok, "why": why, **scan_runner.status()}
+    ok, why = scan_runner.start(_ta_job(timeframe))
+    return {"started": ok, "why": why, **scan_runner.status(_ta_job(timeframe))}
+
+
+@app.get("/api/intraday/topup")
+def api_intraday_topup_status():
+    from core.ta import scan_runner
+    return scan_runner.status("topup")
+
+
+@app.post("/api/intraday/topup")
+def api_intraday_topup_start():
+    """Hourly bars for every asset (intraday_fetch.py --top-up), as a background job."""
+    from core.ta import scan_runner
+    ok, why = scan_runner.start("topup")
+    return {"started": ok, "why": why, **scan_runner.status("topup")}
+
+
+@app.get("/intraday", response_class=HTMLResponse)
+def intraday_page(request: Request):
+    import intraday_fetch
+    from core.ta import hourly
+    meta = hourly.meta()
+    try:
+        last = max((b["ts"] for b in intraday_fetch.last_bars().values()), default=None)
+    except Exception:
+        last = None
+    fmt = lambda ts: ts[:16].replace("T", " ") if ts else ts
+    meta = {**meta, "bars_through": fmt(meta.get("bars_through"))} if meta else meta
+    return templates.TemplateResponse(request, "intraday.html", {"meta": meta, "last_bar": fmt(last)})
 
 
 @app.get("/asset/{name}", response_class=HTMLResponse)

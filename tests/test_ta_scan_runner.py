@@ -9,8 +9,8 @@ from core.ta import scan_runner as sr
 
 @pytest.fixture
 def where(tmp_path, monkeypatch):
-    monkeypatch.setattr(sr, "LOCK", str(tmp_path / "ta_scan.lock"))
-    monkeypatch.setattr(sr, "LOG", str(tmp_path / "ta_scan_ui.log"))
+    monkeypatch.setattr(sr, "BASE", str(tmp_path))
+    monkeypatch.setattr(sr, "LOGS", str(tmp_path))
     monkeypatch.setattr(sr, "_training_active", lambda: False)
     started = []
 
@@ -94,3 +94,29 @@ def test_the_scan_runs_without_console_windows(where, monkeypatch):
     sr.start()
     assert seen["creationflags"] & sr.subprocess.CREATE_NO_WINDOW
     assert not seen["creationflags"] & sr.subprocess.DETACHED_PROCESS
+
+
+def test_each_job_has_its_own_lock_and_command(where):
+    _tmp, started = where
+    assert sr.start("ta1h")[0] and sr.start("topup")[0] and sr.start("ta")[0]
+    cmds = [" ".join(c) for c in started]
+    assert "ta_scan_hourly.py" in cmds[0] and "intraday_fetch.py --top-up" in cmds[1] and "ta_scan.py" in cmds[2]
+    assert not sr.start("ta1h")[0] and len(started) == 3
+    assert len({sr._paths(k)[0] for k in sr.JOBS}) == 3 and len({sr._paths(k)[1] for k in sr.JOBS}) == 3
+
+
+def test_the_bar_update_runs_during_training_but_a_scan_does_not(where, monkeypatch):
+    _tmp, started = where
+    monkeypatch.setattr(sr, "_training_active", lambda: True)
+    assert sr.start("topup")[0]
+    assert not sr.start("ta1h")[0] and len(started) == 1
+
+
+def test_the_bar_update_reports_progress_and_its_own_last_line(where):
+    tmp, _ = where
+    log = tmp / "ta_job_topup_ui.log"
+    log.write_text("[1/847] VIX          12 rows|[2/847] DXY          skip|".replace("|", chr(10)))
+    st = sr.status("topup")
+    assert (st["done"], st["total"], st["finished"]) == (2, 847, False)
+    log.write_text("[847/847] ZVEZ         3 rows||mode top_up: 800 fetched, 47 skipped, 0 error(s)|".replace("|", chr(10)))
+    assert sr.status("topup")["finished"]

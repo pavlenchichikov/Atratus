@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Intraday - Atratus{% endblock %}
+{% block content %}
+<h1 class="fade">Intraday <span class="dim">patterns on 1-hour bars</span></h1>
+
+<section class="panel fade">
+  <div class="panel-head"><h2>Bars and proofs</h2><span class="dim mono">newest hourly bar {{ last_bar or 'none' }}{% if last_bar %} UTC{% endif %}</span></div>
+  <div class="ta-bar"><button type="button" class="fbtn" id="topup-btn">Update hourly bars</button>
+    <span class="mono" id="topup-state"></span></div>
+  <div class="ta-bar"><button type="button" class="fbtn" id="ta-scan-btn">Rescan hourly</button>
+    <span class="mono dim">{% if meta.scanned_at %}last hourly scan {{ meta.scanned_at }} UTC, {{ meta.assets }} assets{% if meta.bars_through %}, bars through {{ meta.bars_through }}{% endif %}{% else %}no hourly scan yet: nothing is marked proven until one has run{% endif %}</span>
+    <span class="mono" id="ta-scan-state"></span></div>
+  <p class="help">Hourly bars do not update on their own: press "Update hourly bars" (or run [4H] in the menu)
+  before you read this tab; a pattern "1 bar ago" is as fresh as the newest bar above. Patterns are found
+  without a scan. The hourly scan (about 25 minutes) decides which of them are PROVEN; run it once a week or
+  after a new TA version. Not during a training run (the button refuses), nor during RS or an A/B run (the
+  button cannot see those).</p>
+</section>
+
+<section class="panel fade">
+  <div class="panel-head"><h2>Found now</h2><span class="dim mono" id="ta-found-note"></span></div>
+  <div class="ta-bar">
+    <span class="dim">breakout within the last</span>
+    <div class="filters">{% for n in (1, 8, 24) %}<button type="button" class="fbtn{% if n == 8 %} active{% endif %}" data-found-days="{{ n }}">{{ n }} h</button>{% endfor %}</div>
+    <label class="dim"><input type="checkbox" id="found-proven" checked> proven only</label>
+    <select id="found-class" class="fbtn"><option value="">all classes</option></select>
+  </div>
+  <div style="overflow-x:auto"><table class="grid mono" id="found-table" data-tf="1h" data-days="8"><thead><tr><th>Asset</th><th>Pattern</th><th>Side</th>
+    <th>Trend</th><th>Breakout (local)</th><th>Entry</th><th>Stop</th><th>Target</th><th>Since</th><th>Proof</th></tr></thead>
+    <tbody><tr><td colspan="10" class="empty">loading...</td></tr></tbody></table></div>
+  <p class="help">Every chart, candle and bar pattern that broke out in the last hourly bars (bars, not clock
+  hours: a market that is closed adds none). Proven = across all assets (or the asset's class) its trades beat
+  random entries at the same hour of day on bars of the same direction and size, in both halves of history. The
+  edge is in HOURLY ATR per trade, several times smaller in price than a daily pattern's. A candle marked
+  (reversed) is the signal taken against the textbook reading, tested as a signal of its own. The entry is the
+  breakout bar's level, known only when that hour has closed. The asset link opens its hourly chart with the
+  pattern drawn. Trend systems and hour-of-day effects were measured on hourly bars and do not pay; they are
+  not shown.</p>
+</section>
+<script src="/static/js/ta_found.js"></script>
+{% endblock %}

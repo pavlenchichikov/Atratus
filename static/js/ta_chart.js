@@ -60,7 +60,12 @@ function taChart(hostId, listId, asset) {
   var host = document.getElementById(hostId), list = document.getElementById(listId);
   if (!host || !list || typeof echarts === "undefined") return;
   var chart = echarts.init(host, null, { renderer: "canvas" });
-  var state = { days: 20, provenOnly: false, data: null, pick: null };
+  // "#ta-<name>-<date>" opens a daily pattern, "#ta1h-<name>-<stamp>" an hourly one
+  var hash = [];
+  try { hash = decodeURIComponent(location.hash).match(/^#ta(1h)?-(.+)$/) || []; } catch (e) { hash = []; }
+  var WINDOWS = { d: [1, 5, 20], "1h": [1, 8, 24] };
+  var state = { tf: hash[1] ? "1h" : "d", days: 0, provenOnly: false, data: null, pick: null };
+  state.days = WINDOWS[state.tf][2];
   var dates = [];
 
   function draw() {
@@ -96,7 +101,8 @@ function taChart(hostId, listId, asset) {
     var rows = state.data.found.filter(function (f) { return !state.provenOnly || f.proven; });
     list.innerHTML = "";
     if (!rows.length) {
-      list.innerHTML = '<p class="empty">No pattern broke out in the last ' + state.days + " bar(s).</p>";
+      list.innerHTML = '<p class="empty">No pattern broke out in the last ' + state.days +
+        (state.tf === "1h" ? " hourly" : " daily") + " bar(s).</p>";
       return;
     }
     rows.forEach(function (f) {
@@ -116,11 +122,11 @@ function taChart(hostId, listId, asset) {
   }
 
   function load() {
-    fetch("/api/ta/chart/" + encodeURIComponent(asset) + "?days=" + state.days)
+    fetch("/api/ta/chart/" + encodeURIComponent(asset) + "?days=" + state.days + "&timeframe=" + state.tf)
       .then(function (r) { return r.json(); })
       .then(function (d) {
         state.data = d;
-        var want = (location.hash.match(/^#ta-(.+)$/) || [])[1];
+        var want = hash[2];
         state.pick = d.found.find(function (f) { return want && (f.name + "-" + f.date) === want; }) ||
                      d.found.find(function (f) { return f.proven; }) || null;
         renderList();
@@ -129,13 +135,35 @@ function taChart(hostId, listId, asset) {
       .catch(function () { list.innerHTML = '<p class="empty">TA chart failed to load.</p>'; });
   }
 
-  document.querySelectorAll("[data-ta-days]").forEach(function (b) {
+  var daysBox = document.getElementById("ta-days");
+  function daysButtons() {
+    if (!daysBox) return;
+    daysBox.innerHTML = "";
+    WINDOWS[state.tf].forEach(function (n) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "fbtn" + (n === state.days ? " active" : "");
+      b.textContent = n + (state.tf === "1h" ? " h" : " d");
+      b.addEventListener("click", function () { state.days = n; daysButtons(); load(); });
+      daysBox.appendChild(b);
+    });
+  }
+  var tfs = document.querySelectorAll("[data-ta-tf]");
+  function tfButtons() {
+    tfs.forEach(function (x) { x.classList.toggle("active", x.getAttribute("data-ta-tf") === state.tf); });
+  }
+  tfs.forEach(function (b) {
     b.addEventListener("click", function () {
-      state.days = +b.getAttribute("data-ta-days");
-      document.querySelectorAll("[data-ta-days]").forEach(function (x) { x.classList.toggle("active", x === b); });
+      state.tf = b.getAttribute("data-ta-tf");
+      state.days = WINDOWS[state.tf][2];
+      hash = [];              // the deep link named a pattern of the other timeframe
+      tfButtons();
+      daysButtons();
       load();
     });
   });
+  tfButtons();
+  daysButtons();
   var only = document.getElementById("ta-proven-only");
   if (only) only.addEventListener("change", function () { state.provenOnly = only.checked; renderList(); });
   window.addEventListener("resize", function () { chart.resize(); });

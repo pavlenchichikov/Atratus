@@ -292,7 +292,10 @@ def bar_key(d, group=None):
     return (d["close"] >= d["open"]).to_numpy().astype(int) * 10 + terc
 
 
-def pattern_trades(d, geometry, split=0.7, seed=0, match=None):
+MIN_POOL = 50          # placebo bars a breakout needs in its cell (trend, bar key, match)
+
+
+def pattern_trades(d, geometry, split=0.7, seed=0, match=None, min_pool=MIN_POOL):
     """One record per breakout: its R (in ATR) and the mean R of PLACEBO_K random entries
     of the same side in the same trend state, same stop and target distances in ATR. Taken
     with the 200-day trend it is "<name>_trend_<side>", against it "<name>_counter_<side>".
@@ -300,7 +303,9 @@ def pattern_trades(d, geometry, split=0.7, seed=0, match=None):
     also like the signal bar (bar_key: direction, range tercile; 10-14: 42 daily proofs fell
     to 34 and hourly candle fades from 96 to 22 once matched). match (one key per bar, e.g.
     the integer hour of day on hourly bars) narrows it further, so a time-of-day drift is not
-    credited to the pattern either."""
+    credited to the pattern either. A breakout with fewer than min_pool placebo bars in its
+    cell is not tested: the hourly scan lowers it, since hour x bar key cuts cells 24 times
+    finer and the PLACEBO_K draws need no more than a few dozen bars."""
     from core.ta.indicators import atr, sma
     hi, lo, cl = (d[k].to_numpy(dtype=float) for k in ("high", "low", "close"))
     vol = d["volume"].to_numpy(dtype=float) if "volume" in d else np.zeros(len(d))
@@ -323,7 +328,7 @@ def pattern_trades(d, geometry, split=0.7, seed=0, match=None):
         up, dn = dist
         same = pool[trend[pool] == trend[i]]
         same = same[key[same] == key[i]]
-        if len(same) < 50:
+        if len(same) < min_pool:
             continue
         r, hit = trade_r(hi, lo, cl, i, side, up * a[i], dn * a[i], with_hit=True)
         picks = rng.choice(same, PLACEBO_K)

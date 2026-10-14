@@ -1,9 +1,13 @@
-// /ta page: the "Found now" table over all assets and the history-check (scan) button.
+// /ta and /intraday: the "Found now" table over all assets and the buttons that start the
+// history check (scan) and, on /intraday, the hourly bar update. The table's data-tf names
+// the timeframe ("d" or "1h"), data-days its default window.
 (function () {
-  var days = 5, rows = [], timer = null;
-  var tbody = document.querySelector("#found-table tbody"), note = document.getElementById("ta-found-note");
+  var table = document.getElementById("found-table");
+  if (!table) return;
+  var tf = table.getAttribute("data-tf") || "d", days = +(table.getAttribute("data-days") || 5);
+  var rows = [], timer = null;
+  var tbody = table.querySelector("tbody"), note = document.getElementById("ta-found-note");
   var only = document.getElementById("found-proven"), cls = document.getElementById("found-class");
-  if (!tbody) return;
   function f2(v) {
     if (v === null || v === undefined) return "-";
     var a = Math.abs(v);
@@ -22,7 +26,7 @@
         "open" + (r.moved_atr !== null ? " " + (r.moved_atr >= 0 ? "+" : "") + r.moved_atr.toFixed(1) + " ATR" : "");
       var proof = r.proven ? "<b>proven</b>" + (r.edge != null ? " " + (r.edge >= 0 ? "+" : "") + r.edge.toFixed(2) + " ATR" : "") : "-";
       return '<tr class="' + (r.proven ? "" : "ta-dim-row") + '"><td><a href="/asset/' + encodeURIComponent(r.asset) +
-        "#ta-" + encodeURIComponent(r.name + "-" + r.date) + '">' + esc(r.asset) + "</a></td><td>" + esc(r.label) + "</td>" +
+        "#ta" + (tf === "1h" ? "1h" : "") + "-" + encodeURIComponent(r.name + "-" + r.date) + '">' + esc(r.asset) + "</a></td><td>" + esc(r.label) + "</td>" +
         "<td>" + (r.side > 0 ? '<span class="t-buy">LONG</span>' : '<span class="t-sell">SHORT</span>') + "</td>" +
         "<td>" + (r.mode === "trend" ? "with" : r.mode === "counter" ? "against" : "-") + "</td><td>" + r.date + "</td>" +
         "<td>" + f2(r.entry) + "</td><td>" + f2(r.stop) + "</td><td>" + f2(r.target) + "</td><td>" + since +
@@ -31,7 +35,7 @@
   }
   function load() {
     clearTimeout(timer);
-    fetch("/api/ta/found?days=" + days).then(function (r) { return r.json(); }).then(function (d) {
+    fetch("/api/ta/found?days=" + days + "&timeframe=" + tf).then(function (r) { return r.json(); }).then(function (d) {
       rows = d.rows;
       var have = {};
       rows.forEach(function (r) { have[r["class"]] = 1; });
@@ -57,28 +61,36 @@
   cls.addEventListener("change", render);
   load();
 
-  var btn = document.getElementById("ta-scan-btn"), st = document.getElementById("ta-scan-state");
-  function show(s) {
-    btn.disabled = s.running;
-    if (s.running) {
-      st.textContent = "running since " + s.started + (s.total ? ": " + s.done + " / " + s.total + " assets" : ": starting");
-      setTimeout(poll, 10000);
-    } else if (s.why) {
-      st.textContent = "not started: " + s.why;
-    } else if (s.error) {
-      st.textContent = "last run failed: " + s.error + " (log: " + s.log + ")";
-    } else if (s.finished) {
-      st.textContent = "last run finished; reload the page for the new proofs";
-    } else if (s.stopped) {
-      st.textContent = "last run did not finish (stopped at " + (s.done || 0) + " / " + (s.total || "?") + "): rescan";
-    } else {
-      st.textContent = "";
+  // a background job button: POST starts it, GET reports running / progress / how it ended
+  function job(btnId, stateId, url, unit, doneText) {
+    var btn = document.getElementById(btnId), st = document.getElementById(stateId);
+    if (!btn || !st) return;
+    function show(s) {
+      btn.disabled = s.running;
+      if (s.running) {
+        st.textContent = "running since " + s.started + (s.total ? ": " + s.done + " / " + s.total + " " + unit : ": starting");
+        setTimeout(poll, 10000);
+      } else if (s.why) {
+        st.textContent = "not started: " + s.why;
+      } else if (s.error) {
+        st.textContent = "last run failed: " + s.error + " (log: " + s.log + ")";
+      } else if (s.finished) {
+        st.textContent = doneText;
+      } else if (s.stopped) {
+        st.textContent = "last run did not finish (stopped at " + (s.done || 0) + " / " + (s.total || "?") + "): run it again";
+      } else {
+        st.textContent = "";
+      }
     }
+    function poll() { fetch(url).then(function (r) { return r.json(); }).then(show); }
+    btn.addEventListener("click", function () {
+      btn.disabled = true;
+      fetch(url, { method: "POST" }).then(function (r) { return r.json(); }).then(show);
+    });
+    poll();
   }
-  function poll() { fetch("/api/ta/scan").then(function (r) { return r.json(); }).then(show); }
-  btn.addEventListener("click", function () {
-    btn.disabled = true;
-    fetch("/api/ta/scan", { method: "POST" }).then(function (r) { return r.json(); }).then(show);
-  });
-  poll();
+  job("ta-scan-btn", "ta-scan-state", "/api/ta/scan?timeframe=" + tf, "assets",
+      "last run finished; reload the page for the new proofs");
+  job("topup-btn", "topup-state", "/api/intraday/topup", "assets",
+      "last update finished; reload the page for the new bars");
 })();

@@ -14,8 +14,8 @@ from core.ta import signals as signals_mod
 from core.ta.indicators import atr, sma
 
 TAIL = 450          # SMA 200 warm-up plus room for the widest shapes
-WINDOWS = (1, 5, 20)
-CHART_BARS = 130
+WINDOWS = {"d": (1, 5, 20), "1h": (1, 8, 24)}     # bars: days, or hours (hour, session, days)
+CHART_BARS = {"d": 130, "1h": 160}
 
 
 def state(d, g):
@@ -33,6 +33,9 @@ def state(d, g):
 
 def _label(name):
     from core.ta.signals_patterns import LABELS
+    if name.startswith("cdl_fade_"):       # hourly: the candle taken the other way
+        base = name[len("cdl_fade_"):]
+        return (signals_mod.SIGNALS[base].label if base in signals_mod.SIGNALS else base) + " (reversed)"
     if name.startswith("cdl_"):
         base = name[4:]
         return signals_mod.SIGNALS[base].label if base in signals_mod.SIGNALS else base
@@ -49,9 +52,11 @@ def _geometry(d):
     return geo
 
 
-def found_for(df, has_volume, days, proven=frozenset(), edges=None):
+def found_for(df, has_volume, days, proven=frozenset(), edges=None, stamps=None, geometry=None):
     """[found pattern] of the last `days` bars, newest first, proven ones first. `proven`
-    holds the asset's proven signal names; `edges` {signal: pooled edge in ATR}."""
+    holds the asset's proven signal names; `edges` {signal: pooled edge in ATR}. `stamps`
+    names each bar of df (default its date; hourly bars pass local date and hour), and
+    `geometry` is the detector (default the daily one; hourly adds reversed candles)."""
     d = signals_mod.prepare(df).tail(TAIL)
     if len(d) < 60:
         return []
@@ -60,13 +65,13 @@ def found_for(df, has_volume, days, proven=frozenset(), edges=None):
     a = atr(d.high, d.low, d.close).to_numpy()
     trend = np.sign(close - sma(d.close, 200).to_numpy())
     vol = d["volume"].to_numpy(dtype=float)
-    day = [str(x.date()) for x in d.index]
+    day = list(stamps[-n:]) if stamps is not None else [str(x.date()) for x in d.index]
     edges = edges or {}
     out = []
-    for g in _geometry(d):
+    for g in (geometry or _geometry)(d):
         i, side = g["bar"], g["side"]
-        if i < n - days:
-            continue
+        if i < n - days or g.get("stop") == g["level"] or g["target"] == g["level"]:
+            continue        # too old, or no distance to its stop or target: nothing to draw
         tag = "long" if side > 0 else "short"
         mode = "trend" if trend[i] == side else "counter" if trend[i] == -side else None
         # named (and so provable) only when the scan's pattern test counts this breakout:
@@ -132,8 +137,47 @@ def _db(db_path):
     return db_path or DB_PATH
 
 
-def chart(asset, days=20, db_path=None):
-    """{bars: [[date, o, c, l, h]], found: [...]} of one asset for the TA chart."""
+def _hourly(asset, db_path=None):
+    """(bars, local stamps, has volume, proven signals, edges) of an asset on 1-hour bars."""
+    import intraday_fetch
+    import ta_scan
+    from core.ta import hourly
+    d, _hour = hourly.load(asset, db_path, tail=TAIL + 200)      # room for dropped weekend bars
+    if d is None:
+        return None
+    tz = intraday_fetch.load_tz(asset, hourly._db(db_path))
+    local = d.index.tz_convert(tz) if tz else d.index
+    got = hourly.proofs(ta_scan._class_of(asset), db_path)
+    return (d, [t.strftime("%Y-%m-%d %H:%M") for t in local], float((d["volume"] > 0).mean()) >= 0.9,
+            set(got), {sig: e for sig, (_scope, e) in got.items()})
+
+
+def _bars(d, stamps, got, timeframe):
+    """Chart bars wide enough to show every found pattern from its first pivot, 10 bars of
+    context."""
+    first = min([p[0] for f in got for p in f["points"]] + [f["box"][0] for f in got if f["box"]],
+                default=None)
+    n = CHART_BARS[timeframe]
+    if first is not None:
+        n = max(n, sum(1 for x in stamps if x >= first) + 10)
+    n = min(n, TAIL, len(d))
+    tail = d.tail(n)
+    return [[x, r.open, r.close, r.low, r.high] for x, r in zip(stamps[-n:], tail.itertuples())]
+
+
+def chart(asset, days=None, db_path=None, timeframe="d"):
+    """{bars: [[stamp, o, c, l, h]], found: [...]} of one asset for the TA chart; `days`
+    is the window in bars of the timeframe ("d" daily from market.db, "1h" from
+    intraday.db)."""
+    days = days or max(WINDOWS[timeframe])
+    if timeframe == "1h":
+        from core.ta import hourly
+        got = _hourly(asset, db_path)
+        if got is None:
+            return {"bars": [], "found": []}
+        d, stamps, has_vol, proven, edges = got
+        fnd = found_for(d, has_vol, days, proven, edges, stamps=stamps, geometry=hourly.geometry)
+        return {"bars": _bars(d, stamps, fnd, "1h"), "found": fnd}
     import ta_scan
     with closing(sqlite3.connect(_db(db_path))) as con:
         df = ta_scan._load_with_bench(con, asset)
@@ -143,76 +187,104 @@ def chart(asset, days=20, db_path=None):
         edges = _edges_for(_edges(con), proven)
     d = signals_mod.prepare(df)
     has_vol = float((d["volume"] > 0).mean()) >= 0.9
-    got = found_for(df, has_vol, days, proven, edges)
-    # wide enough to show every found pattern from its first pivot, 10 bars of context
-    first = min([p[0] for f in got for p in f["points"]] + [f["box"][0] for f in got if f["box"]],
-                default=None)
-    n = CHART_BARS
-    if first is not None:
-        n = max(n, int((d.index >= first).sum()) + 10)
-    tail = d.tail(min(n, TAIL))
-    return {"bars": [[str(t.date()), r.open, r.close, r.low, r.high] for t, r in tail.iterrows()],
-            "found": got}
+    fnd = found_for(df, has_vol, days, proven, edges)
+    return {"bars": _bars(d, [str(t.date()) for t in d.index], fnd, "d"), "found": fnd}
 
 
-_CACHE = {"key": None, "rows": None, "busy": False, "error": None}
+_CACHE = {tf: {"key": None, "rows": None, "busy": False, "error": None} for tf in WINDOWS}
 _LOCK = threading.Lock()
 
 
-def _universe_key(con):
-    try:
-        scanned = con.execute("SELECT max(scanned_at) FROM ta_signal_stats").fetchone()[0]
-    except sqlite3.Error:
-        scanned = None
-    return scanned, time.strftime("%Y-%m-%d %H")      # new bars arrive at most hourly
+def _universe_key(db_path, timeframe):
+    if timeframe == "1h":
+        import os
+
+        from core.ta import hourly, scan_runner
+        lock, log = scan_runner._paths("topup")
+        # a finished bar update brings new bars within the hour: its log's time is in the key
+        # (not while it runs, or every request would start another pass)
+        topped = os.path.getmtime(log) if os.path.exists(log) and not os.path.exists(lock) else None
+        return (hourly._db(db_path), hourly.meta(db_path).get("scanned_at"), topped,
+                time.strftime("%Y-%m-%d %H"))
+    with closing(sqlite3.connect(_db(db_path))) as con:
+        try:
+            scanned = con.execute("SELECT max(scanned_at) FROM ta_signal_stats").fetchone()[0]
+        except sqlite3.Error:
+            scanned = None
+    return _db(db_path), scanned, time.strftime("%Y-%m-%d %H")      # new bars arrive at most hourly
 
 
-def _compute(db_path, key):
+def _rows_daily(db_path):
     import ta_scan
+    from config import FULL_ASSET_MAP
     from core.ta.data_check import clean_parts
+    rows = []
+    with closing(sqlite3.connect(_db(db_path))) as con:
+        edges = _edges(con)
+        for asset in FULL_ASSET_MAP:
+            df = ta_scan._load_with_bench(con, asset)
+            if df is None or len(df) < 260 or clean_parts(df)[0] is None:
+                continue       # too short, or refused by the scan as broken history
+            d = signals_mod.prepare(df)
+            has_vol = float((d["volume"] > 0).mean()) >= 0.9
+            cls, proven = ta_scan._class_of(asset), _proofs(con, asset)
+            for f in found_for(df, has_vol, max(WINDOWS["d"]), proven, _edges_for(edges, proven)):
+                rows.append({"asset": asset, "class": cls, **f})
+    return rows
+
+
+def _rows_hourly(db_path):
+    import ta_scan
+    from config import FULL_ASSET_MAP
+    from core.ta import hourly
+    rows = []
+    for asset in FULL_ASSET_MAP:
+        got = _hourly(asset, db_path)
+        if got is None or len(got[0]) < 260:
+            continue
+        d, stamps, has_vol, proven, edges = got
+        n = min(len(d), TAIL)       # only the tail is searched: do not carry years of bars along
+        for f in found_for(d.tail(n), has_vol, max(WINDOWS["1h"]), proven, edges,
+                           stamps=stamps[-n:], geometry=hourly.geometry):
+            rows.append({"asset": asset, "class": ta_scan._class_of(asset), **f})
+    return rows
+
+
+def _compute(db_path, key, timeframe):
     rows, ok, err = [], False, None
     try:
-        with closing(sqlite3.connect(_db(db_path))) as con:
-            edges = _edges(con)
-            from config import FULL_ASSET_MAP
-            for asset in FULL_ASSET_MAP:
-                df = ta_scan._load_with_bench(con, asset)
-                if df is None or len(df) < 260 or clean_parts(df)[0] is None:
-                    continue       # too short, or refused by the scan as broken history
-                d = signals_mod.prepare(df)
-                has_vol = float((d["volume"] > 0).mean()) >= 0.9
-                cls, proven = ta_scan._class_of(asset), _proofs(con, asset)
-                for f in found_for(df, has_vol, max(WINDOWS), proven, _edges_for(edges, proven)):
-                    rows.append({"asset": asset, "class": cls, **f})
+        rows = (_rows_hourly if timeframe == "1h" else _rows_daily)(db_path)
         ok = True
     except Exception as e:      # shown on the page; the next request tries again
         err = f"{type(e).__name__}: {e}"
     finally:
         with _LOCK:         # a pass that failed (a locked database) is not kept as the answer
-            _CACHE.update(busy=False, error=err, **({"key": key, "rows": rows} if ok else {}))
+            _CACHE[timeframe].update(busy=False, error=err, **({"key": key, "rows": rows} if ok else {}))
 
 
-def last_error():
-    return _CACHE["error"]
+def last_error(timeframe="d"):
+    return _CACHE[timeframe]["error"]
 
 
-def found_universe(days=5, db_path=None, wait=False):
+def found_universe(days=None, db_path=None, wait=False, timeframe="d"):
     """(rows of the last `days` bars over all assets, ready). Computed in a background
-    thread once per scan and hour (about half a minute); until then ready is False."""
-    with closing(sqlite3.connect(_db(db_path))) as con:
-        key = (_db(db_path), *_universe_key(con))
+    thread once per scan and hour (a minute or two); until then ready is False."""
+    days = days or WINDOWS[timeframe][1]
+    key = _universe_key(db_path, timeframe)
+    cache = _CACHE[timeframe]
     with _LOCK:
-        fresh = _CACHE["key"] == key and _CACHE["rows"] is not None
-        start = not fresh and not _CACHE["busy"]
+        fresh = cache["key"] == key and cache["rows"] is not None
+        start = not fresh and not cache["busy"]
         if start:
-            _CACHE["busy"] = True
+            cache["busy"] = True
     if start:
-        th = threading.Thread(target=_compute, args=(db_path, key), daemon=True, name="ta-found")
+        th = threading.Thread(target=_compute, args=(db_path, key, timeframe), daemon=True,
+                              name="ta-found-" + timeframe)
         th.start()
         if wait:
             th.join()
     with _LOCK:
-        rows, ready = _CACHE["rows"], _CACHE["key"] == key
+        rows, ready = cache["rows"], cache["key"] == key
     if rows is None:
         return [], False
     return [r for r in rows if r["bars_ago"] < days], ready

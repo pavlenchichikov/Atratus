@@ -71,8 +71,9 @@
 <section class="panel fade">
   <div class="panel-head" data-fold="panel"><h2>Technical analysis</h2></div>
   <div class="ta-bar">
+    <div class="filters"><button type="button" class="fbtn active" data-ta-tf="d">D</button><button type="button" class="fbtn" data-ta-tf="1h">1H</button></div>
     <span class="dim">patterns that broke out in the last</span>
-    <div class="filters">{% for n in (1, 5, 20) %}<button type="button" class="fbtn{% if n == 20 %} active{% endif %}" data-ta-days="{{ n }}">{{ n }} d</button>{% endfor %}</div>
+    <div class="filters" id="ta-days"></div>
     <label class="dim"><input type="checkbox" id="ta-proven-only"> proven only</label>
   </div>
   <div class="ta-wrap">
@@ -81,7 +82,9 @@
   </div>
   <p class="help">Click a pattern to draw it: its pivots, the breakout (the marker), the entry, the stop and the
   measured target. Bright = proven: across all assets (or its class) its trades beat random entries on bars of the
-  same direction and size, in both halves of history. Grey dashed = recognised, but no better than chance.</p>
+  same direction and size, in both halves of history. Grey dashed = recognised, but no better than chance. 1H shows
+  hourly bars in the exchange's local time: its proofs come from the hourly scan (Intraday tab), its edges are in
+  hourly ATR, and a candle marked (reversed) is the signal taken against the textbook reading.</p>
   {% if ta.events %}
   <table class="grid mono"><thead><tr><th>Fired today</th><th>Side</th><th>Status</th></tr></thead>
     <tbody>{% for e in ta.events %}<tr><td>{{ e.label }}</td><td>{{ 'LONG' if e.side > 0 else 'SHORT' }}</td>

@@ -2214,28 +2214,39 @@ def test_the_ta_tab_has_found_now_and_the_scan_button_and_flags_an_old_scan(clie
 def test_the_found_api_passes_the_window_and_readiness(client, monkeypatch):
     from core.ta import found
     seen = []
-    monkeypatch.setattr(found, "found_universe", lambda days=5, db_path=None, wait=False: (
-        seen.append(days) or ([{"asset": "BTC", "proven": True}], False)))
-    monkeypatch.setattr(found, "last_error", lambda: None)
+    monkeypatch.setattr(found, "found_universe", lambda days=None, db_path=None, wait=False, timeframe="d": (
+        seen.append((days, timeframe)) or ([{"asset": "BTC", "proven": True}], False)))
+    monkeypatch.setattr(found, "last_error", lambda timeframe="d": None)
     assert client.get("/api/ta/found?days=20").json() == {
         "rows": [{"asset": "BTC", "proven": True}], "ready": False, "error": None}
     client.get("/api/ta/found?days=7")
-    assert seen == [20, 5]          # an unknown window falls back to 5
+    client.get("/api/ta/found?days=8&timeframe=1h")
+    client.get("/api/ta/found?days=5&timeframe=1h")
+    # an unknown window falls back to the timeframe's default
+    assert seen == [(20, "d"), (None, "d"), (8, "1h"), (None, "1h")]
 
 
 def test_the_chart_api_knows_only_listed_assets(client, monkeypatch):
     from core.ta import found
-    monkeypatch.setattr(found, "chart", lambda a, days=20, db_path=None: {"bars": [], "found": [], "asset": a})
+    monkeypatch.setattr(found, "chart", lambda a, days=None, db_path=None, timeframe="d": {
+        "bars": [], "found": [], "asset": a, "tf": timeframe})
     assert client.get("/api/ta/chart/nope").status_code == 404
     assert client.get("/api/ta/chart/btc").json()["asset"] == "BTC"
+    assert client.get("/api/ta/chart/btc?timeframe=1h").json()["tf"] == "1h"
+    assert client.get("/api/ta/chart/btc?timeframe=5m").json()["tf"] == "d"
 
 
 def test_the_scan_api_starts_through_the_runner(client, monkeypatch):
     from core.ta import scan_runner
-    monkeypatch.setattr(scan_runner, "start", lambda: (False, "a scan is already running"))
-    monkeypatch.setattr(scan_runner, "status", lambda: {"running": True, "done": 3, "total": 9})
+    kinds = []
+    monkeypatch.setattr(scan_runner, "start", lambda kind="ta": kinds.append(kind) or (False, "it is already running"))
+    monkeypatch.setattr(scan_runner, "status", lambda kind="ta": {"running": True, "done": 3, "total": 9})
     r = client.post("/api/ta/scan").json()
-    assert r["started"] is False and r["why"] == "a scan is already running" and r["done"] == 3
+    assert r["started"] is False and r["why"] == "it is already running" and r["done"] == 3
+    client.post("/api/ta/scan?timeframe=1h")
+    client.post("/api/intraday/topup")
+    assert kinds == ["ta", "ta1h", "topup"]
+    assert client.get("/api/intraday/topup").json()["total"] == 9
 
 
 def test_the_card_carries_the_ta_chart(client, monkeypatch):
@@ -2244,3 +2255,19 @@ def test_the_card_carries_the_ta_chart(client, monkeypatch):
         "events": [], "stats": [], "levels": [], "nearest": {"support": None, "resistance": None}})
     r = client.get("/asset/BTC")
     assert r.status_code == 200 and 'id="ta-chart"' in r.text and 'taChart("ta-chart", "ta-found-list", "BTC")' in r.text
+
+
+def test_the_intraday_tab_renders_without_a_scan_and_with_one(client, monkeypatch):
+    import intraday_fetch
+    from core.ta import hourly
+    monkeypatch.setattr(intraday_fetch, "last_bars", lambda db_path=None: {})
+    monkeypatch.setattr(hourly, "meta", lambda db_path=None: {})
+    r = client.get("/intraday")
+    assert r.status_code == 200 and "no hourly scan yet" in r.text and 'href="/intraday"' in r.text
+    assert 'id="ta-scan-btn"' in r.text and 'id="topup-btn"' in r.text and "Found now" in r.text
+    monkeypatch.setattr(intraday_fetch, "last_bars", lambda db_path=None: {"BTC": {"ts": "2026-10-13T22:00:00+00:00"}})
+    monkeypatch.setattr(hourly, "meta", lambda db_path=None: {
+        "scanned_at": "2026-10-13 20:00", "assets": 840, "bars_through": "2026-10-13T19:00:00+00:00"})
+    r = client.get("/intraday")
+    assert "2026-10-13 20:00" in r.text and "newest hourly bar 2026-10-13 22:00 UTC" in r.text
+    assert "bars through 2026-10-13 19:00" in r.text

@@ -109,7 +109,7 @@ def test_the_chart_starts_before_every_found_pattern(tmp_path, monkeypatch):
     monkeypatch.setattr(ta_scan, "_load_with_bench", lambda con, a: d)
     c = found.chart("X", 20, db_path=str(tmp_path / "m.db"))
     dates = {b[0] for b in c["bars"]}
-    assert len(c["bars"]) >= found.CHART_BARS
+    assert len(c["bars"]) >= found.CHART_BARS["d"]
     for f in c["found"]:
         assert all(p[0] in dates for p in f["points"]) and f["date"] in dates
 
@@ -155,7 +155,8 @@ def test_a_failed_universe_pass_is_not_cached_as_complete(tmp_path, monkeypatch)
     import ta_scan
     db = str(tmp_path / "m.db")
     monkeypatch.setattr(config, "FULL_ASSET_MAP", {"AAA": "a", "BBB": "b"})
-    monkeypatch.setattr(found, "_CACHE", {"key": None, "rows": None, "busy": False, "error": None})
+    monkeypatch.setattr(found, "_CACHE", {tf: {"key": None, "rows": None, "busy": False, "error": None}
+                                          for tf in found.WINDOWS})
     calls = []
 
     def load(con, asset):
@@ -173,3 +174,18 @@ def test_a_failed_universe_pass_is_not_cached_as_complete(tmp_path, monkeypatch)
     n = len(calls)
     found.found_universe(20, db_path=db, wait=True)
     assert len(calls) == n                          # cached: no third pass
+
+
+def test_a_breakout_with_no_distance_to_its_stop_or_target_is_not_listed(monkeypatch):
+    # a candle whose stop equals its close has nothing to draw and nothing to trade
+    d = _bars(700, 1)
+    real = found._geometry
+
+    def flat(dd):
+        geo = real(dd)
+        for g in geo:
+            if g["name"].startswith("cdl_"):
+                g["stop"] = g["level"]
+        return geo
+    got = found.found_for(d, True, 200, geometry=flat)
+    assert got and not any(f["name"].startswith("cdl_") for f in got)
