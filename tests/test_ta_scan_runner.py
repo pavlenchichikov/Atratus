@@ -92,8 +92,15 @@ def test_the_scan_runs_without_console_windows(where, monkeypatch):
     monkeypatch.setattr(sr.subprocess, "Popen", lambda cmd, **kw: seen.update(kw) or type("P", (), {"pid": 4242})())
     monkeypatch.setattr(sr.os, "name", "nt")
     sr.start()
-    assert seen["creationflags"] & sr.subprocess.CREATE_NO_WINDOW
-    assert not seen["creationflags"] & sr.subprocess.DETACHED_PROCESS
+    assert seen["creationflags"] & sr.NO_WINDOW and seen["creationflags"] & sr.NEW_PROCESS_GROUP
+    assert not seen["creationflags"] & sr.DETACHED
+
+
+def test_the_flag_values_are_windows_own():
+    import subprocess
+    if hasattr(subprocess, "CREATE_NO_WINDOW"):
+        assert (sr.NO_WINDOW, sr.NEW_PROCESS_GROUP, sr.DETACHED) == (
+            subprocess.CREATE_NO_WINDOW, subprocess.CREATE_NEW_PROCESS_GROUP, subprocess.DETACHED_PROCESS)
 
 
 def test_each_job_has_its_own_lock_and_command(where):

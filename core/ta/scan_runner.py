@@ -20,6 +20,9 @@ JOBS = {
     "ta1h": (["ta_scan_hourly.py", "--jobs", JOBS_N], r"\[ta_scan\] progress (\d+)/(\d+)", "[ta_scan] done", True),
     "topup": (["intraday_fetch.py", "--top-up"], r"\[(\d+)/(\d+)\]", "mode top_up:", False),
 }
+# Windows process flags by value: the names exist in subprocess only on Windows, and the
+# tests run this path on Linux CI too
+NEW_PROCESS_GROUP, NO_WINDOW, DETACHED = 0x00000200, 0x08000000, 0x00000008
 _START = threading.Lock()       # two tabs pressing the button together start one job
 
 
@@ -95,7 +98,7 @@ def start(kind="ta"):
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         # no console of its own, and none for a pool's workers (DETACHED_PROCESS gave each
         # worker a visible window and lost their "refused" lines)
-        flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0
+        flags = (NEW_PROCESS_GROUP | NO_WINDOW) if os.name == "nt" else 0
         with open(log_path, "w", encoding="utf-8") as log:
             proc = subprocess.Popen([sys.executable, "-u", *cmd], cwd=BASE,
                                     stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
