@@ -165,6 +165,9 @@ def _drop_unfinished_session(df, meta, now_ts):
 # a daily run can never fill, because it only asks for dates after the newest
 # stored bar.
 VENDOR_GAPS = {}                 # asset -> [dates], printed by main()
+# asset -> [(date, ratio)] of splits Yahoo reported in the bars this run fetched: the history
+# already stored is in the old units until repair_splits rescales it (see main)
+SPLITS_SEEN = {}
 _VENDOR_GAPS_LOCK = threading.Lock()
 # How recent an empty bar must be for the table to be HELD before it. Older
 # ones are Yahoo's history, not a bar it is still writing: holding there would
@@ -346,7 +349,8 @@ def fetch_yahoo_smart(symbol, last_date):
 
     base_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{y_sym}?interval=1d"
     end_ts = max(now_ts - 300, start_ts + 1)
-    url = f"{base_url}&period1={start_ts}&period2={end_ts}"
+    # events=split: Yahoo rewrites the past of a split stock, ours stays in the old units
+    url = f"{base_url}&period1={start_ts}&period2={end_ts}&events=split"
 
     print(f"   - [YAHOO] {y_sym:<12}", end=" ", flush=True)
 
@@ -367,6 +371,15 @@ def fetch_yahoo_smart(symbol, last_date):
             return None, f"empty result | route={route_label}"
 
         res = result[0]
+        if _orig_last_date is not None:
+            # a split after the last stored bar: what is stored is in the old units
+            new = [(datetime.fromtimestamp(int(e["date"])).strftime("%Y-%m-%d"),
+                    float(e["numerator"]) / float(e["denominator"]))
+                   for e in ((res.get('events') or {}).get('splits') or {}).values()
+                   if e.get("denominator") and int(e["date"]) > _orig_last_date.timestamp()]
+            if new:
+                with _VENDOR_GAPS_LOCK:
+                    SPLITS_SEEN[symbol] = new
         if 'timestamp' not in res:
             return "UP_TO_DATE", None
 
@@ -788,6 +801,32 @@ def _save_df(df, table_name):
     return len(df)
 
 
+def heal_splits(seen, apply=None, active=None):
+    """Lines for the SPLITS block: rescale the stored history of every asset Yahoo reported
+    a split for, once its own history confirms the ratio (repair_splits). Not while a
+    training run reads the bars: then it says how to do it afterwards."""
+    active = _training_looks_active()[0] if active is None else active
+    lines = []
+    for asset, events in sorted(seen.items()):
+        what = ", ".join("%s %g:1" % (d, r) for d, r in events)
+        if active:
+            lines.append("  %-12s split %s - training is running: afterwards run "
+                         "python repair_splits.py --assets %s --apply" % (asset, what, asset))
+            continue
+        try:
+            import repair_splits
+            plans = repair_splits.scan([asset], MARKET_DB)
+            done = []
+            for cutoff, ratio in plans.get(asset, []):
+                (apply or repair_splits.apply_split)(asset, cutoff, ratio)
+                done.append("bars up to %s / %g" % (cutoff, ratio))
+            lines.append("  %-12s split %s - %s" % (asset, what, "; ".join(done) if done else
+                                                     "history already in the new units"))
+        except Exception as exc:
+            lines.append("  %-12s split %s - rescale failed: %s" % (asset, what, str(exc)[:60]))
+    return lines
+
+
 def _route_reachable(url):
     """Best-effort reachability probe for the startup banner (one quick try)."""
     try:
@@ -1054,6 +1093,14 @@ def _preflight_repair(width):
         print('  Forex   : scan failed: %s' % str(exc)[:60])
 
     try:
+        import repair_splits
+        for a, d, r in repair_splits.moex_jumps(MARKET_DB, since_days=14):
+            print('  Split?  : %s moved %gx on %s - MOEX has no adjusted history, check by '
+                  'hand (repair_splits.apply_split)' % (a, r, d))
+    except Exception as exc:
+        print('  Split?  : scan failed: %s' % str(exc)[:60])
+
+    try:
         worst = flat_bar_report(MARKET_DB)
         if worst:
             head = ", ".join("%s %d%%" % (a, pct) for a, pct, _n in worst[:4])
@@ -1237,6 +1284,13 @@ def main():
                     tag = 'up to date'
                     mark = '   '
                 print(f"    {mark} {name:<14} {tag}")
+
+    if SPLITS_SEEN:
+        print()
+        print('  SPLITS')
+        print('  ' + '-' * (W - 2))
+        for line in heal_splits(SPLITS_SEEN):
+            print(line)
 
     last_by_asset = {n: get_last_date(_daily_table(n)) for n, _ in assets}
     behind_lines = behind_report(last_by_asset)

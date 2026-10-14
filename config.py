@@ -306,7 +306,9 @@ FULL_ASSET_MAP = {
     'MET': 'MET', 'MLM': 'MLM', 'MMM': 'MMM', 'MOS': 'MOS', 'MRNA': 'MRNA',
     'MSCI': 'MSCI', 'NCLH': 'NCLH', 'NDAQ': 'NDAQ', 'NEM': 'NEM', 'NI': 'NI',
     'NOC': 'NOC', 'NSC': 'NSC', 'NTRS': 'NTRS', 'NUE': 'NUE', 'O': 'O',
-    'ORLY': 'ORLY', 'PARA': 'PARA', 'PCAR': 'PCAR', 'PCG': 'PCG', 'PEG': 'PEG',
+    # PARA = Paramount Skydance: Yahoo's 'PARA' now names another (penny) security, SKYD carries
+    # the company with its history since 2015 (2026-10-14). WBD left: bought for cash, delisted 2026-10-06.
+    'ORLY': 'ORLY', 'PARA': 'SKYD', 'PCAR': 'PCAR', 'PCG': 'PCG', 'PEG': 'PEG',
     'PGR': 'PGR', 'PH': 'PH', 'PINS': 'PINS', 'PLD': 'PLD', 'PLUG': 'PLUG',
     'PNC': 'PNC', 'PPG': 'PPG', 'PPL': 'PPL', 'PRU': 'PRU', 'PSA': 'PSA',
     'RBLX': 'RBLX', 'RCL': 'RCL', 'REGN': 'REGN', 'RF': 'RF', 'RIVN': 'RIVN',
@@ -320,7 +322,7 @@ FULL_ASSET_MAP = {
     'TEL': 'TEL', 'TER': 'TER', 'TFC': 'TFC', 'TJX': 'TJX', 'TROW': 'TROW',
     'TRV': 'TRV', 'TSN': 'TSN', 'TTWO': 'TTWO', 'U': 'U', 'UAL': 'UAL',
     'UPS': 'UPS', 'URI': 'URI', 'USB': 'USB', 'VMC': 'VMC', 'VTR': 'VTR',
-    'WBD': 'WBD', 'WEC': 'WEC', 'WELL': 'WELL', 'WM': 'WM',
+    'WEC': 'WEC', 'WELL': 'WELL', 'WM': 'WM',
     'XEL': 'XEL', 'YUM': 'YUM', 'ZION': 'ZION', 'ZTS': 'ZTS',
 
     # EU STOCKS (extra) - key is the native listing on Yahoo
@@ -519,7 +521,7 @@ ASSET_TYPES = {
         "ROK", "ROSS", "RSG", "SBAC", "SEDG", "SHW", "SNAP", "SO", "SOFI",
         "SPG", "SRE", "STT", "SYK", "SYY", "TDG", "TEL", "TER", "TFC", "TJX",
         "TROW", "TRV", "TSN", "TTWO", "U", "UAL", "UPS", "URI", "USB", "VMC",
-        "VMRK", "VTR", "WBD", "WEC", "WELL", "WM", "XEL", "YUM", "ZION",
+        "VMRK", "VTR", "WEC", "WELL", "WM", "XEL", "YUM", "ZION",
         "ZTS"],
     "EU EXTRA": [
         "ABB", "ADYEN", "AENA", "AHOLD", "AIRLIQUIDE", "ANGLO", "ASSAABLOY",
