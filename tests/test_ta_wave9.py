@@ -169,14 +169,14 @@ def test_the_placebo_can_be_matched_to_the_signal_bar_key():
     g = {"name": "wedge", "bar": i, "side": -1, "level": c, "stop": c * 1.03, "target": c * 0.94}
     key = np.arange(len(d)) % 7
     picks = []
-    orig = ev.trade_r
+    orig = ev._trade_r_many
 
-    def spy(hi, lo, cl, j, *a, **k):
-        picks.append(j)
-        return orig(hi, lo, cl, j, *a, **k)
-    ev.trade_r = spy
+    def spy(hi_w, lo_w, cl, idx, *a, **k):
+        picks.extend(int(j) for j in np.ravel(idx))      # the breakout's bar, then its placebo
+        return orig(hi_w, lo_w, cl, idx, *a, **k)
+    ev._trade_r_many = spy
     try:
         ev.pattern_trades(d, [g], match=key)
     finally:
-        ev.trade_r = orig
+        ev._trade_r_many = orig
     assert len(picks) == 1 + ev.PLACEBO_K and all(key[j] == key[i] for j in picks)

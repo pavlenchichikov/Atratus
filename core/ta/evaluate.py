@@ -226,6 +226,24 @@ def trade_r(hi, lo, cl, i, side, up, dn, expiry=EXPIRY, with_hit=False):
     return (out, hit) if with_hit else out
 
 
+def _trade_r_many(hi_w, lo_w, cl, idx, side, up, dn, expiry=EXPIRY):
+    """trade_r(with_hit=True) for many entries at once (arrays of one shape), each with a
+    full window (idx + expiry < len(cl)); hi_w / lo_w are the bar windows (j + 1 .. j +
+    expiry) per bar. Same arithmetic as trade_r, so the results are equal to the bit."""
+    c0 = cl[idx][..., None]
+    h, lo_ = hi_w[idx], lo_w[idx]
+    long_ = (side > 0)[..., None]
+    fav = np.where(long_, h - c0, c0 - lo_)
+    adv = np.where(long_, c0 - lo_, h - c0)
+    stop, tgt = adv >= dn[..., None], fav >= up[..., None]
+    first_stop = np.where(stop.any(-1), stop.argmax(-1), expiry)
+    first_tgt = np.where(tgt.any(-1), tgt.argmax(-1), expiry)
+    hit = first_tgt < first_stop          # a bar touching both is a stop
+    expired = (first_stop == expiry) & (first_tgt == expiry)
+    out = np.where(hit, up, np.where(expired, side * (cl[idx + expiry] - cl[idx]), -dn))
+    return out, hit
+
+
 def tradable(g, close, atr):
     """(target, stop) distances in ATR of a breakout, or None when the test does not take
     it: no stop, or a target or stop nearer than 0.2 or beyond 15 ATR (price already past
@@ -317,6 +335,16 @@ def pattern_trades(d, geometry, split=0.7, seed=0, match=None, min_pool=MIN_POOL
     key = bar_key(d) if match is None else np.asarray(match) * 100 + bar_key(d, group=match)
     rng = np.random.default_rng(seed)
     out = []
+    if n <= EXPIRY:
+        return out
+    # the placebo cells (trend, key), each in bar order, cut once rather than per breakout
+    cells = {}
+    for tr, k, j in zip(trend[pool], key[pool], pool):
+        cells.setdefault((tr, k), []).append(j)
+    cells = {c: np.asarray(v) for c, v in cells.items()}
+    # first pass: which breakouts are tested and their placebo draws (the draws in the old
+    # order, so the seed gives the same placebo); second: all their trades in a few arrays
+    took = []
     for g in geometry:
         i, side = g["bar"], g["side"]
         if i + EXPIRY >= n or trend[i] not in (1, -1):     # no trend state yet (NaN) or on the line
@@ -326,20 +354,32 @@ def pattern_trades(d, geometry, split=0.7, seed=0, match=None, min_pool=MIN_POOL
         if dist is None:
             continue
         up, dn = dist
-        same = pool[trend[pool] == trend[i]]
-        same = same[key[same] == key[i]]
-        if len(same) < min_pool:
+        same = cells.get((trend[i], key[i]))
+        if same is None or len(same) < min_pool:
             continue
-        r, hit = trade_r(hi, lo, cl, i, side, up * a[i], dn * a[i], with_hit=True)
-        picks = rng.choice(same, PLACEBO_K)
-        rp = [trade_r(hi, lo, cl, j, side, up * a[j], dn * a[j], with_hit=True) for j in picks]
-        tag = "long" if side > 0 else "short"
-        rec = (f"{g['name']}_{mode}_{tag}", side, float(r / a[i]),
-               float(np.mean([v / a[j] for (v, _h), j in zip(rp, picks)])),
-               bool(hit), float(np.mean([h for _v, h in rp])), d.index[i])
-        out.append(rec)
-        if has_vol and confirmed(g, vol, a[i]):
-            out.append((rec[0] + "_vol", *rec[1:]))
+        took.append((g, mode, up, dn, rng.choice(same, PLACEBO_K)))
+    if not took:
+        return out
+    win = np.lib.stride_tricks.sliding_window_view
+    hi_w, lo_w = win(hi[1:], EXPIRY), win(lo[1:], EXPIRY)     # row j: bars j + 1 .. j + EXPIRY
+    bars = np.array([t[0]["bar"] for t in took])
+    dates = list(d.index[bars])
+    for s in range(0, len(took), 2048):                         # ~50 MB of windows a chunk
+        part = took[s:s + 2048]
+        idx = np.column_stack((bars[s:s + len(part)], [t[4] for t in part]))   # entry, then placebo
+        side = np.array([t[0]["side"] for t in part])[:, None]
+        ups, dns = (np.array([t[k] for t in part])[:, None] for k in (2, 3))
+        res, hits = _trade_r_many(hi_w, lo_w, cl, idx, side, ups * a[idx], dns * a[idx])
+        r, rp = res[:, 0] / a[idx[:, 0]], (res[:, 1:] / a[idx[:, 1:]]).mean(1)
+        hp = hits[:, 1:].mean(1)
+        for k, (g, mode, *_rest) in enumerate(part):
+            i = g["bar"]
+            tag = "long" if g["side"] > 0 else "short"
+            rec = (f"{g['name']}_{mode}_{tag}", g["side"], float(r[k]), float(rp[k]),
+                   bool(hits[k, 0]), float(hp[k]), dates[s + k])
+            out.append(rec)
+            if has_vol and confirmed(g, vol, a[i]):
+                out.append((rec[0] + "_vol", *rec[1:]))
     return out
 
 
@@ -350,6 +390,18 @@ def _family_of(sig):
     if f and sig.startswith(("cdl_", "family_cdl")):
         return "_cdl" + f
     return f
+
+
+def _mean_of(xs):
+    """float(np.mean(xs)) to the bit, without numpy's call cost on the millions of short
+    lists a family pools: under 8 values numpy adds them one by one from 0.0, as here
+    (sum() would not do: since Python 3.12 it compensates and can differ in the last bit)."""
+    if len(xs) >= 8:
+        return float(np.mean(xs))
+    s = 0.0
+    for x in xs:
+        s += x
+    return float(s / len(xs))
 
 
 def pooled_patterns(records, min_n=30, split=0.7, by_month=False):
@@ -373,27 +425,42 @@ def pooled_patterns(records, min_n=30, split=0.7, by_month=False):
     cut = pd.Series(plain).quantile(split)
     chosen = pd.Timestamp(VOL_CHOSEN_BEFORE)
     by, fam_rows = {}, {}
+    # ~10M hourly records share a few hundred signal names and some 10^4 bar dates: what
+    # each name and date implies is worked out once (10-14: a 6-minute pooled stage)
+    sigs, days, names = {}, {}, {}
     for k, rec in enumerate(records):
         sig, side, r, rp, hit, hp, day = rec[:7]
         asset = rec[7] if len(rec) > 7 else None
-        vol = sig.endswith("_vol")
-        if vol and pd.Timestamp(day).tz_localize(None) < chosen:
+        info = sigs.get(sig)
+        if info is None:
+            fam = _family_of(sig)
+            info = sigs[sig] = (sig.endswith("_vol"), _both_of(sig), fam and "family" + fam)
+        vol, both, fam = info
+        dk = (day, getattr(day, "tzinfo", None))      # one instant in two zones has two months
+        dinfo = days.get(dk)
+        if dinfo is None:
+            ts = pd.Timestamp(day)
+            dinfo = days[dk] = (ts.tz_localize(None) < chosen, ts.year, ts.month, int(day >= cut))
+        early, year, month, half = dinfo
+        if vol and early:
             continue
-        ts = pd.Timestamp(day)
-        cluster = ((ts.year, ts.month) if by_month else (asset, ts.year, ts.month)) \
-            if asset is not None else ("#", k)
-        row = (r - rp, hit, hp, int(day >= cut), cluster)
+        if asset is None:
+            cluster = str(("#", k))
+        else:
+            ck = (year, month) if by_month else (asset, year, month)
+            cluster = names.get(ck)
+            if cluster is None:
+                cluster = names[ck] = str(ck)     # _cluster_var groups by the str of the key
+        row = (r - rp, hit, hp, half, cluster)
         by.setdefault(sig, []).append(row)
-        both = _both_of(sig)
         if both:
             by.setdefault(both, []).append(row)
-        fam = _family_of(sig)
         if fam:
             key = (asset, day, side) if asset is not None else ("#", k)
-            fam_rows.setdefault("family" + fam, {}).setdefault(key, []).append(row)
+            fam_rows.setdefault(fam, {}).setdefault(key, []).append(row)
     for fam, groups in fam_rows.items():
-        by[fam] = [(float(np.mean([g[0] for g in rows])), any(g[1] for g in rows),
-                    float(np.mean([g[2] for g in rows])), rows[0][3], rows[0][4])
+        by[fam] = [(_mean_of([g[0] for g in rows]), any(g[1] for g in rows),
+                    _mean_of([g[2] for g in rows]), rows[0][3], rows[0][4])
                    for rows in groups.values()]
     out = {}
     for sig, rows in by.items():

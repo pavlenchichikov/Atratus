@@ -2157,6 +2157,7 @@ def test_ta_tab_renders_with_and_without_data(client, monkeypatch):
     monkeypatch.setattr(dashboard, "ta_summary", lambda: {"signals": [], "levels": [], "scanned_at": None})
     r = client.get("/ta")
     assert r.status_code == 200 and "No scan yet" in r.text and 'href="/ta"' in r.text
+    assert 'id="found-asset"' in r.text and 'list="found-assets"' in r.text      # the asset search
     monkeypatch.setattr(dashboard, "ta_summary", lambda: {
         "signals": [{"name": "rsi_2", "label": "Connors RSI(2)", "family": "oscillator", "assets": 845,
                      "tested": 3299, "proven": 2, "edge": -0.12, "best": ["COIN:2"]}],
@@ -2265,6 +2266,7 @@ def test_the_intraday_tab_renders_without_a_scan_and_with_one(client, monkeypatc
     r = client.get("/intraday")
     assert r.status_code == 200 and "no hourly scan yet" in r.text and 'href="/intraday"' in r.text
     assert 'id="ta-scan-btn"' in r.text and 'id="topup-btn"' in r.text and "Found now" in r.text
+    assert 'id="found-asset"' in r.text and 'list="found-assets"' in r.text      # the asset search
     monkeypatch.setattr(intraday_fetch, "last_bars", lambda db_path=None: {"BTC": {"ts": "2026-10-13T22:00:00+00:00"}})
     monkeypatch.setattr(hourly, "meta", lambda db_path=None: {
         "scanned_at": "2026-10-13 20:00", "assets": 840, "bars_through": "2026-10-13T19:00:00+00:00"})

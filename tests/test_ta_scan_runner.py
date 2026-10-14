@@ -127,3 +127,20 @@ def test_the_bar_update_reports_progress_and_its_own_last_line(where):
     assert (st["done"], st["total"], st["finished"]) == (2, 847, False)
     log.write_text("[847/847] ZVEZ         3 rows||mode top_up: 800 fetched, 47 skipped, 0 error(s)|".replace("|", chr(10)))
     assert sr.status("topup")["finished"]
+
+
+def test_the_pooled_stage_after_the_last_asset_is_reported(where):
+    # after "progress N/N" the scan tests the patterns over all assets with no counter of its
+    # own: the status names that stage so the page does not look stuck at N / N
+    tmp, _ = where
+    log = tmp / "ta_scan_ui.log"
+    log.write_text("[ta_scan] progress 846/846\n")
+    assert sr.status()["stage"] is None
+    log.write_text("[ta_scan] progress 846/846\n[ta_scan] verdicts\n")
+    st = sr.status()
+    assert st["stage"] == "verdicts" and st["done"] == 846 and not st["finished"]
+
+
+def test_the_stage_line_is_the_one_the_scans_print():
+    import ta_scan
+    assert ta_scan.STAGE_VERDICTS == "[ta_scan] verdicts"

@@ -19,6 +19,8 @@
     <div class="filters">{% for n in (1, 5, 20) %}<button type="button" class="fbtn{% if n == 5 %} active{% endif %}" data-found-days="{{ n }}">{{ n }} d</button>{% endfor %}</div>
     <label class="dim"><input type="checkbox" id="found-proven" checked> proven only</label>
     <select id="found-class" class="fbtn"><option value="">all classes</option></select>
+    <input type="search" id="found-asset" class="fbtn" list="found-assets" placeholder="asset, e.g. SBER" autocomplete="off" size="14">
+    <datalist id="found-assets"></datalist>
   </div>
   <div style="overflow-x:auto"><table class="grid mono" id="found-table" data-tf="d" data-days="5"><thead><tr><th>Asset</th><th>Pattern</th><th>Side</th>
     <th>Trend</th><th>Breakout</th><th>Entry</th><th>Stop</th><th>Target</th><th>Since</th><th>Proof</th></tr></thead>

@@ -17,16 +17,16 @@ def _walk(n=900, seed=0):
 
 
 def _picks(d, g, **kw):
-    picks, orig = [], ev.trade_r
+    picks, orig = [], ev._trade_r_many
 
-    def spy(hi, lo, cl, j, *a, **k):
-        picks.append(j)
-        return orig(hi, lo, cl, j, *a, **k)
-    ev.trade_r = spy
+    def spy(hi_w, lo_w, cl, idx, *a, **k):
+        picks.extend(int(j) for j in np.ravel(idx))      # per breakout: its bar, then the placebo
+        return orig(hi_w, lo_w, cl, idx, *a, **k)
+    ev._trade_r_many = spy
     try:
         ev.pattern_trades(d, [g], **kw)
     finally:
-        ev.trade_r = orig
+        ev._trade_r_many = orig
     return picks
 
 
@@ -85,3 +85,10 @@ def test_terciles_are_cut_within_each_outer_group():
     key = ev.bar_key(d, group=grp)
     for g in (0, 1):
         assert set(key[30:][grp[30:] == g] % 10) == {0, 1, 2}
+
+
+def test_mean_of_equals_numpy_mean_to_the_bit():
+    rng = np.random.default_rng(3)
+    for n in list(range(1, 13)) * 300:
+        xs = list(rng.normal(0, 1, n) * 10.0 ** rng.integers(-6, 4, n))
+        assert ev._mean_of(xs) == float(np.mean(xs))

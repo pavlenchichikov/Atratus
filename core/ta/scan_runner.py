@@ -81,8 +81,9 @@ def status(kind="ta"):
         error = next((ln for ln in reversed(lines) if ln.strip()), None)
     # the job's own last line: a scan prints progress N/N before its pooled stage and write
     finished = any(ln.startswith(last_line) for ln in lines)
+    stage = "verdicts" if any(ln.startswith("[ta_scan] verdicts") for ln in lines) else None
     return {"kind": kind, "running": running, "started": (lock or {}).get("started") if running else None,
-            "done": done, "total": total, "error": error, "finished": finished,
+            "done": done, "total": total, "stage": stage, "error": error, "finished": finished,
             "stopped": bool(lines) and not running and not finished and not error, "log": log_path}
 
 

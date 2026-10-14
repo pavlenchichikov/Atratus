@@ -14,6 +14,7 @@ import sqlite3
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from datetime import UTC, datetime
+from itertools import chain
 
 import numpy as np
 import pandas as pd
@@ -167,6 +168,7 @@ def _asset_rows_unsafe(args):
 
 
 PROGRESS_EVERY = 25
+STAGE_VERDICTS = "[ta_scan] verdicts"      # the web UI: the per-asset pass is over, the pooled tests run
 
 
 def scan(db_path=None, assets=None, horizons=None, jobs=1, holds=None):
@@ -189,6 +191,7 @@ def scan(db_path=None, assets=None, horizons=None, jobs=1, holds=None):
             results.append(r)
             if k % PROGRESS_EVERY == 0 or k == len(work):     # read by the web UI's scan status
                 print(f"[ta_scan] progress {k}/{len(work)}", flush=True)
+    print(STAGE_VERDICTS, flush=True)
     sig = [r for s, _lv, _st, _x in results for r in s]
     lvl = [r for _s, lv, _st, _x in results for r in lv]
     status = [st for _s, _lv, st, _x in results]
@@ -294,7 +297,7 @@ def pattern_verdicts(trades, alpha, now, vol_first_half=False):
     for scope, members in {"ALL": list(trades), **_class_scopes(trades)}.items():
         if not members or (scope != "ALL" and len(members) < MIN_CLASS):
             continue
-        stats = ev.pooled_patterns([t for a in members for t in trades[a]],
+        stats = ev.pooled_patterns(list(chain.from_iterable(trades[a] for a in members)),
                                    split=float(_env("GTRADE_TA_SPLIT", "0.7")), by_month=scope != "ALL")
         pattern_rows += _pattern_rows(scope, stats, now)
     fams = {}

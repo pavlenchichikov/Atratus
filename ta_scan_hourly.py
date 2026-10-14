@@ -34,6 +34,7 @@ def scan(db_path=None, assets=None, jobs=1, write=True):
                 trades[asset] = got
             if k % ta_scan.PROGRESS_EVERY == 0 or k == len(work):
                 print(f"[ta_scan] progress {k}/{len(work)}", flush=True)
+    print(ta_scan.STAGE_VERDICTS, flush=True)
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M")
     rows = ta_scan.pattern_verdicts(trades, float(os.environ.get("GTRADE_TA_ALPHA", "0.05")), now,
                                     vol_first_half=True)
