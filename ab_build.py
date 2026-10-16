@@ -145,6 +145,14 @@ def build_config(candidates, assets, ref, floor, alpha, seed, objective):
     candidate is part of the evidence.
     """
     import auto_research as ar
+    # Results are keyed by label. Every composed QD winner is "axis:qd+ref", so
+    # two such arms used to share a key and the second overwrote the first
+    # (2026-10-17: 4_4_1's verdict lost to 4_1_1's).
+    labels, seen = [], {}
+    for c in candidates:
+        seen[c["label"]] = seen.get(c["label"], 0) + 1
+        labels.append(c["label"] if seen[c["label"]] == 1
+                      else "%s#%d" % (c["label"], seen[c["label"]]))
     return {
         "holdout": ",".join(assets),
         "objective": objective,
@@ -155,8 +163,8 @@ def build_config(candidates, assets, ref, floor, alpha, seed, objective):
         "seed": seed,
         "reference": ref["label"],
         "reference_sig": ref["sig"],
-        "candidates": [{"label": c["label"], "sig": c.get("sig"),
-                        "genome": c["genome"]} for c in candidates],
+        "candidates": [{"label": lab, "sig": c.get("sig"),
+                        "genome": c["genome"]} for lab, c in zip(labels, candidates)],
     }
 
 

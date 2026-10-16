@@ -559,3 +559,15 @@ def test_an_empty_screen_list_is_an_error_for_the_menu(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", ["ab_build.py", "--screen-list", "24", "--out", str(out)])
     assert ab_build.main() == 1
     assert not out.exists()
+
+
+def test_two_arms_with_one_label_get_distinct_keys():
+    """Results are keyed by label; 2026-10-17 two "axis:qd+ref" arms shared one
+    and the second verdict overwrote the first."""
+    ref = {"label": "base", "sig": None}
+    cands = [{"label": "axis:qd+ref", "genome": {"drops": ["a"]}},
+             {"label": "axis:qd+ref", "genome": {"drops": ["b"]}},
+             {"label": "4_4_4", "genome": {}}]
+    cfg = ab_build.build_config(cands, ["X"], ref, 0.01, 0.05, 0, "mean")
+    assert [c["label"] for c in cfg["candidates"]] == [
+        "axis:qd+ref", "axis:qd+ref#2", "4_4_4"]
