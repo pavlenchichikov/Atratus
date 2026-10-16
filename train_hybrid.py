@@ -591,6 +591,27 @@ def _label_sig():
                     if k.startswith("GTRADE_LABEL_"))
 
 
+def _champion_accs(prev, fold, label_sig):
+    """(previous champion's accuracy, this fold's, note) for champion-challenger.
+
+    Next-bar direction (dir_acc) when both carry it: comparable whatever either
+    model trained on. Otherwise ens_acc, which is accuracy on the model's OWN
+    label, so a label change makes the stored one a different quantity - the
+    same as having none: (None, ..) promotes, and the note says so. An entry
+    from before label_sig was recorded is compared as before; voiding every
+    stored accuracy at once would promote the book blind.
+    """
+    prev = prev or {}
+    if prev.get('dir_acc') is not None and fold.get('dir_acc') is not None:
+        return prev['dir_acc'], fold['dir_acc'], None
+    prev_sig = prev.get('label_sig')
+    if prev_sig is not None and prev_sig != label_sig:
+        return None, fold.get('ens_acc'), (
+            f"label changed ({prev_sig or 'defaults'} -> {label_sig or 'defaults'}), "
+            f"ens_acc not comparable: promoting")
+    return prev.get('ens_acc'), fold.get('ens_acc'), None
+
+
 def _dir_metrics(test_prob, test_ret, val_ret, vol_ratio=None):
     """Accuracy on the NEXT BAR'S DIRECTION, whatever the training label was.
 
@@ -1842,18 +1863,10 @@ def _train_one_asset(asset, candidate_features, prev_registry_entry):
             # every champion stored before 2026-09-12 was selected by Score, so
             # there is no accuracy of its to compare against, and pretending one
             # exists would freeze the old selection in place forever.
-            _prev_acc = (prev_registry_entry or {}).get('ens_acc')
-            _this_acc = best_fold.get('ens_acc')
-            # A different label makes the stored accuracy a different quantity,
-            # which is the same situation as having none: promote, and say so.
-            # An entry from before label_sig was recorded is compared as before;
-            # voiding every stored accuracy at once would promote the book blind.
-            _prev_sig = (prev_registry_entry or {}).get('label_sig')
-            if _prev_sig is not None and _prev_sig != _label_sig():
-                _safe_print(f"  [champion] {asset:<12} label changed "
-                            f"({_prev_sig or 'defaults'} -> {_label_sig() or 'defaults'}), "
-                            f"ens_acc not comparable: promoting")
-                _prev_acc = None
+            _prev_acc, _this_acc, _note = _champion_accs(
+                prev_registry_entry, best_fold, _label_sig())
+            if _note:
+                _safe_print(f"  [champion] {asset:<12} {_note}")
             promote = (_FORCE_PROMOTE
                        or prev_registry_entry is None
                        or _prev_acc is None
@@ -1904,6 +1917,9 @@ def _train_one_asset(asset, candidate_features, prev_registry_entry):
                     # has nothing to run champion-challenger against on the
                     # accuracy basis, and every retrain would promote blindly.
                     'ens_acc': best_fold.get('ens_acc'),
+                    # The same fold on the next bar's direction: what the next
+                    # run's champion-challenger compares across a label change.
+                    'dir_acc': best_fold.get('dir_acc'),
                     'champion_basis': _champ_basis,
                     'label_sig': _label_sig(),
                     # How predict must combine the members: the calibrator and

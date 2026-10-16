@@ -343,3 +343,23 @@ def test_the_adoption_report_names_every_per_asset_exception():
     plain = "\n".join(adopt_genome.report_lines(
         {"label": "A", "genome": rec["genome"], "evidence": {}}))
     assert "PER-ASSET" not in plain
+
+
+def test_the_list_runs_oldest_to_newest_with_the_date_shown(tmp_path):
+    """The picker is read by number, so new genomes go to the bottom and old
+    numbers stay put. Undated archive elites predate the dates: first."""
+    import auto_research as ar
+    arch = {"0_0_1": dict(ARCHIVE["0_0_1"], ts="2026-10-16T07:14:00"),
+            "3_4_5": ARCHIVE["3_4_5"],
+            "1_1_1": {"fitness": 1.0, "ts": "2026-10-11T20:33:00",
+                      "genome": {"drops": ["atr"], "extra": []}}}
+    open(str(tmp_path / "_qd_archive.json"), "w", encoding="utf-8").write(
+        json.dumps(arch))
+    sig = ar.genome_sig(ar.Genome(**ARCHIVE["3_4_5"]["genome"]))
+    open(str(tmp_path / "_ab_genomes_20261013-0134.json"), "w",
+         encoding="utf-8").write(json.dumps(_ab_for(sig)))
+    got = adopt_genome.candidates(str(tmp_path))
+    assert [c["label"] for c in got] == ["1_1_1", "A", "0_0_1"]
+    # Archive stamps are UTC and shown local, like the A/B file names.
+    assert got[0]["ts"] == adopt_genome._utc_to_local("2026-10-11T20:33:00")
+    assert adopt_genome.describe(got[1]).startswith("2026-10-13 01:34")

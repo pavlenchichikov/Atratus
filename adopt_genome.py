@@ -79,8 +79,9 @@ def _gated_axis_genomes(base):
             except Exception:
                 continue
             axis = w.get("axis") or "?"
+            ts = (out.get(sig) or {}).get("ts") or rec.get("ts")
             out[sig] = {"bucket": "axis:%s" % axis,
-                        "genome": genome, "fitness": w.get("value")}
+                        "genome": genome, "fitness": w.get("value"), "ts": ts}
             # The same finding applied ON TOP of what is running. The bare form
             # answers "is this change better than nothing"; the composed form
             # answers the adoption question, "is what runs better with it". Both
@@ -93,7 +94,8 @@ def _gated_axis_genomes(base):
             if composed is not None:
                 out.setdefault(ar.genome_sig(composed), {
                     "bucket": "axis:%s+ref" % axis,
-                    "genome": asdict(composed), "fitness": w.get("value")})
+                    "genome": asdict(composed), "fitness": w.get("value"),
+                    "ts": ts})
     return out
 
 
@@ -117,7 +119,8 @@ def _archive_by_sig(base):
         except Exception:
             continue
         out[sig] = {"bucket": key, "genome": genome,
-                    "fitness": (entry or {}).get("fitness")}
+                    "fitness": (entry or {}).get("fitness"),
+                    "ts": (entry or {}).get("ts")}
     # setdefault: an elite that is BOTH in the archive and in the journal keeps
     # its archive cell, which is the label the search half of the tooling prints.
     for sig, hit in _gated_axis_genomes(base).items():
@@ -125,10 +128,55 @@ def _archive_by_sig(base):
     return out
 
 
+def _first_seen(base):
+    """Earliest findings-journal time per genome sig: when a gate first saw it.
+    The date for archive elites saved before they carried their own."""
+    import auto_research as ar
+
+    out = {}
+    for rec in _read_json(os.path.join(base, "_ar_findings.json")) or []:
+        ts = rec.get("ts")
+        for w in (rec.get("winners") or []):
+            try:
+                sig = ar.genome_sig(ar.Genome(**w["genome"]))
+            except Exception:
+                continue
+            if ts and (sig not in out or ts < out[sig]):
+                out[sig] = ts
+    return out
+
+
+def _utc_to_local(ts):
+    """A naive UTC ISO stamp (findings journal, archive) as naive local time,
+    so it sorts beside the A/B file names, which are local."""
+    if not ts:
+        return None
+    try:
+        t = datetime.datetime.fromisoformat(ts).replace(tzinfo=datetime.UTC)
+    except ValueError:
+        return None
+    return t.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
+
+
+def _ab_file_ts(path):
+    """'2026-10-13T01:34' from _ab_genomes_20261013-0134.json, else None."""
+    stem = os.path.basename(path)[len("_ab_genomes_"):-len(".json")]
+    try:
+        return datetime.datetime.strptime(stem, "%Y%m%d-%H%M").isoformat()
+    except ValueError:
+        return None
+
+
 def candidates(base=None):
-    """Adoptable genomes, measured ones first, each tagged with its evidence."""
+    """Adoptable genomes, oldest first, each tagged with its evidence and date.
+
+    Sorted by when each one appeared (an A/B by its run, an archive elite by
+    when it entered the archive or first reached a gate) so a number in the
+    picker stays where it was and new ones land at the bottom. Undated ones
+    predate the dates and come first."""
     base = base or BASE
     by_sig = _archive_by_sig(base)
+    first = _first_seen(base)
     seen, out = set(), []
     for path in sorted(glob.glob(os.path.join(base, "_ab_genomes_*.json"))):
         data = _read_json(path) or {}
@@ -169,7 +217,7 @@ def candidates(base=None):
                 "source": os.path.basename(path),
                 "neural": res.get("value_neural"),
                 "alpha": alpha, "floor": floor,
-                "sig": res.get("sig"),
+                "sig": res.get("sig"), "ts": _ab_file_ts(path),
             })
     for sig, hit in sorted(by_sig.items(), key=lambda kv: kv[1]["bucket"]):
         if sig in seen:
@@ -179,8 +227,9 @@ def candidates(base=None):
             "genome": hit["genome"], "bucket": hit["bucket"],
             "value": hit["fitness"], "p": None, "n": None, "holdout": None,
             "source": "_qd_archive.json", "neural": None,
-            "sig": sig,
+            "sig": sig, "ts": _utc_to_local(hit.get("ts") or first.get(sig)),
         })
+    out.sort(key=lambda c: c["ts"] or "")
     return out
 
 
@@ -287,7 +336,8 @@ def describe(cand):
         head = f"{verdict}  value {value}  p={p}  n={n}"
     else:
         head = f"search fitness {value}  (NOT validated on a fresh holdout)"
-    return "%-6s %s | %s" % (cand["label"], head, ", ".join(bits))
+    when = (cand.get("ts") or "")[:16].replace("T", " ") or "date ?         "
+    return "%s  %-6s %s | %s" % (when, cand["label"], head, ", ".join(bits))
 
 
 def _caveat(cand):

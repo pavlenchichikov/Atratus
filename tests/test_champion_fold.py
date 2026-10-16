@@ -294,3 +294,19 @@ def test_dir_n_vol_counts_only_bars_behind_an_edge():
     ratio = np.array([2.0] * 3 + [0.5] * 37)            # 3 big bars: under 5, no edge
     k = _dir_fold_keys(prob, ret, val, vol_ratio=ratio)
     assert k["dir_edge_vol"] is None and k["dir_n_vol"] is None
+
+
+def test_champion_challenger_compares_direction_across_a_label_change():
+    """dir_acc on both sides: compared even when the label changed, instead of
+    promoting blind. Without it, the old rules: a label change voids, same
+    label compares ens_acc."""
+    from train_hybrid import _champion_accs
+    prev = {"ens_acc": 0.60, "dir_acc": 0.52, "label_sig": "A"}
+    fold = {"ens_acc": 0.66, "dir_acc": 0.51}
+    assert _champion_accs(prev, fold, "B") == (0.52, 0.51, None)
+
+    old = {"ens_acc": 0.60, "label_sig": "A"}
+    p, t, note = _champion_accs(old, fold, "B")
+    assert p is None and t == 0.66 and "not comparable" in note
+    assert _champion_accs(old, fold, "A") == (0.60, 0.66, None)
+    assert _champion_accs(None, fold, "A") == (None, 0.66, None)

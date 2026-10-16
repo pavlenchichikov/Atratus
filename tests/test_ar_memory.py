@@ -221,9 +221,11 @@ def test_the_accuracy_basis_is_accepted_everywhere_it_has_to_be():
     import auto_research as ar
 
     assert "ens_acc" in am.SCORE_BASES
-    rows = [{"Asset": "A", "Ens_Acc": 0.54, "Score": 9.9},
+    rows = [{"Asset": "A", "Dir_Acc": 0.54, "Ens_Acc": 0.60, "Score": 9.9},
             {"Asset": "B", "Score": 1.0, "Ens_AUC": 0.61}]
     keyed = ar.rekey_rows(rows, basis="ens_acc")
+    # Dir_Acc, not the own-label Ens_Acc: a rel_median genome must be scored
+    # on the same direction question as a direction base.
     assert keyed == [{"Asset": "A", "Score": 0.54}]
     # B carries an AUC but no accuracy: DROPPED, never quietly scored off the
     # neighbouring column, which would compare two different statistics.
@@ -301,3 +303,21 @@ def test_cache_keys_separate_labels(monkeypatch):
     assert am.genome_key("A,B", "sig", "cb") != g1
     monkeypatch.setenv("GTRADE_LABEL_MODE", "direction")
     assert am.base_key("A,B", {}) == b1, "same label, same key"
+
+
+def test_ens_acc_clears_and_tries_do_not_mix_with_the_old_own_label_ones(monkeypatch):
+    """ens_acc read the own-label Ens_Acc before 2026-10-16. A clear earned that
+    way must not make a genome look replicated on Dir_Acc, and a genome tried
+    that way must be measurable again."""
+    monkeypatch.setenv("GTRADE_AR_SCORE_BASIS", "raw")
+    am.replication_add("g", "2026-10-11T00:00")
+    monkeypatch.setenv("GTRADE_AR_SCORE_BASIS", "ens_acc")
+    assert am.replication_seen("g") is False
+    assert am.replication_add("g", "2026-10-17T00:00") == 1
+    assert am.replication_add("g", "2026-10-18T00:00") == 2
+    assert "g" in am.replicated_sigs()          # suffix stripped for callers
+
+    reg = am._load(am.TRIED_PATH, {})
+    reg["genome@ens_acc"] = ["old"]             # tried under the old meaning
+    am._save(am.TRIED_PATH, reg)
+    assert am.tried_seen("genome", "old") is False

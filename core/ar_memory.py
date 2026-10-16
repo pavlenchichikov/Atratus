@@ -95,8 +95,15 @@ def selection_scope():
     return "" if v == "full" else v
 
 
+# ens_acc changed meaning on 2026-10-16 (own-label Ens_Acc -> Dir_Acc). What was
+# tried or cleared under the old meaning is not a measurement under the new one.
+_ACC_DIR = "ens_acc_dir"
+
+
 def _scoped(kind):
     scope = tried_scope()
+    if scope == "ens_acc":
+        scope = _ACC_DIR
     if scope != "raw":
         kind = "%s@%s" % (kind, scope)
     sel = selection_scope()
@@ -127,16 +134,22 @@ def tried_recent(kind, n=20):
     return _load(TRIED_PATH, {}).get(_scoped(kind), [])[-n:]
 
 
+def _rep_key(sig):
+    """sig, suffixed on the ens_acc basis so a clear earned on the old own-label
+    Ens_Acc does not count towards replication on Dir_Acc."""
+    return sig + "@" + _ACC_DIR if tried_scope() == "ens_acc" else sig
+
+
 def replication_seen(sig):
     """Whether this candidate signature cleared the held-out gate in any PRIOR run."""
-    return bool(_load(REPLICATION_PATH, {}).get(sig))
+    return bool(_load(REPLICATION_PATH, {}).get(_rep_key(sig)))
 
 
 def replication_add(sig, ts):
     """Record a held-out-gate clear for sig at ISO time ts; return the number of
     distinct runs (timestamps) that have now cleared it."""
     reg = _load(REPLICATION_PATH, {})
-    stamps = reg.setdefault(sig, [])
+    stamps = reg.setdefault(_rep_key(sig), [])
     if ts not in stamps:
         stamps.append(ts)
         _save(REPLICATION_PATH, reg)
@@ -146,7 +159,9 @@ def replication_add(sig, ts):
 def replicated_sigs():
     """Signatures that have cleared the held-out gate in two or more runs."""
     reg = _load(REPLICATION_PATH, {})
-    return {sig for sig, stamps in reg.items() if len(stamps or []) >= 2}
+    tail = "@" + _ACC_DIR
+    return {sig.removesuffix(tail)
+            for sig, stamps in reg.items() if len(stamps or []) >= 2}
 
 
 def findings_append(record):

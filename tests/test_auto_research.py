@@ -3632,3 +3632,19 @@ def test_the_blind_control_advice_fits_the_mode(monkeypatch, capsys, tmp_path):
     out = capsys.readouterr().out
     assert "cannot see" in out and "use the fast mode" not in out
 
+
+
+def test_an_ens_acc_archive_from_before_dir_acc_is_set_aside(monkeypatch, tmp_path):
+    """Elites ranked on the own-label Ens_Acc carry numbers the Dir_Acc search
+    does not produce; resuming on them would leave them undisplaceable."""
+    import auto_research as ar
+    monkeypatch.setattr(ar, "_QD_ARCHIVE_PATH", str(tmp_path / "_qd_archive.json"))
+    monkeypatch.setenv("GTRADE_AR_SCORE_BASIS", "ens_acc")
+    g = ar.Genome(drops=["rsi"], extra=[])
+    ar._qd_save({"1_1_1": {"genome": g, "fitness": 0.08, "rows": [],
+                           "ts": "2026-10-16T07:14:00"}})
+    assert ar._qd_load_matching()["1_1_1"]["ts"] == "2026-10-16T07:14:00"
+    meta = json.loads(open(ar._qd_meta_path(), encoding="utf-8").read())
+    meta.pop("acc")                                  # as written before the fix
+    open(ar._qd_meta_path(), "w", encoding="utf-8").write(json.dumps(meta))
+    assert ar._qd_load_matching() == {}

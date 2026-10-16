@@ -1317,13 +1317,21 @@ def ens_acc_rows(rows):
     scored 0, which would read as a catastrophic loss instead of a missing
     measurement - the same rule every other basis here follows.
 
-    Older reports have no Ens_Acc column, so they yield an EMPTY list rather
+    Read from Dir_Acc: the same ensemble probabilities, fold-averaged, scored
+    against the next bar's direction whatever label the genome trained on.
+    Ens_Acc scores each model on its OWN label, so a rel_median genome against
+    a direction base answered an easier question and passed the gate three runs
+    running (+0.026..+0.033, 2026-09-26, 10-11, 10-16) while its A/B on a shared
+    yardstick read -0.0039, p 0.70. On direction-label rows the two columns are
+    identical (checked 2026-10-16 on every cached run: difference 0.0).
+
+    Older reports have no Dir_Acc column, so they yield an EMPTY list rather
     than a silent fallback to another column: a run comparing this basis
     against rows that predate it must fail loudly, not quietly measure AUC.
     """
     out = []
     for r in rows:
-        v = r.get("Ens_Acc")
+        v = r.get("Dir_Acc")
         if v is None:
             continue
         try:
@@ -1877,13 +1885,17 @@ def archive_put(archive, genome, rows, base_score, active):
     f = fitness(rows, base_score)
     cur = archive.get(key)
     if cur is None or f > cur["fitness"]:
-        archive[key] = {"genome": genome, "fitness": f, "rows": rows}
+        # When it got in, so the A/B picker can list oldest to newest. UTC,
+        # like the findings journal's ts.
+        archive[key] = {"genome": genome, "fitness": f, "rows": rows,
+                        "ts": datetime.utcnow().isoformat(timespec="seconds")}
         return True
     return False
 
 
 def _qd_save(archive):
-    out = {k: {"genome": asdict(v["genome"]), "fitness": v["fitness"]}
+    out = {k: {"genome": asdict(v["genome"]), "fitness": v["fitness"],
+               **({"ts": v["ts"]} if v.get("ts") else {})}
            for k, v in archive.items()}
     with open(_QD_ARCHIVE_PATH, "w", encoding="utf-8") as fh:
         json.dump(out, fh)
@@ -1901,8 +1913,13 @@ def _archive_meta():
     """How this run's fitness is measured. Two archives measured differently
     hold numbers in different units (raw Score 1.5 to 8.9 against edges near
     0.01), and mixing them leaves the old elites undisplaceable."""
-    return {"basis": _score_basis(), "illum": "full" if illum_full() else "cb",
+    meta = {"basis": _score_basis(), "illum": "full" if illum_full() else "cb",
             "label": (os.getenv("GTRADE_LABEL_MODE") or "direction").strip()}
+    if meta["basis"] == "ens_acc":
+        # ens_acc read the own-label Ens_Acc before 2026-10-16: those elites
+        # were ranked on a different number.
+        meta["acc"] = "dir"
+    return meta
 
 
 def _qd_load_matching():
@@ -1942,7 +1959,8 @@ def _qd_load():
         for k, v in raw.items():
             g = Genome(**v["genome"])
             key = k if k.count("_") == 2 else "%s_%d" % (k, _gene_group(g))
-            out[key] = {"genome": g, "fitness": v["fitness"], "rows": []}
+            out[key] = {"genome": g, "fitness": v["fitness"], "rows": [],
+                        "ts": v.get("ts")}
         return out
     except Exception:
         return {}
