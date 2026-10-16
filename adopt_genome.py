@@ -152,7 +152,9 @@ def _utc_to_local(ts):
     if not ts:
         return None
     try:
-        t = datetime.datetime.fromisoformat(ts).replace(tzinfo=datetime.UTC)
+        # timezone.utc, not datetime.UTC: jackpot_gpu is Python 3.10.
+        t = datetime.datetime.fromisoformat(ts).replace(
+            tzinfo=datetime.timezone.utc)  # noqa: UP017
     except ValueError:
         return None
     return t.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
