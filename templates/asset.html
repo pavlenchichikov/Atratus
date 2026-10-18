@@ -120,6 +120,41 @@
   <table class="grid mono"><tbody>{% for l in ta.levels %}<tr><td>{{ l.label }}</td><td>{{ l.side }}</td>
     <td>{{ "%.4g"|format(l.price) }}</td><td>{{ 'proven' if l.proven else '' }}</td></tr>{% endfor %}</tbody></table></details>
   {% endif %}
+  <details class="ta-glossary"><summary>What the numbers mean</summary>
+  <dl>
+    <dt>ATR</dt><dd>Average true range over 14 bars: this asset's ordinary bar-to-bar move (a day on D, an
+    hour on 1H). Distances and results are in ATR so assets of any price compare.</dd>
+    <dt>entry</dt><dd>The support or resistance the pattern broke; the triangle marks the breakout bar.</dd>
+    <dt>stop</dt><dd>Where the pattern is wrong: for most shapes the last swing on the other side of it. A
+    close there means the breakout failed.</dd>
+    <dt>target</dt><dd>The textbook measured move: the entry plus the shape's height in the breakout
+    direction (a channel: one channel width; harmonics: 0.618 of the AD leg). A rule of thumb, not a
+    forecast; whether it pays is what "proven" checks.</dd>
+    <dt>open / target hit / stopped out</dt><dd>What price did after the breakout bar: touched the target,
+    touched the stop (a bar that touched both counts as the stop), or neither yet. "open (+1.2 ATR)" is where
+    a trade from the breakout close stands now.</dd>
+    <dt>with trend / against trend</dt><dd>Whether the breakout goes the same way as price relative to its
+    200-bar average.</dd>
+    <dt>proven +0.35 ATR</dt><dd>The edge: the average result of a trade from the breakout to its target or
+    stop, minus a random entry on bars of the same trend and size, over all assets (or the asset's class),
+    positive in both halves of history. "No better than chance" = the shape is recognised, the edge is not
+    there.</dd>
+    <dt>Fired today: proven / not proven / suspended</dt><dd>Suspended = proven in history, but its live
+    hit rate over at least 30 events fell under the bar below; it is ignored until it recovers.</dd>
+    <dt>h, n, Hit</dt><dd>Horizon in bars; how many times the signal fired in history; the share of those
+    times price was on the signal's side h bars later.</dd>
+    <dt>Needs</dt><dd>The bar a hit rate must clear: the largest of 50%, the drift (how often price moved
+    that way anyway) and the break-even hit rate after the round-trip cost.</dd>
+    <dt>Recent lower</dt><dd>The pessimistic end (95% Wilson bound) of the hit rate on the latest 30% of
+    history. Proven = this and the same bound on the older 70% both above Needs, after correcting for the
+    number of signals tested.</dd>
+    <dt>Exit at, Sharpe, Buy and hold, Max DD</dt><dd>The close that would flip the trend system; its risk-
+    adjusted return after costs on the asset class, next to holding the same assets; the worst fall of the
+    system / of buy and hold.</dd>
+    <dt>Levels: holds X% vs Y% placebo</dt><dd>After price reached the level, how often it bounced 0.5 ATR
+    before closing 0.5 ATR through it, next to the same count for random levels at the same distance.</dd>
+  </dl>
+  </details>
   <p class="help">A TA signal drives the recommendation only when it is proven on this asset (both halves of
   its history, after the drift and costs, and after correcting for the number of tests) and has not stopped
   working live. Everything else here is information.</p>
@@ -484,8 +519,12 @@
     <span><i class="dot m-BUY"></i> long</span>
     <span><i class="dot m-SELL"></i> short</span>
     <span class="dim">up-triangle = enter, down-triangle = exit</span>
+    <label class="dim"><input type="checkbox" id="ta-levels-on" checked> TA levels</label>
     <span class="dim" id="last-price"></span>
   </div>
+  <p class="help">Dashed lines: TA support and resistance levels within 3 ATR of the last close. Grey = not
+  proven on this asset, blue = proven (price held there more often than at a random level at the same
+  distance). Point at a line to see its name and price.</p>
 </section>
 
 <section class="panel fade">
@@ -789,6 +828,13 @@ const chgEl = document.getElementById('chg');
 const lastEl = document.getElementById('last-price');
 const NS = 'http://www.w3.org/2000/svg';
 let series = [];
+const lvBox = document.getElementById('ta-levels-on');
+try { lvBox.checked = localStorage.getItem('atratus-ta-levels') !== '0'; } catch (e) {}
+lvBox.addEventListener('change', () => {
+  try { localStorage.setItem('atratus-ta-levels', lvBox.checked ? '1' : '0'); } catch (e) {}
+  render();
+});
+const showLevels = () => lvBox.checked;
 
 function fmt(v) {
   if (v >= 10000) return v.toLocaleString('en-US', {maximumFractionDigits: 0});
@@ -851,9 +897,11 @@ function render() {
     svg.appendChild(tri);
   }
 
-  for (const lv of TA.levels) {
+  const lvShown = [];
+  for (const lv of (showLevels() ? TA.levels : [])) {
     if (lv.price < lo || lv.price > hi) continue;
     const gy = y(lv.price);
+    lvShown.push({gy, lv});
     const ln = el('line', {x1: pad.l, x2: W - pad.r, y1: gy, y2: gy,
                            class: lv.proven ? 'ta-level ta-proven' : 'ta-level'});
     const t = el('title', {});
@@ -888,7 +936,11 @@ function render() {
     dot.setAttribute('cx', x(i)); dot.setAttribute('cy', y(p.close));
     dot.setAttribute('visibility', 'visible');
     const d1 = i > 0 ? (p.close - series[i-1].close) / series[i-1].close * 100 : 0;
-    tip.innerHTML = `<b>${fmt(p.close)}</b> <span class="${d1 >= 0 ? 't-buy' : 't-sell'}">${d1 >= 0 ? '+' : ''}${d1.toFixed(2)}%</span><br><span class="dim">${p.date}</span>`;
+    // a 1px level line is too thin to point at: name every level within 6 units of the cursor
+    const my = (ev.clientY - r.top) / r.height * H;
+    const near = lvShown.filter(o => Math.abs(o.gy - my) <= 6)
+      .map(o => `<br><span class="dim">${o.lv.label}: ${fmt(o.lv.price)}${o.lv.proven ? ' (proven here)' : ''}</span>`).join('');
+    tip.innerHTML = `<b>${fmt(p.close)}</b> <span class="${d1 >= 0 ? 't-buy' : 't-sell'}">${d1 >= 0 ? '+' : ''}${d1.toFixed(2)}%</span><br><span class="dim">${p.date}</span>${near}`;
     tip.hidden = false;
     const tx = ev.clientX - r.left;
     tip.style.left = Math.min(tx + 14, r.width - 130) + 'px';
