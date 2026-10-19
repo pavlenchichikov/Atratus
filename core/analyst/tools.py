@@ -203,7 +203,7 @@ def call(request, asset, today=None):
     """
     tool = _REGISTRY.get(request["tool"])
     entry = {"tool": request["tool"], "args": request["args"],
-             "at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")}
+             "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}  # noqa: UP017
     if tool is None:
         return {**entry, "error": "no such tool"}
     if tool.applies is not None and asset and not tool.applies(asset):

@@ -15,6 +15,7 @@ import io
 import json
 import re
 import sqlite3
+from xml.etree import ElementTree
 
 from core.analyst import evidence, tools
 from core.analyst.store import DB_PATH
@@ -28,7 +29,10 @@ MIN_ROWS = 3
 # eight digits, dashed or not, and no digit after them: "260804043602F" (a CFTC id) and
 # "7690878701.5" (an amount) once read as the years 2608 and 7690, and passed as fresh
 _DATE = re.compile(r"^(\d{4})-?(\d{2})-?(\d{2})(?!\d)")
+_DMY = re.compile(r"^(\d{2})[./](\d{2})[./](\d{4})(?!\d)")     # 28.09.2026 (CBR)
 _EPOCH = re.compile(r"^\d{10}(\d{3})?$")      # unix seconds or milliseconds
+FROM_DAYS = 90      # {from}: the start of a range an endpoint insists on (CBR's dynamics)
+RETRIES = 2         # rounds that send the failed candidates back for replacements
 _TIMEY = re.compile(r"date|time|period|day", re.IGNORECASE)
 
 DDL = """
@@ -41,19 +45,30 @@ CREATE TABLE IF NOT EXISTS analyst_sources (
 
 PROMPT = (
     "You are building a data desk for a professional analyst covering the %s "
-    "market. Find FREE, machine-readable endpoints (JSON or CSV, no login, no "
-    "paid key) that return RAW material: official statistics, exchange data, "
+    "market. Find FREE, machine-readable endpoints (JSON, CSV or XML, no login, "
+    "no paid key) that return RAW material: official statistics, exchange data, "
     "volumes, positioning, rates, filings, prices. Never a rating, a price "
-    "target, a forecast, a consensus or anybody's opinion. Use the web tools to "
-    "find and check them.\n\n"
+    "target, a forecast, a consensus or anybody's opinion.\n\n"
+    "Search with web_search, then web_fetch each URL and propose it ONLY if "
+    "the reply you saw holds rows of dates with numbers. Do not write a URL "
+    "from memory: every one is fetched and checked by code, and remembered "
+    "API paths are usually wrong.\n\n"
     "The URL may contain only these placeholders: {ticker} (Yahoo symbol, e.g. "
     "AAPL), {secid} (MOEX code, e.g. SBER), {pair} (Binance pair, e.g. BTCUSDT), "
-    "{date} (YYYY-MM-DD). Example asset for this market: %s.\n\n"
+    "{date} (today, YYYY-MM-DD), {from} (90 days ago, YYYY-MM-DD), {date_dmy} "
+    "and {from_dmy} (the same as DD/MM/YYYY). Example asset for this market: %s.\n\n"
     "Return STRICT JSON: {\"sources\": [{\"name\": \"short_snake_case\", "
-    "\"url_template\": \"https://...\", \"format\": \"json|csv\", \"fields\": "
+    "\"url_template\": \"https://...\", \"format\": \"json|csv|xml\", \"fields\": "
     "\"what the columns are\", \"frequency\": \"daily|weekly|monthly|quarterly\", "
     "\"symbol_kind\": \"ticker|secid|pair|none\", \"why\": \"what it measures\"}]}. "
     "At most 8, the most useful first.")
+
+RETRY = (
+    "\n\nThese candidates failed the automatic check (code fetched each URL and "
+    "parsed the reply):\n%s\nDo not propose them again. For each, find the "
+    "endpoint that works: web_fetch it and see dated numbers in the reply before "
+    "you name it. Return replacements only, in the same JSON; an empty list if "
+    "you found none.")
 
 
 def market_of(asset):
@@ -76,8 +91,12 @@ def symbol(asset, kind):
 
 
 def fill(template, asset, kind, today=None):
-    today = (today or datetime.date.today()).isoformat()
-    out = template.replace("{date}", today)
+    today = today or datetime.date.today()
+    start = today - datetime.timedelta(days=FROM_DAYS)
+    out = template
+    for key, day in (("date", today), ("from", start)):
+        out = out.replace("{%s}" % key, day.isoformat())
+        out = out.replace("{%s_dmy}" % key, day.strftime("%d/%m/%Y"))
     if asset is not None:
         out = out.replace("{%s}" % kind, symbol(asset, kind)) if kind in PLACEHOLDERS else out
     return out
@@ -109,12 +128,52 @@ def parse_rows(text):
             data = max(inner, key=len)
         return [r for r in data if isinstance(r, dict)]
     if text[:1] == "<":
-        return []
+        return _xml_rows(text)
     reader = csv.DictReader(io.StringIO(text))
     if any(_is_num(h) or _as_date(h) for h in reader.fieldnames or [] if h.strip()):
         return []       # no header row (CFTC's f_disagg.txt): the first data row named the columns
     rows = list(reader)
     return rows if rows and len(rows[0]) >= 2 else []
+
+
+def _xml_rows(text):
+    """Rows of an XML reply: the most repeated element that carries data, each one
+    its attributes plus its leaf children (a leaf's text, or its only attribute when it
+    has no text: SDMX's <ObsValue value="1.16"/>). [] for HTML, a DOCTYPE (entity
+    tricks) or anything unparseable."""
+    if re.search(r"<!DOCTYPE|<!ENTITY|<html", text[:2000], re.IGNORECASE):
+        return []
+    try:
+        # a str with an encoding declaration (CBR's windows-1251) is refused by the parser
+        root = ElementTree.fromstring(re.sub(r"^<\?xml[^>]*\?>", "", text))
+    except ElementTree.ParseError:
+        return []
+
+    def tag(e):
+        return e.tag.rsplit("}", 1)[-1].split(":")[-1]
+
+    def row(e):
+        out = {k.rsplit("}", 1)[-1]: v for k, v in e.attrib.items()}
+        for c in e:
+            if len(c):
+                continue
+            val = (c.text or "").strip()
+            if not val and len(c.attrib) == 1:
+                val = next(iter(c.attrib.values()))
+            out[tag(c)] = val
+        return out
+
+    groups = {}
+    for e in root.iter():
+        if e.attrib or any(not len(c) for c in e):
+            groups.setdefault(tag(e), []).append(e)
+    if not groups:
+        return []
+    # the most repeated element whose rows carry a date (SDMX repeats its <Value id=..>
+    # key parts more often than its <Obs>); on a tie the richer record
+    tables = [[row(e) for e in g] for g in groups.values()]
+    dated = [t for t in tables if _date_key(t)]
+    return max(dated or tables, key=lambda t: (len(t), len(t[0])))
 
 
 def _share(rows, test):
@@ -130,8 +189,9 @@ def _is_num(v):
 
 
 def _as_date(v):
-    """A date from "2026-10-14", "20261014", "2026-10-14T00:00" or a unix timestamp in
-    seconds or milliseconds; None for anything else, a year outside 1900-2100 included."""
+    """A date from "2026-10-14", "20261014", "2026-10-14T00:00", "14.10.2026" or a unix
+    timestamp in seconds or milliseconds; None for anything else, a year outside
+    1900-2100 included."""
     s = str(v if v is not None else "").strip()
     try:
         if _EPOCH.match(s) and not isinstance(v, float):
@@ -139,6 +199,8 @@ def _as_date(v):
             return d if 1990 <= d.year <= 2100 else None
         m = _DATE.match(s)
         d = datetime.date(int(m[1]), int(m[2]), int(m[3])) if m else None
+        m = None if d else _DMY.match(s)
+        d = datetime.date(int(m[3]), int(m[2]), int(m[1])) if m else d
     except (ValueError, OverflowError, OSError):
         return None
     return d if d and 1900 <= d.year <= 2100 else None
@@ -166,9 +228,11 @@ def verify(cand, fetch, asset=None, today=None):
     try:
         rows = parse_rows(fetch(url))
     except Exception as exc:
-        return False, "fetch failed: %s" % type(exc).__name__, None
+        # the status tells the brain a wrong path (404) from a refusal (403) or a dead host
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+        return False, "fetch failed: %s" % ("HTTP %s" % code if code else type(exc).__name__), None
     if not rows:
-        return False, "no rows (not JSON/CSV data, or a CSV with no header row)", None
+        return False, "no rows (not JSON/CSV/XML data, or a CSV with no header row)", None
     if len(rows) < MIN_ROWS:
         return False, "too few rows (%d): a record, not a series" % len(rows), None
     keys = list(rows[0])
@@ -243,18 +307,34 @@ def run(market, call, fetch=None, brain="", db_path=None, today=None, log=print)
 
     fetch = fetch or tools._get
     example = EXAMPLE.get(market)
-    cands = agent.ask_json(PROMPT % (market, example or "none (macro series)"), call,
-                           _validate, asset=example) or []
-    report = []
-    for c in cands:
-        name = re.sub(r"[^a-z0-9_]", "_", str(c["name"]).lower())[:40]
-        c = {**c, "name": name, "market": market}
-        ok, why, sample = verify(c, fetch, asset=example, today=today)
-        if ok:
-            save(c, brain, sample, db_path=db_path)
-        report.append("%s %s: %s" % ("KEPT" if ok else "no  ", name, why))
-        log("  " + report[-1])
-    if not cands:
+    prompt = PROMPT % (market, example or "none (macro series)")
+    report, tried, failed = [], set(), []
+    # a brain writes API paths from memory even when told to fetch first (2026-10-19: 41
+    # of 47 candidates were dead URLs), so what failed goes back with the reason, for
+    # replacements it has fetched
+    for attempt in range(1 + RETRIES):
+        if attempt:
+            if not failed:
+                break
+            log("  retry %d: %d failed candidate(s) back to the brain" % (attempt, len(failed)))
+            ask = prompt + RETRY % "\n".join("- %s %s -> %s" % f for f in failed)
+        else:
+            ask = prompt
+        cands = [c for c in agent.ask_json(ask, call, _validate, asset=example) or []
+                 if str(c["url_template"]) not in tried]
+        failed = []
+        for c in cands:
+            name = re.sub(r"[^a-z0-9_]", "_", str(c["name"]).lower())[:40]
+            c = {**c, "name": name, "market": market}
+            tried.add(str(c["url_template"]))
+            ok, why, sample = verify(c, fetch, asset=example, today=today)
+            if ok:
+                save(c, brain, sample, db_path=db_path)
+            else:
+                failed.append((name, c["url_template"], why))
+            report.append("%s %s: %s" % ("KEPT" if ok else "no  ", name, why))
+            log("  " + report[-1])
+    if not tried:
         report.append("the brain returned no usable candidates")
         log("  " + report[-1])
     return report

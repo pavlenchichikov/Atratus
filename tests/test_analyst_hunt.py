@@ -175,3 +175,79 @@ def test_a_csv_without_a_header_row_is_refused():
     assert hunt.parse_rows(text) == []
     ok, why, _ = hunt.verify(_cand(), lambda url: text, asset="SBER", today=TODAY)
     assert not ok and "header" in why
+
+
+CBR_XML = ('<?xml version="1.0" encoding="windows-1251"?><ValCurs ID="R01235" '
+           'DateRange1="25.09.2026" DateRange2="28.09.2026" name="Foreign Currency Market Dynamic">'
+           + "".join('<Record Date="%02d.09.2026" Id="R01235"><Nominal>1</Nominal>'
+                     '<Value>83,%04d</Value></Record>' % (d, d) for d in (25, 26, 27, 28))
+           + "</ValCurs>")
+SDMX_XML = ('<message:GenericData xmlns:message="m" xmlns:generic="g"><message:DataSet>'
+            '<generic:Series>'
+            + "".join('<generic:Obs><generic:ObsDimension value="2026-09-%02d"/>'
+                      '<generic:ObsValue value="1.16%02d"/></generic:Obs>' % (d, d)
+                      for d in (25, 26, 28))
+            + "</generic:Series></message:DataSet></message:GenericData>")
+
+
+def test_xml_records_are_rows():
+    rows = hunt.parse_rows(CBR_XML)
+    assert len(rows) == 4 and rows[-1] == {"Date": "28.09.2026", "Id": "R01235",
+                                           "Nominal": "1", "Value": "83,0028"}
+    assert hunt._as_date("28.09.2026") == datetime.date(2026, 9, 28)
+    ok, why, _ = hunt.verify(_cand(), lambda url: CBR_XML, asset="SBER", today=TODAY)
+    assert ok, why
+    # SDMX (ECB, Bundesbank): the value sits in an attribute of an empty element
+    rows = hunt.parse_rows(SDMX_XML)
+    assert rows[0] == {"ObsDimension": "2026-09-25", "ObsValue": "1.1625"}
+    ok, why, _ = hunt.verify(_cand(), lambda url: SDMX_XML, asset="SBER", today=TODAY)
+    assert ok, why
+
+
+def test_html_and_entity_tricks_are_not_xml_rows():
+    assert hunt.parse_rows("<!DOCTYPE html><html><body><p>1</p><p>2</p><p>3</p></body></html>") == []
+    bomb = '<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "aaaa">]><r><x>&a;</x><x>1</x><x>2</x></r>'
+    assert hunt.parse_rows(bomb) == []
+    assert hunt.parse_rows("<r><broken></r>") == []
+
+
+def test_date_range_placeholders():
+    url = hunt.fill("https://x/?a={from_dmy}&b={date_dmy}&c={from}&d={date}", None, "none", TODAY)
+    assert url == "https://x/?a=01/07/2026&b=29/09/2026&c=2026-07-01&d=2026-09-29"
+
+
+def test_a_failed_fetch_names_its_http_status():
+    class Resp:
+        status_code = 404
+
+    def fetch(url):
+        exc = OSError("404 Client Error")
+        exc.response = Resp()
+        raise exc
+
+    ok, why, _ = hunt.verify(_cand(), fetch, asset="SBER", today=TODAY)
+    assert not ok and "HTTP 404" in why
+
+
+def test_failed_candidates_go_back_to_the_brain_for_replacements(tmp_path):
+    db = str(tmp_path / "m.db")
+    bad = {**_cand("https://made.up/{secid}.csv"), "name": "guess"}
+    good = {**_cand(), "name": "fixed"}
+    replies = [json.dumps({"sources": [bad]}), json.dumps({"sources": [good]})]
+    prompts = []
+
+    def call(p):
+        prompts.append(p)
+        return replies.pop(0) if replies else json.dumps({"sources": [good]})
+
+    def fetch(url):
+        if "made.up" in url:
+            raise OSError("no route")
+        return _csv()
+
+    report = hunt.run("ru", call, fetch=fetch, brain="t", db_path=db, today=TODAY, log=lambda s: None)
+    assert [r["name"] for r in hunt.listing(db_path=db)] == ["fixed"]
+    retry = next(p for p in prompts if "made.up" in p)
+    assert "fetch failed" in retry and "web_fetch" in retry
+    assert any(line.startswith("KEPT fixed") for line in report)
+    assert len([p for p in prompts if "failed the automatic check" in p]) == 1   # nothing left to fix
