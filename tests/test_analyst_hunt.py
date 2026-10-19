@@ -124,3 +124,54 @@ def test_raw_source_returns_the_newest_rows_even_when_the_feed_is_newest_first(
     rows = tools.call({"tool": "raw_source", "args": {"name": "moex_hist"}},
                       asset="SBER")["result"]
     assert rows[-1]["date"] == "2026-09-28" and rows[0]["date"] == "2026-09-01"
+
+
+def _ms(day):
+    return int(datetime.datetime(day.year, day.month, day.day,
+                                 tzinfo=datetime.timezone.utc).timestamp() * 1000)  # noqa: UP017
+
+
+def test_a_long_number_is_not_read_as_a_date():
+    # CFTC's id 260804043602F was year 2608, Binance's 7690878701.5 year 7690: both "fresh"
+    rows = [{"id": "260804043602F", "report_date": "2026-09-%02d" % d, "oi": "7690878701.5"}
+            for d in (22, 25, 28)]
+    assert hunt._date_key(rows) == "report_date"
+    ok, why, _ = hunt.verify(_cand(), lambda url: json.dumps([{k: r[k] for k in ("id", "oi")}
+                                                              for r in rows]),
+                             asset="SBER", today=TODAY)
+    assert not ok and "date" in why
+
+
+def test_epoch_timestamps_are_dates():
+    # blockchain.com's 1791072000 (seconds) read as 1791-07-20 and failed as stale
+    days = [TODAY - datetime.timedelta(days=d) for d in (3, 2, 1)]
+    ms = [{"timestamp": _ms(d), "sumOpenInterest": "94276.1"} for d in days]
+    ok, why, _ = hunt.verify(_cand(), lambda url: json.dumps(ms), asset="SBER", today=TODAY)
+    assert ok, why
+    sec = {"values": [{"x": _ms(d) // 1000, "y": 7.1e8} for d in days]}
+    ok, why, _ = hunt.verify(_cand(), lambda url: json.dumps(sec), asset="SBER", today=TODAY)
+    assert ok, why
+    old = [{"timestamp": _ms(datetime.date(2026, 7, 1)), "v": 1}] * 3
+    ok, why, _ = hunt.verify(_cand(), lambda url: json.dumps(old), asset="SBER", today=TODAY)
+    assert not ok and "stale" in why
+
+
+def test_rows_of_arrays_are_rows():
+    # Binance klines: [[open time ms, open, high, low, close, ...], ...]
+    days = [TODAY - datetime.timedelta(days=d) for d in (3, 2, 1)]
+    kl = [[_ms(d), "100.0", "110.0", "95.0", "105.0", "12.5"] for d in days]
+    rows = hunt.parse_rows(json.dumps(kl))
+    assert len(rows) == 3 and rows[0]["4"] == "105.0"
+    ok, why, _ = hunt.verify(_cand(), lambda url: json.dumps(kl), asset="SBER", today=TODAY)
+    assert ok, why
+
+
+def test_a_csv_without_a_header_row_is_refused():
+    # CFTC f_disagg.txt: the first data row (wheat) became the column names
+    text = ('"WHEAT - CBT",261013,2026-10-13,001602,506774\n'
+            '"GOLD - COMEX",261013,2026-10-13,088691,412000\n'
+            '"SILVER - COMEX",261013,2026-10-13,084691,150000\n'
+            '"COPPER - COMEX",261013,2026-10-13,085692,210000\n')
+    assert hunt.parse_rows(text) == []
+    ok, why, _ = hunt.verify(_cand(), lambda url: text, asset="SBER", today=TODAY)
+    assert not ok and "header" in why

@@ -25,7 +25,11 @@ EXAMPLE = {"us": "AAPL", "ru": "SBER", "eu": "SAP", "crypto": "BTC",
 FRESH_DAYS = {"daily": 10, "weekly": 17, "monthly": 35, "quarterly": 100}
 PLACEHOLDERS = ("ticker", "secid", "pair", "date")
 MIN_ROWS = 3
-_DATE = re.compile(r"^\d{4}-?\d{2}-?\d{2}")
+# eight digits, dashed or not, and no digit after them: "260804043602F" (a CFTC id) and
+# "7690878701.5" (an amount) once read as the years 2608 and 7690, and passed as fresh
+_DATE = re.compile(r"^(\d{4})-?(\d{2})-?(\d{2})(?!\d)")
+_EPOCH = re.compile(r"^\d{10}(\d{3})?$")      # unix seconds or milliseconds
+_TIMEY = re.compile(r"date|time|period|day", re.IGNORECASE)
 
 DDL = """
 CREATE TABLE IF NOT EXISTS analyst_sources (
@@ -95,6 +99,10 @@ def parse_rows(text):
             data = next((v for v in data.values() if isinstance(v, list)), [])
         if not isinstance(data, list):
             return []
+        if data and all(isinstance(v, list) for v in data) and all(
+                not isinstance(x, (list, dict)) for v in data for x in v):
+            # rows of arrays (Binance klines): the columns by position
+            return [{str(i): x for i, x in enumerate(v)} for v in data]
         # [metadata, [rows]] (World Bank): the rows are the longest inner list.
         inner = [v for v in data if isinstance(v, list)]
         if inner:
@@ -102,7 +110,10 @@ def parse_rows(text):
         return [r for r in data if isinstance(r, dict)]
     if text[:1] == "<":
         return []
-    rows = list(csv.DictReader(io.StringIO(text)))
+    reader = csv.DictReader(io.StringIO(text))
+    if any(_is_num(h) or _as_date(h) for h in reader.fieldnames or [] if h.strip()):
+        return []       # no header row (CFTC's f_disagg.txt): the first data row named the columns
+    rows = list(reader)
     return rows if rows and len(rows[0]) >= 2 else []
 
 
@@ -119,17 +130,28 @@ def _is_num(v):
 
 
 def _as_date(v):
-    s = re.sub(r"\D", "", str(v))[:8]
+    """A date from "2026-10-14", "20261014", "2026-10-14T00:00" or a unix timestamp in
+    seconds or milliseconds; None for anything else, a year outside 1900-2100 included."""
+    s = str(v if v is not None else "").strip()
     try:
-        return datetime.date(int(s[:4]), int(s[4:6]), int(s[6:8]))
-    except ValueError:
+        if _EPOCH.match(s) and not isinstance(v, float):
+            d = datetime.datetime.fromtimestamp(int(s[:10]), datetime.timezone.utc).date()  # noqa: UP017
+            return d if 1990 <= d.year <= 2100 else None
+        m = _DATE.match(s)
+        d = datetime.date(int(m[1]), int(m[2]), int(m[3])) if m else None
+    except (ValueError, OverflowError, OSError):
         return None
+    return d if d and 1900 <= d.year <= 2100 else None
 
 
 def _date_key(rows):
-    """The field that holds a date in most rows, or None."""
-    return next((k for k in rows[0] if _share(rows, lambda r, k=k: bool(
-        _DATE.match(str(r.get(k) or ""))))), None) if rows else None
+    """The field that holds a date in most rows, or None. Fields named like a date go
+    first, so a column of large integers is not taken for timestamps when a date exists."""
+    if not rows:
+        return None
+    keys = sorted(rows[0], key=lambda k: not _TIMEY.search(str(k)))
+    return next((k for k in keys if _share(rows, lambda r, k=k: _as_date(r.get(k)) is not None)),
+                None)
 
 
 def verify(cand, fetch, asset=None, today=None):
@@ -146,7 +168,7 @@ def verify(cand, fetch, asset=None, today=None):
     except Exception as exc:
         return False, "fetch failed: %s" % type(exc).__name__, None
     if not rows:
-        return False, "no rows (not JSON/CSV data)", None
+        return False, "no rows (not JSON/CSV data, or a CSV with no header row)", None
     if len(rows) < MIN_ROWS:
         return False, "too few rows (%d): a record, not a series" % len(rows), None
     keys = list(rows[0])
