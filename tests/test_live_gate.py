@@ -63,7 +63,22 @@ def test_asset_gate_fires(tmp_path, monkeypatch):
     assert assets[0] in reason
 
 
-def test_tail_gate_fires_without_any_stats(tmp_path):
+def test_tail_gate_off_by_default(tmp_path):
+    db = _make_db(tmp_path, [])
+    assert live_gate.gate("AAPL", 0.95, "BUY", db_path=db) == ("BUY", None)
+    assert live_gate.gate("AAPL", 0.05, "SELL", db_path=db) == ("SELL", None)
+
+
+def test_rows_before_since_are_ignored(tmp_path, monkeypatch):
+    monkeypatch.setenv("GTRADE_LIVE_GATE_MIN_N", "1000")  # class rule off
+    monkeypatch.setenv("GTRADE_LIVE_GATE_SINCE", "2999-01-01")
+    _group, assets = _forex_majors_assets()
+    db = _make_db(tmp_path, [(assets[0], "SELL", 0)] * 30)  # awful, but lagged era
+    assert live_gate.gate(assets[0], 0.4, "SELL", db_path=db) == ("SELL", None)
+
+
+def test_tail_gate_fires_without_any_stats(tmp_path, monkeypatch):
+    monkeypatch.setenv("GTRADE_LIVE_GATE_TAIL", "0.85")
     db = _make_db(tmp_path, [])
     assert live_gate.gate("AAPL", 0.9, "BUY", db_path=db)[0] == "WAIT"
     assert live_gate.gate("AAPL", 0.1, "SELL", db_path=db)[0] == "WAIT"
@@ -100,3 +115,13 @@ def test_meta_groups_do_not_own_assets():
         _pytest.skip("no meta-group assets in config")
     for asset in meta:
         assert live_gate._asset_class(asset) not in live_gate.META_GROUPS
+
+
+def test_menu_can_save_gate_settings():
+    from core.analyst import brains
+    v = brains._VALID
+    assert brains.env_key("GTRADE_LIVE_GATE_TAIL") == "GTRADE_LIVE_GATE_TAIL"
+    assert v["GTRADE_LIVE_GATE_TAIL"]("0") and v["GTRADE_LIVE_GATE_TAIL"]("0.85")
+    assert not v["GTRADE_LIVE_GATE_TAIL"]("0.3") and not v["GTRADE_LIVE_GATE_TAIL"]("x")
+    assert v["GTRADE_LIVE_GATE_SINCE"]("2026-10-09") and not v["GTRADE_LIVE_GATE_SINCE"]("10/09")
+    assert v["GTRADE_LIVE_GATE"]("0") and not v["GTRADE_LIVE_GATE"]("2")

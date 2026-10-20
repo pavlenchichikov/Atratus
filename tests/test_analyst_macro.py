@@ -96,3 +96,24 @@ def test_weekly_recheck_runs_only_when_a_source_is_a_week_old(monkeypatch):
         {"status": "verified", "verified_at": "2026-01-01"}])
     analyst._weekly_recheck()
     assert ran == [1]
+
+
+def test_moex_gauges_are_as_of_the_day_and_leave_out_stale_series(tmp_path):
+    import sqlite3
+
+    import moex_macro_fetch
+
+    db = str(tmp_path / "m.db")
+    con = sqlite3.connect(db)
+    con.execute(moex_macro_fetch.DDL)
+    days = [datetime.date(2026, 9, 1) + datetime.timedelta(days=i) for i in range(30)]
+    con.executemany("INSERT INTO moex_macro VALUES (?,?,?,?,?,?)",
+                    [(d.isoformat(), "RVI", None, None, None, 20.0 + i) for i, d in enumerate(days)]
+                    + [(d.isoformat(), "MOEXIT", None, None, None, 100.0) for d in days[:10]])
+    con.commit()
+    con.close()
+    got = macro.moex_gauges(datetime.date(2026, 9, 25), db_path=db)
+    assert list(got) == ["RVI"]                       # MOEXIT stopped on 09-10
+    assert got["RVI"]["date"] == "2026-09-25" and got["RVI"]["close"] == 44.0
+    assert got["RVI"]["pct_5"] == round(100 * (44.0 / 39.0 - 1), 2)
+    assert macro.moex_gauges(datetime.date(2026, 9, 25), db_path=str(tmp_path / "none.db")) == {}

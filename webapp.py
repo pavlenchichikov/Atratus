@@ -633,6 +633,7 @@ def radar(request: Request):
         "sent_zone": dashboard.gauge_zone(sentiment["score"]),
         "breadth": dashboard.market_breadth(),
         "leaderboard": dashboard.top_leaderboard(limit=5),
+        "lb_chance": dashboard.leaderboard_chance(),
         "config": RISK_CONFIG,
     })
 
@@ -1563,6 +1564,7 @@ def performance_page(request: Request):
         "har": har,
         "series": dashboard.accuracy_timeseries(),
         "leaderboard": dashboard.top_leaderboard(limit=20),
+        "lb_chance": dashboard.leaderboard_chance(),
         "version": dashboard.current_model_version(),
         "meta_shadow": meta_shadow,
         "levels": levels,

@@ -726,6 +726,66 @@ def add_finra_features(df: pd.DataFrame, table: str, engine) -> pd.DataFrame:
     return df
 
 
+_MOEX_MACRO_FEATURES = ['ru_rvi', 'ru_rvi_chg5', 'ru_rgbi_chg20', 'ru_cny_chg5', 'ru_has']
+_MOEX_MACRO_STALE = pd.Timedelta(days=7)     # older than a week reads as missing
+
+
+def add_moex_macro_features(df: pd.DataFrame, table: str, engine) -> pd.DataFrame:
+    """Russian market gauges for MOEX names (moex_macro_fetch.py), 0 elsewhere.
+
+    ru_rvi is the RVI level (the MOEX volatility index), ru_rvi_chg5 its 5-day log
+    change, ru_rgbi_chg20 the 20-day return of the government bond index (falls
+    when rates rise), ru_cny_chg5 the yuan's 5-day return, ru_has marks rows with
+    real data. Each is computed on its own series and taken as of the bar's date:
+    the gauges close with the MOEX session, so a MOEX bar of day d may see them.
+    Other assets get zeros: a Tokyo bar of day d closes before Moscow does. Zeros,
+    never NaN (the fold grid). Only a model input when named in GTRADE_EXTRA_FEATURES.
+    """
+    date_col = 'Date' if 'Date' in df.columns else ('date' if 'date' in df.columns else None)
+    for c in _MOEX_MACRO_FEATURES:
+        df[c] = 0.0
+    from config import MOEX_ASSETS
+    if date_col is None or str(table).upper() not in MOEX_ASSETS:
+        return df
+    try:
+        m = pd.read_sql("SELECT date, series, close FROM moex_macro "
+                        "WHERE series IN ('RVI', 'RGBI', 'CNYRUB')", engine)
+    except Exception:
+        return df
+    if m.empty:
+        return df
+    idx = pd.to_datetime(df[date_col]).dt.normalize().to_numpy()
+
+    def asof(s):
+        """s (indexed by its own dates) as of each bar; NaN when older than a week."""
+        s = s.dropna()
+        if s.empty:
+            return np.full(len(idx), np.nan)
+        pos = s.index.values.searchsorted(idx, side='right') - 1
+        ok = pos >= 0
+        out = np.full(len(idx), np.nan)
+        took = s.index.values[pos[ok]]
+        fresh = (idx[ok] - took) <= _MOEX_MACRO_STALE.to_timedelta64()
+        out[np.flatnonzero(ok)[fresh]] = s.to_numpy(dtype=float)[pos[ok]][fresh]
+        return out
+
+    def close(name):
+        s = m[m['series'] == name].drop_duplicates('date').sort_values('date')
+        return pd.Series(s['close'].to_numpy(dtype=float),
+                         index=pd.to_datetime(s['date']).dt.normalize())
+
+    rvi, rgbi, cny = close('RVI'), close('RGBI'), close('CNYRUB')
+    with np.errstate(divide='ignore', invalid='ignore'):
+        vals = {'ru_rvi': asof(rvi),
+                'ru_rvi_chg5': asof(np.log(rvi / rvi.shift(5))),
+                'ru_rgbi_chg20': asof(rgbi.pct_change(20)),
+                'ru_cny_chg5': asof(cny.pct_change(5))}
+    for c, v in vals.items():
+        df[c] = np.nan_to_num(v, nan=0.0, posinf=0.0, neginf=0.0)
+    df['ru_has'] = (~np.isnan(vals['ru_rvi'])).astype(float)
+    return df
+
+
 def add_har_features(df: pd.DataFrame) -> pd.DataFrame:
     """har_range: the HAR forecast of the next bar's true range as a share of the
     close (core.levels HAR coefficients, fitted on 830 assets: IC 0.41 against
@@ -837,6 +897,8 @@ def build_features(df_raw, table, engine, keep_last=False):
     # model input unless GTRADE_EXTRA_FEATURES names it.
     df = add_finra_features(df, table, engine)
     df = add_har_features(df)
+    # 2026-10-19, the same terms: zero for all but MOEX names, input only by name
+    df = add_moex_macro_features(df, table, engine)
     _leak = os.getenv("GTRADE_PLANTED_LEAK")
     if _leak:
         import zlib

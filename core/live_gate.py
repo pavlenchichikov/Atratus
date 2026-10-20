@@ -10,8 +10,13 @@ Rules (first match wins; every threshold is env-tunable; GTRADE_LIVE_GATE=0
 turns the whole gate off):
   1. class gate  - asset-class live accuracy < 0.45 with n >= 100
   2. asset gate  - per-asset live accuracy   < 0.40 with n >= 20
-  3. tail gate   - calibrated prob >= 0.85 or <= 0.15 (anti-calibrated tail:
-     the 0.9-1.0 bucket scored 32% over 2026-06-12..07-16)
+  3. tail gate   - prob >= GTRADE_LIVE_GATE_TAIL or <= 1 - it. OFF by default
+     since 2026-10-19: it was fitted on 2026-06-12..07-16, when serve scored the
+     previous bar; on the right bar (10-09..10-17) the calls it hid scored 0.538
+     (n 262) against 0.496 shown. Set e.g. 0.85 to turn it back on.
+
+Rules 1-2 count only rows dated >= GTRADE_LIVE_GATE_SINCE (default 2026-10-09,
+the first day serve scored the right bar): older rows are lagged signals.
 """
 
 import os
@@ -85,8 +90,9 @@ def verified_stats(days=None, db_path=None):
             rows = con.execute(
                 "SELECT asset, COUNT(*), AVG(correct) FROM prediction_log "
                 "WHERE correct IS NOT NULL AND signal IN ('BUY','SELL') "
-                "AND date >= date('now', ?) GROUP BY asset",
-                ("-%d days" % days,),
+                "AND date >= date('now', ?) AND date >= ? GROUP BY asset",
+                ("-%d days" % days,
+                 os.getenv("GTRADE_LIVE_GATE_SINCE") or "2026-10-09"),
             ).fetchall()
         finally:
             con.close()
@@ -122,7 +128,7 @@ def gate(asset, prob, sig, db_path=None):
         if n >= _env_i("GTRADE_LIVE_GATE_ASSET_N", 20) and \
                 acc < _env_f("GTRADE_LIVE_GATE_ASSET_ACC", 0.40):
             return "WAIT", "live-gate: %s %.0f%% (n=%d)" % (asset, 100 * acc, n)
-    tail = _env_f("GTRADE_LIVE_GATE_TAIL", 0.85)
-    if prob >= tail or prob <= 1.0 - tail:
+    tail = _env_f("GTRADE_LIVE_GATE_TAIL", 0.0)  # 0 = off
+    if 0.5 < tail < 1.0 and (prob >= tail or prob <= 1.0 - tail):
         return "WAIT", "live-gate: anti-calibrated tail"
     return sig, None

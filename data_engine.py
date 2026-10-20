@@ -1390,6 +1390,27 @@ def main():
     except Exception as exc:
         print(f'  !! FINRA not fetched: {exc} - run finra_fetch.py by hand')
 
+    # RVI, sector indices, government bonds, the yuan (moex_macro_fetch.py): raw
+    # material for the analyst, a model input only through an A/B.
+    print()
+    print('  MOEX GAUGES')
+    print('  ' + '-' * (W - 2))
+    try:
+        import moex_macro_fetch
+        moex_macro_fetch.update()
+    except Exception as exc:
+        print(f'  !! MOEX gauges not fetched: {exc} - run moex_macro_fetch.py by hand')
+
+    # Ex-dates and amounts (div_calendar.py): the radar calls SELL on an ex-day
+    print()
+    print('  DIVIDENDS')
+    print('  ' + '-' * (W - 2))
+    try:
+        import div_calendar
+        div_calendar.update()
+    except Exception as exc:
+        print(f'  !! dividends not fetched: {exc} - run div_calendar.py by hand')
+
     # -- SUMMARY ------------------------------------------------------------
     elapsed = time.time() - t_start
     print()

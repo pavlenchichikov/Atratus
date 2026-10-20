@@ -377,3 +377,28 @@ def test_range_of_flags_a_wide_day_and_drops_moex_weekends():
     sat += dt.timedelta((5 - sat.weekday()) % 7)
     thin = bars + [{"date": sat.isoformat(), "high": 100.01, "low": 99.99, "close": 100.0}]
     assert dashboard.range_of(thin, moex=True) == dashboard.range_of(bars)
+
+
+def test_leaderboard_runs_and_coin(tmp_path, monkeypatch):
+    """Same-side calls in a row are one run; 5 of 5 on one run is a coin's 50%."""
+    import sqlite3
+
+    import performance_tracker as pt
+    db = tmp_path / "m.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE prediction_log (date TEXT, asset TEXT, signal TEXT, correct INTEGER)")
+    rows = [("2099-01-0%d" % i, "ONE", "SELL", 1) for i in range(1, 6)]
+    rows += [("2099-01-0%d" % i, "TWO", s, c) for i, (s, c) in
+             enumerate([("BUY", 1), ("BUY", 1), ("SELL", 1), ("SELL", 0), ("SELL", 1)], 1)]
+    con.executemany("INSERT INTO prediction_log VALUES (?,?,?,?)", rows)
+    con.commit()
+    con.close()
+    monkeypatch.setattr(pt, "DB_PATH", str(db))
+    monkeypatch.setattr(pt, "_prepare", lambda: None)
+    monkeypatch.setattr(pt, "_engine", lambda: sqlite3.connect(db))
+    monkeypatch.setattr(pt, "_date_filter", lambda days: "2000-01-01")
+    lb = pt.get_leaderboard(30).set_index("Asset")
+    assert lb.loc["ONE", "Runs"] == 1 and lb.loc["ONE", "Coin"] == 0.5
+    assert lb.loc["TWO", "Runs"] == 2 and lb.loc["TWO", "Coin"] == 0.25
+    ch = pt.leaderboard_chance(lb.reset_index())
+    assert ch["perfect"] == 1 and ch["board"] == 2 and abs(ch["coin"] - 2 / 32) < 1e-9

@@ -150,6 +150,15 @@ def top_leaderboard(days=30, limit=8):
         return []
 
 
+def leaderboard_chance(days=30):
+    """{"board", "perfect", "coin"}: the 100% count beside a coin's."""
+    try:
+        import performance_tracker as pt
+        return pt.leaderboard_chance(pt.get_leaderboard(days=days))
+    except Exception:
+        return None
+
+
 # sp500 trend to greed contribution (0 = fear, 100 = greed)
 _SP500_TREND_SCORE = {
     "BULLISH": 85, "ABOVE BOTH SMAs": 70, "MIXED": 50,

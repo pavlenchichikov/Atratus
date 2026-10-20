@@ -1,3 +1,4 @@
+import math
 import os
 import sqlite3
 from datetime import datetime, timedelta
@@ -523,23 +524,42 @@ def get_leaderboard(days=30, model_version=None):
         where += " AND model_version = ?"
         params.append(model_version)
     df = pd.read_sql(
-        f"SELECT asset, correct FROM prediction_log {where}",
+        f"SELECT asset, date, signal, correct FROM prediction_log {where}",
         _engine(),
         params=tuple(params),
     )
-
+    cols = ["Asset", "Accuracy", "Predictions", "Correct", "Runs", "Coin"]
     if df.empty:
-        return pd.DataFrame(columns=["Asset", "Accuracy", "Predictions", "Correct"])
+        return pd.DataFrame(columns=cols)
 
+    # A run of the same side on consecutive calls rides one move: ARM's 9 of 9
+    # (2026-10) was 4 BUY on one rally and 5 SELL on one fall, two bets, not
+    # nine. Runs counts those bets; Coin is the chance a coin gets at least as
+    # many of them right (a run is right when most of its calls are).
+    df = df.sort_values(["asset", "date"])
+    df["run"] = (df["signal"] != df.groupby("asset")["signal"].shift()).groupby(df["asset"]).cumsum()
+    runs = df.groupby(["asset", "run"])["correct"].mean().ge(0.5).groupby("asset").agg(["count", "sum"])
     grp = df.groupby("asset").agg(
         Predictions=("correct", "count"),
         Correct=("correct", "sum"),
-    ).reset_index()
+    )
+    grp = grp.join(runs.rename(columns={"count": "Runs", "sum": "RunsRight"})).reset_index()
     grp = grp[grp["Predictions"] >= 5].copy()
     grp["Accuracy"] = grp["Correct"] / grp["Predictions"]
+    grp["Coin"] = [sum(math.comb(n, k) for k in range(int(r), n + 1)) / 2 ** n
+                   for n, r in zip(grp["Runs"], grp["RunsRight"])]
     grp = grp.rename(columns={"asset": "Asset"})
-    grp = grp.sort_values("Accuracy", ascending=False).reset_index(drop=True)
-    return grp[["Asset", "Accuracy", "Predictions", "Correct"]]
+    grp = grp.sort_values(["Accuracy", "Runs"], ascending=False).reset_index(drop=True)
+    return grp[cols]
+
+
+def leaderboard_chance(lb):
+    """How many board assets show 100%, against what a coin gives if every call
+    were an independent flip. A floor: same-side runs make 100% likelier still."""
+    if lb is None or lb.empty:
+        return {"board": 0, "perfect": 0, "coin": 0.0}
+    return {"board": len(lb), "perfect": int((lb["Accuracy"] == 1).sum()),
+            "coin": float((0.5 ** lb["Predictions"]).sum())}
 
 
 def get_daily_stats(days=30, model_version=None):

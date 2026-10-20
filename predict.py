@@ -127,7 +127,28 @@ def _predict_asset(name, registry, thresholds):
         # were dropped: no US or EU asset was logged 2026-09-04..09-11.
         res["bar_date"] = df_raw.index[-1].strftime("%Y-%m-%d")
         res["har"] = _range_forecast(df_raw, name)
+        _dividend_layer(res, name, engine)
     return res
+
+
+def _dividend_layer(res, name, engine):
+    """A known ex-day overrides the call (core/dividends.py). SELL on the ex-day is
+    journalled as the signal itself, so the record counts a 90% call; the held BUY
+    after a RU ex-day is a gate like live_gate's: only the shown signal changes."""
+    try:
+        from core import dividends
+        with engine.connect() as con:
+            got = dividends.override(name, res["bar_date"], res["price"], res["sig"], con.connection)
+    except Exception as e:
+        logger.debug("dividend layer skipped for %s: %s", name, e)
+        return
+    if not got:
+        return
+    sig, why = got
+    if sig == "SELL":
+        res["sig_raw"] = "SELL"
+    res["sig"] = sig
+    res["gate_reason"] = "%s; %s" % (why, res["gate_reason"]) if res.get("gate_reason") else why
 
 
 def _range_forecast(df_raw, name):

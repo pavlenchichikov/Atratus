@@ -43,7 +43,10 @@ SETTABLE = ("GTRADE_ANALYST_BRAIN", "GTRADE_OLLAMA_MIN_FREE_MB", "GTRADE_OLLAMA_
             "GTRADE_COMBINER", "GTRADE_ANALYST_HOLD_CALLS",
             "GTRADE_ANALYST_CLAUDE_MODEL", "GTRADE_ANALYST_CLAUDE_MAX_CALLS",
             "GTRADE_ANALYST_CLAUDE_TURNS", "GTRADE_ANALYST_CLAUDE_TIMEOUT",
-            "GTRADE_ANALYST_FALLBACK", "GTRADE_ANALYST_WEB_CALLS")
+            "GTRADE_ANALYST_FALLBACK", "GTRADE_ANALYST_WEB_CALLS",
+            "GTRADE_LIVE_GATE", "GTRADE_LIVE_GATE_TAIL", "GTRADE_LIVE_GATE_SINCE",
+            "GTRADE_DIV_EXDAY_SELL", "GTRADE_DIV_MIN_YIELD", "GTRADE_DIV_POST_DAYS",
+            "GTRADE_DIV_POST_MIN_YIELD")
 
 
 def parse(spec):
@@ -238,7 +241,40 @@ _VALID = {
     "GTRADE_ANALYST_FALLBACK": lambda v: v == "none" or (
         _parses(v) and not v.startswith("claude-code")),
     "GTRADE_ANALYST_WEB_CALLS": str.isdigit,
+    "GTRADE_LIVE_GATE": lambda v: v in ("0", "1"),
+    "GTRADE_LIVE_GATE_TAIL": lambda v: _tail_edge(v),
+    "GTRADE_LIVE_GATE_SINCE": lambda v: _iso_date(v),
+    "GTRADE_DIV_EXDAY_SELL": lambda v: v in ("0", "1"),
+    "GTRADE_DIV_MIN_YIELD": lambda v: _fraction(v),
+    "GTRADE_DIV_POST_DAYS": str.isdigit,
+    "GTRADE_DIV_POST_MIN_YIELD": lambda v: _fraction(v),
 }
+
+
+def _fraction(v):
+    """A share between 0 and 0.3 (0.005 = half a percent)."""
+    try:
+        return 0 <= float(v) <= 0.3
+    except ValueError:
+        return False
+
+
+def _tail_edge(v):
+    """0 = off, or an edge strictly between 0.5 and 1."""
+    try:
+        f = float(v)
+    except ValueError:
+        return False
+    return f == 0 or 0.5 < f < 1
+
+
+def _iso_date(v):
+    from datetime import date
+    try:
+        date.fromisoformat(v)
+        return True
+    except ValueError:
+        return False
 
 
 def _parses(v):

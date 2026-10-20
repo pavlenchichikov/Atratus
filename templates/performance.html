@@ -134,7 +134,7 @@
   {% if leaderboard %}
   <table class="grid">
     <thead>
-      <tr><th class="num">#</th><th>Asset</th><th class="num">Accuracy</th><th class="num">Predictions</th><th class="num">Correct</th></tr>
+      <tr><th class="num">#</th><th>Asset</th><th class="num">Accuracy</th><th class="num">Predictions</th><th class="num">Correct</th><th class="num" title="runs of one side: consecutive same-side calls ride one move, so a run is one bet">Runs</th><th class="num" title="chance a coin gets at least as many runs right">Coin</th></tr>
     </thead>
     <tbody>
       {% for r in leaderboard %}
@@ -144,10 +144,16 @@
         <td class="num mono {{ 't-buy' if (r.Accuracy or 0) >= 0.5 else 't-sell' }}">{{ "%.0f%%"|format((r.Accuracy or 0) * 100) }}</td>
         <td class="num mono dim">{{ r.Predictions }}</td>
         <td class="num mono dim">{{ r.Correct }}</td>
+        <td class="num mono dim">{{ r.Runs }}</td>
+        <td class="num mono dim">{{ "%.0f%%"|format((r.Coin or 0) * 100) }}</td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
+  {% if lb_chance and lb_chance.board %}
+  <p class="dim">{{ lb_chance.perfect }} of {{ lb_chance.board }} assets at 100%; independent coin flips would give at least {{ "%.1f"|format(lb_chance.coin) }}.
+    Checked 2026-10-19 over weekly cuts since July: a month's top 20 scored 0.487 the next week, every asset 0.492.</p>
+  {% endif %}
   {% else %}
   <p class="empty">Current-model accuracy will accrue after predict.py runs.</p>
   {% endif %}

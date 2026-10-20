@@ -68,8 +68,36 @@ def raw_block(today=None):
     calendar = []
     for asset in ("AAPL", "SBER"):
         calendar += _safe(lambda a=asset: dossier._macro_for(a)) or []
-    return {"fred": fred, "prices": prices,
+    return {"fred": fred, "prices": prices, "moex": _safe(lambda: moex_gauges(day)) or {},
             "key_rates": {k: v for k, v in rates.items() if v}, "calendar": calendar}
+
+
+def moex_gauges(day, db_path=None):
+    """{series: {date, close, pct_5, pct_20}} of moex_macro (moex_macro_fetch.py) as of
+    `day`: RVI, the government bond index, the yuan, the sector indices. A series
+    with nothing in the last week is left out rather than shown stale."""
+    con = sqlite3.connect(db_path or DB_PATH)
+    try:
+        rows = con.execute(
+            "SELECT series, date, close FROM moex_macro WHERE date <= ? AND date > ? "
+            "ORDER BY series, date",
+            (day.isoformat(), (day - datetime.timedelta(days=45)).isoformat())).fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        con.close()
+    by = {}
+    for s, d, c in rows:
+        by.setdefault(s, []).append((d, c))
+    out = {}
+    for s, v in by.items():
+        c = [x[1] for x in v]
+        if len(c) < 6 or (day - datetime.date.fromisoformat(v[-1][0])).days > 7:
+            continue
+        out[s] = {"date": v[-1][0], "close": c[-1],
+                  "pct_5": round(100 * (c[-1] / c[-6] - 1), 2),
+                  "pct_20": round(100 * (c[-1] / c[-21] - 1), 2) if len(c) >= 21 else None}
+    return out
 
 
 def _keys(raw):

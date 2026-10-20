@@ -47,6 +47,8 @@ echo  SIGNALS
 echo    [6] Backtest        [M] Model Health        [E] Export CSV
 echo    [L] Signal Log      [H] HTML Report         [Q] Equity Curve
 echo    [SG] Publish live signals to the site
+echo    [LG] Live gate: which BUY/SELL the radar hides as WAIT
+echo    [DV] Dividends: refresh the ex-date calendar, ex-day SELL settings
 echo.
 echo  ANALYTICS
 echo    [N] News Analyzer   [D] News Digest         [R] Regime Detector
@@ -102,6 +104,8 @@ if /i "%choice%"=="SG" goto push_signals
 if /i "%choice%"=="5C" goto train_chunked
 if /i "%choice%"=="5R" goto train_assets
 if /i "%choice%"=="5S" goto train_settings
+if /i "%choice%"=="LG" goto live_gate
+if /i "%choice%"=="DV" goto dividends
 if /i "%choice%"=="AI" goto ab_inputs
 if /i "%choice%"=="5F" goto fill_champions
 if /i "%choice%"=="AG" goto adopt_genome
@@ -502,6 +506,64 @@ goto menu
 
 :ab_inputs_missing
 echo  ab_inputs.py is a local experiment file and is not in this folder.
+pause
+goto menu
+
+:dividends
+cls
+echo  DIVIDENDS. Prices here are not adjusted for dividends, so an ex-day closes
+echo  down by about the dividend: 90%% of RU cases at a yield of 3%% or more, 81-95%%
+echo  in the US and Europe at 1-2%% or more (checked 2026-10-20). The radar calls
+echo  SELL for that session and writes the reason. After a big RU ex-day the next
+echo  sessions were down 59%% of the time, so a BUY is held for a few of them.
+echo  The calendar refreshes with every Data Update; [1] does it now.
+echo.
+findstr /b "GTRADE_DIV_" .env
+echo.
+echo    [1] Refresh the calendar now (about 5 minutes)
+echo    [2] Ex-day SELL on/off       [3] Smallest yield for the SELL (default 0.005)
+echo    [4] Sessions a RU BUY is held after an ex-day (default 4, 0 = never)
+echo    [5] Smallest RU yield that holds the BUY (default 0.03)
+set "dv_c="
+set /p dv_c="Choose, Enter = back: "
+set "dv_v="
+if "%dv_c%"=="1" python div_calendar.py
+if "%dv_c%"=="2" set /p dv_v="1 = on, 0 = off: "
+if "%dv_c%"=="2" if not "%dv_v%"=="" python analyst.py brains --set "GTRADE_DIV_EXDAY_SELL=%dv_v%"
+if "%dv_c%"=="3" set /p dv_v="Share of the price, e.g. 0.005: "
+if "%dv_c%"=="3" if not "%dv_v%"=="" python analyst.py brains --set "GTRADE_DIV_MIN_YIELD=%dv_v%"
+if "%dv_c%"=="4" set /p dv_v="Sessions: "
+if "%dv_c%"=="4" if not "%dv_v%"=="" python analyst.py brains --set "GTRADE_DIV_POST_DAYS=%dv_v%"
+if "%dv_c%"=="5" set /p dv_v="Share of the price, e.g. 0.03: "
+if "%dv_c%"=="5" if not "%dv_v%"=="" python analyst.py brains --set "GTRADE_DIV_POST_MIN_YIELD=%dv_v%"
+pause
+goto menu
+
+:live_gate
+cls
+echo  LIVE GATE. Saved in .env; the next radar run uses it.
+echo.
+echo  It turns a BUY/SELL into WAIT on proven bad live accuracy. Three rules:
+echo    class  asset class below 45%% with 100+ checked calls
+echo    asset  one asset below 40%% with 20+ checked calls
+echo    tail   probability at or beyond the edge you set, e.g. 0.85 = above 0.85
+echo           or below 0.15. OFF since 2026-10-19: the calls it hid were right
+echo           53.8%% against 49.6%% shown (10-09..10-17).
+echo  Class and asset count only calls from the start date on; before 2026-10-09
+echo  the radar scored the previous bar, so those calls do not count.
+echo.
+findstr /b "GTRADE_LIVE_GATE" .env
+echo.
+echo    [1] Gate on/off   [2] Tail edge   [3] Start date
+set "lg_c="
+set /p lg_c="Choose, Enter = back: "
+set "lg_v="
+if "%lg_c%"=="1" set /p lg_v="1 = on, 0 = off: "
+if "%lg_c%"=="1" if not "%lg_v%"=="" python analyst.py brains --set "GTRADE_LIVE_GATE=%lg_v%"
+if "%lg_c%"=="2" set /p lg_v="Edge, 0 = off, 0.85 = the old rule: "
+if "%lg_c%"=="2" if not "%lg_v%"=="" python analyst.py brains --set "GTRADE_LIVE_GATE_TAIL=%lg_v%"
+if "%lg_c%"=="3" set /p lg_v="YYYY-MM-DD, default 2026-10-09: "
+if "%lg_c%"=="3" if not "%lg_v%"=="" python analyst.py brains --set "GTRADE_LIVE_GATE_SINCE=%lg_v%"
 pause
 goto menu
 

@@ -58,11 +58,14 @@
       {% for r in leaderboard %}
       <li><span class="rank">{{ loop.index }}</span>
         <a href="/asset/{{ r.Asset }}">{{ r.Asset }}</a>
-        <span class="mono lead-acc">{{ "%.0f%%"|format((r.Accuracy or 0) * 100) }}</span></li>
+        <span class="mono lead-acc" title="{{ r.Correct }} of {{ r.Predictions }} calls in {{ r.Runs }} runs of one side; a coin gets this {{ "%.0f%%"|format((r.Coin or 0) * 100) }} of the time">{{ "%.0f%%"|format((r.Accuracy or 0) * 100) }} <span class="dim">{{ r.Runs }} run{{ "" if r.Runs == 1 else "s" }}</span></span></li>
       {% else %}
       <li class="dim">accuracy will accrue after the model runs</li>
       {% endfor %}
     </ol>
+    {% if lb_chance and lb_chance.board %}
+    <span class="cc-sub dim">{{ lb_chance.perfect }} of {{ lb_chance.board }} at 100%; coin flips give at least {{ "%.1f"|format(lb_chance.coin) }}. Leaders of a month were no better the next week (0.49).</span>
+    {% endif %}
   </div>
 </section>
 
