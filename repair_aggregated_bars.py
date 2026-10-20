@@ -184,6 +184,8 @@ def one_pass(db, apply=False, sample=0, quiet=False):
     if sample:
         tables = tables[:sample]
 
+    import repair_fx_close
+    fx = set(repair_fx_close.fx_tables())
     write = sqlite3.connect(db) if apply else None
     read = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
     fixed = dropped = skipped = confirmed = 0
@@ -214,6 +216,16 @@ def one_pass(db, apply=False, sample=0, quiet=False):
                     else:
                         skipped += 1
                     continue
+                if table in fx:
+                    # the stored FX close is the next open (repair_fx_close); judged
+                    # against Yahoo's raw close, the same 5 rows were rewritten here
+                    # and set back there on every run (seen 2026-10-20)
+                    nxt = min((k for k in hist if k > date
+                               and dt.date.fromisoformat(k).weekday() < 5), default=None)
+                    if nxt:
+                        c = hist[nxt]["open"]
+                        good = dict(good, close=c, high=max(good["high"], c),
+                                    low=min(good["low"], c))
                 old = read.execute(
                     'SELECT open, high, low, close FROM "%s" WHERE Date LIKE ?' % table,
                     (date + "%",)).fetchone()

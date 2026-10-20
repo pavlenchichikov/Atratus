@@ -44,9 +44,7 @@ SETTABLE = ("GTRADE_ANALYST_BRAIN", "GTRADE_OLLAMA_MIN_FREE_MB", "GTRADE_OLLAMA_
             "GTRADE_ANALYST_CLAUDE_MODEL", "GTRADE_ANALYST_CLAUDE_MAX_CALLS",
             "GTRADE_ANALYST_CLAUDE_TURNS", "GTRADE_ANALYST_CLAUDE_TIMEOUT",
             "GTRADE_ANALYST_FALLBACK", "GTRADE_ANALYST_WEB_CALLS",
-            "GTRADE_LIVE_GATE", "GTRADE_LIVE_GATE_TAIL", "GTRADE_LIVE_GATE_SINCE",
-            "GTRADE_DIV_EXDAY_SELL", "GTRADE_DIV_MIN_YIELD", "GTRADE_DIV_POST_DAYS",
-            "GTRADE_DIV_POST_MIN_YIELD")
+            "GTRADE_LIVE_GATE", "GTRADE_LIVE_GATE_TAIL", "GTRADE_LIVE_GATE_SINCE")
 
 
 def parse(spec):
@@ -244,19 +242,7 @@ _VALID = {
     "GTRADE_LIVE_GATE": lambda v: v in ("0", "1"),
     "GTRADE_LIVE_GATE_TAIL": lambda v: _tail_edge(v),
     "GTRADE_LIVE_GATE_SINCE": lambda v: _iso_date(v),
-    "GTRADE_DIV_EXDAY_SELL": lambda v: v in ("0", "1"),
-    "GTRADE_DIV_MIN_YIELD": lambda v: _fraction(v),
-    "GTRADE_DIV_POST_DAYS": str.isdigit,
-    "GTRADE_DIV_POST_MIN_YIELD": lambda v: _fraction(v),
 }
-
-
-def _fraction(v):
-    """A share between 0 and 0.3 (0.005 = half a percent)."""
-    try:
-        return 0 <= float(v) <= 0.3
-    except ValueError:
-        return False
 
 
 def _tail_edge(v):

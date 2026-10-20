@@ -48,7 +48,6 @@ echo    [6] Backtest        [M] Model Health        [E] Export CSV
 echo    [L] Signal Log      [H] HTML Report         [Q] Equity Curve
 echo    [SG] Publish live signals to the site
 echo    [LG] Live gate: which BUY/SELL the radar hides as WAIT
-echo    [DV] Dividends: refresh the ex-date calendar, ex-day SELL settings
 echo.
 echo  ANALYTICS
 echo    [N] News Analyzer   [D] News Digest         [R] Regime Detector
@@ -105,7 +104,6 @@ if /i "%choice%"=="5C" goto train_chunked
 if /i "%choice%"=="5R" goto train_assets
 if /i "%choice%"=="5S" goto train_settings
 if /i "%choice%"=="LG" goto live_gate
-if /i "%choice%"=="DV" goto dividends
 if /i "%choice%"=="AI" goto ab_inputs
 if /i "%choice%"=="5F" goto fill_champions
 if /i "%choice%"=="AG" goto adopt_genome
@@ -506,36 +504,6 @@ goto menu
 
 :ab_inputs_missing
 echo  ab_inputs.py is a local experiment file and is not in this folder.
-pause
-goto menu
-
-:dividends
-cls
-echo  DIVIDENDS. Prices here are not adjusted for dividends, so an ex-day closes
-echo  down by about the dividend: 90%% of RU cases at a yield of 3%% or more, 81-95%%
-echo  in the US and Europe at 1-2%% or more (checked 2026-10-20). The radar calls
-echo  SELL for that session and writes the reason. After a big RU ex-day the next
-echo  sessions were down 59%% of the time, so a BUY is held for a few of them.
-echo  The calendar refreshes with every Data Update; [1] does it now.
-echo.
-findstr /b "GTRADE_DIV_" .env
-echo.
-echo    [1] Refresh the calendar now (about 5 minutes)
-echo    [2] Ex-day SELL on/off       [3] Smallest yield for the SELL (default 0.005)
-echo    [4] Sessions a RU BUY is held after an ex-day (default 4, 0 = never)
-echo    [5] Smallest RU yield that holds the BUY (default 0.03)
-set "dv_c="
-set /p dv_c="Choose, Enter = back: "
-set "dv_v="
-if "%dv_c%"=="1" python div_calendar.py
-if "%dv_c%"=="2" set /p dv_v="1 = on, 0 = off: "
-if "%dv_c%"=="2" if not "%dv_v%"=="" python analyst.py brains --set "GTRADE_DIV_EXDAY_SELL=%dv_v%"
-if "%dv_c%"=="3" set /p dv_v="Share of the price, e.g. 0.005: "
-if "%dv_c%"=="3" if not "%dv_v%"=="" python analyst.py brains --set "GTRADE_DIV_MIN_YIELD=%dv_v%"
-if "%dv_c%"=="4" set /p dv_v="Sessions: "
-if "%dv_c%"=="4" if not "%dv_v%"=="" python analyst.py brains --set "GTRADE_DIV_POST_DAYS=%dv_v%"
-if "%dv_c%"=="5" set /p dv_v="Share of the price, e.g. 0.03: "
-if "%dv_c%"=="5" if not "%dv_v%"=="" python analyst.py brains --set "GTRADE_DIV_POST_MIN_YIELD=%dv_v%"
 pause
 goto menu
 

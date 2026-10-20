@@ -88,3 +88,26 @@ def test_the_repair_rewrites_the_table_and_a_second_run_changes_nothing(tmp_path
     assert [g[1] for g in got] == [1.02, 1.03, 1.07, 1.06]
     assert got[2][2] == 1.07, "high widened to take in the close"
     assert fxc.totals(fxc.scan(path, tables=["eurusd"])) == (0, 0, 0)
+
+
+def test_aggregated_repair_leaves_a_repaired_fx_close_alone(tmp_path, monkeypatch):
+    """2026-10-20: the aggregated-bar repair set a wide FX day back to Yahoo's raw
+    close and this repair set it forward again, on every data_engine run."""
+    import config
+    import repair_aggregated_bars as agg
+
+    db = str(tmp_path / "m.db")
+    con = sqlite3.connect(db)
+    con.execute('CREATE TABLE "eurusd" (Date TEXT, open REAL, high REAL, low REAL, close REAL)')
+    con.executemany('INSERT INTO "eurusd" VALUES (?,?,?,?,?)',
+                    [("2021-01-01", 1.0, 1.2, 0.9, 1.1), ("2021-01-04", 1.1, 1.15, 1.05, 1.12)])
+    con.commit()
+    con.close()
+    vendor = {"2021-01-01": {"open": 1.0, "high": 1.2, "low": 0.9, "close": 1.0},
+              "2021-01-04": {"open": 1.1, "high": 1.15, "low": 1.05, "close": 1.1}}
+    monkeypatch.setattr(config, "FULL_ASSET_MAP", {"EURUSD": "EURUSD=X"})
+    monkeypatch.setattr(agg, "suspects", lambda db: [("eurusd", "2021-01-01", 9.0)])
+    monkeypatch.setattr(agg, "history", lambda sym: vendor)
+    assert agg.one_pass(db, apply=True, quiet=True) == (0, 0, 0, 1)
+    vendor["2021-01-04"]["open"] = 1.09                      # positive control
+    assert agg.one_pass(db, apply=True, quiet=True)[0] == 1

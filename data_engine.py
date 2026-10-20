@@ -1401,16 +1401,6 @@ def main():
     except Exception as exc:
         print(f'  !! MOEX gauges not fetched: {exc} - run moex_macro_fetch.py by hand')
 
-    # Ex-dates and amounts (div_calendar.py): the radar calls SELL on an ex-day
-    print()
-    print('  DIVIDENDS')
-    print('  ' + '-' * (W - 2))
-    try:
-        import div_calendar
-        div_calendar.update()
-    except Exception as exc:
-        print(f'  !! dividends not fetched: {exc} - run div_calendar.py by hand')
-
     # -- SUMMARY ------------------------------------------------------------
     elapsed = time.time() - t_start
     print()
