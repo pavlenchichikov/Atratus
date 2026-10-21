@@ -241,6 +241,16 @@ def sector_momentum(weeks=4):
 
 
 @ttl_cache(1800, stale_ok=True)
+def rel_model():
+    """{"rows": {asset: {h: newest model-rank row}}, "record": {h: forward record}}; empty on failure."""
+    try:
+        from core import rel_model as rm
+        return {"rows": rm.latest(), "record": rm.record_summary()}
+    except Exception:
+        return {"rows": {}, "record": {}}
+
+
+@ttl_cache(1800, stale_ok=True)
 def rel_strength():
     """{"rows": {asset: ranking row} of the newest stored month, "paper": record,
     "sizes": {grp: book size}}; empty on failure. Changes once a month, so the long

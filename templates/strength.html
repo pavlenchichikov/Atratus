@@ -37,6 +37,29 @@
   {% endif %}
 </section>
 
+<section class="panel fade">
+  <div class="panel-head"><h2>Model rank, 5 to 250 days</h2></div>
+  <p class="dim">CatBoost on the project's features, one model per horizon: the probability that an asset beats
+    its group over the next 5, 10, 20, 60, 120 or 250 trading days (US stocks, EU stocks, ETFs, Moscow). Logged every data
+    update; each row is scored h bars after entry. Correct = the side of 50% matches whether it beat the group.</p>
+  {% set rec = model.record %}
+  {% if rec %}
+  <table class="grid">
+    <thead><tr><th>Horizon</th><th>Group</th><th class="num">Scored rows</th><th class="num">Dates</th><th class="num">Correct</th><th class="num">Top - bottom third</th><th class="num">t</th></tr></thead>
+    <tbody>
+      {% for h, r in rec | dictsort %}{% for x in r.groups + [dict(r.total, grp="All")] %}
+      <tr><td class="mono">{{ h }}d</td><td>{{ x.grp }}</td><td class="num mono">{{ x.rows }}</td><td class="num mono">{{ x.dates }}</td>
+        <td class="num mono {{ 't-buy' if x.acc > 0.5 else 't-sell' }}">{{ "%.1f"|format(x.acc * 100) }}%</td>
+        <td class="num mono">{{ "%+.2f"|format(x.spread * 100) ~ "%" if x.spread is not none else "-" }}</td>
+        <td class="num mono">{{ "%.2f"|format(x.t) if x.t is not none else "-" }}</td></tr>
+      {% endfor %}{% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">Nothing scored yet: the first 5-day rows are scored a week after they were logged.</p>
+  {% endif %}
+</section>
+
 {% if groups %}
 {% for g, rows in groups.items() %}
 <section class="panel fade">
@@ -49,7 +72,7 @@
   {% if g == 'RUS' %}<p class="dim">Ranked on the past year and cheapness together (Smart-Lab IFRS: P/BV, EV/EBITDA, P/E,
     each report counted from its publication date).</p>{% endif %}
   <table class="grid">
-    <thead><tr><th class="num">#</th><th>Asset</th><th class="num">12 months, skip 1</th>{% if g == 'RUS' %}<th class="num">Cheapness</th>{% endif %}<th>Third</th></tr></thead>
+    <thead><tr><th class="num">#</th><th>Asset</th><th class="num">12 months, skip 1</th>{% if g == 'RUS' %}<th class="num">Cheapness</th>{% endif %}<th>Third</th>{% if g in ('US STOCKS', 'EU STOCKS', 'ETFS', 'RUS') %}<th class="num" title="probability of beating the group over 5 / 10 / 20 / 60 / 120 / 250 trading days">Model 5d .. 250d</th>{% endif %}</tr></thead>
     <tbody>
       {% for r in rows %}
       <tr>
@@ -58,6 +81,7 @@
         <td class="num mono {{ 't-buy' if r.score > 0 else 't-sell' }}">{{ "%+.1f"|format(r.score * 100) }}%</td>
         {% if g == 'RUS' %}<td class="num mono">{{ "%.0f"|format(r.value * 100) ~ "%" if r.value is not none else "-" }}</td>{% endif %}
         <td><span class="chip chip-{{ 'BUY' if r.third == 'top' else 'SELL' if r.third == 'bottom' else 'WAIT' }}">{{ r.third }}</span></td>
+        {% if g in ('US STOCKS', 'EU STOCKS', 'ETFS', 'RUS') %}{% set mr = model.rows.get(r.asset, {}) %}<td class="num mono">{% for h in (5, 10, 20, 60, 120, 250) %}{% set x = mr.get(h) %}<span class="{{ 't-buy' if x and x.third == 'top' else 't-sell' if x and x.third == 'bottom' else 'dim' }}">{{ "%.2f"|format(x.prob) if x else "-" }}</span>{{ " / " if not loop.last }}{% endfor %}</td>{% endif %}
       </tr>
       {% endfor %}
     </tbody>

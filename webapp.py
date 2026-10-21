@@ -962,6 +962,7 @@ def asset_page(request: Request, name: str):
         "intraday": dashboard.intraday_for_asset(name),
         "clean_acc": ((dashboard.signal_noise() or {}).get("per_asset") or {}).get(name),
         "strength": dashboard.rel_strength()["rows"].get(name),
+        "model_rank": dashboard.rel_model()["rows"].get(name),
         "payoff": _payoff_context(name, asset_levels.get("atr"),
                                   asset_levels.get("close")),
         "analyst": _analyst_for_asset(name),
@@ -1536,6 +1537,7 @@ def strength_page(request: Request):
         by.setdefault(r["grp"], []).append(r)
     return templates.TemplateResponse(request, "strength.html", {
         "groups": by, "paper": rs["paper"], "sizes": rs.get("sizes", {}),
+        "model": dashboard.rel_model(),
         "month": next(iter(rs["rows"].values()))["month"] if rs["rows"] else None,
     })
 

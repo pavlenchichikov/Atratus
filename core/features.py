@@ -786,6 +786,56 @@ def add_moex_macro_features(df: pd.DataFrame, table: str, engine) -> pd.DataFram
     return df
 
 
+_RELMODEL_HORIZONS = (5, 10, 20, 60, 120, 250)
+_RELMODEL_FEATURES = ['relm_p%d' % h for h in _RELMODEL_HORIZONS] + ['relm_has']
+_RELMODEL_STALE = pd.Timedelta(days=10)
+
+
+def add_relmodel_features(df: pd.DataFrame, table: str, engine) -> pd.DataFrame:
+    """core.rel_model's probability that this asset beats its group over 5 to 250
+    days (relm_p5 ... relm_p250), minus 0.5, as of the bar's date. Past bars read the OUT-OF-SAMPLE
+    history (rel_model_hist, walk forward) and recent ones the live log, so no bar
+    sees a model fitted on its own future. 0 for other groups and older than ten
+    days; relm_has marks real values. Zeros, never NaN (the fold grid). Only a model
+    input when named in GTRADE_EXTRA_FEATURES."""
+    date_col = 'Date' if 'Date' in df.columns else ('date' if 'date' in df.columns else None)
+    for c in _RELMODEL_FEATURES:
+        df[c] = 0.0
+    if date_col is None:
+        return df
+    from core.track_record import _table_name
+    try:
+        names = pd.read_sql("SELECT DISTINCT asset FROM rel_model_hist", engine).asset
+    except Exception:
+        return df
+    mine = [a for a in names if _table_name(a) == str(table).lower()]
+    if not mine:
+        return df
+    try:
+        p = pd.concat([pd.read_sql("SELECT date, h, prob FROM rel_model_hist WHERE asset = '%s'"
+                                   % mine[0].replace("'", "''"), engine),
+                       pd.read_sql("SELECT date, h, prob FROM rel_model_log WHERE asset = '%s'"
+                                   % mine[0].replace("'", "''"), engine)])
+    except Exception:
+        return df
+    idx = pd.to_datetime(df[date_col]).dt.normalize().to_numpy()
+    has = np.zeros(len(idx), dtype=bool)
+    for h in _RELMODEL_HORIZONS:
+        s = p[p.h == h].drop_duplicates('date', keep='last').sort_values('date')
+        if s.empty:
+            continue
+        when = pd.to_datetime(s['date']).dt.normalize().to_numpy()
+        pos = when.searchsorted(idx, side='right') - 1
+        ok = pos >= 0
+        ok[ok] = (idx[ok] - when[pos[ok]]) <= _RELMODEL_STALE.to_timedelta64()
+        vals = np.zeros(len(idx))
+        vals[ok] = s['prob'].to_numpy(dtype=float)[pos[ok]] - 0.5
+        df['relm_p%d' % h] = vals
+        has |= ok
+    df['relm_has'] = has.astype(float)
+    return df
+
+
 def add_har_features(df: pd.DataFrame) -> pd.DataFrame:
     """har_range: the HAR forecast of the next bar's true range as a share of the
     close (core.levels HAR coefficients, fitted on 830 assets: IC 0.41 against
@@ -899,6 +949,8 @@ def build_features(df_raw, table, engine, keep_last=False):
     df = add_har_features(df)
     # 2026-10-19, the same terms: zero for all but MOEX names, input only by name
     df = add_moex_macro_features(df, table, engine)
+    # 2026-10-21: core.rel_model probabilities, same terms (A/B: ab_inputs --inputs relm)
+    df = add_relmodel_features(df, table, engine)
     _leak = os.getenv("GTRADE_PLANTED_LEAK")
     if _leak:
         import zlib

@@ -461,6 +461,15 @@
     <span class="help">Where this asset's past year stands inside its group, ranked once a month. Historically the top third of each equity-like group beat the bottom third the next month; it says nothing about tomorrow. The <a href="/strength">Strength page</a> keeps the forward record.</span>
   </div>
   {% endif %}
+  {% if model_rank %}
+  <div class="stat fade">
+    {% set m20 = model_rank.get(20) or model_rank.values() | first %}
+    <span class="stat-label">Model rank vs {{ m20.grp }}</span>
+    <span class="stat-value"><em class="{{ 't-buy' if m20.third == 'top' else 't-sell' if m20.third == 'bottom' else '' }}">{{ m20.third }}</em> <small>{{ m20.rank }}/{{ m20.n }}, {{ m20.h }}d</small></span>
+    <span class="stat-sub">to beat the group: {% for h, x in model_rank | dictsort %}{{ h }}d {{ "%.0f"|format(x.prob * 100) }}%{{ ", " if not loop.last }}{% endfor %} (as of {{ m20.date }})</span>
+    <span class="help">CatBoost models' probability that this asset beats its group's average over the next 5 to 250 trading days. Their live record is on the Strength page: every logged call is checked against what happened.</span>
+  </div>
+  {% endif %}
   {% if watched_acc %}
   <div class="stat fade">
     <span class="stat-label">Watched Q ({{ watched_acc.n }} decided)</span>

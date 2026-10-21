@@ -57,6 +57,7 @@ echo    [W4] Top-5 Kelly    [W5] Custom assets
 echo    [PF] Performance    what an asset returned over a period, vs its index
 echo    [MC] Macro calendar refresh CBR + FOMC dates into macro_calendar.json
 echo    [ST] Relative strength: monthly ranking per group + its paper record
+echo    [RM] Model rank 5..250d: beats-its-group models (US/EU/ETF/RU) + live correct/incorrect record
 echo.
 echo  RESEARCH
 echo    [RS] Auto-research agent (own menu)         [AN] Analyst agent
@@ -92,6 +93,7 @@ if /i "%choice%"=="C" goto corr
 if /i "%choice%"=="PF" goto performance
 if /i "%choice%"=="MC" goto macrocal
 if /i "%choice%"=="ST" goto strength
+if /i "%choice%"=="RM" goto relmodel
 if /i "%choice%"=="WL" goto watchlist
 if /i "%choice%"=="W1" goto whatif_top5
 if /i "%choice%"=="W2" goto whatif_top10
@@ -204,6 +206,12 @@ echo                        Moscow names are ranked on the year AND cheapness
 echo                        (Smart-Lab IFRS, refreshed once a month, ~20 min).
 echo                        BOOK SIZE: hold the indices / US / EU book at that
 echo                        share of its usual size this month (HAR range).
+echo   [RM] Model rank      CatBoost probability that an asset beats its group
+echo                        over 5/10/20/60/120/250 trading days (US/EU/RU stocks,
+echo                        ETFs). As a model input only via an A/B:
+echo                        python ab_inputs.py --inputs relm. Logged
+echo                        by every data update, refit monthly; each call is
+echo                        checked 20 days later: correct or not, on Strength.
 echo.
 pause
 cls
@@ -659,6 +667,11 @@ echo.
 echo  Windows: 1M,3M,6M,YTD,1Y,3Y,5Y,MAX or a plain day count like 90.
 set /p pf_win="Windows, Enter = all of them: "
 if "%pf_win%"=="" (python performance.py --asset "%pf_asset%") else (python performance.py --asset "%pf_asset%" --windows "%pf_win%")
+pause
+goto menu
+
+:relmodel
+python -m core.rel_model
 pause
 goto menu
 

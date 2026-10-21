@@ -1414,6 +1414,17 @@ def main():
     except Exception as exc:
         print(f'  !! ranking not stored: {exc} - run python -m core.rel_strength --record')
 
+    print()
+    print('  MODEL RANK (beats its group over 5..250 days: US, EU, RU, ETFs)')
+    print('  ' + '-' * (W - 2))
+    try:
+        from core import rel_model
+        # refits once a month (~10 min), otherwise only today's ranking (~1 min)
+        day, n = rel_model.record()
+        print(f'  {day}: {n} rows logged' if n else '  today already logged')
+    except Exception as exc:
+        print(f'  !! model rank not logged: {exc} - run python -m core.rel_model')
+
     # -- SUMMARY ------------------------------------------------------------
     elapsed = time.time() - t_start
     print()

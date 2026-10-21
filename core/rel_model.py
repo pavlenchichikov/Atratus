@@ -1,0 +1,361 @@
+"""Model rank: will an asset beat its group over the next 5 to 250 trading days?
+
+A CatBoost classifier per horizon on the project's own engineer_features() columns,
+each also as a percentile inside its group that day, plus 12-1 / 6-1 momentum.
+Label: the asset's return from the close AFTER the signal day over h bars, minus
+its group's mean, above zero. Measured 2026-10-21 on market.db (walk forward, refit
+every 3 years, h-bar embargo, entry a day late), top minus bottom third:
+  h=5   US +0.19% (t 3.2)  EU +0.16% (t 3.2)  ETFS +0.17% (t 3.0)
+  h=10  US +0.49% (t 3.4)  EU +0.40% (t 3.9)  ETFS +0.43% (t 3.8)
+  h=20  US +1.17% (t 4.5)  EU +0.68% (t 3.0)  ETFS +0.87% (t 3.4)  RUS +1.65% (t 1.9)
+Longer horizons (60, 120, 250) were added on request: the first test, before the
+day-late entry, gave h=60 -0.64% (t -0.16) and h=120 +0.21% (t 2.59), and a year
+of overlapping labels holds about one independent period per year, so their
+history says little; their live rows are scored a quarter, half a year, a year on.
+On a point-in-time S&P 500 universe (members on each date only) the US 20-day figure
+fell to +0.17% (t 0.90), so the history is disputed; the forward log is the judge.
+
+Every data update writes today's ranking once per horizon into rel_model_log. A row
+is scored once h bars have passed after its entry close: excess over the logged
+group's mean, and correct = (probability > 0.5) == (excess > 0). Nothing is rescored.
+
+rel_model_hist holds OUT-OF-SAMPLE probabilities for the past (walk forward, refit
+every 2 years, h-bar embargo), so the probabilities can be a model input
+(core.features.add_relmodel_features) without telling the model the future.
+
+    python -m core.rel_model             # today's ranking + the forward record
+    python -m core.rel_model --train     # refit now (otherwise monthly)
+    python -m core.rel_model --history   # rebuild the out-of-sample history (~2 h)
+    python -m core.rel_model --history 60,120   # only these horizons
+"""
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import sqlite3
+from contextlib import closing
+
+import pandas as pd
+
+from core import rel_strength
+
+GROUPS = ("US STOCKS", "EU STOCKS", "ETFS", "RUS")
+HORIZONS = (5, 10, 20, 60, 120, 250)
+STEP = 5                  # training grid: every 5th business day
+REFIT_DAYS = 30
+MIN_GROUP = 6
+TABLE = "rel_model_log"
+HIST = "rel_model_hist"
+MODEL_DIR = os.path.join(rel_strength.BASE_DIR, "models")
+
+
+def _model_path(h):
+    return os.path.join(MODEL_DIR, "rel_model_h%d.cbm" % h)
+
+
+def _meta_path(h):
+    return os.path.join(MODEL_DIR, "rel_model_h%d.json" % h)
+
+
+def _members():
+    return {a: g for a, g in rel_strength.groups().items() if g in GROUPS}
+
+
+def _bars(con, asset):
+    from core.track_record import _table_name
+    try:
+        d = pd.read_sql('SELECT Date, open, high, low, close, volume FROM "%s"' % _table_name(asset), con)
+    except Exception:
+        return None
+    d["Date"] = pd.to_datetime(d.Date.astype(str).str[:10])
+    d = d.drop_duplicates("Date", keep="last").sort_values("Date")
+    d = d[(d.Date.dt.weekday < 5) & (d.close > 0)].set_index("Date")
+    return d if len(d) >= 300 else None
+
+
+def _features(d):
+    """engineer_features plus momentum and the forward labels, indexed by date."""
+    from core.features import engineer_features
+    f = engineer_features(d, keep_last=True)
+    f = f.set_index(f.columns[0]) if not isinstance(f.index, pd.DatetimeIndex) else f
+    f.index = pd.to_datetime(f.index)
+    c = d.close
+    f["mom12"] = (c.shift(21) / c.shift(252) - 1).reindex(f.index)
+    f["mom6"] = (c.shift(21) / c.shift(126) - 1).reindex(f.index)
+    for h in HORIZONS:
+        f["fwd%d" % h] = (c.shift(-h - 1) / c.shift(-1) - 1).reindex(f.index)
+    return f
+
+
+_DROP = {"target", "label_span", "next_ret", "open", "high", "low", "close", "volume", "value", "end",
+         "asset", "grp", "t", "Date", "date", "index"} | {"fwd%d" % h for h in HORIZONS}
+
+
+def _with_ranks(df, base_cols):
+    for c in base_cols:
+        df["r_" + c] = df.groupby(["t", "grp"])[c].rank(pct=True)
+    return df
+
+
+def _frame(con, members, grid):
+    """Every member's features on the grid dates, ranks inside the group, labels."""
+    parts = []
+    for a, g in members.items():
+        d = _bars(con, a)
+        if d is None:
+            continue
+        try:
+            f = _features(d)
+        except Exception:
+            continue
+        f = f.reindex(grid, method="ffill", limit=3)
+        parts.append(f[f.close.notna()].assign(asset=a, grp=g))
+    if not parts:
+        return pd.DataFrame(), []
+    df = pd.concat(parts)
+    df.index.name = "t"
+    df = df.reset_index()
+    base = [c for c in df.columns if c not in _DROP and df[c].dtype.kind in "fi"]
+    df = _with_ranks(df, base)
+    df = df[df.groupby(["t", "grp"]).asset.transform("size") >= MIN_GROUP]
+    for h in HORIZONS:
+        fwd = df["fwd%d" % h].where(df["fwd%d" % h].abs() < 2)
+        df["ex%d" % h] = fwd - fwd.groupby([df.t, df.grp]).transform("mean")
+    return df, base
+
+
+def _fit(x, feats, y):
+    from catboost import CatBoostClassifier
+    m = CatBoostClassifier(iterations=250, depth=5, learning_rate=0.05, verbose=0, thread_count=8,
+                           random_seed=7, allow_writing_files=False)
+    m.fit(x[feats], y)
+    return m
+
+
+def train(db_path=None, log=print):
+    """Fit one model per horizon on all labelled history and save them."""
+    members = _members()
+    grid = pd.bdate_range("2001-01-01", dt.date.today())[::STEP]
+    with closing(sqlite3.connect(db_path or rel_strength.DB_PATH)) as con:
+        df, base = _frame(con, members, grid)
+    feats = base + ["r_" + c for c in base]
+    os.makedirs(MODEL_DIR, exist_ok=True)
+    for h in HORIZONS:
+        x = df.dropna(subset=["ex%d" % h])
+        _fit(x, feats, (x["ex%d" % h] > 0).astype(int)).save_model(_model_path(h))
+        with open(_meta_path(h), "w", encoding="utf-8") as fh:
+            json.dump({"trained": dt.date.today().isoformat(), "features": feats, "base": base,
+                       "rows": len(x), "last_label": str(x.t.max().date())}, fh)
+        if log:
+            log("  model rank h=%d trained on %d rows to %s" % (h, len(x), x.t.max().date()))
+
+
+def history(db_path=None, log=print, every=2, first=2006, horizons=None):
+    """Out-of-sample probabilities for every grid date from `first` on: the model
+    for a block of `every` years is fitted only on rows whose label had closed
+    before the block began. Replaces the rows of the given horizons (all by default)."""
+    horizons = tuple(horizons or HORIZONS)
+    members = _members()
+    grid = pd.bdate_range("2001-01-01", dt.date.today())[::STEP]
+    path = db_path or rel_strength.DB_PATH
+    with closing(sqlite3.connect(path)) as con:
+        df, base = _frame(con, members, grid)
+    feats = base + ["r_" + c for c in base]
+    out = []
+    for h in horizons:
+        for y0 in range(first, dt.date.today().year + 1, every):
+            start, end = pd.Timestamp("%d-01-01" % y0), pd.Timestamp("%d-01-01" % (y0 + every))
+            emb = start - pd.tseries.offsets.BDay(h + 5)
+            tr = df[(df.t < emb) & df["ex%d" % h].notna()]
+            te = df[(df.t >= start) & (df.t < end)]
+            if len(tr) < 5000 or te.empty:
+                continue
+            p = _fit(tr, feats, (tr["ex%d" % h] > 0).astype(int)).predict_proba(te[feats])[:, 1]
+            out += list(zip(te.t.dt.strftime("%Y-%m-%d"), te.asset, [h] * len(te), p.astype(float)))
+            if log:
+                log("  history h=%d %d-%d: %d rows" % (h, y0, y0 + every - 1, len(te)))
+    with closing(sqlite3.connect(path)) as con:
+        con.execute(f"CREATE TABLE IF NOT EXISTS {HIST} (date TEXT, asset TEXT, h INTEGER, prob REAL, "
+                    "PRIMARY KEY (date, asset, h))")
+        con.executemany(f"DELETE FROM {HIST} WHERE h = ?", [(h,) for h in horizons])
+        con.executemany(f"INSERT OR REPLACE INTO {HIST} VALUES (?,?,?,?)", out)
+        con.commit()
+    return len(out)
+
+
+def _meta(h):
+    try:
+        with open(_meta_path(h), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _ensure(con):
+    cols = {r[1] for r in con.execute(f"PRAGMA table_info({TABLE})")}
+    if cols and "h" not in cols:              # the first log (2026-10-20) was 20-day only
+        con.execute(f"ALTER TABLE {TABLE} RENAME TO {TABLE}_v1")
+    con.execute(f"CREATE TABLE IF NOT EXISTS {TABLE} (date TEXT, asset TEXT, grp TEXT, h INTEGER, "
+                "prob REAL, rank INTEGER, n INTEGER, third TEXT, written_at TEXT, "
+                "PRIMARY KEY (date, asset, h))")
+    if cols and "h" not in cols:
+        con.execute(f"INSERT OR IGNORE INTO {TABLE} SELECT date, asset, grp, 20, prob, rank, n, third, "
+                    f"written_at FROM {TABLE}_v1")
+        con.execute(f"DROP TABLE {TABLE}_v1")
+        con.commit()
+
+
+def record(db_path=None, log=print):
+    """Refit any horizon older than REFIT_DAYS, then log each horizon's ranking as of
+    the latest common bar once. Returns (date, rows written)."""
+    from catboost import CatBoostClassifier
+    metas = {h: _meta(h) for h in HORIZONS}
+    if any(m is None or (dt.date.today() - dt.date.fromisoformat(m["trained"])).days > REFIT_DAYS
+           for m in metas.values()):
+        train(db_path, log=log)
+        metas = {h: _meta(h) for h in HORIZONS}
+    members = _members()
+    with closing(sqlite3.connect(db_path or rel_strength.DB_PATH)) as con:
+        _ensure(con)
+        rows = []
+        for a, g in members.items():
+            d = _bars(con, a)
+            if d is None:
+                continue
+            try:
+                f = _features(d.iloc[-400:])
+            except Exception:
+                continue
+            last = f.iloc[-1:].assign(asset=a, grp=g)
+            last["t"] = last.index[0]
+            rows.append(last)
+        if not rows:
+            return None, 0
+        df = pd.concat(rows, ignore_index=True)
+        day = df.groupby("grp").t.transform(lambda s: s.mode().iloc[0])   # the bar most members share
+        df = df[df.t >= day - pd.Timedelta(days=3)]
+        df["t"] = day[df.index]
+        df = _with_ranks(df, metas[HORIZONS[0]]["base"])
+        stamp = dt.datetime.now().isoformat(timespec="seconds")
+        out = []
+        for h in HORIZONS:
+            model = CatBoostClassifier()
+            model.load_model(_model_path(h))
+            for g, part in df.groupby("grp"):
+                date = str(part.t.iloc[0].date())
+                if len(part) < MIN_GROUP or con.execute(
+                        f"SELECT 1 FROM {TABLE} WHERE date = ? AND grp = ? AND h = ? LIMIT 1",
+                        (date, g, h)).fetchone():
+                    continue
+                p = model.predict_proba(part[metas[h]["features"]])[:, 1]
+                part = part.assign(prob=p).sort_values("prob", ascending=False).reset_index(drop=True)
+                n, k = len(part), max(2, len(part) // 3)
+                out += [(date, r.asset, g, h, float(r.prob), i + 1, n,
+                         "top" if i < k else "bottom" if i >= n - k else "mid", stamp)
+                        for i, r in part.iterrows()]
+        con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?,?)", out)
+        con.commit()
+    return (out[0][0] if out else None), len(out)
+
+
+def latest(db_path=None):
+    """{asset: {h: row}} of each group's newest logged date per horizon."""
+    with closing(sqlite3.connect(db_path or rel_strength.DB_PATH)) as con:
+        try:
+            q = (f"SELECT l.date, l.asset, l.grp, l.h, l.prob, l.rank, l.n, l.third FROM {TABLE} l JOIN "
+                 f"(SELECT grp, h, max(date) d FROM {TABLE} GROUP BY grp, h) m "
+                 "ON l.grp = m.grp AND l.h = m.h AND l.date = m.d")
+            cols = ("date", "asset", "grp", "h", "prob", "rank", "n", "third")
+            out = {}
+            for r in con.execute(q):
+                out.setdefault(r[1], {})[r[3]] = dict(zip(cols, r))
+            return out
+        except sqlite3.Error:
+            return {}
+
+
+def scored(db_path=None):
+    """Logged rows whose h bars have passed, with excess and correct."""
+    with closing(sqlite3.connect(db_path or rel_strength.DB_PATH)) as con:
+        try:
+            log = pd.read_sql(f"SELECT date, asset, grp, h, prob, third FROM {TABLE}", con)
+        except Exception:
+            return pd.DataFrame()
+        if log.empty:
+            return log
+        closes = {a: d.close for a in log.asset.unique() if (d := _bars(con, a)) is not None}
+    fwd = []
+    for a, t, h in zip(log.asset, log.date, log.h):
+        c = closes.get(a)
+        if c is None:
+            fwd.append(None)
+            continue
+        i = c.index.searchsorted(pd.Timestamp(t))
+        ok = i < len(c) and c.index[i] == pd.Timestamp(t) and i + h + 1 < len(c)
+        fwd.append(c.iloc[i + h + 1] / c.iloc[i + 1] - 1 if ok else None)
+    log["fwd"] = fwd
+    log = log.dropna(subset=["fwd"])
+    log = log[log.fwd.abs() < 2]
+    if log.empty:
+        return log
+    log["excess"] = log.fwd - log.groupby(["date", "grp", "h"]).fwd.transform("mean")
+    log["correct"] = ((log.prob > 0.5) == (log.excess > 0)).astype(int)
+    return log
+
+
+def record_summary(db_path=None):
+    """{h: {"groups": [...], "total": {...}}} of the forward record; {} before any row is scored."""
+    s = scored(db_path)
+    if s.empty:
+        return {}
+
+    def one(x, h):
+        sp = x.groupby("date").apply(
+            lambda p: p[p.third == "top"].excess.mean() - p[p.third == "bottom"].excess.mean()).dropna()
+        nonover = sp.iloc[::h]
+        t = (nonover.mean() / nonover.std() * math.sqrt(len(nonover))
+             if len(nonover) > 2 and nonover.std() else None)
+        return {"rows": len(x), "dates": int(x.date.nunique()), "acc": float(x.correct.mean()),
+                "spread": float(sp.mean()) if len(sp) else None, "t": t}
+    return {int(h): {"groups": [dict(grp=g, **one(x, h)) for g, x in sh.groupby("grp")], "total": one(sh, h)}
+            for h, sh in s.groupby("h")}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--train", action="store_true")
+    ap.add_argument("--history", nargs="?", const="all", default=None,
+                    help="rebuild the out-of-sample history: all horizons, or e.g. 60,120,250")
+    args = ap.parse_args(argv)
+    if args.history:
+        hs = None if args.history == "all" else [int(x) for x in args.history.split(",")]
+        print("  history rows: %d" % history(horizons=hs))
+        return
+    if args.train:
+        train()
+    day, n = record()
+    print("  logged %s: %d rows" % (day, n) if n else "  today's ranking already logged")
+    rows = [r for per in latest().values() for r in per.values()]
+    by = pd.DataFrame(rows)
+    for (g, h), x in by.groupby(["grp", "h"]) if len(by) else ():
+        x = x.sort_values("rank")
+        top, bot = x[x.third == "top"].head(12), x[x.third == "bottom"].tail(12)
+        print("\n  %s, %d days (%d names, %s): probability of beating the group" % (g, h, len(x), x.date.iloc[0]))
+        print("    top   : " + ", ".join("%s %.2f" % (a, p) for a, p in zip(top.asset, top.prob)))
+        print("    bottom: " + ", ".join("%s %.2f" % (a, p) for a, p in zip(bot.asset, bot.prob)))
+    rec = record_summary()
+    print("\n  FORWARD RECORD (each call checked h bars after entry; correct = side of 50% matches the excess)")
+    if not rec:
+        print("    nothing scored yet: the first 5-day rows are scored a week after they were logged")
+        return
+    for h, r in sorted(rec.items()):
+        for x in r["groups"] + [dict(grp="ALL", **r["total"])]:
+            print("    h=%-2d %-10s rows %5d over %3d dates  correct %.1f%%  top-bottom third %s%s" % (
+                h, x["grp"], x["rows"], x["dates"], 100 * x["acc"],
+                "%+.2f%%" % (100 * x["spread"]) if x["spread"] is not None else "-",
+                ", t %.2f" % x["t"] if x["t"] is not None else ""))
+
+
+if __name__ == "__main__":
+    main()
