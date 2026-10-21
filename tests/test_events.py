@@ -164,3 +164,12 @@ def test_the_scan_skips_moscow_names_without_calling_out():
     events.earnings_for({"VTBR": "VTBR", "SBER": "SBER", "AAPL": "AAPL"},
                         fetch=fetch)
     assert called == ["AAPL"], "a Moscow-listed name was sent to the source"
+
+
+def test_month_turn_spans_the_last_weekday_and_three_more():
+    first, second = events.month_turn(datetime.date(2026, 5, 20))
+    assert first["date"] == "2026-05-29"          # 30-31 May fall on a weekend
+    assert first["name"].endswith("2026-06-03")
+    assert first["region"] == "RU"
+    assert second["date"] == "2026-06-30"
+    assert events.month_turn(datetime.date(2026, 12, 1))[1]["date"] == "2027-01-29"

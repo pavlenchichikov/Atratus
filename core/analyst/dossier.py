@@ -131,13 +131,13 @@ def _macro_for(asset, today=None, horizon_days=None):
     given no way to tell them apart.
     """
     from config import radar_category
-    from core.events import HORIZON_DAYS, days_until, load_macro
+    from core.events import HORIZON_DAYS, days_until, load_macro, month_turn
 
     today = _date(today) or datetime.date.today()
     horizon = HORIZON_DAYS if horizon_days is None else horizon_days
     klass = (radar_category(asset) or "").lower()
     out = []
-    for entry in load_macro():
+    for entry in load_macro() + month_turn(today):
         region = str(entry.get("region") or "").upper()
         if region not in _GLOBAL_REGIONS and region.lower() != klass:
             continue

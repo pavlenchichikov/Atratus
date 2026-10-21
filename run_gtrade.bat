@@ -56,6 +56,7 @@ echo    [W1] Top-5 90d      [W2] Top-10 90d         [W3] Top-5 180d
 echo    [W4] Top-5 Kelly    [W5] Custom assets
 echo    [PF] Performance    what an asset returned over a period, vs its index
 echo    [MC] Macro calendar refresh CBR + FOMC dates into macro_calendar.json
+echo    [ST] Relative strength: monthly ranking per group + its paper record
 echo.
 echo  RESEARCH
 echo    [RS] Auto-research agent (own menu)         [AN] Analyst agent
@@ -90,6 +91,7 @@ if /i "%choice%"=="R" goto regime
 if /i "%choice%"=="C" goto corr
 if /i "%choice%"=="PF" goto performance
 if /i "%choice%"=="MC" goto macrocal
+if /i "%choice%"=="ST" goto strength
 if /i "%choice%"=="WL" goto watchlist
 if /i "%choice%"=="W1" goto whatif_top5
 if /i "%choice%"=="W2" goto whatif_top10
@@ -194,6 +196,14 @@ echo   [W1..W5] What-If     what a basket of the top signals would have done.
 echo                        W5 asks for your own assets, days and capital.
 echo   [PF] Performance     what ONE asset returned over a period, vs its index.
 echo   [MC] Macro calendar  refreshes CBR and FOMC dates.
+echo   [ST] Strength        each equity-like group ranked by its past 12 months
+echo                        (skipping the last), top / bottom third, and how the
+echo                        top third did against its group since. Monthly, not
+echo                        a call on tomorrow. Also on the web page Strength.
+echo                        Moscow names are ranked on the year AND cheapness
+echo                        (Smart-Lab IFRS, refreshed once a month, ~20 min).
+echo                        BOOK SIZE: hold the indices / US / EU book at that
+echo                        share of its usual size this month (HAR range).
 echo.
 pause
 cls
@@ -649,6 +659,11 @@ echo.
 echo  Windows: 1M,3M,6M,YTD,1Y,3Y,5Y,MAX or a plain day count like 90.
 set /p pf_win="Windows, Enter = all of them: "
 if "%pf_win%"=="" (python performance.py --asset "%pf_asset%") else (python performance.py --asset "%pf_asset%" --windows "%pf_win%")
+pause
+goto menu
+
+:strength
+python -m core.rel_strength --record
 pause
 goto menu
 

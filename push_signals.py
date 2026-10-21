@@ -695,7 +695,7 @@ def fetch_event_rows(assets, today=None):
         earnings = core_events.earnings_for(symbols, session=yf_session())
     except Exception as e:
         print(f"note: earnings calendar unavailable: {e}")
-    macro = core_events.load_macro()
+    macro = core_events.load_macro() + core_events.month_turn(day)
     rows = core_events.event_rows(earnings, macro)
     return core_events.upcoming(rows, day)
 

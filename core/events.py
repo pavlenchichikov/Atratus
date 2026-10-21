@@ -174,6 +174,35 @@ def load_macro(path=None):
     return out
 
 
+def _weekdays(start, step):
+    day = start
+    while True:
+        if day.weekday() < 5:
+            yield day
+        day += datetime.timedelta(days=step)
+
+
+def month_turn(today):
+    """RU turn-of-month windows starting this month and next, as macro events.
+
+    Measured on IMOEX 2000-2026: the last trading day plus the first three of
+    the next month averaged +0.75% against +0.08% for any other four days,
+    positive in every period. US showed little, so the region is RU only.
+    Weekdays stand in for trading days; a holiday shifts the window by a day.
+    """
+    out = []
+    for k in (0, 1):
+        first = datetime.date(today.year + (today.month + k - 1) // 12,
+                              (today.month + k - 1) % 12 + 1, 1)
+        nxt = datetime.date(first.year + first.month // 12, first.month % 12 + 1, 1)
+        start = next(_weekdays(nxt - datetime.timedelta(days=1), -1))
+        end = [d for _, d in zip(range(3), _weekdays(nxt, 1))][-1]
+        out.append({"kind": "macro", "asset": None, "date": start.isoformat(),
+                    "name": "RU turn-of-month window to %s" % end.isoformat(),
+                    "importance": "medium", "region": "RU", "confirmed": True})
+    return out
+
+
 def upcoming(events, today, horizon_days=HORIZON_DAYS):
     """Events from today through the horizon, soonest first.
 

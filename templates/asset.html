@@ -453,6 +453,14 @@
     <span class="help">The same accuracy counting only days whose move was bigger than the noise band, so tiny moves do not decide it. The &plusmn; is the uncertainty: if the range includes 50%, there is no evidence of skill yet.</span>
   </div>
   {% endif %}
+  {% if strength %}
+  <div class="stat fade">
+    <span class="stat-label">Relative strength</span>
+    <span class="stat-value"><em class="{{ 't-buy' if strength.third == 'top' else 't-sell' if strength.third == 'bottom' else '' }}">{{ strength.third }}</em> <small>{{ strength.rank }}/{{ strength.n }}</small></span>
+    <span class="stat-sub">{{ strength.grp }}, 12 months to {{ strength.month }} skipping the last: {{ "%+.0f"|format(strength.score * 100) }}%{% if strength.value is not none %}, cheaper than {{ "%.0f"|format(strength.value * 100) }}% of the group{% endif %}</span>
+    <span class="help">Where this asset's past year stands inside its group, ranked once a month. Historically the top third of each equity-like group beat the bottom third the next month; it says nothing about tomorrow. The <a href="/strength">Strength page</a> keeps the forward record.</span>
+  </div>
+  {% endif %}
   {% if watched_acc %}
   <div class="stat fade">
     <span class="stat-label">Watched Q ({{ watched_acc.n }} decided)</span>

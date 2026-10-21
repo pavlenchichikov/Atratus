@@ -240,6 +240,18 @@ def sector_momentum(weeks=4):
         return []
 
 
+@ttl_cache(1800, stale_ok=True)
+def rel_strength():
+    """{"rows": {asset: ranking row} of the newest stored month, "paper": record,
+    "sizes": {grp: book size}}; empty on failure. Changes once a month, so the long
+    ttl costs nothing."""
+    try:
+        from core import rel_strength as rs
+        return {"rows": rs.latest(), "paper": rs.paper(), "sizes": rs.sizes()}
+    except Exception:
+        return {"rows": {}, "paper": {"months": [], "total": None}, "sizes": {}}
+
+
 @ttl_cache(900, stale_ok=True)
 def sector_heatmap(weeks=8):
     """Sector-by-week return matrix shaped for an ECharts heatmap.

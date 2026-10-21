@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Strength | Atratus{% endblock %}
+{% block content %}
+
+<h1 class="fade">Relative strength</h1>
+<p class="lead fade">Each group ranked once a month by the return of the past 12 months, skipping the latest one
+  (Moscow names: together with cheapness). Hold the top third with equal weights for a month: 2000-2026 that earned
+  +1.15% a month against +0.84% for holding everything, worst drawdown -36% against -44%.
+  On the history in market.db the top third of every equity-like group beat the bottom third over the
+  next month (five groups as one book: +0.50% a month, t 3.91). Currencies, commodities and crypto showed
+  nothing and are not ranked. This compares an asset with its neighbours; it is not a call on tomorrow.</p>
+
+<section class="panel fade">
+  <div class="panel-head"><h2>Forward record</h2></div>
+  <p class="dim">Top third of each group against the group's average over the month after each ranking.
+    Written once per closed month by the data update, never recomputed.</p>
+  {% if paper.months %}
+  <table class="grid">
+    <thead><tr><th>Month</th><th class="num">Top third vs group</th>{% for g in paper.months[0].groups %}<th class="num">{{ g.grp }}</th>{% endfor %}</tr></thead>
+    <tbody>
+      {% for m in paper.months %}
+      <tr>
+        <td class="mono">{{ m.month }}{% if m.running %} <span class="dim">(running)</span>{% endif %}</td>
+        <td class="num mono {{ 't-buy' if m.excess > 0 else 't-sell' }}">{{ "%+.2f"|format(m.excess * 100) }}%</td>
+        {% for g in m.groups %}<td class="num mono {{ 't-buy' if g.excess > 0 else 't-sell' }}">{{ "%+.1f"|format(g.excess * 100) }}</td>{% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if paper.total %}
+  <p class="mono">closed months {{ paper.total.months }}, mean {{ "%+.2f"|format(paper.total.mean * 100) }}%,
+    ahead in {{ paper.total.wins }}{% if paper.total.t is not none %}, t {{ "%.2f"|format(paper.total.t) }}{% endif %}.
+    Several months are needed before this says anything.</p>
+  {% endif %}
+  {% else %}
+  <p class="empty">Nothing scored yet: a ranking is scored once the month after it has begun.</p>
+  {% endif %}
+</section>
+
+{% if groups %}
+{% for g, rows in groups.items() %}
+<section class="panel fade">
+  <div class="panel-head"><h2>{{ g }} <span class="dim">({{ rows | length }}, as of {{ month }})</span></h2></div>
+  {% if sizes.get(g) %}{% set s = sizes[g] %}
+  <p class="mono">Book size this month: <b class="{{ 't-buy' if s.scale >= 1 else 't-sell' }}">{{ "%.0f"|format(s.scale * 100) }}%</b>
+    of usual <span class="dim">(members' HAR range {{ "%.2f"|format(s.har_now * 100) }}% a day against a usual
+    {{ "%.2f"|format(s.har_median * 100) }}%; in history this cut the worst drawdown of this group's book)</span></p>
+  {% endif %}
+  {% if g == 'RUS' %}<p class="dim">Ranked on the past year and cheapness together (Smart-Lab IFRS: P/BV, EV/EBITDA, P/E,
+    each report counted from its publication date).</p>{% endif %}
+  <table class="grid">
+    <thead><tr><th class="num">#</th><th>Asset</th><th class="num">12 months, skip 1</th>{% if g == 'RUS' %}<th class="num">Cheapness</th>{% endif %}<th>Third</th></tr></thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td class="num mono">{{ r.rank }}</td>
+        <td><a class="asset-link" href="/asset/{{ r.asset }}">{{ r.asset }}</a></td>
+        <td class="num mono {{ 't-buy' if r.score > 0 else 't-sell' }}">{{ "%+.1f"|format(r.score * 100) }}%</td>
+        {% if g == 'RUS' %}<td class="num mono">{{ "%.0f"|format(r.value * 100) ~ "%" if r.value is not none else "-" }}</td>{% endif %}
+        <td><span class="chip chip-{{ 'BUY' if r.third == 'top' else 'SELL' if r.third == 'bottom' else 'WAIT' }}">{{ r.third }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endfor %}
+{% else %}
+<p class="empty">No ranking stored yet. The data update writes one after each month closes, or run
+  <code>python -m core.rel_strength --record</code>.</p>
+{% endif %}
+
+{% endblock %}

@@ -672,6 +672,7 @@ def test_fetch_event_rows_merges_earnings_and_macro(monkeypatch, tmp_path):
     monkeypatch.setattr(push_signals, "FULL_ASSET_MAP", {"AAPL": "AAPL"},
                         raising=False)
     monkeypatch.setattr(core_events, "MACRO_PATH", str(macro))
+    monkeypatch.setattr(core_events, "month_turn", lambda today: [])
     monkeypatch.setattr(core_events, "_yf_calendar",
                         lambda symbol, session: {
                             "Earnings Date": ["2026-08-05", "2026-08-09"]})
@@ -691,6 +692,7 @@ def test_fetch_event_rows_drops_events_past_the_horizon(monkeypatch, tmp_path):
                      encoding="utf-8")
     monkeypatch.setattr(push_signals, "FULL_ASSET_MAP", {}, raising=False)
     monkeypatch.setattr(core_events, "MACRO_PATH", str(macro))
+    monkeypatch.setattr(core_events, "month_turn", lambda today: [])
     monkeypatch.setattr(push_signals, "yf_session", lambda: None,
                         raising=False)
     assert fetch_event_rows_today(push_signals, []) == []
@@ -703,6 +705,7 @@ def test_fetch_event_rows_survives_a_dead_session(monkeypatch, tmp_path):
     monkeypatch.setattr(push_signals, "FULL_ASSET_MAP", {"AAPL": "AAPL"},
                         raising=False)
     monkeypatch.setattr(core_events, "MACRO_PATH", str(macro))
+    monkeypatch.setattr(core_events, "month_turn", lambda today: [])
 
     def boom():
         raise RuntimeError("no route")

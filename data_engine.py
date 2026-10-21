@@ -1401,6 +1401,19 @@ def main():
     except Exception as exc:
         print(f'  !! MOEX gauges not fetched: {exc} - run moex_macro_fetch.py by hand')
 
+    # once a month has closed, its relative-strength ranking is stored for the
+    # forward paper record (core/rel_strength.py); a later run of the month is a no-op
+    print()
+    print('  RELATIVE STRENGTH')
+    print('  ' + '-' * (W - 2))
+    try:
+        from core import rel_strength
+        # first run of a month: Smart-Lab IFRS pages for the RUS cheapness (~20 min)
+        month, n = rel_strength.record()
+        print(f'  {month}: ' + (f'{n} assets ranked' if n else 'already stored'))
+    except Exception as exc:
+        print(f'  !! ranking not stored: {exc} - run python -m core.rel_strength --record')
+
     # -- SUMMARY ------------------------------------------------------------
     elapsed = time.time() - t_start
     print()

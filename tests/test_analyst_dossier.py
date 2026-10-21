@@ -45,6 +45,7 @@ def _no_network(monkeypatch):
     monkeypatch.setattr("core.events.earnings_for",
                         lambda symbols_by_asset, session=None, fetch=None: {})
     monkeypatch.setattr("core.events.load_macro", lambda path=None: [])
+    monkeypatch.setattr("core.events.month_turn", lambda today: [])
     # The profile and the headlines reach yfinance and the news feeds, so they
     # are stubbed at the dossier's own boundary. One seam per source.
     from core.analyst import dossier as _d

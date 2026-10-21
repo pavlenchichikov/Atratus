@@ -961,6 +961,7 @@ def asset_page(request: Request, name: str):
         "guru": dashboard.guru_for_asset(name),
         "intraday": dashboard.intraday_for_asset(name),
         "clean_acc": ((dashboard.signal_noise() or {}).get("per_asset") or {}).get(name),
+        "strength": dashboard.rel_strength()["rows"].get(name),
         "payoff": _payoff_context(name, asset_levels.get("atr"),
                                   asset_levels.get("close")),
         "analyst": _analyst_for_asset(name),
@@ -1524,6 +1525,18 @@ def sectors_page(request: Request):
     return templates.TemplateResponse(request, "sectors.html", {
         "momentum": dashboard.sector_momentum(),
         "heatmap": dashboard.sector_heatmap(),
+    })
+
+
+@app.get("/strength", response_class=HTMLResponse)
+def strength_page(request: Request):
+    rs = dashboard.rel_strength()
+    by = {}
+    for r in sorted(rs["rows"].values(), key=lambda r: (r["grp"], r["rank"])):
+        by.setdefault(r["grp"], []).append(r)
+    return templates.TemplateResponse(request, "strength.html", {
+        "groups": by, "paper": rs["paper"], "sizes": rs.get("sizes", {}),
+        "month": next(iter(rs["rows"].values()))["month"] if rs["rows"] else None,
     })
 
 
