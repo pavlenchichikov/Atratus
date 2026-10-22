@@ -935,6 +935,7 @@ def asset_page(request: Request, name: str):
         "levels": asset_levels,
         "range": levels_mod.range_forecast(bars60, weekdays_only=moex),
         "moves": moves,
+        "close": history[-1]["close"] if history else None,
         "levels_policy": levels_mod.policy_evidence(),
         "tail": tail,
         "tail_regime": dashboard.tail_regime(tail, soft_cap, hard_cap),

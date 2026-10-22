@@ -20,6 +20,34 @@
   </div>
   {% endif %}
 </div>
+
+{# The three answers, first: which way (timing), which asset in its group (model rank),
+   how far the price usually goes. Everything below is detail and starts folded. #}
+{% set r20 = (rank_rows | selectattr("h", "equalto", 20) | list | first) if rank_rows else none %}
+{# one yardstick on the card: the rank panel's 20-day band when ranked, else the 500-day one #}
+{% set mv20 = {'typical': r20.move} if r20 and r20.move else (moves.get(20) if moves else none) %}
+{% set close = r20.close if r20 and r20.move else close %}
+<section class="panel fade summary">
+  <div class="statgrid">
+    <div class="stat">
+      <span class="stat-label">Direction (timing)</span>
+      <span class="stat-value">{% if current %}{% set sd = levels.side if levels and levels.side is defined and levels.side is not none else (1 if current.signal == 'BUY' else -1 if current.signal == 'SELL' else 0) %}<em class="{{ 't-buy' if sd > 0 else 't-sell' if sd < 0 else '' }}">{{ 'LONG' if sd > 0 else 'SHORT' if sd < 0 else 'OUT' }}</em>{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if current %}{{ current.timing_label ~ ', ' if current.timing_label }}for {{ current.for_date or '?' }}{% if position and position.state != 'FLAT' %}, {{ position.state }} since {{ position.since }}{% if position.ret is not none %} ({{ "%+.1f"|format(position.ret * 100) }}%){% endif %}{% endif %}{% else %}no forecast yet{% endif %}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Place in group, 20 days</span>
+      <span class="stat-value">{% if r20 %}<em class="{{ 't-buy' if r20.third == 'top' else 't-sell' if r20.third == 'bottom' else '' }}">{{ r20.third }} third</em> <small>{{ r20.rank }}/{{ r20.n }}</small>{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if r20 and r20.excess is not none %}usually {{ "%+.1f"|format(r20.excess * 100) }}% vs {{ r20.grp }} over 20 days{% elif r20 %}vs {{ r20.grp }}{% else %}not ranked (only US, EU, ETF, Moscow stocks){% endif %}{% if rank_timing %}; {{ 'agrees with the timing' if rank_timing.tag == 'with' else 'against the timing' if rank_timing.tag == 'against' else 'neutral to the timing' }}{% endif %}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Usual range, 20 days</span>
+      <span class="stat-value mono">{% if mv20 and mv20.typical and close %}{{ "%.4g"|format(close * (1 - mv20.typical)) }} - {{ "%.4g"|format(close * (1 + mv20.typical)) }}{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if mv20 and mv20.typical and close %}close {{ "%.4g"|format(close) }}, &plusmn;{{ "%.1f"|format(mv20.typical * 100) }}%, half of past 20-day moves stayed inside{% endif %}</span>
+    </div>
+  </div>
+  <p class="dim">Direction comes from the timing policy; the group place does not say up or down, only whether this asset tends
+    to do better than its neighbours. Details below: click a title to open it.</p>
+</section>
 {% if current %}
 <p class="help">How to read the header: the signal is the model's call for the
   session of <b>{{ current.for_date or '?' }}</b>, made from the close of {{ current.date }}.
@@ -538,7 +566,7 @@
       {% endfor %}
     </tbody>
   </table>
-  <p class="dim">As of {{ rank_rows[0].date }}, close {{ "%.2f"|format(rank_rows[0].close) }}. Forecast and place: where the model puts
+  <p class="dim">As of {{ rank_rows[0].date }}, {% if rank_rows[0].close %}close {{ "%.2f"|format(rank_rows[0].close) }}{% endif %}. Forecast and place: where the model puts
     this asset inside its group over each horizon (top / bottom third). Past columns: what that third of the group actually did
     over the same horizon, out of sample 2006-2026, against the group's average; most assets miss the mean, so even the top third
     beats it less than half the time while still gaining on average. The model does NOT forecast the price direction: the price
@@ -548,7 +576,7 @@
 {% endif %}
 
 <section class="panel fade">
-  <div class="panel-head" data-fold="panel">
+  <div class="panel-head" data-fold="panel" data-open>
     <h2>Price</h2>
     <div class="ranges">
       <button class="fbtn rbtn" data-days="30">30d</button>
@@ -829,7 +857,7 @@ fetch("/api/ohlc/{{ asset }}?days=120")
     if (btn) btn.textContent = hidden ? 'Show how-to-read notes' : 'Hide how-to-read notes';
   }
   var hidden = false;
-  try { hidden = localStorage.getItem('atratus-hide-help') === '1'; } catch (e) {}
+  try { hidden = localStorage.getItem('atratus-hide-help') !== '0'; } catch (e) {}
   apply(hidden);
   if (btn) btn.addEventListener('click', function () {
     hidden = !hidden;
@@ -846,13 +874,15 @@ fetch("/api/ohlc/{{ asset }}?days=120")
   function put(k, v) { try { localStorage.setItem('atratus-fold:' + k, v); } catch (e) {} }
   document.querySelectorAll('details.fold').forEach(function (d) {
     var k = 'd:' + d.dataset.fold;
-    if (get(k) === '1') d.open = false;
+    var s = get(k);
+    d.open = s === '0' || (s === null && d.hasAttribute('data-open'));
     d.addEventListener('toggle', function () { put(k, d.open ? '0' : '1'); });
   });
   document.querySelectorAll('.panel-head[data-fold]').forEach(function (h) {
     var sec = h.parentElement, t = h.querySelector('h2');
     var k = 'p:' + (t ? t.textContent.trim() : '');
-    if (get(k) === '1') sec.classList.add('folded');
+    var s = get(k);
+    if (s === '1' || (s === null && !h.hasAttribute('data-open'))) sec.classList.add('folded');
     h.addEventListener('click', function (ev) {
       if (ev.target.closest('button, a, input, select')) return;
       sec.classList.toggle('folded');

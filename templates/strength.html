@@ -3,12 +3,33 @@
 {% block content %}
 
 <h1 class="fade">Relative strength</h1>
-<p class="lead fade">Each group ranked once a month by the return of the past 12 months, skipping the latest one
-  (Moscow names: together with cheapness). Hold the top third with equal weights for a month: 2000-2026 that earned
-  +1.15% a month against +0.84% for holding everything, worst drawdown -36% against -44%.
-  On the history in market.db the top third of every equity-like group beat the bottom third over the
-  next month (five groups as one book: +0.50% a month, t 3.91). Currencies, commodities and crypto showed
-  nothing and are not ranked. This compares an asset with its neighbours; it is not a call on tomorrow.</p>
+<p class="lead fade">Which assets to hold inside each group this month. Ranked once a month by the past 12 months
+  (skipping the latest; Moscow names together with cheapness). It picks the stronger names in a group; it does not say
+  whether the group goes up or down.</p>
+
+{% if groups %}
+<section class="panel fade">
+  <div class="panel-head"><h2>Hold this month <span class="dim">({{ month }})</span></h2></div>
+  <table class="grid">
+    <thead><tr><th>Group</th><th class="num">Book size</th><th>Hold, equal weights</th><th class="num">Each</th></tr></thead>
+    <tbody>
+      {% for g, rows in groups.items() %}{% set top = rows | selectattr("third", "equalto", "top") | list %}
+      {% set sc = sizes[g].scale if sizes.get(g) else 1.0 %}
+      <tr><td>{{ g }}</td>
+        <td class="num mono {{ 't-sell' if sc < 1 else '' }}">{{ "%.0f"|format(sc * 100) }}%</td>
+        <td>{% for r in top %}<a class="asset-link" href="/asset/{{ r.asset }}">{{ r.asset }}</a>{{ ", " if not loop.last }}{% endfor %}</td>
+        <td class="num mono">{{ "%.1f"|format(sc * 100 / (top | length)) ~ "%" if top else "-" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="dim">Book size: below 100% when the group is more volatile than usual (HAR range); "each" is the share of
+    that group's money per name. Rebalance once a month. History 2000-2026: the top third earned +1.15% a month against
+    +0.84% for the whole group, worst drawdown -36% against -44%. Currencies, commodities and crypto are not ranked
+    (nothing found there).</p>
+</section>
+{% endif %}
+
+<details class="fold"><summary>Details: live record, model rank, full lists</summary>
 
 <section class="panel fade">
   <div class="panel-head"><h2>Forward record</h2></div>
@@ -117,4 +138,5 @@
   <code>python -m core.rel_strength --record</code>.</p>
 {% endif %}
 
+</details>
 {% endblock %}

@@ -13,6 +13,7 @@
       onchange="this.form.submit()"> actionable only</label>
     <label><input type="checkbox" name="proven_ta" value="1" {% if proven_ta %}checked{% endif %}
       onchange="this.form.submit()"> only proven TA</label>
+    <input type="search" id="today-search" placeholder="Find asset..." autocomplete="off" spellcheck="false">
   </form>
 </div>
 
@@ -23,7 +24,7 @@
       <th>Move / hold</th><th>Entry zone</th><th>Stop</th><th>Now</th><th>Date</th></tr></thead>
     <tbody>
     {% for t in tickets %}
-      <tr>
+      <tr data-asset="{{ t.asset }}">
         <td><a href="/asset/{{ t.asset }}">{{ t.asset }}</a> <span class="dim">{{ t.cat }}</span></td>
         <td><b class="rec rec-{{ t.headline|replace(' ', '-')|lower }}">{{ t.headline }}</b>
           <div class="dim">{{ t.reason }}</div></td>
@@ -39,6 +40,7 @@
     {% endfor %}
     </tbody>
   </table>
+  <p class="empty" id="today-none" hidden>No asset matches.</p>
   {% else %}
   <p class="empty">No recommendations yet: the journal is empty or still being read.</p>
   {% endif %}
@@ -48,4 +50,23 @@
   The Models column is the raw call it was derived from. Now is where the last hourly
   price stands against the entry zone and stop; refresh the hourly bars on the asset card.</p>
 </section>
+<script>
+// Filters the rows already on the page as you type; the class and checkbox filters still apply.
+(function () {
+  var box = document.getElementById('today-search');
+  if (!box) return;
+  box.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+  box.addEventListener('input', function () {
+    var q = box.value.trim().toUpperCase(), shown = 0;
+    document.querySelectorAll('tr[data-asset]').forEach(function (tr) {
+      var hit = tr.dataset.asset.toUpperCase().indexOf(q) !== -1;
+      tr.hidden = !hit;
+      if (hit) shown++;
+    });
+    var none = document.getElementById('today-none');
+    if (none) none.hidden = shown > 0;
+  });
+  box.focus();
+})();
+</script>
 {% endblock %}

@@ -1413,3 +1413,22 @@ body { padding-bottom: 30px; }
 .ta-glossary dt { color: var(--dim); }
 .ta-glossary dd { margin: 0; }
 @media (max-width: 600px) { .ta-glossary dl { grid-template-columns: 1fr; } .ta-glossary dd { margin-bottom: .4em; } }
+
+/* the secondary pages, behind "More" */
+.topbar nav { align-items: center; }
+.nav-more { position: relative; }
+.nav-more > summary {
+  list-style: none; cursor: pointer; font-family: var(--cond); font-size: 15px; font-weight: 600;
+  letter-spacing: 1.5px; text-transform: uppercase; color: var(--dim); padding: 4px 12px; border-radius: 3px;
+}
+.nav-more > summary::-webkit-details-marker { display: none; }
+.nav-more > summary::after { content: " \25BE"; opacity: .6; }
+.nav-more > summary:hover { color: var(--text); }
+.nav-more > summary.active { color: var(--amber); background: rgba(227, 162, 58, 0.08); }
+.nav-menu {
+  position: absolute; top: 100%; left: 0; z-index: 50; display: flex; flex-direction: column;
+  min-width: 170px; padding: 6px; background: var(--panel, #111); border: 1px solid var(--line, #333); border-radius: 4px;
+}
+
+details.fold { margin: .6em 0; }
+details.fold > summary { cursor: pointer; font-weight: 600; padding: .25em 0; user-select: none; }

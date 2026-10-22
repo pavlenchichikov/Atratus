@@ -28,24 +28,28 @@
     <div class="topbar-inner">
       <a class="brand" href="/"><span class="brand-mark">A</span><span class="brand-word">TRATUS</span><span class="brand-dot"></span></a>
       <nav>
-        <a href="/" {% if request.url.path == '/' %}class="active"{% endif %}>Radar</a>
         <a href="/today" {% if request.url.path == '/today' %}class="active"{% endif %}>Today</a>
-        <a href="/ta" {% if request.url.path == '/ta' %}class="active"{% endif %}>TA</a>
-        <a href="/intraday" {% if request.url.path == '/intraday' %}class="active"{% endif %}>Intraday</a>
-        <a href="/market" {% if request.url.path == '/market' %}class="active"{% endif %}>Market</a>
-        <a href="/sectors" {% if request.url.path == '/sectors' %}class="active"{% endif %}>Sectors</a>
+        <a href="/" {% if request.url.path == '/' %}class="active"{% endif %}>Radar</a>
         <a href="/strength" {% if request.url.path == '/strength' %}class="active"{% endif %}>Strength</a>
-        <a href="/correlations" {% if request.url.path == '/correlations' %}class="active"{% endif %}>Correlations</a>
-        <a href="/performance" {% if request.url.path == '/performance' %}class="active"{% endif %}>Accuracy</a>
-        <a href="/news" {% if request.url.path == '/news' %}class="active"{% endif %}>News</a>
-        <a href="/guru" {% if request.url.path == '/guru' %}class="active"{% endif %}>Guru</a>
-        <a href="/models" {% if request.url.path == '/models' %}class="active"{% endif %}>Models</a>
-        <a href="/risk" {% if request.url.path == '/risk' %}class="active"{% endif %}>Risk</a>
-        <a href="/levels" {% if request.url.path == '/levels' %}class="active"{% endif %}>Levels</a>
         <a href="/portfolio" {% if request.url.path == '/portfolio' %}class="active"{% endif %}>Portfolio</a>
-        <a href="/whatif" {% if request.url.path == '/whatif' %}class="active"{% endif %}>What-If</a>
-        <a href="/loop" {% if request.url.path == '/loop' %}class="active"{% endif %}>Loop</a>
-        <a href="/analyst" {% if request.url.path == '/analyst' %}class="active"{% endif %}>Analyst</a>
+        <a href="/performance" {% if request.url.path == '/performance' %}class="active"{% endif %}>Accuracy</a>
+        <details class="nav-more"><summary {% if request.url.path in ['/ta', '/intraday', '/market', '/sectors', '/correlations', '/news', '/guru', '/models', '/risk', '/levels', '/whatif', '/loop', '/analyst'] %}class="active"{% endif %}>More</summary>
+          <div class="nav-menu">
+            <a href="/ta" {% if request.url.path == '/ta' %}class="active"{% endif %}>TA</a>
+            <a href="/intraday" {% if request.url.path == '/intraday' %}class="active"{% endif %}>Intraday</a>
+            <a href="/market" {% if request.url.path == '/market' %}class="active"{% endif %}>Market</a>
+            <a href="/sectors" {% if request.url.path == '/sectors' %}class="active"{% endif %}>Sectors</a>
+            <a href="/correlations" {% if request.url.path == '/correlations' %}class="active"{% endif %}>Correlations</a>
+            <a href="/news" {% if request.url.path == '/news' %}class="active"{% endif %}>News</a>
+            <a href="/guru" {% if request.url.path == '/guru' %}class="active"{% endif %}>Guru</a>
+            <a href="/models" {% if request.url.path == '/models' %}class="active"{% endif %}>Models</a>
+            <a href="/risk" {% if request.url.path == '/risk' %}class="active"{% endif %}>Risk</a>
+            <a href="/levels" {% if request.url.path == '/levels' %}class="active"{% endif %}>Levels</a>
+            <a href="/whatif" {% if request.url.path == '/whatif' %}class="active"{% endif %}>What-If</a>
+            <a href="/loop" {% if request.url.path == '/loop' %}class="active"{% endif %}>Loop</a>
+            <a href="/analyst" {% if request.url.path == '/analyst' %}class="active"{% endif %}>Analyst</a>
+          </div>
+        </details>
       </nav>
       <div class="topbar-right">
         <span class="leds" id="leds" aria-hidden="true">
@@ -73,5 +77,8 @@
     </div>
   </div>
   <script src="/static/js/fx.js"></script>
+  <script>document.addEventListener("click", function (e) {
+    document.querySelectorAll(".nav-more[open]").forEach(function (d) { if (!d.contains(e.target)) d.open = false; });
+  });</script>
 </body>
 </html>
