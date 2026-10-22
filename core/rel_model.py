@@ -17,7 +17,9 @@ fell to +0.17% (t 0.90), so the history is disputed; the forward log is the judg
 
 Every data update writes today's ranking once per horizon into rel_model_log. A row
 is scored once h bars have passed after its entry close: excess over the logged
-group's mean, and correct = (probability > 0.5) == (excess > 0). Nothing is rescored.
+group's mean, and correct = (probability above the group's median that day) == (excess
+above the group's median). Not the side of 50%: the label is "beats the mean", which most
+assets miss, so probabilities sit below 0.5 (all Moscow rows on 2026-10-20). Nothing is rescored.
 
 rel_model_hist holds OUT-OF-SAMPLE probabilities for the past (walk forward, refit
 every 2 years, h-bar embargo), so the probabilities can be a model input
@@ -300,7 +302,9 @@ def scored(db_path=None):
     if log.empty:
         return log
     log["excess"] = log.fwd - log.groupby(["date", "grp", "h"]).fwd.transform("mean")
-    log["correct"] = ((log.prob > 0.5) == (log.excess > 0)).astype(int)
+    g = log.groupby(["date", "grp", "h"])
+    log["correct"] = ((log.prob > g.prob.transform("median"))
+                      == (log.excess > g.excess.transform("median"))).astype(int)
     return log
 
 
@@ -345,7 +349,7 @@ def main(argv=None):
         print("    top   : " + ", ".join("%s %.2f" % (a, p) for a, p in zip(top.asset, top.prob)))
         print("    bottom: " + ", ".join("%s %.2f" % (a, p) for a, p in zip(bot.asset, bot.prob)))
     rec = record_summary()
-    print("\n  FORWARD RECORD (each call checked h bars after entry; correct = side of 50% matches the excess)")
+    print("\n  FORWARD RECORD (each call checked h bars after entry; correct = upper/lower half of the group as called)")
     if not rec:
         print("    nothing scored yet: the first 5-day rows are scored a week after they were logged")
         return

@@ -41,7 +41,7 @@
   <div class="panel-head"><h2>Model rank, 5 to 250 days</h2></div>
   <p class="dim">CatBoost on the project's features, one model per horizon: the probability that an asset beats
     its group over the next 5, 10, 20, 60, 120 or 250 trading days (US stocks, EU stocks, ETFs, Moscow). Logged every data
-    update; each row is scored h bars after entry. Correct = the side of 50% matches whether it beat the group.</p>
+    update; each row is scored h bars after entry. Correct = the asset landed in the half of its group the model put it in (probabilities run below 50%, so the rank counts, not the side of 50%).</p>
   {% set rec = model.record %}
   {% if rec %}
   <table class="grid">
