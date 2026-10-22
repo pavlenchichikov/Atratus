@@ -466,7 +466,8 @@
     {% set m20 = model_rank.get(20) or model_rank.values() | first %}
     <span class="stat-label">Model rank vs {{ m20.grp }}</span>
     <span class="stat-value"><em class="{{ 't-buy' if m20.third == 'top' else 't-sell' if m20.third == 'bottom' else '' }}">{{ m20.third }}</em> <small>{{ m20.rank }}/{{ m20.n }}, {{ m20.h }}d</small></span>
-    <span class="stat-sub">place in the group: {% for h, x in model_rank | dictsort %}{{ h }}d {{ x.rank }}{{ ", " if not loop.last }}{% endfor %} of {{ m20.n }} (as of {{ m20.date }})</span>
+    <span class="stat-sub">every horizon, with numbers and price levels, in the "Model rank by horizon" panel below</span>
+    {% if rank_timing %}<span class="stat-sub">timing {{ 'LONG' if rank_timing.side > 0 else 'SHORT' }}, rank {{ rank_timing.third }}: <em class="{{ 't-buy' if rank_timing.tag == 'with' else 't-sell' if rank_timing.tag == 'against' else '' }}">{{ 'confirmed by rank' if rank_timing.tag == 'with' else 'against the rank' if rank_timing.tag == 'against' else 'rank neutral' }}</em></span>{% endif %}
     <span class="help">CatBoost models' probability that this asset beats its group's average over the next 5 to 250 trading days. Their live record is on the Strength page: every logged call is checked against what happened.</span>
   </div>
   {% endif %}
@@ -515,6 +516,36 @@
   </div>
 </div>
 </details>
+
+{% if rank_rows %}
+<section class="panel fade">
+  <div class="panel-head" data-fold="panel"><h2>Model rank by horizon, vs {{ rank_rows[0].grp }}</h2></div>
+  <table class="grid mono">
+    <thead><tr><th>Horizon</th><th>Forecast</th><th class="num">Place</th>
+      <th class="num" title="the finding: how much this third outran (or lagged) its group on average over the horizon, out of sample 2006-2026. Asset move = group move + this">Expected vs group</th>
+      <th class="num" title="share of this third that beat its group's mean">Past: beat share</th>
+      <th class="num">Usual move</th><th class="num">Usual range, price</th><th class="num">1 in 10 beyond</th></tr></thead>
+    <tbody>
+      {% for r in rank_rows %}
+      <tr><td>{{ r.h }}d</td>
+        <td class="{{ 't-buy' if r.third == 'top' else 't-sell' if r.third == 'bottom' else 'dim' }}">{{ 'beats the group' if r.third == 'top' else 'lags the group' if r.third == 'bottom' else 'middle' }}</td>
+        <td class="num">{{ r.rank }}/{{ r.n }}</td>
+        <td class="num {{ 't-buy' if r.excess and r.excess > 0 else 't-sell' if r.excess else '' }}">{{ "%+.2f"|format(r.excess * 100) ~ "%" if r.excess is not none else "-" }}</td>
+        <td class="num">{{ "%.0f"|format(r.beat * 100) ~ "%" if r.beat is not none else "-" }}</td>
+        <td class="num">{% if r.move %}&plusmn;{{ "%.1f"|format(r.move * 100) }}%{% else %}-{% endif %}</td>
+        <td class="num">{{ "%.2f - %.2f"|format(r.lo, r.hi) if r.move else "-" }}</td>
+        <td class="num">{{ "%.2f / %.2f"|format(r.lo90, r.hi90) if r.move else "-" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="dim">As of {{ rank_rows[0].date }}, close {{ "%.2f"|format(rank_rows[0].close) }}. Forecast and place: where the model puts
+    this asset inside its group over each horizon (top / bottom third). Past columns: what that third of the group actually did
+    over the same horizon, out of sample 2006-2026, against the group's average; most assets miss the mean, so even the top third
+    beats it less than half the time while still gaining on average. The model does NOT forecast the price direction: the price
+    columns are the usual close-to-close move over the horizon (half of past stretches moved less, scaled to today's volatility)
+    and where it puts the price either way. Live record: the Strength page.</p>
+</section>
+{% endif %}
 
 <section class="panel fade">
   <div class="panel-head" data-fold="panel">

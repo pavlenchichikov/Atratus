@@ -963,12 +963,40 @@ def asset_page(request: Request, name: str):
         "clean_acc": ((dashboard.signal_noise() or {}).get("per_asset") or {}).get(name),
         "strength": dashboard.rel_strength()["rows"].get(name),
         "model_rank": dashboard.rel_model()["rows"].get(name),
+        "rank_rows": _rank_rows(name, moex),
+        "rank_timing": dashboard.rel_model().get("synergy", {}).get("current", {}).get(name),
         "payoff": _payoff_context(name, asset_levels.get("atr"),
                                   asset_levels.get("close")),
         "analyst": _analyst_for_asset(name),
         "analyst_all": analyst_all,
         "analyst_intraday": _analyst_intraday_for_asset(name),
     })
+
+
+def _rank_rows(name, moex):
+    """Model rank per horizon for the card: place, what that third did out of sample,
+    and the usual move over the horizon as price levels. [] when not ranked."""
+    mr = dashboard.rel_model()["rows"].get(name)
+    if not mr:
+        return []
+    from core import rel_model
+    try:
+        calib = rel_model.calibration()
+    except Exception:
+        calib = {}
+    bars = track_record.ohlc_series(name, days=1600)
+    close = bars[-1]["close"] if bars else None
+    out = []
+    for h, x in sorted(mr.items()):
+        c = (calib.get(x["grp"]) or {}).get(h, {}).get(x["third"]) or {}
+        mv = levels_mod.move_band(bars, h, weekdays_only=moex) if close else None
+        r = dict(x, h=h, excess=c.get("excess"), beat=c.get("beat"), close=close,
+                 move=mv["typical"] if mv else None)
+        if mv:
+            r.update(lo=close * (1 - mv["typical"]), hi=close * (1 + mv["typical"]),
+                     lo90=close * (1 - mv["q90"]), hi90=close * (1 + mv["q90"]))
+        out.append(r)
+    return out
 
 
 @app.post("/api/intraday/{asset}/refresh")

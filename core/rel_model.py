@@ -216,6 +216,7 @@ def record(db_path=None, log=print):
     if any(m is None or (dt.date.today() - dt.date.fromisoformat(m["trained"])).days > REFIT_DAYS
            for m in metas.values()):
         train(db_path, log=log)
+        calibration(db_path, refresh=True)
         metas = {h: _meta(h) for h in HORIZONS}
     members = _members()
     with closing(sqlite3.connect(db_path or rel_strength.DB_PATH)) as con:
@@ -324,6 +325,116 @@ def record_summary(db_path=None):
                 "spread": float(sp.mean()) if len(sp) else None, "t": t}
     return {int(h): {"groups": [dict(grp=g, **one(x, h)) for g, x in sh.groupby("grp")], "total": one(sh, h)}
             for h, sh in s.groupby("h")}
+
+
+def _thirds(con, h=20):
+    """(date, asset, third) of every ranking at horizon h: the out-of-sample history,
+    then the live log, thirds cut the way record() cuts them."""
+    members = _members()
+    parts = []
+    for tbl in (HIST, TABLE):
+        try:
+            parts.append(pd.read_sql(f"SELECT date, asset, prob FROM {tbl} WHERE h = ?", con, params=(h,)))
+        except Exception:
+            pass
+    if not parts:
+        return pd.DataFrame(columns=["date", "asset", "third"])
+    p = pd.concat(parts).drop_duplicates(["date", "asset"], keep="last")
+    p["grp"] = p.asset.map(members)
+    p = p.dropna(subset=["grp"])
+    p["n"] = p.groupby(["date", "grp"]).prob.transform("size")
+    p["pos"] = p.groupby(["date", "grp"]).prob.rank(ascending=False, method="first")
+    k = (p.n // 3).clip(lower=2)
+    p["third"] = "mid"
+    p.loc[p.pos <= k, "third"] = "top"
+    p.loc[p.pos > p.n - k, "third"] = "bottom"
+    return p[p.n >= MIN_GROUP][["date", "asset", "third"]].reset_index(drop=True)
+
+
+CALIB = os.path.join(MODEL_DIR, "rel_model_calib.json")
+
+
+def calibration(db_path=None, refresh=False):
+    """{grp: {h: {third: {"excess", "beat", "n"}}}}: what each third of the out-of-sample
+    history went on to do over h bars (entry the close after the ranking day), excess over
+    the group's mean and the share that beat it. Read from CALIB; rebuilt when `refresh`
+    or the file is missing (a minute or two; record() refreshes it monthly)."""
+    if not refresh and os.path.exists(CALIB):
+        with open(CALIB, encoding="utf-8") as fh:
+            return {g: {int(h): v for h, v in per.items()} for g, per in json.load(fh)["groups"].items()}
+    members = _members()
+    out = {}
+    with closing(sqlite3.connect(db_path or rel_strength.DB_PATH)) as con:
+        closes = {a: d.close for a in members if (d := _bars(con, a)) is not None and len(d)}
+        for h in HORIZONS:
+            th = _thirds(con, h)
+            th = th[th.asset.isin(closes)]
+            fwd = []
+            for a, x in th.groupby("asset"):
+                c = closes[a]
+                i = c.index.searchsorted(pd.to_datetime(x.date))
+                ok = i + h + 1 < len(c)
+                f = pd.Series(float("nan"), index=x.index)
+                f[ok] = c.to_numpy()[i[ok] + h + 1] / c.to_numpy()[i[ok] + 1] - 1
+                fwd.append(f)
+            th["fwd"] = pd.concat(fwd)
+            th = th[th.fwd.abs() < 2]
+            th["grp"] = th.asset.map(members)
+            th["ex"] = th.fwd - th.groupby(["date", "grp"]).fwd.transform("mean")
+            for (g, t), x in th.groupby(["grp", "third"]):
+                out.setdefault(g, {}).setdefault(h, {})[t] = {
+                    "excess": float(x.ex.mean()), "beat": float((x.ex > 0).mean()), "n": int(x.date.nunique())}
+    with open(CALIB, "w", encoding="utf-8") as fh:
+        json.dump({"built": dt.date.today().isoformat(), "groups": out}, fh, indent=1)
+    return out
+
+
+def synergy(db_path=None, h=20):
+    """The served timing position on each logged bar, split by the asset's model-rank
+    third (as of that bar, at most 10 days old): "with" = LONG in the top third or SHORT
+    in the bottom, "against" = the reverse. The bar earns side * next day's return.
+    Returns {"rows": [...], "current": {asset: {"side", "third", "tag"}}}."""
+    from core.policy_report import _SIDE, _timing_sides
+    members = _members()
+    with closing(sqlite3.connect(db_path or rel_strength.DB_PATH)) as con:
+        try:
+            log = pd.read_sql("SELECT date, asset, signal, timing_action, actual_next_ret FROM prediction_log "
+                              "WHERE timing_action IS NOT NULL ORDER BY date", con)
+        except Exception:
+            return {"rows": [], "current": {}}
+        th = _thirds(con, h)
+    log = log[log.asset.isin(members)]
+    if log.empty or th.empty:
+        return {"rows": [], "current": {}}
+    log["side"] = 0
+    for idx in log.groupby("asset").groups.values():
+        x = log.loc[idx]
+        log.loc[idx, "side"] = _timing_sides([_SIDE.get((s or "").upper(), 0) for s in x.signal],
+                                             list(x.timing_action))
+    log["date"] = pd.to_datetime(log.date)
+    th["date"] = pd.to_datetime(th.date)
+    log = pd.merge_asof(log.sort_values("date"), th.sort_values("date"), on="date", by="asset",
+                        tolerance=pd.Timedelta(days=10))
+    agree = {(1, "top"): "with", (-1, "bottom"): "with", (1, "bottom"): "against", (-1, "top"): "against"}
+    log["tag"] = [agree.get((s, t), "mid") if isinstance(t, str) else None for s, t in zip(log.side, log.third)]
+    cur = log.sort_values("date").groupby("asset").tail(1)
+    current = {a: {"side": int(s), "third": t, "tag": g} for a, s, t, g in zip(cur.asset, cur.side, cur.third, cur.tag)
+               if s and g}
+    held = log[(log.side != 0) & log.tag.notna() & log.actual_next_ret.notna()].copy()
+    held["earn"] = held.side * held.actual_next_ret
+    rows = []
+    for side, name in ((1, "LONG"), (-1, "SHORT")):
+        for tag in ("with", "mid", "against", None):
+            x = held[(held.side == side) & ((held.tag == tag) if tag else True)]
+            if x.empty:
+                continue
+            daily = x.groupby("date").earn.mean()
+            t = (daily.mean() / daily.std() * math.sqrt(len(daily))
+                 if len(daily) > 2 and daily.std() else None)
+            rows.append({"side": name, "tag": tag or "all", "bars": len(x), "dates": int(daily.size),
+                         "hit": float((x.earn > 0).mean()), "ret": float(daily.mean()),
+                         "t": float(t) if t is not None else None})
+    return {"rows": rows, "current": current}
 
 
 def main(argv=None):

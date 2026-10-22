@@ -71,3 +71,25 @@ def test_the_input_reads_only_the_past_and_goes_stale(tmp_path):
     assert (out.relm_p5 == 0).all()
     other = add_relmodel_features(df.copy(), "gazp", create_engine("sqlite:///" + path))
     assert (other.relm_has == 0).all()
+
+
+def test_synergy_splits_timing_positions_by_rank_third(tmp_path, monkeypatch):
+    path = str(tmp_path / "s.db")
+    monkeypatch.setattr(rm, "_members", lambda: {f"A{k}": "ETFS" for k in range(6)})
+    with sqlite3.connect(path) as con:
+        con.execute("CREATE TABLE rel_model_hist (date TEXT, asset TEXT, h INTEGER, prob REAL)")
+        con.executemany("INSERT INTO rel_model_hist VALUES (?,?,?,?)",
+                        [("2026-01-05", f"A{k}", 20, 0.9 - 0.1 * k) for k in range(6)])
+        con.execute("CREATE TABLE prediction_log (date TEXT, asset TEXT, signal TEXT, timing_action TEXT, "
+                    "actual_next_ret REAL)")
+        # A0 is top third, A5 bottom; both held LONG: the top one paid, the bottom one lost
+        con.executemany("INSERT INTO prediction_log VALUES (?,?,?,?,?)",
+                        [("2026-01-06", "A0", "BUY", "ENTER:+1", 0.01), ("2026-01-07", "A0", "BUY", "HOLD", 0.01),
+                         ("2026-01-06", "A5", "BUY", "ENTER:+1", -0.01), ("2026-01-07", "A5", "BUY", "HOLD", -0.01),
+                         ("2026-01-30", "A2", "BUY", "ENTER:+1", 0.05)])   # rank too old: left out
+    s = rm.synergy(path)
+    by = {(r["side"], r["tag"]): r for r in s["rows"]}
+    assert by[("LONG", "with")]["ret"] == 0.01 and by[("LONG", "against")]["ret"] == -0.01
+    assert by[("LONG", "all")]["bars"] == 4
+    assert s["current"]["A0"]["tag"] == "with" and s["current"]["A5"]["tag"] == "against"
+    assert "A2" not in s["current"]

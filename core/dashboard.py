@@ -242,12 +242,13 @@ def sector_momentum(weeks=4):
 
 @ttl_cache(1800, stale_ok=True)
 def rel_model():
-    """{"rows": {asset: {h: newest model-rank row}}, "record": {h: forward record}}; empty on failure."""
+    """{"rows": {asset: {h: newest model-rank row}}, "record": {h: forward record},
+    "synergy": timing x rank journal}; empty on failure."""
     try:
         from core import rel_model as rm
-        return {"rows": rm.latest(), "record": rm.record_summary()}
+        return {"rows": rm.latest(), "record": rm.record_summary(), "synergy": rm.synergy()}
     except Exception:
-        return {"rows": {}, "record": {}}
+        return {"rows": {}, "record": {}, "synergy": {"rows": [], "current": {}}}
 
 
 @ttl_cache(1800, stale_ok=True)

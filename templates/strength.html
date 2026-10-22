@@ -60,6 +60,30 @@
   {% endif %}
 </section>
 
+<section class="panel fade">
+  <div class="panel-head"><h2>Timing x model rank</h2></div>
+  <p class="dim">Every bar the served timing policy held a position, split by the asset's 20-day model-rank third that day
+    (out-of-sample history before 2026-10-20, the live log after). With = LONG in the top third or SHORT in the bottom
+    third, against = the reverse. Return = the position's next-day return, averaged per date; t over dates.
+    If the rank adds to the timing, "with" beats "against".</p>
+  {% set syn = model.synergy.rows if model.synergy else [] %}
+  {% if syn %}
+  <table class="grid">
+    <thead><tr><th>Position</th><th>Rank</th><th class="num">Bars</th><th class="num">Dates</th><th class="num">Right</th><th class="num">Return / day</th><th class="num">t</th></tr></thead>
+    <tbody>
+      {% for x in syn %}
+      <tr><td>{{ x.side }}</td><td>{{ x.tag }}</td><td class="num mono">{{ x.bars }}</td><td class="num mono">{{ x.dates }}</td>
+        <td class="num mono">{{ "%.1f"|format(x.hit * 100) }}%</td>
+        <td class="num mono {{ 't-buy' if x.ret > 0 else 't-sell' }}">{{ "%+.3f"|format(x.ret * 100) }}%</td>
+        <td class="num mono">{{ "%.2f"|format(x.t) if x.t is not none else "-" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No timing positions with a model rank yet.</p>
+  {% endif %}
+</section>
+
 {% if groups %}
 {% for g, rows in groups.items() %}
 <section class="panel fade">
