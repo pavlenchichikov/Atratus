@@ -376,6 +376,12 @@ def score_asset(df, name, table, reg_entry, thresholds, model_dir):
                                              "timing_action")
                     timing_action = _label(act, st2)
                     timing_reason = reason
+                    # no new short in US/EU stocks after a broad sell-off (core.breadth);
+                    # logged as STAY_OUT so the next bar rebuilds a flat position
+                    if timing_action == "ENTER:-1":
+                        from core import breadth
+                        if breadth.short_blocked(name):
+                            timing_action, timing_reason = "STAY_OUT", "selloff"
                     timing_stage = "B" if serve_q is not None else "A"
                     if q_pol is not None and serve_q is None:
                         b_act, _b_reason, b_st = _step(q_pol, True,

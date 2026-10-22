@@ -675,7 +675,20 @@ def today_page(request: Request, cat: str = "all", actionable: int = 0,
         t["now"] = recommendation.intraday_state(t, [bar]) if bar else None
     return templates.TemplateResponse(request, "today.html", {
         "tickets": tickets, "cat": cat, "actionable": actionable, "proven_ta": proven_ta,
-        "cats": sorted({radar_category(a) for a in FULL_ASSET_MAP})})
+        "cats": sorted({radar_category(a) for a in FULL_ASSET_MAP}),
+        "breadth": _breadth_rows()})
+
+
+def _breadth_rows():
+    """Share of each class above its 200-day mean, for the Today strip; [] on failure."""
+    from core import breadth
+    try:
+        b = breadth.breadth()
+    except Exception:
+        return []
+    return [dict(v, grp=g, gated=g in breadth.GATED, low=v["share"] < breadth.FLOOR,
+                 blocked=breadth.gate_on() and g in breadth.GATED and v["share"] < breadth.FLOOR)
+            for g, v in sorted(b.items())]
 
 
 @app.get("/ta", response_class=HTMLResponse)

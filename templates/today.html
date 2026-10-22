@@ -17,6 +17,24 @@
   </form>
 </div>
 
+{% if breadth %}
+<section class="panel fade">
+  <div class="panel-head"><h2>Market breadth <span class="dim">share above the 200-day mean, {{ breadth[0].date }}</span></h2></div>
+  <div class="statgrid">
+    {% for b in breadth %}
+    <div class="stat">
+      <span class="stat-label">{{ b.grp }}</span>
+      <span class="stat-value"><em class="{{ 't-sell' if b.low else '' }}">{{ "%.0f"|format(b.share * 100) }}%</em> <small>of {{ b.n }}</small></span>
+      <span class="stat-sub">{% if b.blocked %}broad sell-off: new shorts blocked{% elif b.low %}broad sell-off{% else %}normal{% endif %}</span>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="dim">Below 20% a class has just sold off broadly. On 2006-2026 the following weeks ran stronger than usual
+    (rebounds likelier), and shorts then lost the most, so no new short opens in US stocks, EU stocks and EU indices
+    (menu [SB]). It does not say the market goes up; it says a short is the wrong bet there.</p>
+</section>
+{% endif %}
+
 <section class="panel fade">
   {% if tickets %}
   <table class="grid">

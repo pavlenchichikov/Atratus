@@ -71,6 +71,7 @@ _TIMING_LABELS = {
     ("STAY_OUT", "entry_margin"): ("policy: too weak to enter", True),
     ("STAY_OUT", "confirm"): ("policy: waiting for confirmation", True),
     ("STAY_OUT", "cooldown"): ("policy: cooling down after exit", True),
+    ("STAY_OUT", "selloff"): ("policy: no new short after a broad sell-off", True),
     ("HOLD", "ok"): ("policy: holding", False),
     ("EXIT", "flip"): ("policy: exit - signal flipped", True),
     ("EXIT", "hysteresis"): ("policy: exit - momentum faded", True),

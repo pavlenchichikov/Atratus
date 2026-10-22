@@ -48,6 +48,7 @@ echo    [6] Backtest        [M] Model Health        [E] Export CSV
 echo    [L] Signal Log      [H] HTML Report         [Q] Equity Curve
 echo    [SG] Publish live signals to the site
 echo    [LG] Live gate: which BUY/SELL the radar hides as WAIT
+echo    [SB] Short gate: no new short in US/EU stocks after a broad sell-off
 echo.
 echo  ANALYTICS
 echo    [N] News Analyzer   [D] News Digest         [R] Regime Detector
@@ -108,6 +109,7 @@ if /i "%choice%"=="5C" goto train_chunked
 if /i "%choice%"=="5R" goto train_assets
 if /i "%choice%"=="5S" goto train_settings
 if /i "%choice%"=="LG" goto live_gate
+if /i "%choice%"=="SB" goto short_gate
 if /i "%choice%"=="AI" goto ab_inputs
 if /i "%choice%"=="5F" goto fill_champions
 if /i "%choice%"=="AG" goto adopt_genome
@@ -522,6 +524,27 @@ goto menu
 
 :ab_inputs_missing
 echo  ab_inputs.py is a local experiment file and is not in this folder.
+pause
+goto menu
+
+:short_gate
+cls
+echo  SHORT GATE. Saved in .env; the next radar run uses it. Default ON.
+echo.
+echo  Breadth = share of a class closing above its 200-day mean. Below 20%% the
+echo  class has just sold off broadly, and on 2006-2026 the next weeks ran
+echo  stronger than usual: a 20-day short in US stocks lost -3.5%% / -7.3%%
+echo  (2006-15 / 2016-26) against -0.3%% / -1.2%% at other times; EU stocks and
+echo  EU indices the same way. So the timing policy opens no NEW short in US
+echo  stocks, EU stocks or EU indices then (STAY_OUT, "no new short after a
+echo  broad sell-off"); open shorts are left alone. RUS, ETFs, commodities,
+echo  crypto, forex are not gated: nothing held there. Breadth: the Today page.
+echo.
+findstr /b "GTRADE_SHORT_BREADTH_GATE" .env
+echo.
+set "sb_v="
+set /p sb_v="1 = on, 0 = off, Enter = back: "
+if not "%sb_v%"=="" python analyst.py brains --set "GTRADE_SHORT_BREADTH_GATE=%sb_v%"
 pause
 goto menu
 
