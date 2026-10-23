@@ -8,6 +8,10 @@
     <h1>{{ asset }}</h1>
     <span class="asset-meta mono">{{ ticker }}{% if group %} | {{ group }}{% endif %}</span>
     <span class="chip-cat chip-cat-{{ cat }}">{{ cat }}</span>
+    <p><button class="fbtn" id="asset-scan-btn" title="Downloads fresh bars for this asset only and makes its forecast; the other assets wait for the full data update">Update data + forecast</button>
+      <span id="asset-scan-msg" class="mono"></span></p>
+    <p><button class="fbtn" id="intraday-refresh-btn" title="Downloads fresh hourly bars for this asset only and recomputes its intraday levels">Update hourly + intraday levels</button>
+      <span id="intraday-refresh-msg" class="mono"></span></p>
   </div>
   {% if current %}
   <div class="asset-signal">
@@ -62,8 +66,6 @@
   call is scored neither right nor wrong; only a bigger move tests it.{% endif %}</p>
 {% endif %}
 <p class="dim"><button class="fbtn" id="help-toggle" type="button">Hide how-to-read notes</button></p>
-<p class="dim"><button class="fbtn" id="asset-scan-btn">Scan this asset</button>
-  <span id="asset-scan-msg" class="mono"></span></p>
 
 {% if position %}
 {% if ticket %}
@@ -381,8 +383,6 @@
   </div>
 </div>
 {% endif %}
-<p class="dim"><button class="fbtn" id="intraday-refresh-btn">Update hourly bars</button>
-  <span id="intraday-refresh-msg" class="mono"></span></p>
 </details>
 
 {% if analyst %}
