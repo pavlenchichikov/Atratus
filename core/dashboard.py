@@ -265,6 +265,16 @@ def hybrid_rank():
 
 
 @ttl_cache(1800, stale_ok=True)
+def vol_regime():
+    """{"latest": newest day's roughest assets + regime counts, "record": forward record}; empty on failure."""
+    try:
+        from core import vol_regime as vr
+        return {"latest": vr.latest(), "record": vr.record_summary()}
+    except Exception:
+        return {"latest": {"rows": [], "counts": {}, "date": None}, "record": {}}
+
+
+@ttl_cache(1800, stale_ok=True)
 def rel_strength():
     """{"rows": {asset: ranking row} of the newest stored month, "paper": record,
     "sizes": {grp: book size}}; empty on failure. Changes once a month, so the long

@@ -109,6 +109,39 @@
   </section>
 </div>
 
+{% set vr = vol_regime %}
+<section class="panel fade">
+  <div class="panel-head">
+    <h2>Next week's volatility</h2>
+    {% if vr.latest.date %}<span class="dim mono">{{ vr.latest.date }} &middot;
+      rough {{ vr.latest.counts.get('rough', 0) }} &middot; normal {{ vr.latest.counts.get('normal', 0) }} &middot;
+      calm {{ vr.latest.counts.get('calm', 0) }}</span>{% endif %}
+  </div>
+  <p class="dim" style="padding: 0 16px;">Probability that the next 5 days are rougher than the asset's usual year
+    (LightGBM over the whole universe; history AUC 0.70). It does not say up or down: a rough week calls for a
+    smaller position and a wider stop.</p>
+  {% if vr.latest.rows %}
+  <table class="grid">
+    <thead><tr><th>Asset</th><th>Group</th><th class="num">P(rough week)</th><th>Regime</th></tr></thead>
+    <tbody>
+      {% for r in vr.latest.rows %}
+      <tr><td><a class="asset-link" href="/asset/{{ r.asset }}">{{ r.asset }}</a></td><td>{{ r.grp }}</td>
+        <td class="num mono">{{ "%.0f"|format(r.prob * 100) }}%</td>
+        <td class="{{ 't-sell' if r.regime == 'rough' else 't-buy' if r.regime == 'calm' else 'dim' }}">{{ r.regime }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty" style="padding: 0 16px;">No probabilities logged yet: the data update writes them every day
+    (or run <span class="mono">python -m core.vol_regime --record</span>).</p>
+  {% endif %}
+  {% if vr.record and vr.record.total %}{% set t = vr.record.total %}
+  <p class="mono" style="padding: 0 16px 12px;">forward record: {{ t.rows }} scored, correct {{ t.correct }},
+    missed {{ t.missed }}, accuracy {{ "%.1f"|format(t.acc * 100) }}%{% if t.auc %}, AUC {{ "%.3f"|format(t.auc) }}{% endif %}
+    (rough weeks {{ "%.0f"|format(t.base * 100) }}% of all)</p>
+  {% endif %}
+</section>
+
 <section class="panel fade">
   <div class="panel-head">
     <h2>Risk Alerts</h2>

@@ -44,6 +44,18 @@ REFIT_DAYS = 30
 TF_SEEDS = (0, 1, 2, 10, 11, 12)
 GRU_SEEDS = (0, 1, 2, 10, 11, 12, 20, 21, 22)
 SKIP_CLASSES = {"TOP SIGNALS", "RATES", "VOLATILITY"}
+
+
+def _env_int(name, default):
+    try:
+        return max(1, int(os.environ.get(name, default)))
+    except ValueError:
+        return default
+
+
+CORES = os.cpu_count() or 4
+READERS = _env_int("GTRADE_HY_READERS", max(2, CORES - 2))   # processes cutting training windows
+NET_SLOTS = _env_int("GTRADE_HY_NET_SLOTS", 4)      # nets trained at once (small nets leave a GPU half idle)
 SKIP_ASSETS = {"VIX", "TNX", "DXY", "TYX", "FVX", "IRX", "VVIX", "VXN", "OVX", "GVZ"}
 
 
@@ -218,58 +230,95 @@ def _pred_net(net, X, S):
                                for k in range(0, len(X), 8192)])
 
 
-def training_set(db_path=None, log=print):
-    """Windows on every Friday of every member's history, label = the next 5 bars up."""
+def _asset_windows(args):
+    """Training windows of one asset (own connection: called from a process pool)."""
+    db_path, a = args
+    with closing(sqlite3.connect(db_path)) as con:
+        d = _bars(con, a)
+    if d is None:
+        return [], [], []
+    c = d.close.to_numpy(float)
+    fwd = np.full(len(c), np.nan)
+    fwd[:-H - 1] = c[H + 1:] / c[1:-H] - 1
     Xs, ys, dates = [], [], []
-    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
-        for a in members():
-            d = _bars(con, a)
-            if d is None:
-                continue
-            c = d.close.to_numpy(float)
-            fwd = np.full(len(c), np.nan)
-            fwd[:-H - 1] = c[H + 1:] / c[1:-H] - 1
-            for i in np.where(d.index.dayofweek == 4)[0]:
-                if not np.isfinite(fwd[i]) or abs(fwd[i]) > 1:
-                    continue
-                w = window(d, i)
-                if w is not None:
-                    Xs.append(w)
-                    ys.append(fwd[i] > 0)
-                    dates.append(d.index[i])
+    for i in np.where(d.index.dayofweek == 4)[0]:
+        if not np.isfinite(fwd[i]) or abs(fwd[i]) > 1:
+            continue
+        w = window(d, i)
+        if w is not None:
+            Xs.append(w)
+            ys.append(fwd[i] > 0)
+            dates.append(d.index[i])
+    return Xs, ys, dates
+
+
+def training_set(db_path=None, log=print):
+    """Windows on every Friday of every member's history, label = the next 5 bars up. Cut in READERS
+    processes: the window loop is Python, so threads would queue on the GIL."""
+    from concurrent.futures import ProcessPoolExecutor
+    Xs, ys, dates = [], [], []
+    with ProcessPoolExecutor(READERS) as ex:
+        for x, y_, d_ in ex.map(_asset_windows, [(db_path or DB_PATH, a) for a in members()], chunksize=8):
+            Xs += x
+            ys += y_
+            dates += d_
     if log:
         log("  hybrid rank: %d training windows" % len(Xs))
     return np.stack(Xs), np.array(ys, dtype=np.float32), pd.DatetimeIndex(dates)
 
 
 def train(db_path=None, log=print):
-    """Fit LightGBM, ExtraTrees and the 15 nets on all labelled history and save them."""
-    import lightgbm as lgb
+    """Fit LightGBM, ExtraTrees and the 15 nets on all labelled history and save them. The trees run on
+    the CPU while the nets train NET_SLOTS at a time (on the GPU when torch sees one)."""
+    from concurrent.futures import ThreadPoolExecutor
+
     import torch
-    from sklearn.ensemble import ExtraTreesClassifier
     X, y, dates = training_set(db_path, log)
     S, norm = scalars(X)
     F = _flat(X, S)
     os.makedirs(MODEL_DIR, exist_ok=True)
-    booster = lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=31, min_child_samples=500,
-                                 subsample=0.8, subsample_freq=1, colsample_bytree=0.5, verbose=-1).fit(F, y).booster_
-    # LightGBM's own file writer cannot open a non-ASCII path (the repo lives under Новая_папка)
-    with open(os.path.join(MODEL_DIR, "lgb.txt"), "w", encoding="utf-8") as fh:
-        fh.write(booster.model_to_string())
-    with open(os.path.join(MODEL_DIR, "et.pkl"), "wb") as fh:
-        pickle.dump(ExtraTreesClassifier(n_estimators=400, min_samples_leaf=200, max_features=0.3, n_jobs=8,
-                                         random_state=7).fit(F, y), fh)
+    gpu = _device().type == "cuda"
+    tree_jobs = max(1, CORES - (1 if gpu else NET_SLOTS))
+    if not gpu:
+        torch.set_num_threads(max(1, CORES // (NET_SLOTS + 1)))
+
+    def trees():
+        import lightgbm as lgb
+        from sklearn.ensemble import ExtraTreesClassifier
+        booster = lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=31, min_child_samples=500,
+                                     subsample=0.8, subsample_freq=1, colsample_bytree=0.5, verbose=-1,
+                                     n_jobs=tree_jobs).fit(F, y).booster_
+        # LightGBM's own file writer cannot open a non-ASCII path (the repo lives under Новая_папка)
+        with open(os.path.join(MODEL_DIR, "lgb.txt"), "w", encoding="utf-8") as fh:
+            fh.write(booster.model_to_string())
+        et = ExtraTreesClassifier(n_estimators=400, min_samples_leaf=200, max_features=0.3, n_jobs=tree_jobs,
+                                  random_state=7).fit(F, y)
+        with open(os.path.join(MODEL_DIR, "et.pkl"), "wb") as fh:
+            pickle.dump(et, fh)
+        return "trees"
+
     va = (dates >= dates.max() - pd.Timedelta(days=365))
     tr = ~va
-    for kind, seeds in (("tf", TF_SEEDS), ("gru", GRU_SEEDS)):
-        for s in seeds:
-            net = _fit_net(kind, X[tr], S[tr], y[tr], X[va], S[va], y[va], s)
-            torch.save({k: v.cpu() for k, v in net.state_dict().items()}, os.path.join(MODEL_DIR, "%s%d.pt" % (kind, s)))
+
+    def one_net(job):
+        kind, s = job
+        net = _fit_net(kind, X[tr], S[tr], y[tr], X[va], S[va], y[va], s)
+        torch.save({k: v.cpu() for k, v in net.state_dict().items()}, os.path.join(MODEL_DIR, "%s%d.pt" % (kind, s)))
+        return "%s%d" % (kind, s)
+
+    jobs = [("tf", s) for s in TF_SEEDS] + [("gru", s) for s in GRU_SEEDS]
+    with ThreadPoolExecutor(1) as tree_pool, ThreadPoolExecutor(NET_SLOTS) as net_pool:
+        tree_future = tree_pool.submit(trees)
+        for done in net_pool.map(one_net, jobs):
+            if log:
+                log("    net %s saved" % done)
+        tree_future.result()
     with open(os.path.join(MODEL_DIR, "meta.json"), "w", encoding="utf-8") as fh:
         json.dump({"trained": dt.date.today().isoformat(), "rows": len(y), "last_label": str(dates.max().date()),
                    "device": str(_device()), "norm_mean": norm[0].tolist(), "norm_std": norm[1].tolist()}, fh)
     if log:
-        log("  hybrid rank trained on %d windows up to %s (%s)" % (len(y), dates.max().date(), _device()))
+        log("  hybrid rank trained on %d windows up to %s (%s, %d nets at once)" % (
+            len(y), dates.max().date(), _device(), NET_SLOTS))
 
 
 def _meta():

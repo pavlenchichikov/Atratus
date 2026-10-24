@@ -185,3 +185,6 @@ _pattern_power.*
 # local weekly hybrid picker for the Moscow broad market and its data (ISS), like the other ab_* harnesses
 ab_hybrid_ru.py
 hybrid_ru/
+
+# local research: honest-data loaders, harnesses and their databases (2026-10-24), never in Git
+research_local/

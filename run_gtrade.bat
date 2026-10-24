@@ -60,6 +60,7 @@ echo    [MC] Macro calendar refresh CBR + FOMC dates into macro_calendar.json
 echo    [ST] Relative strength: monthly ranking per group + its paper record
 echo    [RM] Model rank 5..250d: beats-its-group models (US/EU/ETF/RU) + live correct/incorrect record
 echo    [HY] Hybrid rank: trees + nets assembly ranks every group for 5 days + live correct/missed record
+echo    [VR] Volatility regime: P(next 5 days rougher than usual) for every asset, sizing and stops
 echo.
 echo  RESEARCH
 echo    [RS] Auto-research agent (own menu)         [AN] Analyst agent
@@ -97,6 +98,7 @@ if /i "%choice%"=="MC" goto macrocal
 if /i "%choice%"=="ST" goto strength
 if /i "%choice%"=="RM" goto relmodel
 if /i "%choice%"=="HY" goto hybrid
+if /i "%choice%"=="VR" goto volregime
 if /i "%choice%"=="WL" goto watchlist
 if /i "%choice%"=="W1" goto whatif_top5
 if /i "%choice%"=="W2" goto whatif_top10
@@ -223,6 +225,11 @@ echo                        for the next 5 days. Runs beside the main model, nev
 echo                        changes it. Logged by every data update, scored 5 days
 echo                        later: correct / missed, on the web page Hybrid.
 echo                        Refit monthly here: [1] uses the torch_gpu env (GPU).
+echo   [VR] Vol regime      LightGBM probability that an asset's next 5 days are
+echo                        rougher than its usual year (AUC 0.70 in history).
+echo                        Not a direction call: smaller size and a wider stop
+echo                        in a rough week. Logged by every data update, refit
+echo                        monthly by itself, scored 5 days later; on Risk.
 echo.
 pause
 cls
@@ -713,6 +720,8 @@ echo   HYBRID RANK
 echo   [1] Refit the models (GPU env torch_gpu if present, else this Python; monthly)
 echo   [2] Log today's ranking now (the data update does it every day)
 echo   [3] Show the forward record: correct / missed per group
+echo   [4] Parallelism: nets trained at once (now %GTRADE_HY_NET_SLOTS%, default 4), window processes (now %GTRADE_HY_READERS%, default cores-2)
+set "hy_c="
 set /p hy_c="Choose, Enter = back: "
 if "%hy_c%"=="" goto menu
 set "HY_PY=python"
@@ -720,6 +729,24 @@ if exist "%USERPROFILE%\anaconda3\envs\torch_gpu\python.exe" set "HY_PY=%USERPRO
 if "%hy_c%"=="1" "%HY_PY%" -m core.hybrid_rank --train
 if "%hy_c%"=="2" python -m core.hybrid_rank --record
 if "%hy_c%"=="3" python -m core.hybrid_rank
+if "%hy_c%"=="4" set /p "GTRADE_HY_NET_SLOTS=    nets at once (GPU: 3-6, CPU: 2) [%GTRADE_HY_NET_SLOTS%]: "
+if "%hy_c%"=="4" set /p "GTRADE_HY_READERS=    processes cutting training windows [%GTRADE_HY_READERS%]: "
+if "%hy_c%"=="4" goto hybrid
+pause
+goto menu
+
+:volregime
+echo.
+echo   VOLATILITY REGIME
+echo   [1] Refit now (also happens by itself once a month)
+echo   [2] Log today's probabilities now (the data update does it every day)
+echo   [3] Show the forward record: correct / missed per group
+set "vr_c="
+set /p vr_c="Choose, Enter = back: "
+if "%vr_c%"=="" goto menu
+if "%vr_c%"=="1" python -m core.vol_regime --train
+if "%vr_c%"=="2" python -m core.vol_regime --record
+if "%vr_c%"=="3" python -m core.vol_regime
 pause
 goto menu
 

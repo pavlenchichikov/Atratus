@@ -1436,6 +1436,17 @@ def main():
     except Exception as exc:
         print(f'  !! hybrid rank not logged: {exc} - run python -m core.hybrid_rank --record')
 
+    print()
+    print('  VOLATILITY REGIME (next 5 days rougher than the usual year: sizing and stops, not direction)')
+    print('  ' + '-' * (W - 2))
+    try:
+        from core import vol_regime
+        # refits once a month (a few minutes on the CPU), otherwise ~1 min
+        day, n = vol_regime.record()
+        print(f'  {day}: {n} rows logged' if n else '  today already logged')
+    except Exception as exc:
+        print(f'  !! volatility regime not logged: {exc} - run python -m core.vol_regime --record')
+
     # -- SUMMARY ------------------------------------------------------------
     elapsed = time.time() - t_start
     print()

@@ -1137,6 +1137,7 @@ def risk_page(request: Request):
         **_risk_snapshot(), "config": RISK_CONFIG,
         "full_asset_map": sorted(FULL_ASSET_MAP),
         "tail_top": _tail_top(),
+        "vol_regime": dashboard.vol_regime(),
     })
 
 
