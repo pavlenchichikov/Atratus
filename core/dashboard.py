@@ -252,6 +252,19 @@ def rel_model():
 
 
 @ttl_cache(1800, stale_ok=True)
+def hybrid_rank():
+    """{"groups": {grp: newest ranking rows}, "record": forward record, "recent": last scored rows};
+    empty on failure."""
+    try:
+        from core import hybrid_rank as hr
+        s = hr.scored()
+        recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
+        return {"groups": hr.latest(), "record": hr.record_summary(), "recent": recent, "meta": hr._meta()}
+    except Exception:
+        return {"groups": {}, "record": {}, "recent": [], "meta": None}
+
+
+@ttl_cache(1800, stale_ok=True)
 def rel_strength():
     """{"rows": {asset: ranking row} of the newest stored month, "paper": record,
     "sizes": {grp: book size}}; empty on failure. Changes once a month, so the long

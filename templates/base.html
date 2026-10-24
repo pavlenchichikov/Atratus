@@ -31,6 +31,7 @@
         <a href="/today" {% if request.url.path == '/today' %}class="active"{% endif %}>Today</a>
         <a href="/" {% if request.url.path == '/' %}class="active"{% endif %}>Radar</a>
         <a href="/strength" {% if request.url.path == '/strength' %}class="active"{% endif %}>Strength</a>
+        <a href="/hybrid" {% if request.url.path == '/hybrid' %}class="active"{% endif %}>Hybrid</a>
         <a href="/portfolio" {% if request.url.path == '/portfolio' %}class="active"{% endif %}>Portfolio</a>
         <a href="/performance" {% if request.url.path == '/performance' %}class="active"{% endif %}>Accuracy</a>
         <details class="nav-more"><summary {% if request.url.path in ['/ta', '/intraday', '/market', '/sectors', '/correlations', '/news', '/guru', '/models', '/risk', '/levels', '/whatif', '/loop', '/analyst'] %}class="active"{% endif %}>More</summary>

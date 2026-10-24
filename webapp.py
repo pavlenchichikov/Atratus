@@ -1584,6 +1584,11 @@ def strength_page(request: Request):
     })
 
 
+@app.get("/hybrid", response_class=HTMLResponse)
+def hybrid_page(request: Request):
+    return templates.TemplateResponse(request, "hybrid.html", dashboard.hybrid_rank())
+
+
 @app.get("/correlations", response_class=HTMLResponse)
 def correlations_page(request: Request):
     return templates.TemplateResponse(request, "correlations.html", {

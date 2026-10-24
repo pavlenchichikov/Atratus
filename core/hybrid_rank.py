@@ -1,0 +1,465 @@
+"""Hybrid rank: the stacked trees + nets assembly ranking every asset of the universe inside its group.
+
+Score of an asset on a day, every rank taken inside its group that day:
+    trees = (rank(LightGBM) + rank(ExtraTrees)) / 2
+    nets  = rank(mean(Transformer x 6 copies, GRU x 9 copies))
+    score = trees + nets + 2 * rank(close / 52-week high)
+All models read the same input: the last 20 daily bars (open, high, low, close against the last close,
+20-day mean, traded volume) plus eight window summaries; label = the close-to-close move over the next 5
+trading days, entered at the next close. Groups: US, EU, RUS, ETFS, INDICES, FOREX, COMMOD, CRYPTO.
+
+Why it runs forward only: measured 2026-10-24 on point-in-time Moscow data (index members on each date,
+delisted names kept) the same recipe beat the less liquid half of MOEXBMI by +0.21% a week (t 3.7, 11 of 11
+years), and on survivorship-free Binance data the top 100 coins by +0.45% (t 2.5, 5 of 5). On this
+project's own history it showed nothing in any group, but those histories (Yahoo) hold only the survivors,
+which turns stock-selection tests upside down. A forward record has no survivors problem, so this module
+logs today's ranking every day and scores each row once 5 bars have passed: correct when the score sits
+above the group's median and the asset's excess return over the group mean is above the median too
+(the same definition as core.rel_model).
+
+    python -m core.hybrid_rank             # the forward record
+    python -m core.hybrid_rank --train     # refit (monthly; ~5 min on a CUDA GPU, ~1 h on CPU)
+    python -m core.hybrid_rank --record    # log today's ranking (the data update does this)
+"""
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import pickle
+import sqlite3
+from contextlib import closing
+
+import numpy as np
+import pandas as pd
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DB_PATH = os.path.join(BASE_DIR, "market.db")
+MODEL_DIR = os.path.join(BASE_DIR, "models", "hybrid_rank")
+TABLE = "hybrid_rank_log"
+WIN, H = 20, 5
+W_NEAR = 2.0
+MIN_GROUP = 6
+REFIT_DAYS = 30
+TF_SEEDS = (0, 1, 2, 10, 11, 12)
+GRU_SEEDS = (0, 1, 2, 10, 11, 12, 20, 21, 22)
+SKIP_CLASSES = {"TOP SIGNALS", "RATES", "VOLATILITY"}
+SKIP_ASSETS = {"VIX", "TNX", "DXY", "TYX", "FVX", "IRX", "VVIX", "VXN", "OVX", "GVZ"}
+
+
+def _group(cls):
+    for prefix, g in (("RUS", "RUS"), ("US ", "US"), ("FOREX", "FOREX"), ("COMMODITIES", "COMMOD")):
+        if cls.startswith(prefix):
+            return g
+    if cls in ("EU STOCKS", "EU EXTRA"):
+        return "EU"
+    if cls.endswith("ETFS"):
+        return "ETFS"
+    if cls in ("INDICES & MACRO", "EU INDICES", "WORLD INDICES"):
+        return "INDICES"
+    return "CRYPTO" if cls == "CRYPTO" else None
+
+
+def members():
+    """{asset: group} for every asset of config.ASSET_TYPES that belongs to a ranked group."""
+    import config
+    out = {}
+    for cls, assets in config.ASSET_TYPES.items():
+        if cls in SKIP_CLASSES:
+            continue
+        for a in assets:
+            g = _group(cls)
+            if g and a not in out and a not in SKIP_ASSETS:
+                out[a] = g
+    return out
+
+
+def _bars(con, asset):
+    from core.track_record import _table_name
+    try:
+        d = pd.read_sql('SELECT Date, open, high, low, close, volume FROM "%s"' % _table_name(asset), con)
+    except Exception:
+        return None
+    d["Date"] = pd.to_datetime(d.Date.astype(str).str[:10])
+    d = d.drop_duplicates("Date", keep="last").sort_values("Date")
+    d = d[(d.Date.dt.weekday < 5) & (d.close > 0)].set_index("Date")
+    return d if len(d) >= 300 else None
+
+
+def window(d, i):
+    """(20, 6) float32 input for bar i of frame d, or None."""
+    if i < WIN + 20:
+        return None
+    c = d.close.to_numpy(float)
+    sl = slice(i - WIN + 1, i + 1)
+    cw = c[sl]
+    if np.isnan(cw).any() or cw[-1] <= 0:
+        return None
+    ref = cw[-1]
+    o = d.open.to_numpy(float)[sl]
+    o = np.where(np.isnan(o) | (o <= 0), cw, o)
+    h, lo = d.high.to_numpy(float)[sl], d.low.to_numpy(float)[sl]
+    ma = np.convolve(c[i - WIN - 19:i + 1], np.ones(20) / 20, mode="valid")[-WIN:]
+    v = d.volume.to_numpy(float)[sl] * cw
+    lv = np.log(np.where(v > 0, v, np.nan))
+    lv = np.nan_to_num(lv - np.nanmean(lv)) if np.isfinite(lv).any() else np.zeros(WIN)
+    feat = np.stack([o / ref - 1, h / ref - 1, lo / ref - 1, cw / ref - 1, ma / ref - 1, lv], 1)
+    return np.clip(np.nan_to_num(feat), -1, 1).astype(np.float32)
+
+
+def scalars(X, norm=None):
+    """Eight window summaries standardised with `norm` (mean, std of the training windows)."""
+    c = X[:, :, 3]
+    r = np.diff(np.log1p(c), axis=1)
+    s = np.nan_to_num(np.stack([-c[:, 0], -c[:, -6], -c[:, -11], r.std(1), (X[:, :, 1] - X[:, :, 2]).mean(1),
+                                -X[:, :, 4][:, -1], X[:, :, 5][:, -5:].mean(1), np.abs(r).max(1)], 1))
+    if norm is None:
+        norm = (s.mean(0), s.std(0) + 1e-9)
+    return ((s - norm[0]) / norm[1]).astype(np.float32), norm
+
+
+def _flat(X, S):
+    return np.concatenate([X.reshape(len(X), -1), S], 1)
+
+
+def near52(d, i):
+    c = d.close.to_numpy(float)
+    if i < 200:
+        return np.nan
+    return c[i] / np.nanmax(c[max(0, i - 249):i + 1])
+
+
+def combine(frame, p_lgb, p_et, p_net):
+    """Assembly score from member outputs; `frame` has date, grp, near52 (ranks inside date x group)."""
+    key = [frame.date, frame.grp]
+    r = lambda v: pd.Series(v, index=frame.index).groupby(key).rank(pct=True)
+    near = frame.near52.fillna(frame.groupby(key).near52.transform("median"))
+    return 0.5 * (r(p_lgb) + r(p_et)) + r(p_net) + W_NEAR * r(near.to_numpy())
+
+
+# ---------------------------------------------------------------- models
+def _device():
+    import torch
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def _make(kind, ns, d=32):
+    import torch
+    from torch import nn
+
+    class TF(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.inp = nn.Linear(6, d)
+            self.pos = nn.Parameter(torch.zeros(1, WIN, d))
+            layer = nn.TransformerEncoderLayer(d_model=d, nhead=4, dim_feedforward=64, dropout=0.1, batch_first=True)
+            self.enc = nn.TransformerEncoder(layer, num_layers=2)
+            self.att = nn.Sequential(nn.Linear(d, 16), nn.Tanh(), nn.Linear(16, 1))
+            self.head = nn.Sequential(nn.Linear(d + ns, 64), nn.LeakyReLU(), nn.Dropout(0.3), nn.Linear(64, 1))
+
+        def forward(self, x, s):
+            h = self.enc(self.inp(x) + self.pos)
+            w = torch.softmax(self.att(h), dim=1)
+            return self.head(torch.cat([(w * h).sum(1), s], 1)).squeeze(-1)
+
+    class GRU(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.g = nn.GRU(6, 64, batch_first=True, num_layers=2, dropout=0.1)
+            self.att = nn.Sequential(nn.Linear(64, 16), nn.Tanh(), nn.Linear(16, 1))
+            self.head = nn.Sequential(nn.Linear(64 + ns, 64), nn.LeakyReLU(), nn.Dropout(0.3), nn.Linear(64, 1))
+
+        def forward(self, x, s):
+            h, _ = self.g(x)
+            w = torch.softmax(self.att(h), dim=1)
+            return self.head(torch.cat([(w * h).sum(1), s], 1)).squeeze(-1)
+    return TF() if kind == "tf" else GRU()
+
+
+def _fit_net(kind, X, S, y, Xv, Sv, yv, seed):
+    import torch
+    from torch import nn
+    torch.manual_seed(seed)
+    dev = _device()
+    net = _make(kind, S.shape[1]).to(dev)
+    opt = torch.optim.Adam(net.parameters(), lr=5e-4, weight_decay=1e-5)
+    lossf = nn.BCEWithLogitsLoss()
+    Xt, St, yt = (torch.from_numpy(a).to(dev) for a in (X, S, y))
+    Xv, Sv, yv = (torch.from_numpy(a).to(dev) for a in (Xv, Sv, yv))
+    best, state, bad = 1e9, None, 0
+    for _ in range(12):
+        net.train()
+        perm = torch.randperm(len(Xt), device=dev)
+        for k in range(0, len(Xt), 512):
+            i = perm[k:k + 512]
+            opt.zero_grad()
+            lossf(net(Xt[i], St[i]), yt[i]).backward()
+            opt.step()
+        net.eval()
+        with torch.no_grad():
+            vl = float(np.mean([lossf(net(Xv[k:k + 8192], Sv[k:k + 8192]), yv[k:k + 8192]).item()
+                                for k in range(0, len(Xv), 8192)]))
+        if vl < best - 1e-4:
+            best, state, bad = vl, {k: v.detach().clone() for k, v in net.state_dict().items()}, 0
+        else:
+            bad += 1
+            if bad >= 2:
+                break
+    net.load_state_dict(state)
+    return net.eval()
+
+
+def _pred_net(net, X, S):
+    import torch
+    dev = next(net.parameters()).device
+    with torch.no_grad():
+        return np.concatenate([torch.sigmoid(net(torch.from_numpy(X[k:k + 8192]).to(dev),
+                                                 torch.from_numpy(S[k:k + 8192]).to(dev))).cpu().numpy()
+                               for k in range(0, len(X), 8192)])
+
+
+def training_set(db_path=None, log=print):
+    """Windows on every Friday of every member's history, label = the next 5 bars up."""
+    Xs, ys, dates = [], [], []
+    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+        for a in members():
+            d = _bars(con, a)
+            if d is None:
+                continue
+            c = d.close.to_numpy(float)
+            fwd = np.full(len(c), np.nan)
+            fwd[:-H - 1] = c[H + 1:] / c[1:-H] - 1
+            for i in np.where(d.index.dayofweek == 4)[0]:
+                if not np.isfinite(fwd[i]) or abs(fwd[i]) > 1:
+                    continue
+                w = window(d, i)
+                if w is not None:
+                    Xs.append(w)
+                    ys.append(fwd[i] > 0)
+                    dates.append(d.index[i])
+    if log:
+        log("  hybrid rank: %d training windows" % len(Xs))
+    return np.stack(Xs), np.array(ys, dtype=np.float32), pd.DatetimeIndex(dates)
+
+
+def train(db_path=None, log=print):
+    """Fit LightGBM, ExtraTrees and the 15 nets on all labelled history and save them."""
+    import lightgbm as lgb
+    import torch
+    from sklearn.ensemble import ExtraTreesClassifier
+    X, y, dates = training_set(db_path, log)
+    S, norm = scalars(X)
+    F = _flat(X, S)
+    os.makedirs(MODEL_DIR, exist_ok=True)
+    booster = lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=31, min_child_samples=500,
+                                 subsample=0.8, subsample_freq=1, colsample_bytree=0.5, verbose=-1).fit(F, y).booster_
+    # LightGBM's own file writer cannot open a non-ASCII path (the repo lives under Новая_папка)
+    with open(os.path.join(MODEL_DIR, "lgb.txt"), "w", encoding="utf-8") as fh:
+        fh.write(booster.model_to_string())
+    with open(os.path.join(MODEL_DIR, "et.pkl"), "wb") as fh:
+        pickle.dump(ExtraTreesClassifier(n_estimators=400, min_samples_leaf=200, max_features=0.3, n_jobs=8,
+                                         random_state=7).fit(F, y), fh)
+    va = (dates >= dates.max() - pd.Timedelta(days=365))
+    tr = ~va
+    for kind, seeds in (("tf", TF_SEEDS), ("gru", GRU_SEEDS)):
+        for s in seeds:
+            net = _fit_net(kind, X[tr], S[tr], y[tr], X[va], S[va], y[va], s)
+            torch.save({k: v.cpu() for k, v in net.state_dict().items()}, os.path.join(MODEL_DIR, "%s%d.pt" % (kind, s)))
+    with open(os.path.join(MODEL_DIR, "meta.json"), "w", encoding="utf-8") as fh:
+        json.dump({"trained": dt.date.today().isoformat(), "rows": len(y), "last_label": str(dates.max().date()),
+                   "device": str(_device()), "norm_mean": norm[0].tolist(), "norm_std": norm[1].tolist()}, fh)
+    if log:
+        log("  hybrid rank trained on %d windows up to %s (%s)" % (len(y), dates.max().date(), _device()))
+
+
+def _meta():
+    try:
+        with open(os.path.join(MODEL_DIR, "meta.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _ensure(con):
+    con.execute(f"CREATE TABLE IF NOT EXISTS {TABLE} (date TEXT, asset TEXT, grp TEXT, score REAL, rank INTEGER, "
+                "n INTEGER, third TEXT, pick INTEGER, liq_half TEXT, written_at TEXT, PRIMARY KEY (date, asset))")
+
+
+def score_today(db_path=None):
+    """DataFrame (date, asset, grp, score, near52, liq) of every member at its latest bar."""
+    import lightgbm as lgb
+    import torch
+    meta = _meta()
+    rows, Xs = [], []
+    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+        for a, g in members().items():
+            d = _bars(con, a)
+            if d is None:
+                continue
+            i = len(d) - 1
+            w = window(d, i)
+            if w is None:
+                continue
+            v = (d.volume * d.close).iloc[-20:].mean()
+            rows.append({"date": d.index[i], "asset": a, "grp": g, "near52": near52(d, i), "liq": v})
+            Xs.append(w)
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows)
+    X = np.stack(Xs)
+    S, _ = scalars(X, (np.array(meta["norm_mean"]), np.array(meta["norm_std"])))
+    F = _flat(X, S)
+    with open(os.path.join(MODEL_DIR, "lgb.txt"), encoding="utf-8") as fh:
+        p_l = lgb.Booster(model_str=fh.read()).predict(F)
+    with open(os.path.join(MODEL_DIR, "et.pkl"), "rb") as fh:
+        p_e = pickle.load(fh).predict_proba(F)[:, 1]
+    probs = []
+    for kind, seeds in (("tf", TF_SEEDS), ("gru", GRU_SEEDS)):
+        ps = []
+        for s in seeds:
+            net = _make(kind, S.shape[1])
+            net.load_state_dict(torch.load(os.path.join(MODEL_DIR, "%s%d.pt" % (kind, s)), map_location="cpu"))
+            ps.append(_pred_net(net.eval(), X, S))
+        probs.append(np.mean(ps, 0))
+    # the bar most members of a group share is that group's day; stale members drop out
+    day = df.groupby("grp").date.transform(lambda s: s.mode().iloc[0])
+    keep = df.date >= day - pd.Timedelta(days=3)
+    df, p_l, p_e, p_n = df[keep], p_l[keep.to_numpy()], p_e[keep.to_numpy()], ((probs[0] + probs[1]) / 2)[keep.to_numpy()]
+    df = df.assign(date=day[keep])
+    df["score"] = combine(df, p_l, p_e, p_n).to_numpy()
+    return df.reset_index(drop=True)
+
+
+def stale(meta=None):
+    """True when the models are missing or older than REFIT_DAYS."""
+    meta = meta if meta is not None else _meta()
+    return meta is None or (dt.date.today() - dt.date.fromisoformat(meta["trained"])).days > REFIT_DAYS
+
+
+def record(db_path=None, log=print, refit=True):
+    """Log today's ranking once per group (refitting first when stale and `refit`). The data update
+    passes refit=False: a CPU refit takes about an hour, menu [HY] does it on the GPU in minutes.
+    Returns (date, rows written)."""
+    meta = _meta()
+    if stale(meta):
+        if refit or meta is None:
+            train(db_path, log=log)
+        elif log:
+            log("  hybrid rank models are from %s: refit with menu [HY] (GPU) or --train" % meta["trained"])
+    df = score_today(db_path)
+    if df.empty:
+        return None, 0
+    stamp = dt.datetime.now().isoformat(timespec="seconds")
+    out = []
+    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+        _ensure(con)
+        for g, part in df.groupby("grp"):
+            date = str(part.date.iloc[0].date())
+            if len(part) < MIN_GROUP or con.execute(f"SELECT 1 FROM {TABLE} WHERE date = ? AND grp = ? LIMIT 1",
+                                                    (date, g)).fetchone():
+                continue
+            part = part.sort_values("score", ascending=False).reset_index(drop=True)
+            n, k = len(part), max(2, len(part) // 3)
+            liq_rank = part.liq.rank(pct=True)
+            out += [(date, r.asset, g, float(r.score), i + 1, n,
+                     "top" if i < k else "bottom" if i >= n - k else "mid", int(i < max(1, round(n * 0.2))),
+                     "low" if liq_rank[i] <= 0.5 else "high", stamp) for i, r in part.iterrows()]
+        con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?,?,?)", out)
+        con.commit()
+    return (out[0][0] if out else None), len(out)
+
+
+def latest(db_path=None):
+    """{grp: [rows of that group's newest logged day, best first]}."""
+    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+        try:
+            q = (f"SELECT l.date, l.asset, l.grp, l.score, l.rank, l.n, l.third, l.pick, l.liq_half FROM {TABLE} l "
+                 f"JOIN (SELECT grp, max(date) d FROM {TABLE} GROUP BY grp) m ON l.grp = m.grp AND l.date = m.d "
+                 "ORDER BY l.grp, l.rank")
+            cols = ("date", "asset", "grp", "score", "rank", "n", "third", "pick", "liq_half")
+            out = {}
+            for r in con.execute(q):
+                out.setdefault(r[2], []).append(dict(zip(cols, r)))
+            return out
+        except sqlite3.Error:
+            return {}
+
+
+def scored(db_path=None):
+    """Logged rows whose 5 bars have passed, with fwd, excess over the group mean and correct."""
+    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+        try:
+            log = pd.read_sql(f"SELECT date, asset, grp, score, third, pick, liq_half FROM {TABLE}", con)
+        except Exception:
+            return pd.DataFrame()
+        if log.empty:
+            return log
+        closes = {a: d.close for a in log.asset.unique() if (d := _bars(con, a)) is not None}
+    return score_rows(log, closes)
+
+
+def score_rows(log, closes):
+    """fwd = close H+1 bars after the logged day over the close 1 bar after it (entry at the next close),
+    excess over the group's mean that day, correct = (score above the group median) == (excess above it)."""
+    fwd = []
+    for a, t in zip(log.asset, log.date):
+        c = closes.get(a)
+        if c is None:
+            fwd.append(np.nan)
+            continue
+        i = c.index.searchsorted(pd.Timestamp(t))
+        ok = i < len(c) and c.index[i] == pd.Timestamp(t) and i + H + 1 < len(c)
+        fwd.append(c.iloc[i + H + 1] / c.iloc[i + 1] - 1 if ok else np.nan)
+    log = log.assign(fwd=fwd).dropna(subset=["fwd"])
+    log = log[log.fwd.abs() < 2]
+    if log.empty:
+        return log
+    g = log.groupby(["date", "grp"])
+    log["excess"] = log.fwd - g.fwd.transform("mean")
+    log["correct"] = ((log.score > g.score.transform("median")) == (log.excess > g.excess.transform("median"))).astype(int)
+    return log
+
+
+def record_summary(db_path=None):
+    """{"groups": [...], "total": {...}} of the forward record; {} before any row is scored."""
+    s = scored(db_path)
+    if s.empty:
+        return {}
+
+    def one(x):
+        sp = x.groupby("date")[["third", "excess"]].apply(
+            lambda p: p[p.third == "top"].excess.mean() - p[p.third == "bottom"].excess.mean()).dropna()
+        nonover = sp.iloc[::H]
+        t = (nonover.mean() / nonover.std() * math.sqrt(len(nonover))
+             if len(nonover) > 2 and nonover.std() else None)
+        picks = x[x.pick == 1]
+        return {"rows": len(x), "dates": int(x.date.nunique()), "correct": int(x.correct.sum()),
+                "missed": int(len(x) - x.correct.sum()), "acc": float(x.correct.mean()),
+                "spread": float(sp.mean()) if len(sp) else None, "t": t,
+                "pick_hit": float((picks.excess > 0).mean()) if len(picks) else None,
+                "pick_excess": float(picks.excess.mean()) if len(picks) else None}
+    return {"groups": [dict(grp=g, **one(x)) for g, x in s.groupby("grp")], "total": one(s)}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--train", action="store_true")
+    ap.add_argument("--record", action="store_true")
+    a = ap.parse_args(argv)
+    if a.train:
+        train()
+    if a.record:
+        day, n = record()
+        print("  %s: %d rows logged" % (day, n) if n else "  today already logged")
+    s = record_summary()
+    if not s:
+        print("  hybrid rank: nothing scored yet (a row is scored 5 bars after its day)")
+        return
+    print("  %-8s %6s %8s %8s %6s %9s %6s" % ("group", "rows", "correct", "missed", "acc", "top-bot", "t"))
+    for r in s["groups"] + [dict(grp="ALL", **s["total"])]:
+        print("  %-8s %6d %8d %8d %6.3f %+8.2f%% %6s" % (r["grp"], r["rows"], r["correct"], r["missed"], r["acc"],
+                                                     (r["spread"] or 0) * 100, "%.2f" % r["t"] if r["t"] else "-"))
+
+
+if __name__ == "__main__":
+    main()

@@ -181,3 +181,7 @@ ab_intraday_ta.py
 _intraday_ta_result.*
 ab_pattern_power.py
 _pattern_power.*
+
+# local weekly hybrid picker for the Moscow broad market and its data (ISS), like the other ab_* harnesses
+ab_hybrid_ru.py
+hybrid_ru/

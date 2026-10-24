@@ -59,6 +59,7 @@ echo    [PF] Performance    what an asset returned over a period, vs its index
 echo    [MC] Macro calendar refresh CBR + FOMC dates into macro_calendar.json
 echo    [ST] Relative strength: monthly ranking per group + its paper record
 echo    [RM] Model rank 5..250d: beats-its-group models (US/EU/ETF/RU) + live correct/incorrect record
+echo    [HY] Hybrid rank: trees + nets assembly ranks every group for 5 days + live correct/missed record
 echo.
 echo  RESEARCH
 echo    [RS] Auto-research agent (own menu)         [AN] Analyst agent
@@ -95,6 +96,7 @@ if /i "%choice%"=="PF" goto performance
 if /i "%choice%"=="MC" goto macrocal
 if /i "%choice%"=="ST" goto strength
 if /i "%choice%"=="RM" goto relmodel
+if /i "%choice%"=="HY" goto hybrid
 if /i "%choice%"=="WL" goto watchlist
 if /i "%choice%"=="W1" goto whatif_top5
 if /i "%choice%"=="W2" goto whatif_top10
@@ -214,6 +216,13 @@ echo                        ETFs). As a model input only via an A/B:
 echo                        python ab_inputs.py --inputs relm. Logged
 echo                        by every data update, refit monthly; each call is
 echo                        checked 20 days later: correct or not, on Strength.
+echo   [HY] Hybrid rank     LightGBM + ExtraTrees + Transformer + GRU + distance to
+echo                        the 52-week high rank every asset inside its group
+echo                        (US, EU, RU, ETFs, indices, FX, commodities, crypto)
+echo                        for the next 5 days. Runs beside the main model, never
+echo                        changes it. Logged by every data update, scored 5 days
+echo                        later: correct / missed, on the web page Hybrid.
+echo                        Refit monthly here: [1] uses the torch_gpu env (GPU).
 echo.
 pause
 cls
@@ -695,6 +704,22 @@ goto menu
 
 :relmodel
 python -m core.rel_model
+pause
+goto menu
+
+:hybrid
+echo.
+echo   HYBRID RANK
+echo   [1] Refit the models (GPU env torch_gpu if present, else this Python; monthly)
+echo   [2] Log today's ranking now (the data update does it every day)
+echo   [3] Show the forward record: correct / missed per group
+set /p hy_c="Choose, Enter = back: "
+if "%hy_c%"=="" goto menu
+set "HY_PY=python"
+if exist "%USERPROFILE%\anaconda3\envs\torch_gpu\python.exe" set "HY_PY=%USERPROFILE%\anaconda3\envs\torch_gpu\python.exe"
+if "%hy_c%"=="1" "%HY_PY%" -m core.hybrid_rank --train
+if "%hy_c%"=="2" python -m core.hybrid_rank --record
+if "%hy_c%"=="3" python -m core.hybrid_rank
 pause
 goto menu
 

@@ -2287,3 +2287,21 @@ def test_the_found_now_tables_open_a_chart_under_them(client, monkeypatch):
         r = client.get(page)
         assert 'id="found-preview-chart"' in r.text and "/static/js/ta_chart.js" in r.text, page
         assert r.text.index("ta_chart.js") < r.text.index("ta_found.js"), page
+
+
+def test_hybrid_page_empty_and_with_a_record(client, monkeypatch):
+    from core import dashboard
+    monkeypatch.setattr(dashboard, "hybrid_rank", lambda: {"groups": {}, "record": {}, "recent": [], "meta": None})
+    r = client.get("/hybrid")
+    assert r.status_code == 200 and "Nothing scored yet" in r.text
+    rec = {"rows": 12, "dates": 2, "correct": 8, "missed": 4, "acc": 8 / 12, "spread": 0.012, "t": None,
+           "pick_hit": 0.75, "pick_excess": 0.004}
+    monkeypatch.setattr(dashboard, "hybrid_rank", lambda: {
+        "groups": {"RUS": [{"date": "2026-10-23", "asset": "SBER", "grp": "RUS", "score": 3.1, "rank": 1, "n": 9,
+                            "third": "top", "pick": 1, "liq_half": "high"}]},
+        "record": {"groups": [dict(grp="RUS", **rec)], "total": rec},
+        "recent": [{"date": "2026-10-16", "asset": "SBER", "grp": "RUS", "third": "top", "fwd": 0.02,
+                    "excess": 0.01, "correct": 1}],
+        "meta": {"trained": "2026-10-24"}})
+    r = client.get("/hybrid")
+    assert r.status_code == 200 and "SBER" in r.text and "66.7%" in r.text and "ALL" in r.text

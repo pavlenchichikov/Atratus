@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Hybrid | Atratus{% endblock %}
+{% block content %}
+
+<h1 class="fade">Hybrid rank</h1>
+<p class="lead fade">The trees + nets assembly (LightGBM, ExtraTrees, Transformer, GRU, distance to the 52-week high)
+  ranks every asset inside its group for the next 5 trading days. It runs beside the main model and does not
+  change it. Each day's ranking is logged and scored once 5 bars have passed: correct when an asset ranked in
+  the upper half of its group also beat the group's median.</p>
+
+<section class="panel fade">
+  <div class="panel-head"><h2>Forward record</h2></div>
+  {% if record and record.groups %}
+  <table class="grid">
+    <thead><tr><th>Group</th><th class="num">Scored</th><th class="num">Correct</th><th class="num">Missed</th>
+      <th class="num">Accuracy</th><th class="num">Top third - bottom third, 5d</th><th class="num">t</th>
+      <th class="num">Picks beat group</th><th class="num">Picks excess, 5d</th></tr></thead>
+    <tbody>
+      {% for r in record.groups + [dict(record.total, grp="ALL")] %}
+      <tr {% if r.grp == "ALL" %}class="total"{% endif %}><td>{{ r.grp }}</td>
+        <td class="num mono">{{ r.rows }}</td>
+        <td class="num mono t-buy">{{ r.correct }}</td>
+        <td class="num mono t-sell">{{ r.missed }}</td>
+        <td class="num mono {{ 't-buy' if r.acc > 0.5 else 't-sell' }}">{{ "%.1f"|format(r.acc * 100) }}%</td>
+        <td class="num mono {{ 't-buy' if (r.spread or 0) > 0 else 't-sell' }}">{{ "%+.2f"|format((r.spread or 0) * 100) }}%</td>
+        <td class="num mono">{{ "%.2f"|format(r.t) if r.t is not none else "-" }}</td>
+        <td class="num mono">{{ "%.0f"|format(r.pick_hit * 100) ~ "%" if r.pick_hit is not none else "-" }}</td>
+        <td class="num mono {{ 't-buy' if (r.pick_excess or 0) > 0 else 't-sell' }}">{{ "%+.2f"|format((r.pick_excess or 0) * 100) ~ "%" if r.pick_excess is not none else "-" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="dim">Rankings overlap (one per day, each held 5 days), so t counts every 5th day only. A coin scores
+    about 50% accuracy and 0 spread; several weeks are needed before a group says anything.</p>
+  {% else %}
+  <p class="empty">Nothing scored yet: a ranking is scored 5 trading days after its day.</p>
+  {% endif %}
+</section>
+
+<section class="panel fade">
+  <div class="panel-head"><h2>Today's ranking{% if meta %} <span class="dim">(models of {{ meta.trained }})</span>{% endif %}</h2></div>
+  {% if groups %}
+  <table class="grid">
+    <thead><tr><th>Group</th><th>Day</th><th>Top 20% (picks)</th><th>Bottom third</th></tr></thead>
+    <tbody>
+      {% for g, rows in groups.items() %}
+      <tr><td>{{ g }}</td><td class="mono">{{ rows[0].date }}</td>
+        <td>{% for r in rows if r.pick %}<a class="asset-link" href="/asset/{{ r.asset }}">{{ r.asset }}</a>{{ ", " if not loop.last }}{% endfor %}</td>
+        <td class="dim">{% for r in rows if r.third == "bottom" %}{{ r.asset }}{{ ", " if not loop.last }}{% endfor %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No ranking logged yet: the data update writes one every day (or run <span class="mono">python -m core.hybrid_rank --record</span>).</p>
+  {% endif %}
+</section>
+
+<details class="fold"><summary>Recent scored rows</summary>
+<section class="panel fade">
+  {% if recent %}
+  <table class="grid">
+    <thead><tr><th>Day</th><th>Asset</th><th>Group</th><th>Third</th><th class="num">5d return</th><th class="num">vs group</th><th>Result</th></tr></thead>
+    <tbody>
+      {% for r in recent %}
+      <tr><td class="mono">{{ r.date }}</td><td><a class="asset-link" href="/asset/{{ r.asset }}">{{ r.asset }}</a></td>
+        <td>{{ r.grp }}</td><td>{{ r.third }}</td>
+        <td class="num mono">{{ "%+.2f"|format(r.fwd * 100) }}%</td>
+        <td class="num mono {{ 't-buy' if r.excess > 0 else 't-sell' }}">{{ "%+.2f"|format(r.excess * 100) }}%</td>
+        <td class="{{ 't-buy' if r.correct else 't-sell' }}">{{ "correct" if r.correct else "missed" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">Nothing scored yet.</p>
+  {% endif %}
+</section>
+</details>
+
+{% endblock %}

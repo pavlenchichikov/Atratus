@@ -1425,6 +1425,17 @@ def main():
     except Exception as exc:
         print(f'  !! model rank not logged: {exc} - run python -m core.rel_model')
 
+    print()
+    print('  HYBRID RANK (trees + nets assembly, next 5 days, every group: forward record only)')
+    print('  ' + '-' * (W - 2))
+    try:
+        from core import hybrid_rank
+        # only today's ranking (~1 min); the monthly refit runs from menu [HY] on the GPU
+        day, n = hybrid_rank.record(refit=False)
+        print(f'  {day}: {n} rows logged' if n else '  today already logged')
+    except Exception as exc:
+        print(f'  !! hybrid rank not logged: {exc} - run python -m core.hybrid_rank --record')
+
     # -- SUMMARY ------------------------------------------------------------
     elapsed = time.time() - t_start
     print()
