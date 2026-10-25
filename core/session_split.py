@@ -8,14 +8,22 @@ returns, volatility, liquidity, distance to the 52-week high, market state) and 
 the move and liquidity) predict whether a name beats the day's median name. Assembly probability =
 (mean of the trees + mean of the nets) / 2, ranked inside the market each day.
 
-Measured 2026-10-25, walk forward, side and filter chosen on 2016-2020 and scored on 2021-2026, scored like
-the main model's correct (BUY right when the move is up):
-    RUS overnight  BUY the top 10%, smallest third of predicted moves   77.3% vs 68.9% BUY-everything, 6/6 yrs
-    RUS intraday   SELL the bottom 10%, biggest third of predicted moves 62.8% vs 56.9% SELL-everything, 6/6
-    RUS day        SELL the bottom 10%                                   58.0% vs 52.9%, 6/6
-    EU overnight   BUY the top 10%                                       56.3% vs 54.0%, 5/6
-    EU day         BUY the top 10%                                       54.2% vs 52.3%, 5/6
-    US overnight   BUY the top 10% on calm-market days                   61.4% vs 54.7%, 3/5
+The trees also read (v2, 2026-10-25, each group kept only where it raised the daily IC on both 2016-2021 and
+2022-2026): the day's range (close and open location in the high-low bar, shadows, range vs its 20-day mean)
+on RUS and EU; 120 / 250-day overnight and intraday drift on RUS and EU overnight; turnover surprise on RUS
+overnight; and on RUS the MOEX hourly bars of intraday.db (last hour, last 3 hours, first hour, close vs the
+day's and the main session's VWAP, evening and afternoon moves, intraday vol, hour of the high / low, late
+volume share, 5 / 20-day sums of the last hour). record() tops up the RUS hourly bars first. Same-day S&P 500
+/ oil / FX moves were tried and dropped: New York closes after EU / RU, so they are look-ahead there.
+
+Measured 2026-10-25, walk forward, side and filter chosen on 2016-2020, scored like the main model's correct
+(BUY right when the move is up), v2 inputs, 2022-2026 (v1 inputs in brackets):
+    RUS overnight  BUY the top 10%, smallest third of predicted moves   82.0% (v1 77%) vs 68.9% BUY-everything
+    RUS intraday   SELL the bottom 10%, biggest third of predicted moves 63.3% (63%) vs 56.8% SELL-everything
+    RUS day        SELL the bottom 10%                                   60.9% (58%) vs 53.2%
+    EU overnight   BUY the top 10%                                       55.6% (55%) vs 53.1%
+    EU day         BUY the top 10%                                       54.2% (54%) vs 51.7%
+    US overnight   BUY the top 10% on calm-market days                   61.7% (61%) vs 53.2%
 (RUS and US on point-in-time index members; EU on this project's names. The edge held in the most liquid
 fifth of names too.) It runs beside the main model and does not change it: every day's calls are logged
 and scored the next bar, against the same side taken on every name of the market that day.
@@ -61,6 +69,15 @@ STALE_OPEN = 0.06               # EU names whose Yahoo open equals the previous 
 RU_GAP = 0.07                   # RUS overnight moves bigger than this are dividend gaps (bars are not adjusted)
 REFIT_DAYS = 30
 HISTORY_DAYS = 700              # bars read to score today (rolling windows reach 250 bars)
+VERSION = 2                     # input set of the saved models; another version needs a refit
+INTRA_DB = os.path.join(hr.BASE_DIR, "intraday.db")
+RANGE = ["hl1", "hl20", "hl1_20", "clv1", "clv5", "opos1", "ushadow", "lshadow"]
+PERSIST = ["on120", "id120", "on250", "id250", "onup250"]
+VOLUME = ["liqz1", "liqz5", "amihud20", "on_liq", "id_liq", "vtrend"]
+HOURLY = ["h_last1", "h_last3", "h_first", "vwap", "mvwap", "eve", "aft", "open1", "hrv_rel", "hi_pos", "lo_pos",
+          "vtail2", "last1_5", "last1_20", "eve_5", "vwap_5"]
+EXTRA = {("RUS", "overnight"): RANGE + HOURLY + PERSIST + VOLUME, ("RUS", "intraday"): RANGE + HOURLY + PERSIST,
+         ("RUS", "day"): RANGE + HOURLY + PERSIST, ("EU", "overnight"): RANGE + PERSIST, ("EU", "day"): RANGE}
 
 
 # ---------------------------------------------------------------- panel
@@ -77,41 +94,128 @@ def frames(db_path, market, start=None):
     if not cols:
         return None
     C = pd.DataFrame({a: d.close for a, d in cols.items()}).sort_index()
+    C = C[C.notna().mean(axis=1) >= 0.5]     # a holiday row a few names carry, or a vendor gap, would blank every window
     O = pd.DataFrame({a: d.open for a, d in cols.items()}).reindex_like(C).where(lambda x: x > 0)
     V = pd.DataFrame({a: d.volume * d.close for a, d in cols.items()}).reindex_like(C).where(lambda x: x > 0)
+    H = pd.DataFrame({a: d.high for a, d in cols.items()}).reindex_like(C).where(lambda x: x > 0)
+    L = pd.DataFrame({a: d.low for a, d in cols.items()}).reindex_like(C).where(lambda x: x > 0)
     lr = lambda x: np.log(x).where(lambda v: v.abs() < 0.4)
     on, idr, r = lr(O / C.shift(1)), lr(C / O), lr(C / C.shift(1))
     if market == "EU":
         keep = on.eq(0).sum() <= STALE_OPEN * on.notna().sum()
-        C, O, V, on, idr, r = (x.loc[:, keep] for x in (C, O, V, on, idr, r))
+        C, O, V, H, L, on, idr, r = (x.loc[:, keep] for x in (C, O, V, H, L, on, idr, r))
     if market == "RUS":
         # ponytail: a size cut, not the dividend calendar; a genuine >7% overnight gap is dropped as well
         gap = on.abs() > RU_GAP
         on, r = on.mask(gap), r.mask(gap)
     M = C.notna() & on.notna() & r.notna()
-    return {"C": C, "O": O, "V": V, "on": on, "id": idr, "r": r, "M": M}
+    return {"C": C, "O": O, "V": V, "H": H, "L": L, "on": on, "id": idr, "r": r, "M": M, "market": market}
+
+
+def hourly(names, idx, db_path=None):
+    """RUS: wide frames of the HOURLY inputs from intraday.db (bars stamped by their UTC start; MSK = UTC+3; the
+    main session ends inside the 15:00 UTC bar, the evening session runs to 20:00 UTC). NaN where a day has no bars."""
+    with closing(sqlite3.connect("file:%s?mode=ro" % (db_path or INTRA_DB), uri=True)) as con:
+        h = pd.read_sql("SELECT asset, ts, open, high, low, close, volume FROM bars_1h WHERE asset IN (%s) AND ts >= ?"
+                        % ",".join("?" * len(names)), con, params=[*names, str(idx[0].date())])
+    t = pd.to_datetime(h.ts, utc=True)
+    h["date"] = t.dt.tz_convert("Europe/Moscow").dt.tz_localize(None).dt.normalize()
+    h["hr"] = t.dt.hour
+    h = h[(h.close > 0)].sort_values(["asset", "ts"])
+    key = ["asset", "date"]
+    h["lr"] = np.log(h.close / h.groupby(key).close.shift(1))
+    h["pv"] = h.close * h.volume.fillna(0)
+    g = h.groupby(key)
+    n = g.close.transform("size")
+    pos = g.cumcount()
+    h["pos"] = pos / (n - 1).replace(0, np.nan)
+    main, hb = h[h.hr <= 15], h.dropna(subset=["high", "low"])
+    gm = main.groupby(key)
+    last, mclose = g.close.last(), gm.close.last()
+    back = lambda k: h[pos == n - 1 - k].groupby(key).close.last()
+    at = lambda hour: main[main.hr == hour].groupby(key).close.last()
+    vol = g.volume.sum().replace(0, np.nan)
+    out = {"h_last1": np.log(last / back(1)), "h_last3": np.log(last / back(3)),
+           "h_first": np.log(g.close.first() / g.open.first()),
+           "vwap": np.log(last / (g.pv.sum() / vol)),
+           "mvwap": np.log(mclose / (gm.pv.sum() / gm.volume.sum().replace(0, np.nan))),
+           "eve": np.log(last / mclose), "aft": np.log(mclose / at(12)), "open1": np.log(at(7) / g.open.first()),
+           "hrv": g.lr.std() * np.sqrt(g.close.size()),
+           "hi_pos": hb.loc[hb.groupby(key).high.idxmax()].set_index(key).pos,
+           "lo_pos": hb.loc[hb.groupby(key).low.idxmin()].set_index(key).pos,
+           "vtail2": h[pos >= n - 2].groupby(key).volume.sum() / vol}
+    W = {k: v.where(np.isfinite(v)).unstack(0).reindex(index=idx, columns=names) for k, v in out.items()}
+    W["last1_5"] = W["h_last1"].rolling(5, min_periods=3).sum()
+    W["last1_20"] = W["h_last1"].rolling(20, min_periods=10).sum()
+    W["eve_5"] = W["eve"].fillna(0).rolling(5).sum()
+    W["vwap_5"] = W["vwap"].rolling(5, min_periods=3).mean()
+    return W
+
+
+def extra_frames(p, db_path=None):
+    """The v2 inputs of the market's targets (EXTRA): {name: wide frame}, ranked inside the market by rows_at."""
+    market, M = p.get("market"), p["M"]
+    need = set().union(*[v for (m_, _), v in EXTRA.items() if m_ == market]) if market else set()
+    if not need:
+        return {}
+    C, O, H, L, V, on, idr, r = (p[k] for k in ("C", "O", "H", "L", "V", "on", "id", "r"))
+    xm = lambda X: X.sub(X.where(M).mean(axis=1), axis=0)
+    rng = (H - L).where(lambda v: v > 0)
+    hl = np.log(H / L).where(lambda v: (v >= 0) & (v < 0.5))
+    lv = np.log(V)
+    liqz = lv - lv.rolling(20, min_periods=10).mean()
+    E = {"hl1": hl, "hl20": hl.rolling(20).mean(), "hl1_20": hl / hl.rolling(20).mean(), "clv1": (C - L) / rng,
+         "opos1": (O - L) / rng, "ushadow": (H - np.maximum(O, C)) / rng, "lshadow": (np.minimum(O, C) - L) / rng,
+         "on120": on.rolling(120, min_periods=60).sum(), "id120": idr.rolling(120, min_periods=60).sum(),
+         "on250": on.rolling(250, min_periods=125).sum(), "id250": idr.rolling(250, min_periods=125).sum(),
+         "onup250": (on > 0).astype(float).where(on.notna()).rolling(250, min_periods=120).mean(),
+         "liqz1": liqz, "liqz5": liqz.rolling(5).mean(),
+         "amihud20": np.log((r.abs() / V).rolling(20, min_periods=10).mean() + 1e-15),
+         "on_liq": xm(on) * liqz.clip(-3, 3), "id_liq": xm(idr) * liqz.clip(-3, 3),
+         "vtrend": lv.rolling(5).mean() - lv.rolling(60, min_periods=30).mean()}
+    E["clv5"] = E["clv1"].rolling(5).mean()
+    if need & set(HOURLY):
+        Hf = hourly(list(C.columns), C.index, db_path)
+        Hf["hrv_rel"] = Hf.pop("hrv") / r.rolling(20).std()
+        E.update(Hf)
+    return {k: E[k] for k in need}
+
+
+def columns(market):
+    """Tree input columns of a market: the 18 v1 ranks, the market's v2 inputs, market state + weekday."""
+    extra = list(dict.fromkeys(c for (m_, _), v in EXTRA.items() if m_ == market for c in v))
+    return FEATS[:18] + sorted(extra) + FEATS[18:]
+
+
+def target_cols(market, target):
+    """Indices into columns(market) the trees of this target read."""
+    keep = set(FEATS) | set(EXTRA.get((market, target), []))
+    return [k for k, c in enumerate(columns(market)) if c in keep]
 
 
 def features(p):
     """Wide factor frames (relative to the day's market mean), market state and the net input channels."""
     on, idr, r, M, C, V = p["on"], p["id"], p["r"], p["M"], p["C"], p["V"]
     xm = lambda X: X.sub(X.where(M).mean(axis=1), axis=0)
+    roll = lambda X, n: X.rolling(n, min_periods=max(2, int(n * 0.8)))   # a local holiday must not blank the window
     F = {"on1": xm(on), "id1": xm(idr), "r1": xm(r)}
     for n in (5, 20, 60):
-        F["on%d" % n], F["id%d" % n] = xm(on.rolling(n).sum()), xm(idr.rolling(n).sum())
-    F["r5"], F["r21"] = xm(r.rolling(5).sum()), xm(r.rolling(21).sum())
+        F["on%d" % n], F["id%d" % n] = xm(roll(on, n).sum()), xm(roll(idr, n).sum())
+    F["r5"], F["r21"] = xm(roll(r, 5).sum()), xm(roll(r, 21).sum())
     F["mom12_1"] = xm(r.shift(21).rolling(231, min_periods=180).sum())
-    F["vol20"], F["vol60"] = np.log(r.rolling(20).std()), np.log(r.rolling(60).std())
+    F["vol20"], F["vol60"] = np.log(roll(r, 20).std()), np.log(roll(r, 60).std())
     F["near52"] = C / C.rolling(250, min_periods=200).max()
     F["liq"] = np.log(V.rolling(20, min_periods=10).mean())
-    F["gapvol20"] = np.log(on.abs().rolling(20).mean() + 1e-6)
-    F["onfrac60"] = on.rolling(60).sum() / (r.abs().rolling(60).sum() + 1e-6)
+    F["gapvol20"] = np.log(roll(on.abs(), 20).mean() + 1e-6)
+    F["onfrac60"] = roll(on, 60).sum() / (roll(r.abs(), 60).sum() + 1e-6)
     mk = r.where(M).mean(axis=1)
     cum = (1 + mk.fillna(0)).cumprod()
     ms = {"m_r1": mk, "m_r5": mk.rolling(5).sum(), "m_r21": mk.rolling(21).sum(),
           "m_vol20": np.log(mk.rolling(20).std()), "m_dd": np.log(cum / cum.rolling(250, min_periods=100).max())}
     liqz = (np.log(V) - np.log(V.rolling(20, min_periods=10).mean())).clip(-3, 3)
     ch = [F["on1"], F["id1"], F["r1"], pd.DataFrame({a: mk for a in C.columns}), F["r1"].abs(), liqz]
+    if "H" in p:
+        F.update(extra_frames(p))
     return F, ms, ch
 
 
@@ -119,12 +223,13 @@ FEATS = ["on1", "id1", "r1", "on5", "id5", "on20", "id20", "on60", "id60", "r5",
          "vol60", "near52", "liq", "gapvol20", "onfrac60", "m_r1", "m_r5", "m_r21", "m_vol20", "m_dd", "dow"]
 
 
-def rows_at(F, ms, M, ch, ch_std, i):
+def rows_at(F, ms, M, ch, ch_std, i, market=None):
     """(names, factor rows, net windows) of every name with data on day index i."""
     cols = np.where(M.iloc[i].to_numpy())[0]
     if i < hr.WIN or not len(cols):
         return cols, None, None
-    rk = [F[k].iloc[i].where(M.iloc[i]).rank(pct=True).to_numpy()[cols] for k in FEATS[:18]]
+    ranked = [k for k in columns(market) if k not in FEATS[18:]] if market else FEATS[:18]
+    rk = [F[k].iloc[i].where(M.iloc[i]).rank(pct=True).to_numpy()[cols] for k in ranked]
     st = [np.full(len(cols), ms[k].iloc[i]) for k in FEATS[18:23]] + [np.full(len(cols), M.index[i].dayofweek)]
     A = np.stack([(c.iloc[i - hr.WIN + 1:i + 1].to_numpy()[:, cols] / s) for c, s in zip(ch, ch_std)], -1)
     X = np.clip(np.nan_to_num(A.transpose(1, 0, 2)), -8, 8).astype(np.float32)
@@ -146,7 +251,7 @@ def training_set(db_path, market, log=print):
     Fs, Xs, Ys, R, D = [], [], [], [], []
     absr = T["day"].abs()
     for i in range(hr.WIN, len(p["M"]) - 1, 2):                      # every 2nd day
-        cols, f, X = rows_at(F, ms, p["M"], ch, ch_std, i)
+        cols, f, X = rows_at(F, ms, p["M"], ch, ch_std, i, market)
         if f is None or len(cols) < 10:
             continue
         Fs.append(f)
@@ -174,7 +279,8 @@ def train(db_path=None, log=print):
     import torch
     from sklearn.ensemble import ExtraTreesClassifier
     os.makedirs(MODEL_DIR, exist_ok=True)
-    meta = {"trained": dt.date.today().isoformat(), "device": str(hr._device()), "markets": {}}
+    refresh_hourly(log)
+    meta = {"trained": dt.date.today().isoformat(), "device": str(hr._device()), "version": VERSION, "markets": {}}
     for market in MARKETS:
         F, X, Y, R, dates, ch_std = training_set(db_path or DB_PATH, market, log)
         S, norm = hr.scalars(X)
@@ -184,14 +290,15 @@ def train(db_path=None, log=print):
         base = os.path.join(MODEL_DIR, market)
 
         def trees(t, y, ok):
+            Ft = Fn[:, target_cols(market, t)]
             _save_booster(lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=31, min_child_samples=2000,
                                              subsample=0.7, subsample_freq=1, colsample_bytree=0.7, verbose=-1,
-                                             n_jobs=max(1, hr.CORES - 1)).fit(Fn[ok], y[ok]), "%s_%s_lgb.txt" % (base, t))
+                                             n_jobs=max(1, hr.CORES - 1)).fit(Ft[ok], y[ok]), "%s_%s_lgb.txt" % (base, t))
             idx = np.where(ok)[0]
             if len(idx) > 600000:
                 idx = np.random.default_rng(0).choice(idx, 600000, replace=False)
             et = ExtraTreesClassifier(n_estimators=200, min_samples_leaf=500, max_features=0.4,
-                                      n_jobs=max(1, hr.CORES - 1), random_state=7).fit(Fn[idx], y[idx])
+                                      n_jobs=max(1, hr.CORES - 1), random_state=7).fit(Ft[idx], y[idx])
             with open("%s_%s_et.pkl" % (base, t), "wb") as fh:
                 pickle.dump(et, fh)
 
@@ -238,7 +345,25 @@ def _meta():
 
 def stale(meta=None):
     meta = meta if meta is not None else _meta()
-    return meta is None or (dt.date.today() - dt.date.fromisoformat(meta["trained"])).days > REFIT_DAYS
+    return (meta is None or meta.get("version", 1) != VERSION
+            or (dt.date.today() - dt.date.fromisoformat(meta["trained"])).days > REFIT_DAYS)
+
+
+def refresh_hourly(log=print):
+    """Top up the RUS names' MOEX hourly bars in intraday.db (intraday_fetch writes only there). A failed fetch
+    leaves the store as it is: those names' hourly inputs then read as missing for the day."""
+    if not any(m_ == "RUS" and set(v) & set(HOURLY) for (m_, _), v in EXTRA.items()):
+        return
+    try:
+        import intraday_fetch
+        names = [a for a, g in hr.members().items() if g == "RUS"]
+        out = intraday_fetch.fetch_all(names, mode="top_up", db_path=INTRA_DB, log=lambda *a: None)
+        bad = sum(1 for v in out.values() if v.startswith("error"))
+        if log and bad:
+            log("  session split: hourly bars failed for %d of %d RUS names" % (bad, len(names)))
+    except Exception as exc:
+        if log:
+            log("  session split: hourly top-up failed (%s)" % exc)
 
 
 # ---------------------------------------------------------------- today
@@ -247,6 +372,8 @@ def score_today(db_path=None):
     import lightgbm as lgb
     import torch
     meta = _meta()
+    if meta and meta.get("version", 1) != VERSION:
+        return pd.DataFrame()                                          # models of another input set: refit first
     start = pd.Timestamp(dt.date.today()) - pd.Timedelta(days=HISTORY_DAYS)
     out = []
     for market in MARKETS:
@@ -257,7 +384,7 @@ def score_today(db_path=None):
         F, ms, ch = features(p)
         n = p["M"].sum(axis=1)
         i = int(np.where(n >= 0.5 * n.iloc[-60:].max())[0][-1])          # the newest day most names share
-        cols, f, X = rows_at(F, ms, p["M"], ch, mm["ch_std"], i)
+        cols, f, X = rows_at(F, ms, p["M"], ch, mm["ch_std"], i, market)
         if f is None or len(cols) < 10:
             continue
         Fn = np.nan_to_num(f)
@@ -271,9 +398,9 @@ def score_today(db_path=None):
                 size_q = pd.Series(lgb.Booster(model_str=fh.read()).predict(Fn)).rank(pct=True).to_numpy()
         for t in dict.fromkeys(t for m_, t, _, _ in RULES if m_ == market):
             with open("%s_%s_lgb.txt" % (base, t), encoding="utf-8") as fh:
-                p_l = lgb.Booster(model_str=fh.read()).predict(Fn)
+                p_l = lgb.Booster(model_str=fh.read()).predict(Fn[:, target_cols(market, t)])
             with open("%s_%s_et.pkl" % (base, t), "rb") as fh:
-                p_e = pickle.load(fh).predict_proba(Fn)[:, 1]
+                p_e = pickle.load(fh).predict_proba(Fn[:, target_cols(market, t)])[:, 1]
             nets = []
             for kind in ("tf", "gru"):
                 for s in SEEDS:
@@ -322,7 +449,9 @@ def record(db_path=None, log=print, refit=True):
         if refit or meta is None:
             train(db_path, log=log)
         elif log:
-            log("  session split models are from %s: refit with menu [SS] (GPU) or --train" % meta["trained"])
+            log("  session split models are from %s (input set v%s): refit with menu [SS] (GPU) or --train"
+                % (meta["trained"], meta.get("version", 1)))
+    refresh_hourly(log)
     today = score_today(db_path)
     if today.empty:
         return None, 0

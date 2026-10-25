@@ -53,6 +53,7 @@ def test_record_logs_each_market_once_a_day(tmp_path, monkeypatch):
     monkeypatch.setattr(ss, "_meta", lambda: {"trained": "2026-10-24"})
     monkeypatch.setattr(ss, "stale", lambda meta=None: False)
     monkeypatch.setattr(ss, "score_today", lambda db_path=None: _today("EU", "overnight"))
+    monkeypatch.setattr(ss, "refresh_hourly", lambda log=None: None)
     day, n = ss.record(path, log=None)
     assert day == "2026-10-23" and n == 2
     assert ss.record(path, log=None)[1] == 0
@@ -110,3 +111,34 @@ def test_by_asset_covers_every_logged_name_with_its_record(tmp_path):
     assert (out["A"]["correct"], out["A"]["missed"], out["A"]["strong_calls"], out["A"]["strong_correct"]) == (1, 0, 1, 1)
     assert out["B"]["calls"] == 0 and out["B"]["acc"] is None
     assert out["C"]["today"][0]["strong"] == 1 and abs(out["C"]["today"][0]["conf"] - 0.95) < 1e-9   # SELL: 1 - q
+
+
+def test_hourly_inputs_from_moex_bars(tmp_path):
+    path = str(tmp_path / "i.db")
+    # 2026-10-23 MSK: main session 07..15 UTC, evening 16..17 UTC; closes 100, 101, ..., 110
+    bars = [("SBER", "2026-10-23T%02d:00:00+00:00" % hh, 100.0 + k - 0.5, 100.0 + k + 1, 100.0 + k - 1, 100.0 + k, 10.0)
+            for k, hh in enumerate(range(7, 18))]
+    with sqlite3.connect(path) as con:
+        con.execute("CREATE TABLE bars_1h (asset TEXT, ts TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL)")
+        con.executemany("INSERT INTO bars_1h VALUES (?,?,?,?,?,?,?)", bars)
+    idx = pd.DatetimeIndex(["2026-10-22", "2026-10-23"])
+    H = ss.hourly(["SBER", "GAZP"], idx, path)
+    d = pd.Timestamp("2026-10-23")
+    assert abs(H["h_last1"].loc[d, "SBER"] - np.log(110 / 109)) < 1e-12
+    assert abs(H["h_last3"].loc[d, "SBER"] - np.log(110 / 107)) < 1e-12
+    assert abs(H["eve"].loc[d, "SBER"] - np.log(110 / 108)) < 1e-12          # close vs the 15:00 UTC bar's close
+    assert abs(H["aft"].loc[d, "SBER"] - np.log(108 / 105)) < 1e-12
+    assert abs(H["vwap"].loc[d, "SBER"] - np.log(110 / 105)) < 1e-12         # equal volumes: VWAP = mean close
+    assert H["hi_pos"].loc[d, "SBER"] == 1.0 and H["lo_pos"].loc[d, "SBER"] == 0.0
+    assert np.isnan(H["h_last1"].loc[pd.Timestamp("2026-10-22"), "SBER"]) and H["h_last1"]["GAZP"].isna().all()
+
+
+def test_columns_per_market_and_target():
+    ru, us = ss.columns("RUS"), ss.columns("US")
+    assert us == ss.FEATS and ru[:18] == ss.FEATS[:18] and ru[-6:] == ss.FEATS[18:]
+    assert set(ss.HOURLY) <= set(ru) and "clv1" in ru
+    on = [ru[k] for k in ss.target_cols("RUS", "overnight")]
+    day = [ru[k] for k in ss.target_cols("RUS", "day")]
+    assert "liqz1" in on and "liqz1" not in day and "h_last1" in day
+    eu_day = [ss.columns("EU")[k] for k in ss.target_cols("EU", "day")]
+    assert "clv1" in eu_day and "on250" not in eu_day

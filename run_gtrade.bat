@@ -235,8 +235,10 @@ echo                        monthly by itself, scored 5 days later; on Risk.
 echo   [SS] Session split   The same trees + nets assembly on the overnight gap and
 echo                        the session move: RU BUY overnight / SELL intraday and
 echo                        day, EU BUY overnight and day, US BUY overnight on calm
-echo                        days. Logged by every data update, scored the next bar
-echo                        against the same side on every name; web page Sessions.
+echo                        days. Every name gets a call (strong calls starred).
+echo                        RU also reads MOEX hourly bars, topped up by itself
+echo                        before each day's calls. Logged by every data update,
+echo                        scored the next bar; web page Sessions.
 echo                        Refit monthly here: [1] uses the torch_gpu env (GPU).
 echo.
 pause
