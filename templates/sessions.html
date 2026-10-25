@@ -6,7 +6,7 @@
 <p class="lead fade">The trees + nets assembly (LightGBM, ExtraTrees, Transformer, GRU) on the two parts of the daily
   move: the overnight gap (previous close to open) and the session (open to close). Calls: RU BUY overnight,
   SELL intraday and for the day; EU BUY overnight and for the day; US BUY overnight on calm-market days; crypto
-  BUY / SELL for the day; commodities BUY / SELL overnight; forex SELL for the day. It runs
+  BUY / SELL for the day; commodities BUY / SELL overnight; forex BUY / SELL for the day. It runs
   beside the main model and does not change it. Each call is scored on the next bar like the main model's
   correct (BUY right when the move is up), next to the same side taken on every name of the market.</p>
 
@@ -32,8 +32,10 @@
   </table>
   <p class="dim">Measured in history (2022-2026, rules chosen on 2016-2020, inputs v2 with the day's range and on RU
     the MOEX hourly bars): RU overnight 82% vs 69%, RU intraday SELL 63% vs 57%, RU day SELL 61% vs 53%, EU overnight
-    56% vs 53%, EU day 54% vs 52%, US overnight 62% vs 53%. Added later: crypto day BUY 54% vs 50% and SELL 54% vs 50%
-    (2025-2026), commodities overnight BUY 57% vs 53% and SELL 59% vs 47%, forex day SELL 51% vs 48% (the weakest).
+    56% vs 53%, EU day 54% vs 52%, US overnight 62% vs 53%. Added later (every day scored): commodities overnight BUY (top 10%, small
+    predicted move) 63% vs 53% and SELL (bottom 5%, calm market) 66% vs 47%; forex day (with a currency model and
+    central-bank carry) BUY (top 5%, small predicted move) 59% vs 52% and SELL 51% vs 48%; crypto day BUY 49% vs 47%
+    and SELL 55% vs 53% (2025-2026, a falling market: better than the market's side, the weakest of all).
     Flat moves are not scored. A few weeks of calls are needed before a row says anything.</p>
   {% else %}
   <p class="empty">Nothing scored yet: a call is scored on the next bar.</p>

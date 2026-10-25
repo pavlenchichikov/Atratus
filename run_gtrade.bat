@@ -236,10 +236,12 @@ echo   [SS] Session split   The same trees + nets assembly on the overnight gap 
 echo                        the session move: RU BUY overnight / SELL intraday and
 echo                        day, EU BUY overnight and day, US BUY overnight on calm
 echo                        days, crypto BUY/SELL day, commodities BUY/SELL
-echo                        overnight, forex SELL day. Every name gets a call
+echo                        overnight, forex BUY/SELL day. Every name gets a call
 echo                        (strong calls starred).
 echo                        RU also reads MOEX hourly bars, topped up by itself
-echo                        before each day's calls. Logged by every data update,
+echo                        before each day's calls; forex also reads central-bank
+echo                        rates (BIS, table cb_rates), topped up the same way.
+echo                        Logged by every data update,
 echo                        scored the next bar; web page Sessions.
 echo                        Refit monthly here: [1] uses the torch_gpu env (GPU).
 echo.

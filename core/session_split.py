@@ -11,7 +11,8 @@ the move and liquidity) predict whether a name beats the day's median name. Asse
 The trees also read (v2, 2026-10-25, each group kept only where it raised the daily IC on both 2016-2021 and
 2022-2026): the day's range (close and open location in the high-low bar, shadows, range vs its 20-day mean)
 on RUS and EU; 120 / 250-day overnight and intraday drift on RUS and EU overnight; turnover surprise on RUS
-overnight; and on RUS the MOEX hourly bars of intraday.db (last hour, last 3 hours, first hour, close vs the
+overnight; on COMMOD overnight (2026-10-26) range + skew / extreme days / overnight autocorrelation + 2-3 day lags +
+turnover (top 10% BUY 62.8% vs 56.9% before, SELL 63.2% vs 58.9%, 2022-2026, every day scored); and on RUS the MOEX hourly bars of intraday.db (last hour, last 3 hours, first hour, close vs the
 day's and the main session's VWAP, evening and afternoon moves, intraday vol, hour of the high / low, late
 volume share, 5 / 20-day sums of the last hour). record() tops up the RUS hourly bars first. Same-day S&P 500
 / oil / FX moves were tried and dropped: New York closes after EU / RU, so they are look-ahead there.
@@ -24,10 +25,20 @@ Measured 2026-10-25, walk forward, side and filter chosen on 2016-2020, scored l
     EU overnight   BUY the top 10%                                       55.6% (55%) vs 53.1%
     EU day         BUY the top 10%                                       54.2% (54%) vs 51.7%
     US overnight   BUY the top 10% on calm-market days                   61.7% (61%) vs 53.2%
-Added 2026-10-26 (v1 inputs, side chosen on the early test years, scored on the late ones):
-    CRYPTO day     BUY the top 10% / SELL the bottom 10%   54.4% vs 49.6% / 53.7% vs 50.4% (2025-2026)
-    COMMOD overnight BUY the top 10% / SELL the bottom 10% 57.0% vs 52.6% / 58.5% vs 47.4% (2022-2026)
-    FOREX day      SELL the bottom 10%                     50.7% vs 47.6% (2022-2026; the weakest, early IC ~0)
+Added 2026-10-26 (scored on EVERY day: these names move together, so an every-2nd-day sample swings by several
+points; t = day-clustered t of the edge over the same side on every name):
+    CRYPTO day     BUY top 10% 49.1% vs 46.8% (t 2.8) / SELL bottom 10% 54.7% vs 53.2% (t 1.5), 2025-2026, a falling
+                   market: better than the market's side, not better than a coin
+    COMMOD overnight BUY top 10% with the smallest third of predicted moves 63.4% vs 53.0% (2016-21 66.0%), SELL
+                   bottom 5% on calm-market days 66.2% vs 47.0% (2016-21 69.3%), 2022-2026, with the COMMOD inputs below
+    FOREX day      BUY top 5% with the smallest third of predicted moves 58.6% vs 51.7% (2016-21 54.3% vs 49.9%),
+                   SELL bottom 10% 51.3% vs 48.3% (t 3.4; 2016-21 t 1.8), 2022-2026: the weakest with crypto
+(the filters and the 5% tails were picked on the early years and beat the plain 10% rule in both periods)
+FOREX also has a currency model (2026-10-26): the 16 USD pairs become 16 currencies vs USD, one LightGBM ranks them
+(1 / 5 / 21 / 63-day moves, 12-1 momentum, vol, distance to the 52-week high / low, skew, autocorrelation, and carry =
+policy rate minus the Fed's, BIS daily series in table cb_rates, two days late); a pair's score = currency score of
+the base minus the quote, averaged by rank with the assembly. IC 0.016 / 0.036 -> 0.021 / 0.040 (2016-21 / 2022-26),
+BUY top 10% 54.5% -> 56.4% late, 51.1% -> 51.8% early.
 FOREX opens equal the previous close and crypto trades round the clock, so only their day part is called;
 commodity futures gap from the settlement to the next session, intraday and day showed no edge there.
 (RUS and US on point-in-time index members; EU on this project's names. The edge held in the most liquid
@@ -43,6 +54,7 @@ signal, a real fill needs an order at the close.
 """
 import argparse
 import datetime as dt
+import io
 import json
 import os
 import pickle
@@ -68,8 +80,9 @@ RULES = (                       # market, target, side, filter
     ("US", "overnight", "BUY", "calm_market"),
     ("CRYPTO", "day", "BUY", None),
     ("CRYPTO", "day", "SELL", None),
-    ("COMMOD", "overnight", "BUY", None),
-    ("COMMOD", "overnight", "SELL", None),
+    ("COMMOD", "overnight", "BUY", "small_move"),
+    ("COMMOD", "overnight", "SELL", "calm_market"),
+    ("FOREX", "day", "BUY", "small_move"),
     ("FOREX", "day", "SELL", None),
 )
 MARKETS = tuple(dict.fromkeys(r[0] for r in RULES))
@@ -82,6 +95,13 @@ def call_side(market, target, q):
     where the part has no side that wins most of the time."""
     return ("BUY" if q > 0.5 else "SELL") if (market, target) in BY_RANK else SIDE[(market, target)]
 TOP = 0.10                      # the top / bottom tenth of the day's ranking is called
+RATES_TABLE = "cb_rates"
+BIS_URL = "https://stats.bis.org/api/v1/data/WS_CBPOL/D.%s/all?startPeriod=%s&format=csv"
+BIS_AREA = {"US": "USD", "XM": "EUR", "GB": "GBP", "JP": "JPY", "CH": "CHF", "AU": "AUD", "NZ": "NZD", "CA": "CAD",
+            "RU": "RUB", "TR": "TRY", "MX": "MXN", "ZA": "ZAR", "SG": "SGD", "NO": "NOK", "SE": "SEK", "PL": "PLN",
+            "CN": "CNH"}
+CUR_FEATS = ["r1", "r5", "r21", "r63", "mom12_1", "vol20", "vol60", "near52", "low52", "skew60", "ac60", "carry", "carry_d3"]
+RULE_TOP = {("COMMOD", "overnight", "SELL"): 0.05, ("FOREX", "day", "BUY"): 0.05}   # rules tuned to a twentieth
 SEEDS = (0, 1)                  # Transformer and GRU copies per target
 STALE_OPEN = 0.06               # EU names whose Yahoo open equals the previous close this often are dropped
 RU_GAP = 0.07                   # RUS overnight moves bigger than this are dividend gaps (bars are not adjusted)
@@ -92,10 +112,13 @@ INTRA_DB = os.path.join(hr.BASE_DIR, "intraday.db")
 RANGE = ["hl1", "hl20", "hl1_20", "clv1", "clv5", "opos1", "ushadow", "lshadow"]
 PERSIST = ["on120", "id120", "on250", "id250", "onup250"]
 VOLUME = ["liqz1", "liqz5", "amihud20", "on_liq", "id_liq", "vtrend"]
+MOMENTS = ["skew60", "max20", "min20", "on_ac60", "id_on_c60", "upfrac20"]
+LAGS = ["on_l2", "id_l2", "r_l2", "on_l3", "id_l3", "r_l3"]
 HOURLY = ["h_last1", "h_last3", "h_first", "vwap", "mvwap", "eve", "aft", "open1", "hrv_rel", "hi_pos", "lo_pos",
           "vtail2", "last1_5", "last1_20", "eve_5", "vwap_5"]
 EXTRA = {("RUS", "overnight"): RANGE + HOURLY + PERSIST + VOLUME, ("RUS", "intraday"): RANGE + HOURLY + PERSIST,
-         ("RUS", "day"): RANGE + HOURLY + PERSIST, ("EU", "overnight"): RANGE + PERSIST, ("EU", "day"): RANGE}
+         ("RUS", "day"): RANGE + HOURLY + PERSIST, ("EU", "overnight"): RANGE + PERSIST, ("EU", "day"): RANGE,
+         ("COMMOD", "overnight"): RANGE + MOMENTS + LAGS + VOLUME}
 
 
 # ---------------------------------------------------------------- panel
@@ -112,7 +135,8 @@ def frames(db_path, market, start=None):
     if not cols:
         return None
     C = pd.DataFrame({a: d.close for a, d in cols.items()}).sort_index()
-    C = C[C.notna().mean(axis=1) >= 0.5]     # a holiday row a few names carry, or a vendor gap, would blank every window
+    n = C.notna().sum(axis=1)                # a holiday row a few names carry, or a vendor gap, would blank every window;
+    C = C[n >= 0.5 * n.rolling(20, min_periods=1).max()]   # vs the recent count, so a growing universe keeps its early years
     O = pd.DataFrame({a: d.open for a, d in cols.items()}).reindex_like(C).where(lambda x: x > 0)
     V = pd.DataFrame({a: d.volume * d.close for a, d in cols.items()}).reindex_like(C).where(lambda x: x > 0)
     H = pd.DataFrame({a: d.high for a, d in cols.items()}).reindex_like(C).where(lambda x: x > 0)
@@ -190,7 +214,12 @@ def extra_frames(p, db_path=None):
          "liqz1": liqz, "liqz5": liqz.rolling(5).mean(),
          "amihud20": np.log((r.abs() / V).rolling(20, min_periods=10).mean() + 1e-15),
          "on_liq": xm(on) * liqz.clip(-3, 3), "id_liq": xm(idr) * liqz.clip(-3, 3),
-         "vtrend": lv.rolling(5).mean() - lv.rolling(60, min_periods=30).mean()}
+         "vtrend": lv.rolling(5).mean() - lv.rolling(60, min_periods=30).mean(),
+         "skew60": r.rolling(60).skew(), "max20": xm(r).rolling(20).max(), "min20": xm(r).rolling(20).min(),
+         "on_ac60": on.rolling(60).corr(on.shift(1)), "id_on_c60": on.rolling(60).corr(idr.shift(1)),
+         "upfrac20": (on > 0).astype(float).where(on.notna()).rolling(20).mean()}
+    for k in (2, 3):
+        E["on_l%d" % k], E["id_l%d" % k], E["r_l%d" % k] = xm(on).shift(k - 1), xm(idr).shift(k - 1), xm(r).shift(k - 1)
     E["clv5"] = E["clv1"].rolling(5).mean()
     if need & set(HOURLY):
         Hf = hourly(list(C.columns), C.index, db_path)
@@ -283,6 +312,84 @@ def training_set(db_path, market, log=print):
             p["M"].index[np.concatenate(D)], ch_std)
 
 
+def refresh_rates(db_path=None, log=print):
+    """Top up table cb_rates (date, cur, rate) with the BIS central-bank policy rates (daily, public), from 15 days
+    before the newest stored date. A failed fetch leaves the table as it is."""
+    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+        con.execute(f"CREATE TABLE IF NOT EXISTS {RATES_TABLE} (date TEXT, cur TEXT, rate REAL, PRIMARY KEY (date, cur))")
+        last = con.execute(f"SELECT max(date) FROM {RATES_TABLE}").fetchone()[0]
+    start = (pd.Timestamp(last) - pd.Timedelta(days=15)).date() if last else "2000-01-01"
+    try:
+        import net
+        r = net.http_get(BIS_URL % ("+".join(BIS_AREA), start), timeout=(10, 120))
+        d = pd.read_csv(io.StringIO(r.text), usecols=["REF_AREA", "TIME_PERIOD", "OBS_VALUE"])
+    except Exception as exc:
+        if log:
+            log("  session split: policy rates not refreshed (%s)" % str(exc)[:80])
+        return
+    d["cur"] = d.REF_AREA.map(BIS_AREA)
+    d = d.dropna(subset=["cur", "OBS_VALUE"])
+    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+        con.executemany(f"INSERT OR REPLACE INTO {RATES_TABLE} VALUES (?,?,?)",
+                        list(zip(d.TIME_PERIOD.astype(str), d.cur, d.OBS_VALUE.astype(float))))
+        con.commit()
+
+
+def rates(db_path=None):
+    """Policy rates, date x currency, carried forward; empty when the table is missing."""
+    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+        try:
+            d = pd.read_sql(f"SELECT date, cur, rate FROM {RATES_TABLE}", con, parse_dates=["date"])
+        except Exception:
+            return pd.DataFrame()
+    return d.pivot_table(index="date", columns="cur", values="rate", aggfunc="last").sort_index().ffill()
+
+
+def currencies(C):
+    """{currency: XUSD close} from the USD pairs (USDJPY inverted, so up = the currency stronger)."""
+    out = {}
+    for pair in C.columns:
+        b, q = pair[:3], pair[3:]
+        if q == "USD":
+            out[b] = C[pair]
+        elif b == "USD":
+            out[q] = 1 / C[pair]
+    return pd.DataFrame(out)
+
+
+def currency_frames(p, db_path=None):
+    """(ranked CUR_FEATS frames date x currency, daily log move) of the FOREX currencies."""
+    X = currencies(p["C"])
+    r = np.log(X / X.shift(1)).where(lambda v: v.abs() < 0.2)
+    xm = lambda D: D.sub(D.mean(axis=1), axis=0)
+    rt = rates(db_path)
+    if "USD" in rt:
+        rt = rt.shift(2)                                                 # a rate decision reaches the bars two days late
+        rt = rt.reindex(rt.index.union(X.index)).ffill().reindex(X.index)
+        carry = rt.reindex(columns=X.columns).sub(rt["USD"], axis=0)
+    else:
+        carry = pd.DataFrame(np.nan, index=X.index, columns=X.columns)
+    F = {"r1": xm(r), "r5": xm(r.rolling(5).sum()), "r21": xm(r.rolling(21).sum()), "r63": xm(r.rolling(63).sum()),
+         "mom12_1": xm(r.shift(21).rolling(231, min_periods=180).sum()), "vol20": np.log(r.rolling(20).std()),
+         "vol60": np.log(r.rolling(60).std()), "near52": X / X.rolling(250, min_periods=200).max(),
+         "low52": X / X.rolling(250, min_periods=200).min(), "skew60": r.rolling(60).skew(),
+         "ac60": r.rolling(60).corr(r.shift(1)), "carry": carry, "carry_d3": carry.diff(63)}
+    return {k: v.rank(axis=1, pct=True) for k, v in F.items()}, r
+
+
+def currency_scores(ranks, day, booster):
+    """{currency: P(beats the median currency next day)} on one day, USD at 0.5."""
+    rows = pd.DataFrame({k: ranks[k].loc[day] for k in CUR_FEATS}).fillna(0.5)
+    out = dict(zip(rows.index, booster.predict(rows[CUR_FEATS].to_numpy())))
+    out["USD"] = 0.5
+    return out
+
+
+def pair_scores(names, cur):
+    """Pair score = base currency's score minus the quote's (NaN when a currency has none)."""
+    return np.array([cur.get(n[:3], np.nan) - cur.get(n[3:], np.nan) for n in names])
+
+
 def _save_booster(m, path):
     with open(path, "w", encoding="utf-8") as fh:        # LightGBM cannot write to the non-ASCII repo path
         fh.write(m.booster_.model_to_string())
@@ -298,6 +405,8 @@ def train(db_path=None, log=print):
     from sklearn.ensemble import ExtraTreesClassifier
     os.makedirs(MODEL_DIR, exist_ok=True)
     refresh_hourly(log)
+    if "FOREX" in MARKETS:
+        refresh_rates(db_path, log)
     meta = {"trained": dt.date.today().isoformat(), "device": str(hr._device()), "version": VERSION, "markets": {}}
     for market in MARKETS:
         F, X, Y, R, dates, ch_std = training_set(db_path or DB_PATH, market, log)
@@ -345,6 +454,16 @@ def train(db_path=None, log=print):
                 list(net_pool.map(one_net, jobs))
             for f_ in futs:
                 f_.result()
+        if market == "FOREX":
+            ranks, r_cur = currency_frames(frames(db_path or DB_PATH, market), db_path)
+            y = r_cur.shift(-1)
+            L = pd.DataFrame({k: ranks[k].stack(dropna=False) for k in CUR_FEATS})
+            L["y"] = y.sub(y.median(axis=1), axis=0).stack(dropna=False)
+            L = L[L.r1.notna() & L.y.notna() & (L.y != 0)]
+            _save_booster(lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=15, min_child_samples=300,
+                                             subsample=0.7, subsample_freq=1, colsample_bytree=0.7, verbose=-1,
+                                             n_jobs=max(1, hr.CORES - 1)).fit(L[CUR_FEATS].fillna(0.5), L.y > 0),
+                          base + "_cur_lgb.txt")
         meta["markets"][market] = {"rows": len(F), "last_day": str(dates.max().date()), "ch_std": ch_std,
                                    "norm_mean": norm[0].tolist(), "norm_std": norm[1].tolist()}
         if log:
@@ -426,6 +545,11 @@ def score_today(db_path=None):
                     net.load_state_dict(torch.load("%s_%s_%s%d.pt" % (base, t, kind, s), map_location="cpu"))
                     nets.append(hr._pred_net(net.eval(), X, S))
             prob = ((p_l + p_e) / 2 + np.mean(nets, 0)) / 2
+            if market == "FOREX" and os.path.exists(base + "_cur_lgb.txt"):
+                with open(base + "_cur_lgb.txt", encoding="utf-8") as fh:
+                    cur = currency_scores(currency_frames(p, db_path)[0], p["M"].index[i], lgb.Booster(model_str=fh.read()))
+                rk = lambda v: pd.Series(v).rank(pct=True).fillna(0.5).to_numpy()
+                prob = (rk(prob) + rk(pair_scores(p["C"].columns[cols], cur))) / 2
             out.append(pd.DataFrame({"date": p["M"].index[i], "market": market, "target": t,
                                      "asset": p["C"].columns[cols], "prob": prob,
                                      "q": pd.Series(prob).rank(pct=True).to_numpy(), "size_q": size_q, "calm": calm}))
@@ -439,7 +563,8 @@ def apply_rules(today):
         d = today[(today.market == market) & (today.target == t)]
         if d.empty:
             continue
-        pick = d.q > 1 - TOP if side == "BUY" else d.q <= TOP
+        top = RULE_TOP.get((market, t, side), TOP)
+        pick = d.q > 1 - top if side == "BUY" else d.q <= top
         if flt == "small_move":
             pick &= d.size_q < 1 / 3
         elif flt == "big_move":
@@ -470,6 +595,8 @@ def record(db_path=None, log=print, refit=True):
             log("  session split models are from %s (input set v%s): refit with menu [SS] (GPU) or --train"
                 % (meta["trained"], meta.get("version", 1)))
     refresh_hourly(log)
+    if "FOREX" in MARKETS:
+        refresh_rates(db_path, log)
     today = score_today(db_path)
     if today.empty:
         return None, 0

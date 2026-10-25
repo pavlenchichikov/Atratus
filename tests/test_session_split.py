@@ -54,6 +54,7 @@ def test_record_logs_each_market_once_a_day(tmp_path, monkeypatch):
     monkeypatch.setattr(ss, "stale", lambda meta=None: False)
     monkeypatch.setattr(ss, "score_today", lambda db_path=None: _today("EU", "overnight"))
     monkeypatch.setattr(ss, "refresh_hourly", lambda log=None: None)
+    monkeypatch.setattr(ss, "refresh_rates", lambda db_path=None, log=None: None)
     day, n = ss.record(path, log=None)
     assert day == "2026-10-23" and n == 2
     assert ss.record(path, log=None)[1] == 0
@@ -148,7 +149,29 @@ def test_two_sided_groups_call_both_tails_and_every_name_by_rank():
     calls = ss.apply_rules(pd.concat([_today("CRYPTO", "day"), _today("COMMOD", "overnight"), _today("FOREX", "day")]))
     by = {(c[1], c[4]): sorted(x[3] for x in calls if (x[1], x[4]) == (c[1], c[4])) for c in calls}
     assert by[("CRYPTO", "BUY")] == ["S18", "S19"] and by[("CRYPTO", "SELL")] == ["S0", "S1"]
-    assert by[("COMMOD", "BUY")] == ["S18", "S19"] and by[("COMMOD", "SELL")] == ["S0", "S1"]
-    assert ("FOREX", "BUY") not in by and by[("FOREX", "SELL")] == ["S0", "S1"]
+    assert by[("COMMOD", "BUY")] == ["S19"]                         # top 10% AND the smallest predicted move
+    assert by[("COMMOD", "SELL")] == ["S0"]                          # bottom 5% on a calm-market day
+    assert by[("FOREX", "BUY")] == ["S19"] and by[("FOREX", "SELL")] == ["S0", "S1"]   # top 5% + small move / bottom 10%
     assert ss.call_side("CRYPTO", "day", 0.7) == "BUY" and ss.call_side("FOREX", "day", 0.3) == "SELL"
     assert ss.call_side("RUS", "overnight", 0.1) == "BUY"           # a part with a side keeps it at any rank
+
+
+def test_currency_model_pieces(tmp_path, monkeypatch):
+    idx = pd.bdate_range("2026-01-01", periods=6)
+    C = pd.DataFrame({"EURUSD": [1.10, 1.11, 1.12, 1.13, 1.14, 1.15], "USDJPY": [150.0, 151, 152, 153, 154, 155],
+                      "EURJPY": [165.0] * 6}, index=idx)
+    X = ss.currencies(C)
+    assert list(X.columns) == ["EUR", "JPY"] and abs(X["JPY"].iloc[0] - 1 / 150) < 1e-15   # crosses are not currencies
+    assert np.allclose(ss.pair_scores(["EURJPY", "USDJPY", "EURCHF"], {"EUR": 0.7, "JPY": 0.4, "USD": 0.5}),
+                       [0.3, 0.1, np.nan], equal_nan=True)
+    path = str(tmp_path / "r.db")
+
+    class R:                                                         # a BIS csv reply
+        text = "REF_AREA,TIME_PERIOD,OBS_VALUE\nUS,2025-12-01,4.0\nXM,2025-12-01,2.0\nJP,2025-12-01,0.5\nZZ,2025-12-01,9\n" + "".join("%s,2025-12-0%d,%s\n" % (a, d, v) for d in (2, 3) for a, v in (("US", 4.0), ("XM", 2.0), ("JP", 0.5)))
+    import net
+    monkeypatch.setattr(net, "http_get", lambda url, **kw: R())
+    ss.refresh_rates(path, log=None)
+    rt = ss.rates(path)
+    assert rt.loc["2025-12-01"].to_dict() == {"EUR": 2.0, "JPY": 0.5, "USD": 4.0}
+    ranks, _ = ss.currency_frames({"C": C}, path)
+    assert ranks["carry"].iloc[-1].to_dict() == {"EUR": 1.0, "JPY": 0.5}         # EUR -2.0 vs JPY -3.5 over the Fed
