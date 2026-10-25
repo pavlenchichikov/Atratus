@@ -502,9 +502,9 @@
   {% if session %}
   <div class="stat fade">
     <span class="stat-label">Session split ({{ session.market }})</span>
-    <span class="stat-value">{% if session.today %}{% for c in session.today %}<em class="{{ 't-buy' if c.side == 'BUY' else 't-sell' }}">{{ c.side }}</em> <small>{{ c.target }}</small>{{ " " if not loop.last }}{% endfor %}{% else %}<small>no call today</small>{% endif %}</span>
-    <span class="stat-sub">{% if session.calls %}<em class="t-buy">{{ session.correct }}</em> correct / <em class="t-sell">{{ session.missed }}</em> missed, {{ "%.0f"|format(session.acc * 100) }}%{% else %}no call scored yet{% endif %}{% if session.today %} &middot; called on {{ session.today[0].date }}{% endif %}</span>
-    <span class="help">The session-split assembly's calls on this asset: overnight = this close to the next open, intraday = the next session, day = close to close. Each call is scored on the next bar (BUY right when the move is up). Every asset's record is on the <a href="/sessions">Sessions page</a>.</span>
+    <span class="stat-value">{% for c in session.today %}<em class="{{ 't-buy' if c.side == 'BUY' else 't-sell' }}">{{ c.side }}</em> <small>{{ c.target }} {{ "%.0f"|format(c.conf * 100) }}%{% if c.strong %} &#9733;{% endif %}</small>{{ " " if not loop.last }}{% endfor %}</span>
+    <span class="stat-sub">{% if session.calls %}<em class="t-buy">{{ session.correct }}</em> correct / <em class="t-sell">{{ session.missed }}</em> missed, {{ "%.0f"|format(session.acc * 100) }}%{% if session.strong_calls %}; strong {{ session.strong_correct }}/{{ session.strong_calls }}{% endif %}{% else %}scored after the next bar{% endif %}{% if session.today %} &middot; called on {{ session.today[0].date }}{% endif %}</span>
+    <span class="help">The session-split assembly's call on this asset for each part: overnight = this close to the next open, intraday = the next session, day = close to close. The side is the one that wins most often in this market for that part; the % is the assembly's rank toward it among the market's names (90% = more likely than 90% of them). &#9733; = a strong call, the top or bottom tenth with the edge measured in history. Each call is scored on the next bar (BUY right when the move is up). Every asset's record is on the <a href="/sessions">Sessions page</a>.</span>
   </div>
   {% endif %}
   {% if watched_acc %}

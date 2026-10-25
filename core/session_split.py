@@ -43,6 +43,7 @@ from core import hybrid_rank as hr
 DB_PATH = hr.DB_PATH
 MODEL_DIR = os.path.join(hr.BASE_DIR, "models", "session_split")
 TABLE = "session_split_log"
+TABLE_ALL = "session_split_all"  # every scored name, every day: the per-asset view
 TARGETS = ("overnight", "intraday", "day")
 RULES = (                       # market, target, side, filter
     ("RUS", "overnight", "BUY", "small_move"),
@@ -53,6 +54,7 @@ RULES = (                       # market, target, side, filter
     ("US", "overnight", "BUY", "calm_market"),
 )
 MARKETS = tuple(dict.fromkeys(r[0] for r in RULES))
+SIDE = {(m, t): sd for m, t, sd, _ in RULES}  # every name gets its market's side for the part; the rank is the confidence
 TOP = 0.10                      # the top / bottom tenth of the day's ranking is called
 SEEDS = (0, 1)                  # Transformer and GRU copies per target
 STALE_OPEN = 0.06               # EU names whose Yahoo open equals the previous close this often are dropped
@@ -307,11 +309,14 @@ def apply_rules(today):
 def _ensure(con):
     con.execute(f"CREATE TABLE IF NOT EXISTS {TABLE} (date TEXT, market TEXT, target TEXT, asset TEXT, side TEXT, "
                 "prob REAL, q REAL, written_at TEXT, PRIMARY KEY (date, target, asset))")
+    con.execute(f"CREATE TABLE IF NOT EXISTS {TABLE_ALL} (date TEXT, market TEXT, target TEXT, asset TEXT, side TEXT, "
+                "prob REAL, q REAL, strong INTEGER, written_at TEXT, PRIMARY KEY (date, target, asset))")
 
 
 def record(db_path=None, log=print, refit=True):
-    """Log today's calls once per market and day (refitting first when stale and `refit`). The data update
-    passes refit=False: menu [SS] refits on the GPU. Returns (date, calls written)."""
+    """Log today's calls once per market and day (refitting first when stale and `refit`), and every scored
+    name into TABLE_ALL with its market's side and strong = 1 for the rule calls. The data update passes
+    refit=False: menu [SS] refits on the GPU. Returns (date, rule calls written)."""
     meta = _meta()
     if stale(meta):
         if refit or meta is None:
@@ -322,15 +327,22 @@ def record(db_path=None, log=print, refit=True):
     if today.empty:
         return None, 0
     stamp = dt.datetime.now().isoformat(timespec="seconds")
-    calls = []
+    calls, every = [], []
+    have = lambda con, table, day, market: con.execute(
+        f"SELECT 1 FROM {table} WHERE date = ? AND market = ? LIMIT 1", (day, market)).fetchone()
     with closing(sqlite3.connect(db_path or DB_PATH)) as con:
         _ensure(con)
         for market, part in today.groupby("market"):
             day = str(pd.Timestamp(part.date.iloc[0]).date())
-            if con.execute(f"SELECT 1 FROM {TABLE} WHERE date = ? AND market = ? LIMIT 1", (day, market)).fetchone():
-                continue
-            calls += apply_rules(part)
+            picked = apply_rules(part)
+            if not have(con, TABLE, day, market):
+                calls += picked
+            if not have(con, TABLE_ALL, day, market):
+                strong = {(c[2], c[3]) for c in picked}
+                every += [(day, market, r.target, r.asset, SIDE[(market, r.target)], float(r.prob), float(r.q),
+                           int((r.target, r.asset) in strong), stamp) for r in part.itertuples()]
         con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?)", [c + (stamp,) for c in calls])
+        con.executemany(f"INSERT OR IGNORE INTO {TABLE_ALL} VALUES (?,?,?,?,?,?,?,?,?)", every)
         con.commit()
     return (max(c[0] for c in calls) if calls else None), len(calls)
 
@@ -341,20 +353,26 @@ def score_rows(log, panels):
     ret > 0, SELL when < 0; flat moves are not scored) and base (share of the market's names moving the
     call's way that night / session / day = the same side taken on every name)."""
     rets, bases = [], []
+    tcache, rcache = {}, {}
     for r in log.itertuples():
         p = panels.get(r.market)
         if p is None:
             rets.append(np.nan)
             bases.append(np.nan)
             continue
-        T = targets(p)[r.target]
+        if r.market not in tcache:
+            tcache[r.market] = targets(p)
+        T = tcache[r.market][r.target]
         i = p["C"].index.searchsorted(pd.Timestamp(r.date))
         if i >= len(T) or p["C"].index[i] != pd.Timestamp(r.date) or i + 1 >= len(T):
             rets.append(np.nan)
             bases.append(np.nan)
             continue
-        row = T.iloc[i].where(p["M"].iloc[i])
-        row = row[row.notna() & (row != 0)]
+        key = (r.market, r.target, i)
+        if key not in rcache:
+            row = T.iloc[i].where(p["M"].iloc[i])
+            rcache[key] = row[row.notna() & (row != 0)]
+        row = rcache[key]
         rets.append(row.get(r.asset, np.nan))
         bases.append(float((row > 0).mean() if r.side == "BUY" else (row < 0).mean()) if len(row) else np.nan)
     log = log.assign(ret=rets, base=bases).dropna(subset=["ret", "base"])
@@ -362,10 +380,11 @@ def score_rows(log, panels):
     return log
 
 
-def scored(db_path=None):
+def scored(db_path=None, table=TABLE):
+    cols = "date, market, target, asset, side, prob, q" + (", strong" if table == TABLE_ALL else "")
     with closing(sqlite3.connect(db_path or DB_PATH)) as con:
         try:
-            log = pd.read_sql(f"SELECT date, market, target, asset, side, prob, q FROM {TABLE}", con)
+            log = pd.read_sql(f"SELECT {cols} FROM {table}", con)
         except Exception:
             return pd.DataFrame()
     if log.empty:
@@ -389,28 +408,34 @@ def record_summary(db_path=None):
 
 
 def by_asset(db_path=None, scored_df=None):
-    """{asset: {"market", "today": newest-day calls, "calls", "correct", "missed", "acc", "recent": last scored
-    calls, newest first}} for every asset ever called, today's calls first; `scored_df` reuses a scored() frame."""
+    """{asset: {"market", "today": newest day's call per part (side, conf = rank toward the side, strong),
+    "calls", "correct", "missed", "acc", "strong_calls", "strong_correct", "recent": last scored calls, newest
+    first}} for every name of TABLE_ALL, by market, today's strong calls first; `scored_df` reuses a
+    scored(table=TABLE_ALL) frame."""
     with closing(sqlite3.connect(db_path or DB_PATH)) as con:
         try:
-            log = pd.read_sql(f"SELECT date, market, target, asset, side FROM {TABLE}", con)
+            log = pd.read_sql(f"SELECT date, market, target, asset, side, q, strong FROM {TABLE_ALL}", con)
         except Exception:
             return {}
     if log.empty:
         return {}
-    s = scored(db_path) if scored_df is None else scored_df
-    newest = log.groupby("market").date.transform("max")
+    s = scored(db_path, TABLE_ALL) if scored_df is None else scored_df
+    log = log[log.date == log.groupby("market").date.transform("max")]
     out = {}
     for a, x in log.groupby("asset"):
-        today = x[x.date == newest[x.index]]
         sa = s[s.asset == a].sort_values("date", ascending=False) if len(s) else s
+        st = sa[sa.strong == 1] if len(sa) else sa
         n = len(sa)
-        out[a] = {"market": x.market.iloc[0],
-                  "today": [{"date": r.date, "target": r.target, "side": r.side} for r in today.itertuples()],
-                  "calls": n, "correct": int(sa.right.sum()) if n else 0,
-                  "missed": int(n - sa.right.sum()) if n else 0, "acc": float(sa.right.mean()) if n else None,
+        today = [{"date": r.date, "target": r.target, "side": r.side, "strong": int(r.strong),
+                  "conf": float(r.q if r.side == "BUY" else 1 - r.q)} for r in x.sort_values("target").itertuples()]
+        out[a] = {"market": x.market.iloc[0], "today": today, "calls": n,
+                  "correct": int(sa.right.sum()) if n else 0, "missed": int(n - sa.right.sum()) if n else 0,
+                  "acc": float(sa.right.mean()) if n else None,
+                  "strong_calls": len(st), "strong_correct": int(st.right.sum()) if len(st) else 0,
                   "recent": sa.head(10)[["date", "target", "side", "ret", "right"]].to_dict("records") if n else []}
-    return dict(sorted(out.items(), key=lambda kv: (not kv[1]["today"], -kv[1]["calls"], kv[0])))
+    key = lambda kv: (kv[1]["market"], -max(c["strong"] for c in kv[1]["today"]),
+                      -max(c["conf"] for c in kv[1]["today"]), kv[0])
+    return dict(sorted(out.items(), key=key))
 
 
 def latest(db_path=None):

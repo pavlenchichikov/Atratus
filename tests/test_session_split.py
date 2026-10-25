@@ -58,6 +58,9 @@ def test_record_logs_each_market_once_a_day(tmp_path, monkeypatch):
     assert ss.record(path, log=None)[1] == 0
     calls = ss.latest(path)
     assert calls[0]["market"] == "EU" and calls[0]["assets"] == ["S19", "S18"]
+    with sqlite3.connect(path) as con:
+        every = con.execute(f"SELECT count(*), sum(strong), min(side) FROM {ss.TABLE_ALL}").fetchone()
+    assert every == (20, 2, "BUY")                                  # every scored name, the 2 rule calls strong
 
 
 def _db(tmp_path, opens):
@@ -90,18 +93,20 @@ def test_frames_drop_stale_eu_opens_and_blank_ru_gaps(tmp_path, monkeypatch):
     assert p["M"]["GAP"].iloc[21]
 
 
-def test_by_asset_counts_each_assets_calls_and_lists_todays_first(tmp_path):
+def test_by_asset_covers_every_logged_name_with_its_record(tmp_path):
     path = str(tmp_path / "m.db")
     with sqlite3.connect(path) as con:
         ss._ensure(con)
-        con.executemany(f"INSERT INTO {ss.TABLE} VALUES (?,?,?,?,?,?,?,?)", [
-            ("2026-10-21", "EU", "overnight", "A", "BUY", 0.9, 0.95, "x"),
-            ("2026-10-22", "EU", "overnight", "A", "BUY", 0.9, 0.95, "x"),
-            ("2026-10-22", "EU", "overnight", "B", "BUY", 0.9, 0.95, "x"),
-            ("2026-10-23", "EU", "day", "C", "BUY", 0.9, 0.95, "x")])
-    s = pd.DataFrame({"date": ["2026-10-21", "2026-10-22", "2026-10-22"], "market": "EU", "target": "overnight",
-                      "asset": ["A", "A", "B"], "side": "BUY", "ret": [0.01, -0.01, 0.02], "right": [1, 0, 1]})
+        con.executemany(f"INSERT INTO {ss.TABLE_ALL} VALUES (?,?,?,?,?,?,?,?,?)", [
+            ("2026-10-21", "EU", "overnight", "A", "BUY", 0.9, 0.95, 1, "x"),
+            ("2026-10-22", "EU", "overnight", "A", "BUY", 0.6, 0.55, 0, "x"),
+            ("2026-10-22", "EU", "overnight", "B", "BUY", 0.4, 0.30, 0, "x"),
+            ("2026-10-22", "RUS", "day", "C", "SELL", 0.1, 0.05, 1, "x")])
+    s = pd.DataFrame({"date": ["2026-10-21"], "market": "EU", "target": "overnight", "asset": ["A"], "side": "BUY",
+                      "strong": [1], "ret": [0.01], "right": [1]})
     out = ss.by_asset(path, scored_df=s)
-    assert next(iter(out)) == "C" and out["C"]["today"][0]["target"] == "day" and out["C"]["acc"] is None
-    assert (out["A"]["correct"], out["A"]["missed"], out["A"]["acc"]) == (1, 1, 0.5)
-    assert out["A"]["recent"][0]["date"] == "2026-10-22" and out["A"]["today"] == []
+    assert list(out) == ["A", "B", "C"]                              # by market, then confidence
+    assert out["A"]["today"][0]["date"] == "2026-10-22" and abs(out["A"]["today"][0]["conf"] - 0.55) < 1e-9
+    assert (out["A"]["correct"], out["A"]["missed"], out["A"]["strong_calls"], out["A"]["strong_correct"]) == (1, 0, 1, 1)
+    assert out["B"]["calls"] == 0 and out["B"]["acc"] is None
+    assert out["C"]["today"][0]["strong"] == 1 and abs(out["C"]["today"][0]["conf"] - 0.95) < 1e-9   # SELL: 1 - q
