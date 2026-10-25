@@ -24,6 +24,12 @@ Measured 2026-10-25, walk forward, side and filter chosen on 2016-2020, scored l
     EU overnight   BUY the top 10%                                       55.6% (55%) vs 53.1%
     EU day         BUY the top 10%                                       54.2% (54%) vs 51.7%
     US overnight   BUY the top 10% on calm-market days                   61.7% (61%) vs 53.2%
+Added 2026-10-26 (v1 inputs, side chosen on the early test years, scored on the late ones):
+    CRYPTO day     BUY the top 10% / SELL the bottom 10%   54.4% vs 49.6% / 53.7% vs 50.4% (2025-2026)
+    COMMOD overnight BUY the top 10% / SELL the bottom 10% 57.0% vs 52.6% / 58.5% vs 47.4% (2022-2026)
+    FOREX day      SELL the bottom 10%                     50.7% vs 47.6% (2022-2026; the weakest, early IC ~0)
+FOREX opens equal the previous close and crypto trades round the clock, so only their day part is called;
+commodity futures gap from the settlement to the next session, intraday and day showed no edge there.
 (RUS and US on point-in-time index members; EU on this project's names. The edge held in the most liquid
 fifth of names too.) It runs beside the main model and does not change it: every day's calls are logged
 and scored the next bar, against the same side taken on every name of the market that day.
@@ -60,9 +66,21 @@ RULES = (                       # market, target, side, filter
     ("EU", "overnight", "BUY", None),
     ("EU", "day", "BUY", None),
     ("US", "overnight", "BUY", "calm_market"),
+    ("CRYPTO", "day", "BUY", None),
+    ("CRYPTO", "day", "SELL", None),
+    ("COMMOD", "overnight", "BUY", None),
+    ("COMMOD", "overnight", "SELL", None),
+    ("FOREX", "day", "SELL", None),
 )
 MARKETS = tuple(dict.fromkeys(r[0] for r in RULES))
 SIDE = {(m, t): sd for m, t, sd, _ in RULES}  # every name gets its market's side for the part; the rank is the confidence
+BY_RANK = {("CRYPTO", "day"), ("COMMOD", "overnight"), ("FOREX", "day")}  # no drift to lean on: side = half of the rank
+
+
+def call_side(market, target, q):
+    """The every-name call: the market's side for the part, or BUY above the day's median rank / SELL below
+    where the part has no side that wins most of the time."""
+    return ("BUY" if q > 0.5 else "SELL") if (market, target) in BY_RANK else SIDE[(market, target)]
 TOP = 0.10                      # the top / bottom tenth of the day's ranking is called
 SEEDS = (0, 1)                  # Transformer and GRU copies per target
 STALE_OPEN = 0.06               # EU names whose Yahoo open equals the previous close this often are dropped
@@ -285,7 +303,7 @@ def train(db_path=None, log=print):
         F, X, Y, R, dates, ch_std = training_set(db_path or DB_PATH, market, log)
         S, norm = hr.scalars(X)
         Fn = np.nan_to_num(F)
-        need = [t for m_, t, _, _ in RULES if m_ == market]
+        need = list(dict.fromkeys(t for m_, t, _, _ in RULES if m_ == market))
         va = dates >= dates.max() - pd.Timedelta(days=365)
         base = os.path.join(MODEL_DIR, market)
 
@@ -468,7 +486,7 @@ def record(db_path=None, log=print, refit=True):
                 calls += picked
             if not have(con, TABLE_ALL, day, market):
                 strong = {(c[2], c[3]) for c in picked}
-                every += [(day, market, r.target, r.asset, SIDE[(market, r.target)], float(r.prob), float(r.q),
+                every += [(day, market, r.target, r.asset, call_side(market, r.target, r.q), float(r.prob), float(r.q),
                            int((r.target, r.asset) in strong), stamp) for r in part.itertuples()]
         con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?)", [c + (stamp,) for c in calls])
         con.executemany(f"INSERT OR IGNORE INTO {TABLE_ALL} VALUES (?,?,?,?,?,?,?,?,?)", every)

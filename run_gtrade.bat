@@ -61,7 +61,7 @@ echo    [ST] Relative strength: monthly ranking per group + its paper record
 echo    [RM] Model rank 5..250d: beats-its-group models (US/EU/ETF/RU) + live correct/incorrect record
 echo    [HY] Hybrid rank: trees + nets assembly ranks every group for 5 days + live correct/missed record
 echo    [VR] Volatility regime: P(next 5 days rougher than usual) for every asset, sizing and stops
-echo    [SS] Session split: overnight / intraday calls on RU, EU, US + live correct/missed record
+echo    [SS] Session split: overnight / intraday calls on RU, EU, US, crypto, commodities, forex + live record
 echo.
 echo  RESEARCH
 echo    [RS] Auto-research agent (own menu)         [AN] Analyst agent
@@ -235,7 +235,9 @@ echo                        monthly by itself, scored 5 days later; on Risk.
 echo   [SS] Session split   The same trees + nets assembly on the overnight gap and
 echo                        the session move: RU BUY overnight / SELL intraday and
 echo                        day, EU BUY overnight and day, US BUY overnight on calm
-echo                        days. Every name gets a call (strong calls starred).
+echo                        days, crypto BUY/SELL day, commodities BUY/SELL
+echo                        overnight, forex SELL day. Every name gets a call
+echo                        (strong calls starred).
 echo                        RU also reads MOEX hourly bars, topped up by itself
 echo                        before each day's calls. Logged by every data update,
 echo                        scored the next bar; web page Sessions.

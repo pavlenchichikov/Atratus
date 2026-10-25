@@ -2309,6 +2309,7 @@ def test_sessions_page_empty_and_with_a_record(client, monkeypatch):
     r = client.get("/sessions")
     assert r.status_code == 200 and "SBER" in r.text and "70.0%" in r.text and "+10.0 pp" in r.text
     assert "By asset" in r.text and "3/4" in r.text and "93%" in r.text and "2/2" in r.text
+    assert 'id="q"' in r.text and 'data-asset="SBER"' in r.text and 'data-strong="1"' in r.text and 'data-m="RUS"' in r.text
 
 
 def test_hybrid_page_empty_and_with_a_record(client, monkeypatch):

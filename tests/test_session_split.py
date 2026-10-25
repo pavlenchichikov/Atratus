@@ -142,3 +142,13 @@ def test_columns_per_market_and_target():
     assert "liqz1" in on and "liqz1" not in day and "h_last1" in day
     eu_day = [ss.columns("EU")[k] for k in ss.target_cols("EU", "day")]
     assert "clv1" in eu_day and "on250" not in eu_day
+
+
+def test_two_sided_groups_call_both_tails_and_every_name_by_rank():
+    calls = ss.apply_rules(pd.concat([_today("CRYPTO", "day"), _today("COMMOD", "overnight"), _today("FOREX", "day")]))
+    by = {(c[1], c[4]): sorted(x[3] for x in calls if (x[1], x[4]) == (c[1], c[4])) for c in calls}
+    assert by[("CRYPTO", "BUY")] == ["S18", "S19"] and by[("CRYPTO", "SELL")] == ["S0", "S1"]
+    assert by[("COMMOD", "BUY")] == ["S18", "S19"] and by[("COMMOD", "SELL")] == ["S0", "S1"]
+    assert ("FOREX", "BUY") not in by and by[("FOREX", "SELL")] == ["S0", "S1"]
+    assert ss.call_side("CRYPTO", "day", 0.7) == "BUY" and ss.call_side("FOREX", "day", 0.3) == "SELL"
+    assert ss.call_side("RUS", "overnight", 0.1) == "BUY"           # a part with a side keeps it at any rank
