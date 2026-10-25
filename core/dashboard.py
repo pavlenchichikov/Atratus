@@ -265,6 +265,18 @@ def hybrid_rank():
 
 
 @ttl_cache(1800, stale_ok=True)
+def session_split():
+    """{"calls": newest calls per rule, "record": forward record, "recent": last scored calls}; empty on failure."""
+    try:
+        from core import session_split as ss
+        s = ss.scored()
+        recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
+        return {"calls": ss.latest(), "record": ss.record_summary(), "recent": recent, "meta": ss._meta()}
+    except Exception:
+        return {"calls": [], "record": {}, "recent": [], "meta": None}
+
+
+@ttl_cache(1800, stale_ok=True)
 def vol_regime():
     """{"latest": newest day's roughest assets + regime counts, "record": forward record}; empty on failure."""
     try:

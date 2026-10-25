@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Sessions | Atratus{% endblock %}
+{% block content %}
+
+<h1 class="fade">Session split</h1>
+<p class="lead fade">The trees + nets assembly (LightGBM, ExtraTrees, Transformer, GRU) on the two parts of the daily
+  move: the overnight gap (previous close to open) and the session (open to close). Calls: RU BUY overnight,
+  SELL intraday and for the day; EU BUY overnight and for the day; US BUY overnight on calm-market days. It runs
+  beside the main model and does not change it. Each call is scored on the next bar like the main model's
+  correct (BUY right when the move is up), next to the same side taken on every name of the market.</p>
+
+<section class="panel fade">
+  <div class="panel-head"><h2>Forward record</h2></div>
+  {% if record and record.rules %}
+  <table class="grid">
+    <thead><tr><th>Market</th><th>Part</th><th>Call</th><th class="num">Scored</th><th class="num">Correct</th>
+      <th class="num">Missed</th><th class="num">Accuracy</th><th class="num">Same call on every name</th>
+      <th class="num">Edge</th><th class="num">Days</th></tr></thead>
+    <tbody>
+      {% for r in record.rules + [dict(record.total, market="ALL", target="", side="")] %}
+      <tr {% if r.market == "ALL" %}class="total"{% endif %}><td>{{ r.market }}</td><td>{{ r.target }}</td><td>{{ r.side }}</td>
+        <td class="num mono">{{ r.calls }}</td>
+        <td class="num mono t-buy">{{ r.correct }}</td>
+        <td class="num mono t-sell">{{ r.missed }}</td>
+        <td class="num mono {{ 't-buy' if r.acc > r.base else 't-sell' }}">{{ "%.1f"|format(r.acc * 100) }}%</td>
+        <td class="num mono">{{ "%.1f"|format(r.base * 100) }}%</td>
+        <td class="num mono {{ 't-buy' if r.acc > r.base else 't-sell' }}">{{ "%+.1f"|format((r.acc - r.base) * 100) }} pp</td>
+        <td class="num mono">{{ r.days }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="dim">Measured in history (2021-2026, rules chosen on 2016-2020): RU overnight 77% vs 69%, RU intraday SELL
+    63% vs 57%, RU day SELL 58% vs 53%, EU overnight 56% vs 54%, EU day 54% vs 52%, US overnight 61% vs 55%.
+    Flat moves are not scored. A few weeks of calls are needed before a row says anything.</p>
+  {% else %}
+  <p class="empty">Nothing scored yet: a call is scored on the next bar.</p>
+  {% endif %}
+</section>
+
+<section class="panel fade">
+  <div class="panel-head"><h2>Today's calls{% if meta %} <span class="dim">(models of {{ meta.trained }})</span>{% endif %}</h2></div>
+  {% if calls %}
+  <table class="grid">
+    <thead><tr><th>Market</th><th>Part</th><th>Call</th><th>Day</th><th>Names (strongest first)</th></tr></thead>
+    <tbody>
+      {% for c in calls %}
+      <tr><td>{{ c.market }}</td><td>{{ c.target }}</td>
+        <td class="{{ 't-buy' if c.side == 'BUY' else 't-sell' }}">{{ c.side }}</td><td class="mono">{{ c.date }}</td>
+        <td>{% for a in c.assets %}<a class="asset-link" href="/asset/{{ a }}">{{ a }}</a>{{ ", " if not loop.last }}{% endfor %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="dim">Overnight: from this day's close to the next open. Intraday: the next session, open to close.
+    Day: this close to the next close.</p>
+  {% else %}
+  <p class="empty">No calls logged yet: the data update writes them every day (or run <span class="mono">python -m core.session_split --record</span>).</p>
+  {% endif %}
+</section>
+
+<details class="fold"><summary>Recent scored calls</summary>
+<section class="panel fade">
+  {% if recent %}
+  <table class="grid">
+    <thead><tr><th>Day</th><th>Asset</th><th>Market</th><th>Part</th><th>Call</th><th class="num">Move</th><th>Result</th></tr></thead>
+    <tbody>
+      {% for r in recent %}
+      <tr><td class="mono">{{ r.date }}</td><td><a class="asset-link" href="/asset/{{ r.asset }}">{{ r.asset }}</a></td>
+        <td>{{ r.market }}</td><td>{{ r.target }}</td><td>{{ r.side }}</td>
+        <td class="num mono {{ 't-buy' if r.ret > 0 else 't-sell' }}">{{ "%+.2f"|format(r.ret * 100) }}%</td>
+        <td class="{{ 't-buy' if r.right else 't-sell' }}">{{ "correct" if r.right else "missed" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">Nothing scored yet.</p>
+  {% endif %}
+</section>
+</details>
+
+{% endblock %}

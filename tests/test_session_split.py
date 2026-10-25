@@ -1,0 +1,90 @@
+import sqlite3
+
+import numpy as np
+import pandas as pd
+
+from core import session_split as ss
+
+
+def _today(market, target, n=20, calm=True):
+    q = (np.arange(n) + 1) / n
+    return pd.DataFrame({"date": pd.Timestamp("2026-10-23"), "market": market, "target": target,
+                         "asset": [f"S{k}" for k in range(n)], "prob": q, "q": q,
+                         "size_q": np.r_[np.full(n - 1, 0.5), 0.1], "calm": calm})
+
+
+def test_rules_pick_the_right_tail_and_filter():
+    t = pd.concat([_today("EU", "overnight"), _today("RUS", "day"), _today("RUS", "overnight"),
+                   _today("RUS", "intraday"), _today("US", "overnight", calm=False)])
+    calls = ss.apply_rules(t)
+    by = {(c[1], c[2]): sorted(x[3] for x in calls if (x[1], x[2]) == (c[1], c[2])) for c in calls}
+    assert by[("EU", "overnight")] == ["S18", "S19"]               # BUY the top 10% (q > 0.9)
+    assert by[("RUS", "day")] == ["S0", "S1"]                       # SELL the bottom 10%
+    assert by[("RUS", "overnight")] == ["S19"]                      # top 10% AND smallest predicted move
+    assert ("RUS", "intraday") not in by                            # no bottom name has a big predicted move
+    assert ("US", "overnight") not in by                            # not a calm-market day
+    assert all(c[4] == "SELL" for c in calls if c[1] == "RUS" and c[2] == "day")
+
+
+def _panel():
+    idx = pd.bdate_range("2026-10-19", periods=3)
+    C = pd.DataFrame({"A": [100.0, 102.0, 101.0], "B": [100.0, 99.0, 98.0], "C": [100.0, 100.0, 103.0]}, index=idx)
+    O = pd.DataFrame({"A": [100.0, 101.0, 103.0], "B": [100.0, 99.5, 99.0], "C": [100.0, 100.0, 100.0]}, index=idx)
+    lr = lambda x: np.log(x)
+    return {"C": C, "O": O, "on": lr(O / C.shift(1)), "id": lr(C / O), "r": lr(C / C.shift(1)),
+            "M": C.notna() & O.notna()}
+
+
+def test_score_rows_uses_the_next_bar_and_the_same_side_baseline():
+    log = pd.DataFrame({"date": ["2026-10-20"] * 3 + ["2026-10-21"], "market": "EU",
+                        "target": ["overnight", "intraday", "day", "day"], "asset": ["A", "A", "B", "A"],
+                        "side": ["BUY", "SELL", "SELL", "BUY"], "prob": 0.9, "q": 0.95})
+    s = ss.score_rows(log, {"EU": _panel()}).set_index("target")
+    # overnight 10-20 -> 10-21: A opens 103 over the 102 close (BUY right); B and C open flat: not scored
+    assert s.loc["overnight", "right"] == 1 and abs(s.loc["overnight", "ret"] - np.log(103 / 102)) < 1e-12
+    assert s.loc["overnight", "base"] == 1.0
+    assert s.loc["intraday", "right"] == 1                          # A: 103 -> 101 in the session, SELL right
+    assert s.loc["day", "right"] == 1 and abs(s.loc["day", "base"] - 2 / 3) < 1e-12   # A and B fell, C rose
+    assert len(s) == 3                                              # 10-21 has no next bar yet
+
+
+def test_record_logs_each_market_once_a_day(tmp_path, monkeypatch):
+    path = str(tmp_path / "m.db")
+    monkeypatch.setattr(ss, "_meta", lambda: {"trained": "2026-10-24"})
+    monkeypatch.setattr(ss, "stale", lambda meta=None: False)
+    monkeypatch.setattr(ss, "score_today", lambda db_path=None: _today("EU", "overnight"))
+    day, n = ss.record(path, log=None)
+    assert day == "2026-10-23" and n == 2
+    assert ss.record(path, log=None)[1] == 0
+    calls = ss.latest(path)
+    assert calls[0]["market"] == "EU" and calls[0]["assets"] == ["S19", "S18"]
+
+
+def _db(tmp_path, opens):
+    path = str(tmp_path / "f.db")
+    days = pd.bdate_range("2025-01-01", periods=40)
+    with sqlite3.connect(path) as con:
+        for a, op in opens.items():
+            closes = 100 + np.arange(40.0)
+            o = op(closes)
+            con.execute(f'CREATE TABLE "{a.lower()}" (Date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL)')
+            con.executemany(f'INSERT INTO "{a.lower()}" VALUES (?,?,?,?,?,?)',
+                            [(str(d.date()), oo, c, c, c, 1.0) for d, oo, c in zip(days, o, closes)])
+    return path
+
+
+def test_frames_drop_stale_eu_opens_and_blank_ru_gaps(tmp_path, monkeypatch):
+    stale = lambda c: np.r_[c[0], c[:-1]]                            # open == previous close every day
+    fresh = lambda c: c - 0.5
+    path = _db(tmp_path, {"STALE": stale, "FRESH": fresh})
+    monkeypatch.setattr(ss.hr, "members", lambda: {"STALE": "EU", "FRESH": "EU"})
+    monkeypatch.setattr(ss.hr, "_bars", lambda con, a: pd.read_sql(
+        f'SELECT * FROM "{a.lower()}"', con, parse_dates=["Date"]).set_index("Date"))
+    assert list(ss.frames(path, "EU")["C"].columns) == ["FRESH"]
+    gap = lambda c: np.r_[c[:20] - 0.5, c[20] * 0.85, c[21:] - 0.5]   # a 15% overnight drop on day 20
+    path = _db(tmp_path / "..", {"GAP": gap}) if False else _db(tmp_path.parent / (tmp_path.name + "r"), {"GAP": gap}) \
+        if (tmp_path.parent / (tmp_path.name + "r")).mkdir() is None else None
+    monkeypatch.setattr(ss.hr, "members", lambda: {"GAP": "RUS"})
+    p = ss.frames(path, "RUS")
+    assert np.isnan(p["on"]["GAP"].iloc[20]) and not p["M"]["GAP"].iloc[20]
+    assert p["M"]["GAP"].iloc[21]

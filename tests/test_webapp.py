@@ -2289,6 +2289,22 @@ def test_the_found_now_tables_open_a_chart_under_them(client, monkeypatch):
         assert r.text.index("ta_chart.js") < r.text.index("ta_found.js"), page
 
 
+def test_sessions_page_empty_and_with_a_record(client, monkeypatch):
+    from core import dashboard
+    monkeypatch.setattr(dashboard, "session_split", lambda: {"calls": [], "record": {}, "recent": [], "meta": None})
+    r = client.get("/sessions")
+    assert r.status_code == 200 and "Nothing scored yet" in r.text
+    rec = {"calls": 10, "correct": 7, "missed": 3, "acc": 0.7, "base": 0.6, "days": 4}
+    monkeypatch.setattr(dashboard, "session_split", lambda: {
+        "calls": [{"market": "RUS", "target": "overnight", "side": "BUY", "date": "2026-10-23", "assets": ["SBER"]}],
+        "record": {"rules": [dict(market="RUS", target="overnight", side="BUY", **rec)], "total": rec},
+        "recent": [{"date": "2026-10-22", "asset": "SBER", "market": "RUS", "target": "overnight", "side": "BUY",
+                    "ret": 0.004, "right": 1}],
+        "meta": {"trained": "2026-10-25"}})
+    r = client.get("/sessions")
+    assert r.status_code == 200 and "SBER" in r.text and "70.0%" in r.text and "+10.0 pp" in r.text
+
+
 def test_hybrid_page_empty_and_with_a_record(client, monkeypatch):
     from core import dashboard
     monkeypatch.setattr(dashboard, "hybrid_rank", lambda: {"groups": {}, "record": {}, "recent": [], "meta": None})

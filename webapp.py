@@ -1590,6 +1590,11 @@ def hybrid_page(request: Request):
     return templates.TemplateResponse(request, "hybrid.html", dashboard.hybrid_rank())
 
 
+@app.get("/sessions", response_class=HTMLResponse)
+def sessions_page(request: Request):
+    return templates.TemplateResponse(request, "sessions.html", dashboard.session_split())
+
+
 @app.get("/correlations", response_class=HTMLResponse)
 def correlations_page(request: Request):
     return templates.TemplateResponse(request, "correlations.html", {

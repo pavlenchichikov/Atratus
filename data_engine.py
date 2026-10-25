@@ -1447,6 +1447,17 @@ def main():
     except Exception as exc:
         print(f'  !! volatility regime not logged: {exc} - run python -m core.vol_regime --record')
 
+    print()
+    print('  SESSION SPLIT (overnight / intraday calls on RU, EU, US: forward record only)')
+    print('  ' + '-' * (W - 2))
+    try:
+        from core import session_split
+        # only today's calls (~1 min); the monthly refit runs from menu [SS] on the GPU
+        day, n = session_split.record(refit=False)
+        print(f'  {day}: {n} calls logged' if n else '  today already logged (or no calls)')
+    except Exception as exc:
+        print(f'  !! session split not logged: {exc} - run python -m core.session_split --record')
+
     # -- SUMMARY ------------------------------------------------------------
     elapsed = time.time() - t_start
     print()

@@ -61,6 +61,7 @@ echo    [ST] Relative strength: monthly ranking per group + its paper record
 echo    [RM] Model rank 5..250d: beats-its-group models (US/EU/ETF/RU) + live correct/incorrect record
 echo    [HY] Hybrid rank: trees + nets assembly ranks every group for 5 days + live correct/missed record
 echo    [VR] Volatility regime: P(next 5 days rougher than usual) for every asset, sizing and stops
+echo    [SS] Session split: overnight / intraday calls on RU, EU, US + live correct/missed record
 echo.
 echo  RESEARCH
 echo    [RS] Auto-research agent (own menu)         [AN] Analyst agent
@@ -99,6 +100,7 @@ if /i "%choice%"=="ST" goto strength
 if /i "%choice%"=="RM" goto relmodel
 if /i "%choice%"=="HY" goto hybrid
 if /i "%choice%"=="VR" goto volregime
+if /i "%choice%"=="SS" goto sessionsplit
 if /i "%choice%"=="WL" goto watchlist
 if /i "%choice%"=="W1" goto whatif_top5
 if /i "%choice%"=="W2" goto whatif_top10
@@ -230,6 +232,12 @@ echo                        rougher than its usual year (AUC 0.70 in history).
 echo                        Not a direction call: smaller size and a wider stop
 echo                        in a rough week. Logged by every data update, refit
 echo                        monthly by itself, scored 5 days later; on Risk.
+echo   [SS] Session split   The same trees + nets assembly on the overnight gap and
+echo                        the session move: RU BUY overnight / SELL intraday and
+echo                        day, EU BUY overnight and day, US BUY overnight on calm
+echo                        days. Logged by every data update, scored the next bar
+echo                        against the same side on every name; web page Sessions.
+echo                        Refit monthly here: [1] uses the torch_gpu env (GPU).
 echo.
 pause
 cls
@@ -747,6 +755,23 @@ if "%vr_c%"=="" goto menu
 if "%vr_c%"=="1" python -m core.vol_regime --train
 if "%vr_c%"=="2" python -m core.vol_regime --record
 if "%vr_c%"=="3" python -m core.vol_regime
+pause
+goto menu
+
+:sessionsplit
+echo.
+echo   SESSION SPLIT
+echo   [1] Refit the models (GPU env torch_gpu if present, else this Python; monthly)
+echo   [2] Log today's calls now (the data update does it every day)
+echo   [3] Show the forward record: correct / missed per market and call
+set "ss_c="
+set /p ss_c="Choose, Enter = back: "
+if "%ss_c%"=="" goto menu
+set "SS_PY=python"
+if exist "%USERPROFILE%\anaconda3\envs\torch_gpu\python.exe" set "SS_PY=%USERPROFILE%\anaconda3\envs\torch_gpu\python.exe"
+if "%ss_c%"=="1" "%SS_PY%" -m core.session_split --train
+if "%ss_c%"=="2" python -m core.session_split --record
+if "%ss_c%"=="3" python -m core.session_split
 pause
 goto menu
 
