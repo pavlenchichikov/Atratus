@@ -499,6 +499,14 @@
     <span class="help">CatBoost models' probability that this asset beats its group's average over the next 5 to 250 trading days. Their live record is on the Strength page: every logged call is checked against what happened.</span>
   </div>
   {% endif %}
+  {% if session %}
+  <div class="stat fade">
+    <span class="stat-label">Session split ({{ session.market }})</span>
+    <span class="stat-value">{% if session.today %}{% for c in session.today %}<em class="{{ 't-buy' if c.side == 'BUY' else 't-sell' }}">{{ c.side }}</em> <small>{{ c.target }}</small>{{ " " if not loop.last }}{% endfor %}{% else %}<small>no call today</small>{% endif %}</span>
+    <span class="stat-sub">{% if session.calls %}<em class="t-buy">{{ session.correct }}</em> correct / <em class="t-sell">{{ session.missed }}</em> missed, {{ "%.0f"|format(session.acc * 100) }}%{% else %}no call scored yet{% endif %}{% if session.today %} &middot; called on {{ session.today[0].date }}{% endif %}</span>
+    <span class="help">The session-split assembly's calls on this asset: overnight = this close to the next open, intraday = the next session, day = close to close. Each call is scored on the next bar (BUY right when the move is up). Every asset's record is on the <a href="/sessions">Sessions page</a>.</span>
+  </div>
+  {% endif %}
   {% if watched_acc %}
   <div class="stat fade">
     <span class="stat-label">Watched Q ({{ watched_acc.n }} decided)</span>

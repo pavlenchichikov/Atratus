@@ -388,6 +388,31 @@ def record_summary(db_path=None):
     return {"rules": rules, "total": one(s)}
 
 
+def by_asset(db_path=None, scored_df=None):
+    """{asset: {"market", "today": newest-day calls, "calls", "correct", "missed", "acc", "recent": last scored
+    calls, newest first}} for every asset ever called, today's calls first; `scored_df` reuses a scored() frame."""
+    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+        try:
+            log = pd.read_sql(f"SELECT date, market, target, asset, side FROM {TABLE}", con)
+        except Exception:
+            return {}
+    if log.empty:
+        return {}
+    s = scored(db_path) if scored_df is None else scored_df
+    newest = log.groupby("market").date.transform("max")
+    out = {}
+    for a, x in log.groupby("asset"):
+        today = x[x.date == newest[x.index]]
+        sa = s[s.asset == a].sort_values("date", ascending=False) if len(s) else s
+        n = len(sa)
+        out[a] = {"market": x.market.iloc[0],
+                  "today": [{"date": r.date, "target": r.target, "side": r.side} for r in today.itertuples()],
+                  "calls": n, "correct": int(sa.right.sum()) if n else 0,
+                  "missed": int(n - sa.right.sum()) if n else 0, "acc": float(sa.right.mean()) if n else None,
+                  "recent": sa.head(10)[["date", "target", "side", "ret", "right"]].to_dict("records") if n else []}
+    return dict(sorted(out.items(), key=lambda kv: (not kv[1]["today"], -kv[1]["calls"], kv[0])))
+
+
 def latest(db_path=None):
     """{(market, target, side): newest day's calls, best first}."""
     with closing(sqlite3.connect(db_path or DB_PATH)) as con:

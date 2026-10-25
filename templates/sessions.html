@@ -57,6 +57,29 @@
   {% endif %}
 </section>
 
+<section class="panel fade">
+  <div class="panel-head"><h2>By asset</h2></div>
+  {% if assets %}
+  <table class="grid">
+    <thead><tr><th>Asset</th><th>Market</th><th>Today's call</th><th class="num">Correct</th><th class="num">Missed</th>
+      <th class="num">Accuracy</th><th>Last results (newest first)</th></tr></thead>
+    <tbody>
+      {% for a, r in assets.items() %}
+      <tr><td><a class="asset-link" href="/asset/{{ a }}">{{ a }}</a></td><td>{{ r.market }}</td>
+        <td>{% for c in r.today %}<span class="{{ 't-buy' if c.side == 'BUY' else 't-sell' }}">{{ c.side }}</span> {{ c.target }}{{ ", " if not loop.last }}{% else %}<span class="dim">-</span>{% endfor %}</td>
+        <td class="num mono t-buy">{{ r.correct }}</td>
+        <td class="num mono t-sell">{{ r.missed }}</td>
+        <td class="num mono">{% if r.calls %}<span class="{{ 't-buy' if r.acc > 0.5 else 't-sell' if r.acc < 0.5 else '' }}">{{ "%.0f"|format(r.acc * 100) }}%</span> <span class="acc-n">{{ r.correct }}/{{ r.calls }}</span>{% else %}<span class="dim">waiting</span>{% endif %}</td>
+        <td class="mono">{% for x in r.recent %}<span class="{{ 't-buy' if x.right else 't-sell' }}" title="{{ x.date }} {{ x.side }} {{ x.target }} {{ '%+.2f'|format(x.ret * 100) }}%">{{ "&#10003;" | safe if x.right else "&#10007;" | safe }}</span>{% else %}<span class="dim">-</span>{% endfor %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="dim">Every asset the assembly has called, today's calls first. Hover a mark for the day, the call and the move.</p>
+  {% else %}
+  <p class="empty">No calls yet.</p>
+  {% endif %}
+</section>
+
 <details class="fold"><summary>Recent scored calls</summary>
 <section class="panel fade">
   {% if recent %}

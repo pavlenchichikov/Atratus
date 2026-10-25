@@ -266,14 +266,16 @@ def hybrid_rank():
 
 @ttl_cache(1800, stale_ok=True)
 def session_split():
-    """{"calls": newest calls per rule, "record": forward record, "recent": last scored calls}; empty on failure."""
+    """{"calls": newest calls per rule, "record": forward record, "recent": last scored calls,
+    "assets": {asset: per-asset calls and correct / missed}}; empty on failure."""
     try:
         from core import session_split as ss
         s = ss.scored()
         recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
-        return {"calls": ss.latest(), "record": ss.record_summary(), "recent": recent, "meta": ss._meta()}
+        return {"calls": ss.latest(), "record": ss.record_summary(), "recent": recent, "meta": ss._meta(),
+                "assets": ss.by_asset(scored_df=s)}
     except Exception:
-        return {"calls": [], "record": {}, "recent": [], "meta": None}
+        return {"calls": [], "record": {}, "recent": [], "meta": None, "assets": {}}
 
 
 @ttl_cache(1800, stale_ok=True)

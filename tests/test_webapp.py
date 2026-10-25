@@ -2291,7 +2291,8 @@ def test_the_found_now_tables_open_a_chart_under_them(client, monkeypatch):
 
 def test_sessions_page_empty_and_with_a_record(client, monkeypatch):
     from core import dashboard
-    monkeypatch.setattr(dashboard, "session_split", lambda: {"calls": [], "record": {}, "recent": [], "meta": None})
+    monkeypatch.setattr(dashboard, "session_split", lambda: {"calls": [], "record": {}, "recent": [], "meta": None,
+                                                             "assets": {}})
     r = client.get("/sessions")
     assert r.status_code == 200 and "Nothing scored yet" in r.text
     rec = {"calls": 10, "correct": 7, "missed": 3, "acc": 0.7, "base": 0.6, "days": 4}
@@ -2300,9 +2301,13 @@ def test_sessions_page_empty_and_with_a_record(client, monkeypatch):
         "record": {"rules": [dict(market="RUS", target="overnight", side="BUY", **rec)], "total": rec},
         "recent": [{"date": "2026-10-22", "asset": "SBER", "market": "RUS", "target": "overnight", "side": "BUY",
                     "ret": 0.004, "right": 1}],
-        "meta": {"trained": "2026-10-25"}})
+        "meta": {"trained": "2026-10-25"},
+        "assets": {"SBER": {"market": "RUS", "today": [{"date": "2026-10-23", "target": "overnight", "side": "BUY"}],
+                            "calls": 4, "correct": 3, "missed": 1, "acc": 0.75,
+                            "recent": [{"date": "2026-10-22", "target": "overnight", "side": "BUY", "ret": 0.004, "right": 1}]}}})
     r = client.get("/sessions")
     assert r.status_code == 200 and "SBER" in r.text and "70.0%" in r.text and "+10.0 pp" in r.text
+    assert "By asset" in r.text and "3/4" in r.text
 
 
 def test_hybrid_page_empty_and_with_a_record(client, monkeypatch):

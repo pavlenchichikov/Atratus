@@ -977,6 +977,7 @@ def asset_page(request: Request, name: str):
         "clean_acc": ((dashboard.signal_noise() or {}).get("per_asset") or {}).get(name),
         "strength": dashboard.rel_strength()["rows"].get(name),
         "model_rank": dashboard.rel_model()["rows"].get(name),
+        "session": (dashboard.session_split().get("assets") or {}).get(name),
         "rank_rows": _rank_rows(name, moex),
         "rank_timing": dashboard.rel_model().get("synergy", {}).get("current", {}).get(name),
         "payoff": _payoff_context(name, asset_levels.get("atr"),

@@ -88,3 +88,20 @@ def test_frames_drop_stale_eu_opens_and_blank_ru_gaps(tmp_path, monkeypatch):
     p = ss.frames(path, "RUS")
     assert np.isnan(p["on"]["GAP"].iloc[20]) and not p["M"]["GAP"].iloc[20]
     assert p["M"]["GAP"].iloc[21]
+
+
+def test_by_asset_counts_each_assets_calls_and_lists_todays_first(tmp_path):
+    path = str(tmp_path / "m.db")
+    with sqlite3.connect(path) as con:
+        ss._ensure(con)
+        con.executemany(f"INSERT INTO {ss.TABLE} VALUES (?,?,?,?,?,?,?,?)", [
+            ("2026-10-21", "EU", "overnight", "A", "BUY", 0.9, 0.95, "x"),
+            ("2026-10-22", "EU", "overnight", "A", "BUY", 0.9, 0.95, "x"),
+            ("2026-10-22", "EU", "overnight", "B", "BUY", 0.9, 0.95, "x"),
+            ("2026-10-23", "EU", "day", "C", "BUY", 0.9, 0.95, "x")])
+    s = pd.DataFrame({"date": ["2026-10-21", "2026-10-22", "2026-10-22"], "market": "EU", "target": "overnight",
+                      "asset": ["A", "A", "B"], "side": "BUY", "ret": [0.01, -0.01, 0.02], "right": [1, 0, 1]})
+    out = ss.by_asset(path, scored_df=s)
+    assert next(iter(out)) == "C" and out["C"]["today"][0]["target"] == "day" and out["C"]["acc"] is None
+    assert (out["A"]["correct"], out["A"]["missed"], out["A"]["acc"]) == (1, 1, 0.5)
+    assert out["A"]["recent"][0]["date"] == "2026-10-22" and out["A"]["today"] == []
