@@ -328,7 +328,21 @@ def score_asset(df, name, table, reg_entry, thresholds, model_dir):
             q_pol = (_fq.load_served_policy()
                      if want_q and "atr" in df else None)
             serve_q = q_pol if _fq.stage_b_on() else None
-            pol = serve_q or timing_policy.load_policy()
+            from core import hybrid_rank as _hr
+            pol = serve_q or timing_policy.load_policy(market=_hr.members().get(name))
+            # A policy fitted on the session-split day probability (train_timing --signal session) must be fed
+            # that probability, its 0.5 / 0.5 thresholds and its atr; without today's session score it stays out
+            # of the decision rather than act on a probability it was never fitted on.
+            pol_prob, pol_buy, pol_sell = prob, buy_thr, sell_thr
+            pol_atr = float(df["atr"].iloc[-1]) if "atr" in df else 0.0
+            if pol is not None and serve_q is None and pol.signal == "session":
+                from core import session_split as _ss
+                _sp = _ss.latest_day_prob(name)
+                if _sp is None:
+                    pol = None
+                else:
+                    pol_prob, pol_buy, pol_sell = _sp, 0.5, 0.5
+                    pol_atr = float(timing_policy.session_atr(df["close"]).iloc[-1])
             if pol is not None:
                 try:
                     import config as _cfg
@@ -337,7 +351,6 @@ def score_asset(df, name, table, reg_entry, thresholds, model_dir):
                     is_forex = any(name in _cfg.ASSET_TYPES.get(g, ())
                                    for g in _forex)
                     risky = is_forex or name in _cfg.ASSET_TYPES.get("CRYPTO", ())
-                    atr_now = float(df["atr"].iloc[-1]) if "atr" in df else 0.0
                     from core.features import latest_taleb_risk
                     taleb_val = latest_taleb_risk(df["close"])
                     taleb_now = taleb_val is not None and taleb_val > 0.7
@@ -365,7 +378,7 @@ def score_asset(df, name, table, reg_entry, thresholds, model_dir):
                             cooldown_days=int(policy.params.get("cooldown_days", 0)),
                             column=column)
                         return timing_policy.policy_step(
-                            policy, prob, buy_thr, sell_thr, atr_now, taleb_now,
+                            policy, pol_prob, pol_buy, pol_sell, pol_atr, taleb_now,
                             risky, st)
 
                     def _label(act, st2):

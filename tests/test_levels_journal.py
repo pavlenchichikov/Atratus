@@ -67,3 +67,19 @@ def test_a_fresh_setup_is_still_taken_through_the_resolver(monkeypatch, tmp_path
     # No price history in this fixture, so it stays pending rather than being
     # marked - what matters is that it was NOT written off as "not a setup".
     assert reason is None or not reason.startswith("not a setup")
+
+
+def test_exit_side_follows_the_policy_position_not_the_raw_flip(tmp_path):
+    db = tmp_path / "market.db"
+    con = sqlite3.connect(db)
+    cur = con.cursor()
+    pt._ensure_table(cur)
+    for d, sig, act in (("2026-10-01", "BUY", "ENTER:+1"), ("2026-10-02", "SELL", "HOLD"),
+                        ("2026-10-03", "SELL", "EXIT"), ("2026-10-04", "BUY", None)):
+        cur.execute("INSERT INTO prediction_log (date, asset, signal, timing_action) VALUES (?,?,?,?)",
+                    (d, "X", sig, act))
+    con.commit()
+    # min_hold keeps the long through the raw SELL on 10-02; EXIT flattens; no action = the shown signal
+    assert pt._shown_signals(cur, "X") == {"2026-10-01": "BUY", "2026-10-02": "BUY",
+                                           "2026-10-03": "WAIT", "2026-10-04": "BUY"}
+    con.close()

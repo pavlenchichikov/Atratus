@@ -46,19 +46,40 @@ POLICY_PATH = os.path.join(
     "timing_policy.json")
 
 
+def session_atr(close):
+    """14-day mean absolute daily move of a close series (pandas): the atr a policy fitted with
+    train_timing --signal session reads, in the units its segment return is kept in."""
+    return close.pct_change().abs().rolling(14, min_periods=1).mean()
+
+
 def timing_on():
     return os.getenv("GTRADE_TIMING_POLICY") == "1"
 
 
-def load_policy(path=None):
-    """RulesPolicy from timing_policy.json, or None when absent/corrupt."""
+def load_policy(path=None, market=None):
+    """RulesPolicy from timing_policy.json, or None when absent/corrupt.
+
+    Version 2 (train_timing --signal session) carries `signal` and per-market
+    params: with `market` given, that market's own params when its fit passed,
+    else the pooled params, else None (the policy does not act there). The
+    returned policy's `.signal` says which probability it was fitted on, and
+    the caller must feed it that one.
+    """
     try:
         with open(path or POLICY_PATH, encoding="utf-8") as fh:
             blob = json.load(fh)
+        chosen = blob.get("params")
+        if market is not None and market in (blob.get("by_market") or {}):
+            chosen = blob["by_market"][market]
+        elif chosen is None and blob.get("by_market"):
+            if market is not None:
+                return None
+            chosen = next(iter(blob["by_market"].values()))
         params = dict(DEFAULT_PARAMS)
-        params.update({k: blob["params"][k] for k in DEFAULT_PARAMS
-                       if k in blob.get("params", {})})
-        return RulesPolicy(params)
+        params.update({k: chosen[k] for k in DEFAULT_PARAMS if k in chosen})
+        pol = RulesPolicy(params)
+        pol.signal = blob.get("signal", "model")
+        return pol
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -186,6 +207,8 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
 
 
 class RulesPolicy:
+    signal = "model"
+
     def __init__(self, params):
         self.params = dict(DEFAULT_PARAMS)
         self.params.update(params or {})

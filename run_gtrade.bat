@@ -1801,11 +1801,32 @@ set /p "TP_OBJ=    choice [1]: "
 set "TP_OBJECTIVE=net"
 if "%TP_OBJ%"=="2" set "TP_OBJECTIVE=score"
 echo.
-python train_timing.py --budget %TP_BUDGET% --patience %TP_PATIENCE% --objective %TP_OBJECTIVE%
+echo Signal the policy acts on:
+echo   1 = model    the champion's probability (every fit before 2026-10-27)
+echo   2 = session  the session-split DAY probability, fitted on its walk-forward
+echo       history, one parameter set per market, search maximising the mean.
+echo       Measured 2026-10-27 at the live cost (0.25%% a leg), held-out slice:
+echo       raw signal -6.2 bp a bar, adopted rules on it -6.2, refit +1.5
+echo       (ADOPT on RU, EU, US, commodities, forex; crypto HOLD). Needs the
+echo       history (built once, GPU, about an hour) and the [SS] refit for the
+echo       US and commodities day models before it serves there.
+set "TP_SIG=1"
+set /p "TP_SIG=    choice [1]: "
+set "TP_EXTRA="
+if not "%TP_SIG%"=="2" goto tp_run
+if not exist "models\session_split\oof_day_RUS.pkl" (
+  echo Building the walk-forward day history first...
+  cmd /c ""%~dp0run_in_env.bat" python -m core.session_split --oof"
+)
+set "TP_EXTRA=--signal session --by-market --fitness mean"
+:tp_run
+python train_timing.py --budget %TP_BUDGET% --patience %TP_PATIENCE% --objective %TP_OBJECTIVE% %TP_EXTRA%
 set "TP_BUDGET="
 set "TP_PATIENCE="
 set "TP_OBJ="
 set "TP_OBJECTIVE="
+set "TP_SIG="
+set "TP_EXTRA="
 pause
 goto menu
 

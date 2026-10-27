@@ -253,9 +253,9 @@ class TestScoringOffPathGuard:
 
         src = inspect.getsource(scoring_mod.score_asset)
         assert "timing_policy.timing_on()" in src
-        assert "timing_policy.load_policy()" in src
+        assert "timing_policy.load_policy(" in src
         on_idx = src.index("timing_policy.timing_on()")
-        load_idx = src.index("timing_policy.load_policy()")
+        load_idx = src.index("timing_policy.load_policy(")
         assert on_idx < load_idx, (
             "load_policy() must appear textually after the timing_on() guard")
 
@@ -349,3 +349,41 @@ class TestMinHoldDays:
     def test_the_fitter_can_reach_it(self):
         assert "min_hold_days" in {n for n, _lo, _hi, _i in tp.PARAM_SPECS}
         assert tp.DEFAULT_PARAMS["min_hold_days"] == 0
+
+
+def test_load_policy_version_2_by_market(tmp_path):
+    import json
+
+    from core import timing_policy as tp
+    p = tmp_path / "timing_policy.json"
+    p.write_text(json.dumps({"version": 2, "signal": "session", "params": None,
+                             "by_market": {"RUS": {"entry_margin": 0.05}}}), encoding="utf-8")
+    rus = tp.load_policy(str(p), market="RUS")
+    assert rus.signal == "session" and rus.params["entry_margin"] == 0.05
+    assert tp.load_policy(str(p), market="EU") is None          # no own fit and no pooled one: does not act there
+    assert tp.load_policy(str(p)) is not None                   # display flags only ask whether a policy exists
+    p.write_text(json.dumps({"version": 2, "signal": "session", "params": {"entry_margin": 0.03},
+                             "by_market": {}}), encoding="utf-8")
+    assert tp.load_policy(str(p), market="EU").params["entry_margin"] == 0.03
+    p.write_text(json.dumps({"version": 1, "params": {"entry_margin": 0.01}}), encoding="utf-8")
+    assert tp.load_policy(str(p), market="RUS").signal == "model"
+
+
+def test_session_atr_is_the_mean_absolute_move():
+    import pandas as pd
+
+    from core import timing_policy as tp
+    c = pd.Series([100.0, 101.0, 99.99, 100.99])
+    assert abs(tp.session_atr(c).iloc[-1] - 0.01) < 1e-4
+
+
+def test_every_market_has_a_day_model_for_the_timing_policy():
+    from core import session_split as ss
+    assert all("day" in ss.parts(m) for m in ss.MARKETS)
+    assert ss.call_side("US", "day", 0.7) == "BUY" and ss.call_side("COMMOD", "day", 0.2) == "SELL"
+
+
+def test_short_gate_menu_key_is_settable():
+    from core.analyst import brains
+    assert brains.env_key("GTRADE_SHORT_BREADTH_GATE") == "GTRADE_SHORT_BREADTH_GATE"
+    assert not brains._VALID["GTRADE_SHORT_BREADTH_GATE"]("2")

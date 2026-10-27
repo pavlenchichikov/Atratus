@@ -86,8 +86,14 @@ RULES = (                       # market, target, side, filter
     ("FOREX", "day", "SELL", None),
 )
 MARKETS = tuple(dict.fromkeys(r[0] for r in RULES))
+TIMING_PARTS = {"US": ("day",), "COMMOD": ("day",)}   # no rule calls them; the timing policy reads every market's day
 SIDE = {(m, t): sd for m, t, sd, _ in RULES}  # every name gets its market's side for the part; the rank is the confidence
-BY_RANK = {("CRYPTO", "day"), ("COMMOD", "overnight"), ("FOREX", "day")}  # no drift to lean on: side = half of the rank
+BY_RANK = {("CRYPTO", "day"), ("COMMOD", "overnight"), ("FOREX", "day"), ("US", "day"), ("COMMOD", "day")}  # no drift to lean on: side = half of the rank
+
+
+def parts(market):
+    """The targets a market's models are trained and scored for: its rules' parts, then the timing policy's."""
+    return list(dict.fromkeys([t for m_, t, _, _ in RULES if m_ == market] + list(TIMING_PARTS.get(market, ()))))
 
 
 def call_side(market, target, q):
@@ -412,7 +418,7 @@ def train(db_path=None, log=print):
         F, X, Y, R, dates, ch_std = training_set(db_path or DB_PATH, market, log)
         S, norm = hr.scalars(X)
         Fn = np.nan_to_num(F)
-        need = list(dict.fromkeys(t for m_, t, _, _ in RULES if m_ == market))
+        need = parts(market)
         va = dates >= dates.max() - pd.Timedelta(days=365)
         base = os.path.join(MODEL_DIR, market)
 
@@ -472,6 +478,86 @@ def train(db_path=None, log=print):
         json.dump(meta, fh)
 
 
+OOF_SPLITS = [(2013, 2015, 2016, 2019), (2016, 2018, 2019, 2022), (2019, 2021, 2022, 2026)]
+OOF_SPLITS_CRYPTO = [(2019, 2020, 2021, 2022), (2021, 2022, 2023, 2024), (2023, 2024, 2025, 2026)]
+
+
+def oof_path(market):
+    return os.path.join(MODEL_DIR, "oof_day_%s.pkl" % market)
+
+
+def build_oof(db_path=None, log=print, markets=None):
+    """Walk-forward history of every market's DAY probability, every day, for train_timing --signal session: the
+    same assembly as the live models (LightGBM + ExtraTrees + Transformer + GRU on the target's columns), fitted on
+    the years before each test block and scoring only the block, so the timing policy learns on what the model
+    would have said then (the champion's history is in-sample). Nets train on every 2nd day as in train().
+    Writes MODEL_DIR/oof_day_<MARKET>.pkl = DataFrame(date, asset, prob). About an hour on the GPU."""
+    import lightgbm as lgb
+    from sklearn.ensemble import ExtraTreesClassifier
+    os.makedirs(MODEL_DIR, exist_ok=True)
+    for market in markets or MARKETS:
+        p = frames(db_path or DB_PATH, market)
+        F, ms, ch = features(p)
+        rel = targets(p)["day"].where(p["M"])
+        rel = rel.sub(rel.median(axis=1), axis=0)
+        ch_std = [float(np.nanstd(c.where(p["M"]).to_numpy())) or 1.0 for c in ch]
+        Fs, Xs, Y, D, N = [], [], [], [], []
+        for i in range(hr.WIN, len(p["M"]) - 1):
+            cols, f, X = rows_at(F, ms, p["M"], ch, ch_std, i, market)
+            if f is None or len(cols) < 10:
+                continue
+            Fs.append(f[:, target_cols(market, "day")].astype(np.float32))
+            Xs.append(X)
+            Y.append(rel.iloc[i].to_numpy()[cols])
+            D.append(np.full(len(cols), i))
+            N.append(p["C"].columns[cols].to_numpy())
+        Fn, X, y = np.nan_to_num(np.concatenate(Fs)), np.concatenate(Xs), np.concatenate(Y)
+        dates, names = p["M"].index[np.concatenate(D)], np.concatenate(N)
+        S, _ = hr.scalars(X)
+        yr, even = dates.year.to_numpy(), (pd.factorize(dates, sort=True)[0] % 2) == 0
+        ok, yb = ~np.isnan(y) & (y != 0), (y > 0).astype(np.float32)
+        P = np.full(len(y), np.nan, np.float32)
+        for a, b, c, d in OOF_SPLITS_CRYPTO if market == "CRYPTO" else OOF_SPLITS:
+            tr, va, te = ok & (yr <= a), ok & (yr > a) & (yr <= b), (yr >= c) & (yr <= d)
+            trva = tr | va
+            if trva.sum() < 1000 or not te.any():
+                continue
+            pl = lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=31,
+                                    min_child_samples=min(2000, trva.sum() // 50), subsample=0.7, subsample_freq=1,
+                                    colsample_bytree=0.7, verbose=-1, n_jobs=max(1, hr.CORES - 1)
+                                    ).fit(Fn[trva], yb[trva]).predict_proba(Fn[te])[:, 1]
+            idx = np.where(trva)[0]
+            if len(idx) > 600000:
+                idx = np.random.default_rng(0).choice(idx, 600000, replace=False)
+            pe = ExtraTreesClassifier(n_estimators=200, min_samples_leaf=min(500, len(idx) // 200), max_features=0.4,
+                                      n_jobs=max(1, hr.CORES - 1), random_state=7
+                                      ).fit(Fn[idx], yb[idx]).predict_proba(Fn[te])[:, 1]
+            trn, van = tr & even, va & even
+            nets = [hr._pred_net(hr._fit_net(kind, X[trn], S[trn], yb[trn], X[van], S[van], yb[van], s), X[te], S[te])
+                    for kind in ("tf", "gru") for s in SEEDS]
+            P[te] = ((pl + pe) / 2 + np.mean(nets, 0)) / 2
+            if log:
+                log("  session split %s day walk-forward %d-%d done" % (market, c, d))
+        out = pd.DataFrame({"date": dates, "asset": names, "prob": P}).dropna()
+        out.to_pickle(oof_path(market))
+        if log:
+            log("  session split %s: %d walk-forward day rows -> %s" % (market, len(out), oof_path(market)))
+
+
+def latest_day_prob(asset, db_path=None, max_age_days=5):
+    """The newest logged DAY probability of `asset` (what the timing policy reads under --signal session), or
+    None when there is none within max_age_days."""
+    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+        try:
+            r = con.execute(f"SELECT date, prob FROM {TABLE_ALL} WHERE asset = ? AND target = 'day' "
+                            "ORDER BY date DESC LIMIT 1", (asset,)).fetchone()
+        except sqlite3.Error:
+            return None
+    if not r or (dt.date.today() - dt.date.fromisoformat(r[0])).days > max_age_days:
+        return None
+    return float(r[1])
+
+
 def _meta():
     try:
         with open(os.path.join(MODEL_DIR, "meta.json"), encoding="utf-8") as fh:
@@ -483,7 +569,9 @@ def _meta():
 def stale(meta=None):
     meta = meta if meta is not None else _meta()
     return (meta is None or meta.get("version", 1) != VERSION
-            or (dt.date.today() - dt.date.fromisoformat(meta["trained"])).days > REFIT_DAYS)
+            or (dt.date.today() - dt.date.fromisoformat(meta["trained"])).days > REFIT_DAYS
+            or any(not os.path.exists(os.path.join(MODEL_DIR, "%s_%s_lgb.txt" % (m, t)))
+                   for m in MARKETS for t in parts(m)))
 
 
 def refresh_hourly(log=print):
@@ -533,7 +621,9 @@ def score_today(db_path=None):
         if os.path.exists(base + "_size.txt"):
             with open(base + "_size.txt", encoding="utf-8") as fh:
                 size_q = pd.Series(lgb.Booster(model_str=fh.read()).predict(Fn)).rank(pct=True).to_numpy()
-        for t in dict.fromkeys(t for m_, t, _, _ in RULES if m_ == market):
+        for t in parts(market):
+            if not os.path.exists("%s_%s_lgb.txt" % (base, t)):
+                continue                                               # a part added after the last fit: [SS] refits
             with open("%s_%s_lgb.txt" % (base, t), encoding="utf-8") as fh:
                 p_l = lgb.Booster(model_str=fh.read()).predict(Fn[:, target_cols(market, t)])
             with open("%s_%s_et.pkl" % (base, t), "rb") as fh:
@@ -545,14 +635,16 @@ def score_today(db_path=None):
                     net.load_state_dict(torch.load("%s_%s_%s%d.pt" % (base, t, kind, s), map_location="cpu"))
                     nets.append(hr._pred_net(net.eval(), X, S))
             prob = ((p_l + p_e) / 2 + np.mean(nets, 0)) / 2
+            rank_of = prob
             if market == "FOREX" and os.path.exists(base + "_cur_lgb.txt"):
                 with open(base + "_cur_lgb.txt", encoding="utf-8") as fh:
                     cur = currency_scores(currency_frames(p, db_path)[0], p["M"].index[i], lgb.Booster(model_str=fh.read()))
                 rk = lambda v: pd.Series(v).rank(pct=True).fillna(0.5).to_numpy()
-                prob = (rk(prob) + rk(pair_scores(p["C"].columns[cols], cur))) / 2
+                # the calls rank the blend (q); prob stays the assembly's, the number the timing policy was fitted on
+                rank_of = (rk(prob) + rk(pair_scores(p["C"].columns[cols], cur))) / 2
             out.append(pd.DataFrame({"date": p["M"].index[i], "market": market, "target": t,
                                      "asset": p["C"].columns[cols], "prob": prob,
-                                     "q": pd.Series(prob).rank(pct=True).to_numpy(), "size_q": size_q, "calm": calm}))
+                                     "q": pd.Series(rank_of).rank(pct=True).to_numpy(), "size_q": size_q, "calm": calm}))
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
 
 
@@ -731,9 +823,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--train", action="store_true")
     ap.add_argument("--record", action="store_true")
+    ap.add_argument("--oof", action="store_true", help="walk-forward day history for train_timing --signal session")
     a = ap.parse_args(argv)
     if a.train:
         train()
+    if a.oof:
+        build_oof()
     if a.record:
         day, n = record()
         print("  %s: %d calls logged" % (day, n) if n else "  today already logged (or no calls)")

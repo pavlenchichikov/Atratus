@@ -341,3 +341,43 @@ class TestTheSearchRestartsInsteadOfStalling:
 
         tt.fit_policy({"A": {}}, budget=25, patience=0, val_by_asset={"A": {}})
         assert calls == []
+
+
+def test_date_clustered_p_counts_dates_not_assets():
+    rng = np.random.default_rng(0)
+    # 400 assets all up on the same 6 dates: one market move, not 400 proofs.
+    one_move = {d: list(rng.normal(0.01, 0.001, 400)) for d in range(6)}
+    assert tt.date_clustered_p(one_move) is None
+    steady = {d: list(rng.normal(0.001, 0.01, 20)) for d in range(400)}
+    assert tt.date_clustered_p(steady) < 0.05
+    noise = {d: list(rng.normal(0.0, 0.01, 20)) for d in range(400)}
+    assert tt.date_clustered_p(noise) > 0.05
+
+
+def test_fitness_mean_mode_is_the_portfolio_mean(monkeypatch):
+    monkeypatch.setattr(tt, "FITNESS", "mean")
+    assert tt.fitness([0.0, 0.0, 0.0, 0.003]) == pytest.approx(0.00075)
+    monkeypatch.setattr(tt, "FITNESS", "robust")
+    assert tt.fitness([0.0, 0.0, 0.0, 0.003]) < 0.00075        # the median form ignores the one asset that pays
+
+
+def test_save_session_policy_keeps_only_passing_markets_and_the_old_file(tmp_path):
+    import json
+    path = str(tmp_path / "timing_policy.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"version": 1, "params": {"entry_margin": 0.01}}, fh)
+    pooled = {"verdict": "HOLD", "p": 0.3, "p_date": 0.4, "mean_d": 0.0}
+    g = lambda v: {"verdict": v, "p": 0.01, "p_date": 0.01, "mean_d": 0.001, "n": 20}
+    by = {"RUS": {"entry_margin": 0.05}, "EU": {"entry_margin": 0.02}}
+    assert tt.save_session_policy({"entry_margin": 0.03}, pooled, by, {"RUS": g("ADOPT"), "EU": g("HOLD")}, path)
+    blob = json.load(open(path, encoding="utf-8"))
+    assert blob["version"] == 2 and blob["signal"] == "session"
+    assert blob["by_market"] == {"RUS": {"entry_margin": 0.05}} and blob["params"] is None
+    assert any(f.name.startswith("timing_policy.pre-session-") for f in tmp_path.iterdir())
+
+
+def test_save_session_policy_writes_nothing_when_nothing_passed(tmp_path):
+    path = str(tmp_path / "timing_policy.json")
+    hold = {"verdict": "HOLD", "p": 0.3, "p_date": 0.4, "mean_d": 0.0, "n": 20}
+    assert not tt.save_session_policy({}, hold, {"RUS": {}}, {"RUS": hold}, path)
+    assert not os.path.exists(path) and os.path.exists(str(tmp_path / "timing_report.json"))

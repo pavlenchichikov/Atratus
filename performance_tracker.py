@@ -747,11 +747,29 @@ def _load_ohlc(asset, cache):
 
 
 def _shown_signals(cur, asset):
-    """{date: signal the user was shown} for one asset, for the exit rule."""
+    """{date: side in force} for one asset, for the exit rule.
+
+    Where the timing policy logged an action, the side is the POLICY's held
+    position (ENTER sets it, EXIT / STAY_OUT clear it, HOLD keeps it), so its
+    min_hold and hysteresis reach the journal: until 10-27 every raw signal flip
+    closed the trade and one-bar trades stayed at ~48% after min_hold_days=6.
+    Days without an action keep the signal the user was shown.
+    """
     rows = cur.execute(
-        "SELECT date, COALESCE(sig_shown, signal) FROM prediction_log WHERE asset=?",
-        (asset,)).fetchall()
-    return {d: s for d, s in rows}
+        "SELECT date, COALESCE(sig_shown, signal), timing_action FROM prediction_log "
+        "WHERE asset=? ORDER BY date", (asset,)).fetchall()
+    out, pos = {}, 0
+    for d, sig, act in rows:
+        if not act:
+            out[d] = sig
+            pos = 1 if sig == "BUY" else -1 if sig == "SELL" else 0
+            continue
+        if act.startswith("ENTER:"):
+            pos = int(act.split(":")[1])
+        elif act in ("EXIT", "STAY_OUT"):
+            pos = 0
+        out[d] = "BUY" if pos > 0 else "SELL" if pos < 0 else "WAIT"
+    return out
 
 
 def _resolve_level_row(row, df, shown, leg_cost):

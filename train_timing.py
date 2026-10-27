@@ -105,7 +105,8 @@ def _run_sides(series, sides):
     # is the only case left and numpy would warn rather than raise.
     rate = float(np.mean(daily)) if len(daily) else 0.0
     return {"score": score, "rate": rate, "profit": profit, "sharpe": sharpe,
-            "n_trades": n_trades, "win_rate": win_rate, "max_dd": max_dd}
+            "n_trades": n_trades, "win_rate": win_rate, "max_dd": max_dd,
+            "daily": daily}
 
 
 def eval_policy(series, policy):
@@ -166,11 +167,20 @@ def eval_baseline(series):
     return eval_policy(series, tp.RulesPolicy(dict(tp.DEFAULT_PARAMS)))
 
 
+# robust = median - 0.25 IQR (every fit before 2026-10-27). mean = the portfolio's net per bar. Measured 10-27 on
+# the session signal: the robust form rewards standing aside (the median asset can always be made 0), so at low
+# cost it zeroed whole markets and lost to the plain signal (+1.7 vs +2.9 bp a bar); mean: +3.4 / +3.6 by market.
+FITNESSES = ("robust", "mean")
+FITNESS = os.getenv("GTRADE_TIMING_FITNESS", "robust")
+
+
 def fitness(per_asset_scores):
-    """median - 0.25 * IQR over per-asset scores; -inf for an empty list."""
+    """median - 0.25 * IQR over per-asset scores (FITNESS robust) or their mean (mean); -inf for an empty list."""
     if not per_asset_scores:
         return float("-inf")
     a = np.asarray(per_asset_scores, dtype=float)
+    if FITNESS == "mean":
+        return float(np.mean(a))
     iqr = np.percentile(a, 75) - np.percentile(a, 25)
     return float(np.median(a) - 0.25 * iqr)
 
@@ -328,6 +338,45 @@ def build_asset_series(asset, engine=None):
     }
 
 
+SIGNALS = ("model", "session")
+
+
+def build_session_series(markets=None, db_path=None):
+    """{asset: series} on the session-split DAY probability's walk-forward history (core.session_split
+    build_oof, menu [TP]) instead of the champion's in-sample one. Thresholds 0.5 / 0.5: the probability is
+    already "beats the market's median name", so the policy's entry margin is the only threshold. atr = the
+    14-day mean absolute daily move (a fraction, the units seg_ret is in; serve computes the same)."""
+    import pandas as pd
+
+    from core import session_split as ss
+    from core.features import compute_taleb_risk
+    out = {}
+    for m in markets or ss.MARKETS:
+        path = ss.oof_path(m)
+        if not os.path.exists(path):
+            print("[timing] %s: no walk-forward day history (%s); build it first" % (m, path))
+            continue
+        oof = pd.read_pickle(path)
+        C = ss.frames(db_path or DB_PATH, m)["C"]
+        for a, g in oof.groupby("asset"):
+            if a not in C:
+                continue
+            c = C[a].dropna()
+            pr = g.set_index("date").prob.sort_index()
+            pr = pr[pr.index.isin(c.index)]
+            if len(pr) < MIN_PROB_ROWS:
+                continue
+            move = c.pct_change()
+            out[a] = {"probs": pr.to_numpy(dtype=float),
+                      "next_ret": move.shift(-1).reindex(pr.index).to_numpy(dtype=float),
+                      "atr": tp.session_atr(c).reindex(pr.index).to_numpy(dtype=float),
+                      "taleb_hi": (compute_taleb_risk(c) > 0.7).reindex(pr.index).fillna(False).to_numpy(),
+                      "close": c.reindex(pr.index).to_numpy(dtype=float),
+                      "buy_thr": 0.5, "sell_thr": 0.5, "risky": m in ("FOREX", "CRYPTO"), "is_forex": m == "FOREX",
+                      "dates": pr.index.to_numpy(), "market": m}
+    return out
+
+
 _SLICED = ("probs", "next_ret", "atr", "taleb_hi", "dates",
            "high", "low", "close", "open")
 
@@ -462,6 +511,7 @@ def gate_policy(test_by_asset, params, reference=None):
            else tp.RulesPolicy(params))
     floor = adopt_floor()
     per_asset, deltas, unscorable = {}, [], []
+    by_date = {}
     cand_trades = base_trades = 0
     for asset, s in test_by_asset.items():
         base_stats = (eval_baseline(s) if reference is None
@@ -486,6 +536,9 @@ def gate_policy(test_by_asset, params, reference=None):
         d = cand - base
         per_asset[asset] = round(d, 4)
         deltas.append(d)
+        if "dates" in s and len(s["dates"]) == len(cand_stats["daily"]):
+            for day, x in zip(s["dates"], cand_stats["daily"] - base_stats["daily"]):
+                by_date.setdefault(day, []).append(x)
     n = len(deltas)
     if n >= 8 and any(abs(d) > 1e-12 for d in deltas):
         try:
@@ -495,12 +548,15 @@ def gate_policy(test_by_asset, params, reference=None):
     else:
         p = 1.0
     mean_d = float(np.mean(deltas)) if deltas else 0.0
-    verdict = "ADOPT" if (n >= 8 and p < 0.05 and mean_d > floor) else "HOLD"
+    # Both readings must pass: across assets (Wilcoxon) AND across dates.
+    p_date = date_clustered_p(by_date)
+    verdict = "ADOPT" if (n >= 8 and p < 0.05 and mean_d > floor
+                          and p_date is not None and p_date < 0.05) else "HOLD"
     # Trade counts travel with the verdict because a rate objective can be won
     # by NOT TRADING, and that is a real answer the reader has to see rather
     # than discover in production. train_direction.py learned this the hard way:
     # its ADOPT suppressed 100% of the signals and the report did not say so.
-    return {"verdict": verdict, "p": p, "mean_d": mean_d, "n": n,
+    return {"verdict": verdict, "p": p, "p_date": p_date, "mean_d": mean_d, "n": n,
             "floor": floor, "objective": OBJECTIVE,
             "cand_trades": cand_trades, "base_trades": base_trades,
             "n_unscorable": len(unscorable), "unscorable": unscorable,
@@ -508,6 +564,29 @@ def gate_policy(test_by_asset, params, reference=None):
 
 
 GATE_MIN_ASSETS = 8
+DATE_BLOCK = 5
+
+
+def date_clustered_p(by_date):
+    """One-sided p that the per-bar delta is positive, with the dates as the unit.
+
+    The assets are not independent draws: on 10-21 the whole book flipped with
+    one market move, so 1499 episodes were a handful of weeks. Deltas are
+    averaged across assets per date, summed over blocks of DATE_BLOCK
+    consecutive dates (soaks up the day-to-day correlation a held position
+    carries), and the block sums get a t-test. None when there are too few
+    blocks to say anything, which the gate reads as "not proven".
+    """
+    from scipy.stats import ttest_1samp
+    if not by_date:
+        return None
+    days = sorted(by_date)
+    per_day = np.array([np.mean(by_date[d]) for d in days])
+    blocks = [per_day[i:i + DATE_BLOCK].sum()
+              for i in range(0, len(per_day), DATE_BLOCK)]
+    if len(blocks) < 8 or np.std(blocks) == 0:
+        return None
+    return float(ttest_1samp(blocks, 0.0, alternative="greater").pvalue)
 
 
 def require_scorable(series, what):
@@ -528,6 +607,31 @@ def require_scorable(series, what):
     print("[%s] assets with no champion are skipped silently - list them with "
           "`python model_health.py --missing` and train those first." % what)
     return False
+
+
+def save_session_policy(params, gate, by_market, gates, path=None):
+    """timing_report.json always; timing_policy.json (version 2: signal session, pooled params + the markets
+    whose own fit passed) only when the pooled fit or a market passed. The policy it replaces is kept beside it."""
+    import shutil
+    from datetime import datetime
+    path = path or tp.POLICY_PATH
+    stamp = datetime.utcnow().isoformat()
+    report = {"signal": "session", "fitness": FITNESS, "verdict": gate["verdict"], "p": gate.get("p"),
+              "p_date": gate.get("p_date"), "mean_d": gate.get("mean_d"), "params": params,
+              "markets": {m: {"verdict": g["verdict"], "p": g["p"], "p_date": g.get("p_date"), "mean_d": g["mean_d"],
+                              "n": g["n"], "params": by_market.get(m)} for m, g in gates.items()},
+              "fitted": stamp}
+    with open(os.path.join(os.path.dirname(path), "timing_report.json"), "w", encoding="utf-8") as fh:
+        json.dump(report, fh, indent=1)
+    adopted = {m: by_market[m] for m, g in gates.items() if g["verdict"] == "ADOPT"}
+    if gate["verdict"] != "ADOPT" and not adopted:
+        return False
+    if os.path.exists(path):
+        shutil.copyfile(path, path.replace(".json", ".pre-session-%s.json" % stamp[:10]))
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"version": 2, "signal": "session", "params": params if gate["verdict"] == "ADOPT" else None,
+                   "by_market": adopted, "fitted": stamp}, fh, indent=1)
+    return True
 
 
 def save_policy(params, gate, path=None):
@@ -577,13 +681,22 @@ def main():
                     help="stage b: data-collection rounds; round 1 runs under "
                          "the incumbent, each later one under the Q the "
                          "previous round fitted")
+    ap.add_argument("--signal", choices=SIGNALS, default="model",
+                    help="model = the champion's probability (every fit before 2026-10-27); session = the "
+                         "session-split day probability's walk-forward history (python -m core.session_split --oof)")
+    ap.add_argument("--by-market", dest="by_market", action="store_true",
+                    help="stage a, --signal session: also fit and gate one parameter set per market")
+    ap.add_argument("--fitness", choices=FITNESSES, default=None,
+                    help="what the search maximises over assets; default GTRADE_TIMING_FITNESS, else robust")
     ap.add_argument("--single-q", action="store_true",
                     help="stage b: one regressor instead of the double "
                          "estimator (reproduces pre-2026-09-05 fits)")
     args = ap.parse_args()
+    global OBJECTIVE, FITNESS
     if args.objective:
-        global OBJECTIVE
         OBJECTIVE = args.objective
+    if args.fitness:
+        FITNESS = args.fitness
     import config
     assets = ([a.strip() for a in args.assets.split(",") if a.strip()]
               # dict.fromkeys, not a set: six assets sit in TOP SIGNALS as well
@@ -593,6 +706,11 @@ def main():
               or list(dict.fromkeys(
                   a for grp in config.ASSET_TYPES.values() for a in grp)))
     series = {}
+    if args.signal == "session":
+        series = build_session_series()
+        if args.assets:
+            series = {a: s for a, s in series.items() if a in set(assets)}
+        assets = []
     for i, a in enumerate(assets, 1):
         s = build_asset_series(a)
         if s is not None:
@@ -653,11 +771,33 @@ def main():
     params = fit_policy(tr, budget=args.budget, seed=args.seed,
                         val_by_asset=va, patience=args.patience)
     gate = gate_policy(te, params)
-    save_policy(params, gate)
+    if args.signal == "session":
+        by_market, gates = {}, {}
+        markets = sorted({s["market"] for s in series.values()}) if args.by_market else []
+        for m in markets:
+            keys = [a for a, s in series.items() if s["market"] == m]
+            if len(keys) < GATE_MIN_ASSETS:
+                print("[timing] %s: %d assets, fewer than %d - pooled params only" % (m, len(keys), GATE_MIN_ASSETS))
+                continue
+            print("[timing] fitting %s (%d assets)" % (m, len(keys)), flush=True)
+            by_market[m] = fit_policy({a: tr[a] for a in keys}, budget=args.budget, seed=args.seed,
+                                      val_by_asset={a: va[a] for a in keys}, patience=args.patience)
+            gates[m] = gate_policy({a: te[a] for a in keys}, by_market[m])
+            g = gates[m]
+            print("[timing] %-7s %s  p=%.4f  p_date=%s  mean_d=%+.6f  n=%d  trades %d vs %d"
+                  % (m, g["verdict"], g["p"], "n/a" if g["p_date"] is None else "%.4f" % g["p_date"], g["mean_d"],
+                     g["n"], g["cand_trades"], g["base_trades"]), flush=True)
+        wrote = save_session_policy(params, gate, by_market, gates)
+        print("[timing] signal session, fitness %s: %s" % (FITNESS, "wrote timing_policy.json (version 2)" if wrote
+                                                          else "nothing passed, timing_policy.json unchanged"))
+    else:
+        save_policy(params, gate)
     print(f"[timing] params: {params}")
     print(f"[timing] objective: {gate.get('objective', OBJECTIVE)}  "
           f"floor={gate.get('floor', 0.0):+.6f}")
+    p_date = gate.get("p_date")
     print(f"[timing] verdict: {gate['verdict']}  p={gate['p']:.4f}  "
+          f"p_date={'n/a' if p_date is None else '%.4f' % p_date}  "
           f"mean_d={gate['mean_d']:+.6f}  n={gate['n']}")
     # Say out loud when the winner won by trading less, and by how much.
     print(f"[timing] trades: candidate {gate.get('cand_trades', 0)} vs "
@@ -709,7 +849,7 @@ def gate_challenger(test_by_asset, candidates, reference):
     for _i, (name, pol) in enumerate(candidates, 1):
         _t0 = time.time()
         g = gate_policy(test_by_asset, pol, reference=reference)
-        rows.append({"name": name, "p": g["p"], "mean_d": g["mean_d"],
+        rows.append({"name": name, "p": g["p"], "p_date": g.get("p_date"), "mean_d": g["mean_d"],
                      "n": g["n"], "n_unscorable": g["n_unscorable"],
                      "per_asset": g["per_asset"]})
         print("[stage-b] test %d/%d  %s  mean_d %+.3f  p %.3f  n %d  %.0fs"
@@ -718,7 +858,8 @@ def gate_challenger(test_by_asset, candidates, reference):
     rows = bh_rows(rows)
     for r in rows:
         r["adopt"] = bool(r["bh_flag"] and r["mean_d"] > adopt_floor()
-                          and r["n"] >= 8)
+                          and r["n"] >= 8 and r.get("p_date") is not None
+                          and r["p_date"] < 0.05)
     winners = [r for r in rows if r["adopt"]]
     best = max(winners, key=lambda r: r["mean_d"], default=None)
     return {"rows": rows, "best": best,
