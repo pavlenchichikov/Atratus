@@ -273,10 +273,13 @@ def session_split():
         s = ss.scored()
         recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
         from core import session_timing
+        every = ss.scored(table=ss.TABLE_ALL)
         return {"calls": ss.latest(), "record": ss.record_summary(), "recent": recent, "meta": ss._meta(),
-                "assets": ss.by_asset(), "timing": session_timing.summary(), "split": session_timing.split()}
+                "assets": ss.by_asset(scored_df=every), "timing": session_timing.summary(),
+                "split": session_timing.split(), "vs_old": ss.vs_old(scored_df=every)}
     except Exception:
-        return {"calls": [], "record": {}, "recent": [], "meta": None, "assets": {}, "timing": {}, "split": {}}
+        return {"calls": [], "record": {}, "recent": [], "meta": None, "assets": {}, "timing": {}, "split": {},
+                "vs_old": []}
 
 
 @ttl_cache(1800, stale_ok=True)

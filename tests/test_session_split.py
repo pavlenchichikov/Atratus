@@ -175,3 +175,21 @@ def test_currency_model_pieces(tmp_path, monkeypatch):
     assert rt.loc["2025-12-01"].to_dict() == {"EUR": 2.0, "JPY": 0.5, "USD": 4.0}
     ranks, _ = ss.currency_frames({"C": C}, path)
     assert ranks["carry"].iloc[-1].to_dict() == {"EUR": 1.0, "JPY": 0.5}         # EUR -2.0 vs JPY -3.5 over the Fed
+
+
+def test_vs_old_compares_both_on_the_same_names_and_days(tmp_path):
+    db = str(tmp_path / "m.db")
+    with sqlite3.connect(db) as con:
+        con.execute("CREATE TABLE prediction_log (date TEXT, asset TEXT, sig_shown TEXT, actual_next_ret REAL)")
+        con.executemany("INSERT INTO prediction_log VALUES (?,?,?,?)",
+                        [("d1", "A", "BUY", 0.01), ("d1", "B", "SELL", 0.02), ("d1", "C", "WAIT", -0.01),
+                         ("d1", "Z", "BUY", 0.01)])
+    new = pd.DataFrame({"date": "d1", "market": "RUS", "target": "day", "asset": ["A", "B", "C"],
+                        "side": "SELL", "strong": [1, 0, 0], "ret": [0.01, 0.02, -0.01], "right": [0, 0, 1],
+                        "base": 1 / 3})
+    allm, rus = ss.vs_old(db, scored_df=new)
+    assert allm["market"] == "All markets" and rus["market"] == "RUS"
+    assert rus["old"]["calls"] == 2 and rus["old"]["acc"] == 0.5          # WAIT skipped, Z not on the page
+    assert abs(rus["old"]["base"] - 0.5) < 1e-9                           # 2 of 3 up: BUY 2/3, SELL 1/3
+    assert rus["new"]["calls"] == 2 and rus["new"]["acc"] == 0            # C dropped: the old one waited
+    assert rus["strong"]["calls"] == 1

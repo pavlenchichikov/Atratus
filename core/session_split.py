@@ -796,6 +796,44 @@ def by_asset(db_path=None, scored_df=None):
     return dict(sorted(out.items(), key=key))
 
 
+def vs_old(db_path=None, scored_df=None):
+    """Old model (prediction_log, shown BUY / SELL on the next close-to-close move) against this page's calls
+    on the same names and days, per market: accuracy and base (share of the scored names moving the call's
+    way), so edge = acc - base compares the two though the new parts score their own session. The new side
+    takes each name's day call where its market has one, else its overnight call; strong = the rule calls.
+    [] before both have a scored day in common."""
+    s = scored(db_path, TABLE_ALL) if scored_df is None else scored_df
+    if s is None or s.empty:
+        return []
+    s = s[s.target == s.groupby("market").target.transform(lambda t: "day" if (t == "day").any() else "overnight")]
+    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+        try:
+            old = pd.read_sql("SELECT date, asset, sig_shown side, actual_next_ret ret FROM prediction_log "
+                              "WHERE actual_next_ret IS NOT NULL AND actual_next_ret != 0", con)
+        except Exception:
+            return []
+    old = old.merge(s[["date", "asset", "market"]], on=["date", "asset"])
+    up = old.groupby(["date", "market"]).ret.transform(lambda r: (r > 0).mean())
+    old["base"] = np.where(old.side == "BUY", up, 1 - up)
+    old = old[old.side.isin(["BUY", "SELL"])]
+    old["right"] = np.where(old.side == "BUY", old.ret > 0, old.ret < 0).astype(int)
+    s = s[s.set_index(["date", "asset"]).index.isin(old.set_index(["date", "asset"]).index)]
+    if old.empty or s.empty:
+        return []
+
+    def one(x):
+        return {"calls": len(x), "acc": float(x.right.mean()), "base": float(x.base.mean()),
+                "edge": float(x.right.mean() - x.base.mean())} if len(x) else None
+    out = []
+    for m in sorted(set(old.market) & set(s.market)):
+        o, n = old[old.market == m], s[s.market == m]
+        out.append({"market": m, "target": n.target.iloc[0], "days": int(n.date.nunique()), "old": one(o),
+                    "new": one(n), "strong": one(n[n.strong == 1])})
+    allx = {"market": "All markets", "target": "", "days": int(s.date.nunique()), "old": one(old), "new": one(s),
+            "strong": one(s[s.strong == 1])}
+    return [allx] + out
+
+
 def latest(db_path=None):
     """{(market, target, side): newest day's calls, best first}."""
     with closing(sqlite3.connect(db_path or DB_PATH)) as con:
