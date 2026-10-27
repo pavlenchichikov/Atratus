@@ -44,6 +44,10 @@ FRESH_STATE = {"pos": 0, "days_held": 0, "seg_peak": 0.0, "seg_ret": 0.0,
 POLICY_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "timing_policy.json")
+# The policy fitted on the session-split day probability (train_timing --signal session). Its own file, its own
+# log (core.session_timing) and its own strip on the Sessions page, so the radar's policy on the main model's
+# signal and this one never share a column, a file or a record.
+SESSION_POLICY_PATH = os.path.join(os.path.dirname(POLICY_PATH), "timing_policy_session.json")
 
 
 def session_atr(close):

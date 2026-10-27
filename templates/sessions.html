@@ -11,6 +11,39 @@
   correct (BUY right when the move is up), next to the same side taken on every name of the market.</p>
 
 <section class="panel fade">
+  <div class="panel-head"><h2>Timing policy (session signal)</h2></div>
+  {% if timing and timing.markets %}
+  <table class="grid">
+    <thead><tr><th>Market</th><th>Day</th><th>Long</th><th>Short</th><th class="num">Entered today</th>
+      <th class="num">Held bars scored</th><th class="num">Hit</th><th class="num">Net a held bar</th><th class="num">t</th>
+      <th class="num">Cumulative</th></tr></thead>
+    <tbody>
+      {% for m in timing.markets %}
+      <tr><td>{{ m.market }}</td><td class="mono">{{ m.date }}</td>
+        <td>{% for a in m.longs %}<a class="asset-link t-buy" href="/asset/{{ a }}">{{ a }}</a>{{ ", " if not loop.last }}{% else %}<span class="dim">-</span>{% endfor %}</td>
+        <td>{% for a in m.shorts %}<a class="asset-link t-sell" href="/asset/{{ a }}">{{ a }}</a>{{ ", " if not loop.last }}{% else %}<span class="dim">-</span>{% endfor %}</td>
+        <td class="num mono">{{ m.entered }}</td><td class="num mono">{{ m.held }}</td>
+        {% if m.net_bp is not none %}
+        <td class="num mono">{{ "%.0f"|format(m.hit * 100) }}%</td>
+        <td class="num mono {{ 't-buy' if m.net_bp > 0 else 't-sell' }}">{{ "%+.1f"|format(m.net_bp) }} bp</td>
+        <td class="num mono">{{ "%.1f"|format(m.t) if m.t is not none else "-" }}</td>
+        <td class="num mono {{ 't-buy' if m.cum_bp > 0 else 't-sell' }}">{{ "%+.0f"|format(m.cum_bp) }} bp</td>
+        {% else %}<td class="num mono">-</td><td class="num mono">-</td><td class="num mono">-</td><td class="num mono">-</td>{% endif %}</tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="dim">The timing policy fitted on this page's day probability (menu [TP], signal 2), one parameter set per
+    market that passed its gate: when to enter, hold and exit a name. Its own log and its own record, never mixed
+    with the radar's policy on the main model's signal. A held position is scored on the next close, net of the
+    legs of each change. Measured on held-out history at 0.25% a leg: +1.5 bp a bar against -6.2 for acting on
+    every signal.</p>
+  {% else %}
+  <p class="empty">No session timing policy yet: fit it with menu [TP], signal 2. Decisions are then logged by every
+    data update.</p>
+  {% endif %}
+</section>
+
+<section class="panel fade">
   <div class="panel-head"><h2>Forward record</h2></div>
   {% if record and record.rules %}
   <table class="grid">
@@ -80,7 +113,7 @@
   </div>
   <table class="grid" id="asset-table">
     <thead><tr><th>Asset</th><th>Market</th><th>Today's call (confidence)</th><th class="num">Correct</th><th class="num">Missed</th>
-      <th class="num">Accuracy</th><th class="num">Strong calls</th><th>Last results (newest first)</th></tr></thead>
+      <th class="num">Accuracy</th><th class="num">Strong calls</th><th>Last results (newest first)</th><th>Timing policy</th></tr></thead>
     <tbody>
       {% for a, r in assets.items() %}
       <tr data-asset="{{ a }}" data-market="{{ r.market }}" data-sides="{{ r.today | map(attribute='side') | unique | join(' ') }}"
@@ -90,7 +123,9 @@
         <td class="num mono t-sell">{{ r.missed }}</td>
         <td class="num mono">{% if r.calls %}<span class="{{ 't-buy' if r.acc > 0.5 else 't-sell' if r.acc < 0.5 else '' }}">{{ "%.0f"|format(r.acc * 100) }}%</span> <span class="acc-n">{{ r.correct }}/{{ r.calls }}</span>{% else %}<span class="dim">scored after the next bar</span>{% endif %}</td>
         <td class="num mono">{% if r.strong_calls %}{{ r.strong_correct }}/{{ r.strong_calls }}{% else %}<span class="dim">-</span>{% endif %}</td>
-        <td class="mono">{% for x in r.recent %}<span class="{{ 't-buy' if x.right else 't-sell' }}" title="{{ x.date }} {{ x.side }} {{ x.target }} {{ '%+.2f'|format(x.ret * 100) }}%">{{ "&#10003;" | safe if x.right else "&#10007;" | safe }}</span>{% else %}<span class="dim">-</span>{% endfor %}</td></tr>
+        <td class="mono">{% for x in r.recent %}<span class="{{ 't-buy' if x.right else 't-sell' }}" title="{{ x.date }} {{ x.side }} {{ x.target }} {{ '%+.2f'|format(x.ret * 100) }}%">{{ "&#10003;" | safe if x.right else "&#10007;" | safe }}</span>{% else %}<span class="dim">-</span>{% endfor %}</td>
+        {% set tm = (timing.assets or {}).get(a) if timing else none %}
+        <td>{% if tm %}<span class="chip timing-badge {{ 't-buy' if tm.pos > 0 else 't-sell' if tm.pos < 0 else '' }}" title="{{ tm.action }}">{{ tm.label }}</span>{% if tm.held %} <span class="acc-n mono" title="held bars scored, right, net">{{ tm.hits }}/{{ tm.held }} {{ "%+.0f"|format(tm.net_bp) }} bp</span>{% endif %}{% else %}<span class="dim">-</span>{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>

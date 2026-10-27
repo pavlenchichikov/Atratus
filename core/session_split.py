@@ -544,20 +544,6 @@ def build_oof(db_path=None, log=print, markets=None):
             log("  session split %s: %d walk-forward day rows -> %s" % (market, len(out), oof_path(market)))
 
 
-def latest_day_prob(asset, db_path=None, max_age_days=5):
-    """The newest logged DAY probability of `asset` (what the timing policy reads under --signal session), or
-    None when there is none within max_age_days."""
-    with closing(sqlite3.connect(db_path or DB_PATH)) as con:
-        try:
-            r = con.execute(f"SELECT date, prob FROM {TABLE_ALL} WHERE asset = ? AND target = 'day' "
-                            "ORDER BY date DESC LIMIT 1", (asset,)).fetchone()
-        except sqlite3.Error:
-            return None
-    if not r or (dt.date.today() - dt.date.fromisoformat(r[0])).days > max_age_days:
-        return None
-    return float(r[1])
-
-
 def _meta():
     try:
         with open(os.path.join(MODEL_DIR, "meta.json"), encoding="utf-8") as fh:
@@ -710,6 +696,12 @@ def record(db_path=None, log=print, refit=True):
         con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?)", [c + (stamp,) for c in calls])
         con.executemany(f"INSERT OR IGNORE INTO {TABLE_ALL} VALUES (?,?,?,?,?,?,?,?,?)", every)
         con.commit()
+    try:                                                   # the Sessions page's own timing policy, if one is fitted
+        from core import session_timing
+        session_timing.step(today, db_path, log)
+    except Exception as exc:
+        if log:
+            log("  session timing skipped: %s" % str(exc)[:120])
     return (max(c[0] for c in calls) if calls else None), len(calls)
 
 

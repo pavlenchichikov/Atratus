@@ -403,6 +403,30 @@ def split_series(series, train_frac=0.6, val_frac=0.2):
     return tuple(out)
 
 
+def split_by_date(by_asset, train_frac=0.6, val_frac=0.2, min_bars=100):
+    """(train, val, test) dicts cut at the SAME calendar dates for every asset (the 60% / 80% points of all the
+    dates seen), not at each asset's own 60 / 80% of its rows. Measured 2026-10-27: per-asset cuts let a short
+    history train on dates that are another asset's test, so a model with market-level inputs learned the market's
+    path (a Q 'niche' of +34 bp a day at t 6 that vanished in every walk-forward fold). An asset with fewer than
+    `min_bars` in any slice is left out."""
+    import pandas as pd
+    days = np.unique(np.concatenate([pd.DatetimeIndex(s["dates"]).values for s in by_asset.values()]))
+    a, b = days[int(len(days) * train_frac)], days[int(len(days) * (train_frac + val_frac))]
+    out = ({}, {}, {})
+    for asset, s in by_asset.items():
+        d = pd.DatetimeIndex(s["dates"]).values
+        masks = (d < a, (d >= a) & (d < b), d >= b)
+        if min(m.sum() for m in masks) < min_bars:
+            continue
+        for k, m in enumerate(masks):
+            part = dict(s)
+            for f in _SLICED:
+                if f in s:
+                    part[f] = np.asarray(s[f])[m]
+            out[k][asset] = part
+    return out
+
+
 class _P:
     """Attribute carrier so CmaEmitter.ask/vector_of/seed_from can read and
     write the 8 timing-policy params via getattr/setattr per PARAM_SPECS."""
@@ -610,18 +634,19 @@ def require_scorable(series, what):
 
 
 def save_session_policy(params, gate, by_market, gates, path=None):
-    """timing_report.json always; timing_policy.json (version 2: signal session, pooled params + the markets
-    whose own fit passed) only when the pooled fit or a market passed. The policy it replaces is kept beside it."""
+    """timing_report_session.json always; timing_policy_session.json (version 2: signal session, pooled params +
+    the markets whose own fit passed) only when the pooled fit or a market passed; the one it replaces is kept
+    beside it. Never touches timing_policy.json, the radar's policy on the main model's signal."""
     import shutil
     from datetime import datetime
-    path = path or tp.POLICY_PATH
+    path = path or tp.SESSION_POLICY_PATH
     stamp = datetime.utcnow().isoformat()
     report = {"signal": "session", "fitness": FITNESS, "verdict": gate["verdict"], "p": gate.get("p"),
               "p_date": gate.get("p_date"), "mean_d": gate.get("mean_d"), "params": params,
               "markets": {m: {"verdict": g["verdict"], "p": g["p"], "p_date": g.get("p_date"), "mean_d": g["mean_d"],
                               "n": g["n"], "params": by_market.get(m)} for m, g in gates.items()},
               "fitted": stamp}
-    with open(os.path.join(os.path.dirname(path), "timing_report.json"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(os.path.dirname(path), "timing_report_session.json"), "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=1)
     adopted = {m: by_market[m] for m, g in gates.items() if g["verdict"] == "ADOPT"}
     if gate["verdict"] != "ADOPT" and not adopted:
@@ -765,9 +790,13 @@ def main():
         save_stage_b(out)
         return
 
-    tr = {a: split_series(s)[0] for a, s in series.items()}
-    va = {a: split_series(s)[1] for a, s in series.items()}
-    te = {a: split_series(s)[2] for a, s in series.items()}
+    if args.signal == "session":
+        tr, va, te = split_by_date(series)
+        series = {a: series[a] for a in tr}
+    else:
+        tr = {a: split_series(s)[0] for a, s in series.items()}
+        va = {a: split_series(s)[1] for a, s in series.items()}
+        te = {a: split_series(s)[2] for a, s in series.items()}
     params = fit_policy(tr, budget=args.budget, seed=args.seed,
                         val_by_asset=va, patience=args.patience)
     gate = gate_policy(te, params)
@@ -788,8 +817,9 @@ def main():
                   % (m, g["verdict"], g["p"], "n/a" if g["p_date"] is None else "%.4f" % g["p_date"], g["mean_d"],
                      g["n"], g["cand_trades"], g["base_trades"]), flush=True)
         wrote = save_session_policy(params, gate, by_market, gates)
-        print("[timing] signal session, fitness %s: %s" % (FITNESS, "wrote timing_policy.json (version 2)" if wrote
-                                                          else "nothing passed, timing_policy.json unchanged"))
+        print("[timing] signal session, fitness %s: %s" % (FITNESS, "wrote timing_policy_session.json; it runs on the "
+                                                          "Sessions page, the radar keeps timing_policy.json" if wrote
+                                                          else "nothing passed, timing_policy_session.json unchanged"))
     else:
         save_policy(params, gate)
     print(f"[timing] params: {params}")
@@ -806,7 +836,7 @@ def main():
         print("[timing] %d asset(s) dropped as unscorable (an arm traded fewer "
               "than the minimum): %s"
               % (gate["n_unscorable"], ", ".join(gate["unscorable"][:8])))
-    if gate["verdict"] == "ADOPT":
+    if gate["verdict"] == "ADOPT" and args.signal == "model":
         print("[timing] wrote timing_policy.json - set GTRADE_TIMING_POLICY=1 "
               "to run in shadow mode.")
 

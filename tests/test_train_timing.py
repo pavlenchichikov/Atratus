@@ -363,7 +363,7 @@ def test_fitness_mean_mode_is_the_portfolio_mean(monkeypatch):
 
 def test_save_session_policy_keeps_only_passing_markets_and_the_old_file(tmp_path):
     import json
-    path = str(tmp_path / "timing_policy.json")
+    path = str(tmp_path / "timing_policy_session.json")
     with open(path, "w", encoding="utf-8") as fh:
         json.dump({"version": 1, "params": {"entry_margin": 0.01}}, fh)
     pooled = {"verdict": "HOLD", "p": 0.3, "p_date": 0.4, "mean_d": 0.0}
@@ -373,11 +373,24 @@ def test_save_session_policy_keeps_only_passing_markets_and_the_old_file(tmp_pat
     blob = json.load(open(path, encoding="utf-8"))
     assert blob["version"] == 2 and blob["signal"] == "session"
     assert blob["by_market"] == {"RUS": {"entry_margin": 0.05}} and blob["params"] is None
-    assert any(f.name.startswith("timing_policy.pre-session-") for f in tmp_path.iterdir())
+    assert any(f.name.startswith("timing_policy_session.pre-session-") for f in tmp_path.iterdir())
 
 
 def test_save_session_policy_writes_nothing_when_nothing_passed(tmp_path):
-    path = str(tmp_path / "timing_policy.json")
+    path = str(tmp_path / "timing_policy_session.json")
     hold = {"verdict": "HOLD", "p": 0.3, "p_date": 0.4, "mean_d": 0.0, "n": 20}
     assert not tt.save_session_policy({}, hold, {"RUS": {}}, {"RUS": hold}, path)
-    assert not os.path.exists(path) and os.path.exists(str(tmp_path / "timing_report.json"))
+    assert not os.path.exists(path) and os.path.exists(str(tmp_path / "timing_report_session.json"))
+
+
+def test_split_by_date_cuts_every_asset_at_the_same_dates():
+    import pandas as pd
+    long = _series(n=400)
+    long["dates"] = pd.date_range("2020-01-01", periods=400).values
+    short = _series(n=200, seed=4)
+    short["dates"] = pd.date_range("2020-01-01", periods=400)[200:].values
+    tr, va, te = tt.split_by_date({"L": long, "S": short}, min_bars=10)
+    cut_a = pd.Timestamp(te["L"]["dates"][0])
+    assert pd.Timestamp(te["S"]["dates"][0]) == cut_a                # same calendar cut for both
+    assert pd.Timestamp(tr["S"]["dates"][-1]) < pd.Timestamp(va["L"]["dates"][0])
+    assert len(tr["L"]["probs"]) == len(tr["L"]["dates"]) == len(tr["L"]["next_ret"])

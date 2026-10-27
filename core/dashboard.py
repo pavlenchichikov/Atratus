@@ -272,10 +272,11 @@ def session_split():
         from core import session_split as ss
         s = ss.scored()
         recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
+        from core import session_timing
         return {"calls": ss.latest(), "record": ss.record_summary(), "recent": recent, "meta": ss._meta(),
-                "assets": ss.by_asset()}
+                "assets": ss.by_asset(), "timing": session_timing.summary()}
     except Exception:
-        return {"calls": [], "record": {}, "recent": [], "meta": None, "assets": {}}
+        return {"calls": [], "record": {}, "recent": [], "meta": None, "assets": {}, "timing": {}}
 
 
 @ttl_cache(1800, stale_ok=True)

@@ -1801,22 +1801,26 @@ set /p "TP_OBJ=    choice [1]: "
 set "TP_OBJECTIVE=net"
 if "%TP_OBJ%"=="2" set "TP_OBJECTIVE=score"
 echo.
-echo Signal the policy acts on:
-echo   1 = model    the champion's probability (every fit before 2026-10-27)
-echo   2 = session  the session-split DAY probability, fitted on its walk-forward
-echo       history, one parameter set per market, search maximising the mean.
-echo       Measured 2026-10-27 at the live cost (0.25%% a leg), held-out slice:
-echo       raw signal -6.2 bp a bar, adopted rules on it -6.2, refit +1.5
-echo       (ADOPT on RU, EU, US, commodities, forex; crypto HOLD). Needs the
-echo       history (built once, GPU, about an hour) and the [SS] refit for the
-echo       US and commodities day models before it serves there.
+echo Which policy to fit (two separate policies, never mixed):
+echo   1 = radar    on the main model's probability: timing_policy.json, the
+echo       radar badges and prediction_log (every fit before 2026-10-27)
+echo   2 = sessions on the session-split DAY probability, fitted on its walk-
+echo       forward history, one parameter set per market, search maximising
+echo       the mean: timing_policy_session.json, its own log and its own strip
+echo       on the Sessions page. Measured 2026-10-27 at 0.25%% a leg, held-out
+echo       slice: raw signal -6.2 bp a bar, refit +1.5 (ADOPT on RU, EU, US,
+echo       commodities, forex). Builds the history first if missing (GPU,
+echo       about an hour); run [SS] 1 before it for the US/commodities models.
 set "TP_SIG=1"
 set /p "TP_SIG=    choice [1]: "
 set "TP_EXTRA="
+set "TP_PY="
 if not "%TP_SIG%"=="2" goto tp_run
 if not exist "models\session_split\oof_day_RUS.pkl" (
   echo Building the walk-forward day history first...
-  cmd /c ""%~dp0run_in_env.bat" python -m core.session_split --oof"
+  set "TP_PY=python"
+  if exist "%USERPROFILE%\anaconda3\envs\torch_gpu\python.exe" set "TP_PY=%USERPROFILE%\anaconda3\envs\torch_gpu\python.exe"
+  call "%%TP_PY%%" -m core.session_split --oof
 )
 set "TP_EXTRA=--signal session --by-market --fitness mean"
 :tp_run
