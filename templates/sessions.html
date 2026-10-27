@@ -10,6 +10,28 @@
   beside the main model and does not change it. Each call is scored on the next bar like the main model's
   correct (BUY right when the move is up), next to the same side taken on every name of the market.</p>
 
+{% if split and split.cards %}
+<section class="command-center">
+  {% for c in split.cards %}
+  <div class="cc-card">
+    <h3>{{ c.name }} <span class="dim mono">{{ c.date }}</span></h3>
+    {% set tot = c.total or 1 %}
+    <div class="breadth">
+      <div class="breadth-seg"><span>{{ "LONG" if split.source == "policy" else "BUY" }}</span><b class="t-buy">{{ c.LONG }}</b></div>
+      <div class="breadth-seg"><span>{{ "SHORT" if split.source == "policy" else "SELL" }}</span><b class="t-sell">{{ c.SHORT }}</b></div>
+      {% if split.source == "policy" %}<div class="breadth-seg"><span>FLAT</span><b class="t-wait">{{ c.FLAT }}</b></div>{% endif %}
+    </div>
+    <div class="breadth-bar">
+      <i class="bb-buy" style="width: {{ (c.LONG / tot * 100) | round(1) }}%"></i>
+      <i class="bb-sell" style="width: {{ (c.SHORT / tot * 100) | round(1) }}%"></i>
+      <i class="bb-wait" style="width: {{ (c.FLAT / tot * 100) | round(1) }}%"></i>
+    </div>
+    <span class="cc-sub dim">{{ c.total }} names &middot; {{ "session timing policy" if split.source == "policy" else "day calls (policy not fitted yet)" }}</span>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
 <section class="panel fade">
   <div class="panel-head"><h2>Timing policy (session signal)</h2></div>
   {% if timing and timing.markets %}

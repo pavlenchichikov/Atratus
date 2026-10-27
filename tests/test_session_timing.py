@@ -55,3 +55,24 @@ def test_scored_charges_legs_on_changes_and_scores_held_bars():
     assert np.isclose(s.loc["d1", "net"], 0.02 - cost)                 # entry leg + the move to d2
     assert np.isclose(s.loc["d2", "net"], 101 / 102 - 1)               # held, no leg
     assert np.isclose(s.loc["d3", "net"], -cost)                       # exit leg, flat after
+
+
+def test_split_counts_policy_positions_on_each_markets_newest_day(tmp_path, monkeypatch):
+    db, idx = _setup(tmp_path, monkeypatch, {"entry_margin": 0.02})
+    st.step(_today(str(idx[30].date()), {"A": 0.60, "B": 0.51}), db, log=None)
+    s = st.split(db)
+    assert s["source"] == "policy"
+    allc = s["cards"][0]
+    assert allc["name"] == "All markets" and (allc["LONG"], allc["SHORT"], allc["FLAT"], allc["total"]) == (1, 0, 1, 2)
+
+
+def test_split_falls_back_to_day_calls_without_a_policy(tmp_path):
+    db = str(tmp_path / "market.db")
+    con = sqlite3.connect(db)
+    con.execute(f"CREATE TABLE {ss.TABLE_ALL} (date TEXT, market TEXT, target TEXT, asset TEXT, side TEXT, prob REAL, "
+                "q REAL, strong INTEGER, written_at TEXT)")
+    con.executemany(f"INSERT INTO {ss.TABLE_ALL} VALUES (?,?,?,?,?,?,?,?,?)",
+                    [("d1", "EU", "day", a, "", 0.5, q, 0, "") for a, q in (("A", 0.9), ("B", 0.2), ("C", 0.7))])
+    con.commit()
+    s = st.split(db)
+    assert s["source"] == "calls" and (s["cards"][0]["LONG"], s["cards"][0]["SHORT"]) == (2, 1)

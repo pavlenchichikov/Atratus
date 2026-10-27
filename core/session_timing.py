@@ -97,6 +97,35 @@ def scored(log, closes):
     return log
 
 
+def split(db_path=None):
+    """The Sessions page's LONG / SHORT / FLAT strip (the radar's breadth card, from this page's own source):
+    the session policy's positions on each market's newest logged day, all markets first; before a policy is
+    fitted, the newest day calls (BUY = upper half of the day rank, SELL = lower) with FLAT 0, marked as calls.
+    {} when neither exists."""
+    from core import session_split as ss
+    with closing(sqlite3.connect(db_path or ss.DB_PATH)) as con:
+        try:
+            d = pd.read_sql(f"SELECT date, market, pos FROM {TABLE}", con)
+            source = "policy"
+        except Exception:
+            d = pd.DataFrame()
+        if d.empty:
+            try:
+                d = pd.read_sql(f"SELECT date, market, q FROM {ss.TABLE_ALL} WHERE target = 'day'", con)
+            except Exception:
+                return {}
+            d["pos"] = np.where(d.q > 0.5, 1, -1)
+            source = "calls"
+    if d.empty:
+        return {}
+    d = d[d.date == d.groupby("market").date.transform("max")]
+
+    def card(name, x):
+        return {"name": name, "date": x.date.max(), "LONG": int((x.pos > 0).sum()), "SHORT": int((x.pos < 0).sum()),
+                "FLAT": int((x.pos == 0).sum()), "total": len(x)}
+    return {"source": source, "cards": [card("All markets", d)] + [card(m, x) for m, x in d.groupby("market")]}
+
+
 def _t(daily):
     x = daily.to_numpy()
     b = np.add.reduceat(x, np.arange(0, len(x), BLOCK)) if len(x) else x
