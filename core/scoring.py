@@ -44,6 +44,13 @@ logger = get_logger("scoring")
 MIN_TRUST_SCORE = 0.0
 
 
+def thr_scale():
+    """Which probability meets the BUY/SELL thresholds and the timing policy: "model" (the
+    uncalibrated one they were tuned and fitted on, default) or "calibrated" (before 2026-10-29).
+    GTRADE_THR_SCALE, menu [TS]."""
+    return "calibrated" if os.getenv("GTRADE_THR_SCALE", "model").strip().lower() == "calibrated" else "model"
+
+
 def _accuracy_note(reg_entry):
     """The champion's own accuracy, appended to the quality tag when recorded.
 
@@ -251,19 +258,24 @@ def score_asset(df, name, table, reg_entry, thresholds, model_dir):
         # prob_raw (pre-live-layer) is what performance_tracker logs, so refits
         # always train on a homogeneous raw -> P(up) history.
         # The thresholds below were tuned in train_hybrid on THIS uncalibrated
-        # value, not on the calibrated one they are compared with. Kept so the
-        # journal can measure both scales on the same bars.
+        # value, and the timing policy was fitted on it too, so by default both
+        # read it (GTRADE_THR_SCALE=model). Journal 10-06..10-27: the calibrated
+        # scale called 52% of bars, the extra ones at 0.502; the model scale 13%
+        # at 0.535, same side and same accuracy where both call.
+        # GTRADE_THR_SCALE=calibrated restores the old comparison.
         prob_model = prob
         prob = float(apply_calibrator(load_calibrator(model_dir, table), np.array([prob]))[0])
         prob_raw = prob
         prob = apply_live_global(prob, model_dir)
+        model_scale = thr_scale() == "model"
+        p_thr = prob_model if model_scale else prob
 
         thr = thresholds.get(name, {})
         buy_thr = thr.get("buy", 0.55)
         sell_thr = thr.get("sell", 0.45)
-        if prob > buy_thr:
+        if p_thr > buy_thr:
             sig = "BUY"
-        elif prob < sell_thr:
+        elif p_thr < sell_thr:
             sig = "SELL"
         else:
             sig = "WAIT"
@@ -355,7 +367,9 @@ def score_asset(df, name, table, reg_entry, thresholds, model_dir):
                             from performance_tracker import last_logged_prob
                             st = timing_state(name, cooldown_days=0, column=column)
                             return _fq.serve_step(
-                                policy, prob, last_logged_prob(name), buy_thr,
+                                policy, p_thr,
+                                last_logged_prob(name, column="model_prob" if model_scale else "probability"),
+                                buy_thr,
                                 sell_thr,
                                 df["close"].tail(_fq.TREND_WINDOW).to_numpy(),
                                 df["atr"].tail(_fq.TREND_WINDOW).to_numpy(),
@@ -365,7 +379,7 @@ def score_asset(df, name, table, reg_entry, thresholds, model_dir):
                             cooldown_days=int(policy.params.get("cooldown_days", 0)),
                             column=column)
                         return timing_policy.policy_step(
-                            policy, prob, buy_thr, sell_thr, atr_now, taleb_now,
+                            policy, p_thr, buy_thr, sell_thr, atr_now, taleb_now,
                             risky, st)
 
                     def _label(act, st2):

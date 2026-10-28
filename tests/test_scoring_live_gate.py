@@ -126,3 +126,19 @@ def test_prob_model_is_the_value_before_the_calibrator(fake_asset, monkeypatch):
                               {"AAPL": {"buy": 0.55, "sell": 0.45}}, model_dir)
     assert res["prob_model"] == pytest.approx(0.7)
     assert res["prob_raw"] == pytest.approx(0.35)
+
+
+def test_thresholds_meet_the_uncalibrated_prob_unless_told_otherwise(fake_asset, monkeypatch):
+    """The thresholds were tuned on the model's own probability; the calibrator stretches it, and
+    compared on that scale the 10-06..10-27 journal called 4x the bars, the extra ones at 0.502."""
+    df, reg, model_dir = fake_asset
+    monkeypatch.setattr(scoring.live_gate, "gate", lambda name, prob, sig: (sig, None))
+    monkeypatch.setattr(scoring, "apply_calibrator", lambda cal, p: np.full_like(p, 0.5))
+    thr = {"AAPL": {"buy": 0.55, "sell": 0.45}}
+    monkeypatch.delenv("GTRADE_THR_SCALE", raising=False)
+    res = scoring.score_asset(df, "AAPL", "aapl", reg, thr, model_dir)
+    assert res["prob_model"] == pytest.approx(0.7) and res["prob"] == pytest.approx(0.5)
+    assert res["sig_raw"] == "BUY"                        # 0.7 on the scale the thresholds know
+    monkeypatch.setenv("GTRADE_THR_SCALE", "calibrated")
+    res = scoring.score_asset(df, "AAPL", "aapl", reg, thr, model_dir)
+    assert res["sig_raw"] == "WAIT"                       # the old comparison, 0.5 inside the band

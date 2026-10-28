@@ -211,22 +211,25 @@ def log_prediction(asset, signal, probability, cb_prob=None, lstm_prob=None,
         con.commit()
 
 
-def last_logged_prob(asset, db_path=None):
+def last_logged_prob(asset, db_path=None, column="probability"):
     """Yesterday's champion probability for `asset`, or None.
 
     Stage B's state carries prob_d1, the one-bar change in probability, and
     serving has only today's number. The log already holds every prior one, so
     it is read rather than recomputed: re-scoring the previous bar would mean
     a second champion forward pass per asset per day for one scalar.
+    `column` = model_prob for the uncalibrated scale (GTRADE_THR_SCALE=model).
     """
     import sqlite3
 
+    if column not in ("probability", "model_prob"):
+        raise ValueError("unknown probability column: %r" % (column,))
     path = db_path or DB_PATH
     try:
         with sqlite3.connect(path) as con:
             row = con.execute(
-                "SELECT probability FROM prediction_log WHERE asset = ? "
-                "AND probability IS NOT NULL ORDER BY date DESC LIMIT 1",
+                f"SELECT {column} FROM prediction_log WHERE asset = ? "
+                f"AND {column} IS NOT NULL ORDER BY date DESC LIMIT 1",
                 (asset,)).fetchone()
     except Exception:
         return None

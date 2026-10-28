@@ -45,7 +45,7 @@ SETTABLE = ("GTRADE_ANALYST_BRAIN", "GTRADE_OLLAMA_MIN_FREE_MB", "GTRADE_OLLAMA_
             "GTRADE_ANALYST_CLAUDE_TURNS", "GTRADE_ANALYST_CLAUDE_TIMEOUT",
             "GTRADE_ANALYST_FALLBACK", "GTRADE_ANALYST_WEB_CALLS",
             "GTRADE_LIVE_GATE", "GTRADE_LIVE_GATE_TAIL", "GTRADE_LIVE_GATE_SINCE",
-            "GTRADE_SHORT_BREADTH_GATE")
+            "GTRADE_SHORT_BREADTH_GATE", "GTRADE_THR_SCALE")
 
 
 def parse(spec):
@@ -223,6 +223,7 @@ def _positive_int(v):
 # refuses it instead of saving it.
 _VALID = {
     "GTRADE_SHORT_BREADTH_GATE": lambda v: v in ("0", "1"),
+    "GTRADE_THR_SCALE": lambda v: v in ("model", "calibrated"),
     "GTRADE_OLLAMA_MIN_FREE_MB": _positive_int,
     "GTRADE_OLLAMA_NUM_GPU": str.isdigit,
     "GTRADE_ANALYST_MAX_HOURS": _positive_int,

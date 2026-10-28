@@ -49,6 +49,7 @@ echo    [L] Signal Log      [H] HTML Report         [Q] Equity Curve
 echo    [SG] Publish live signals to the site
 echo    [LG] Live gate: which BUY/SELL the radar hides as WAIT
 echo    [SB] Short gate: no new short in US/EU stocks after a broad sell-off
+echo    [TS] Threshold scale: model prob (default) or calibrated prob
 echo.
 echo  ANALYTICS
 echo    [N] News Analyzer   [D] News Digest         [R] Regime Detector
@@ -116,6 +117,7 @@ if /i "%choice%"=="5R" goto train_assets
 if /i "%choice%"=="5S" goto train_settings
 if /i "%choice%"=="LG" goto live_gate
 if /i "%choice%"=="SB" goto short_gate
+if /i "%choice%"=="TS" goto thr_scale
 if /i "%choice%"=="AI" goto ab_inputs
 if /i "%choice%"=="5F" goto fill_champions
 if /i "%choice%"=="AG" goto adopt_genome
@@ -575,6 +577,24 @@ echo.
 set "sb_v="
 set /p sb_v="1 = on, 0 = off, Enter = back: "
 if not "%sb_v%"=="" python analyst.py brains --set "GTRADE_SHORT_BREADTH_GATE=%sb_v%"
+pause
+goto menu
+
+:thr_scale
+cls
+echo  THRESHOLD SCALE. Saved in .env; the next radar run uses it. Default: model.
+echo.
+echo  The BUY/SELL thresholds were tuned, and the timing policy fitted, on the
+echo  model's own probability. The calibrator stretches it, so compared on the
+echo  calibrated scale they fired on 52%% of bars (journal 10-06..10-27), the
+echo  extra calls at 0.502; on the model scale 13%% of bars at 0.535, same side
+echo  and same accuracy where both call. The card still shows the calibrated prob.
+echo.
+findstr /b "GTRADE_THR_SCALE" .env
+echo.
+set "ts_v="
+set /p ts_v="model / calibrated, Enter = back: "
+if not "%ts_v%"=="" python analyst.py brains --set "GTRADE_THR_SCALE=%ts_v%"
 pause
 goto menu
 
