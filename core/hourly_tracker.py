@@ -9,12 +9,11 @@ Provides:
   3. Model Productivity Analytics: Calculates Hit Rate %, Miss Rate %, mean alpha bp,
      breakdown by algorithm (RL 1H Stopping, DPG, IQL, Ensemble) and asset class.
 """
+import os
+import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
-import os
 from pathlib import Path
-import sqlite3
-
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MARKET_DB = os.path.join(ROOT, "market.db")

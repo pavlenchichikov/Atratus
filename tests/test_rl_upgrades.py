@@ -4,8 +4,8 @@
   3. core.intraday_exec_rl (Finite-Horizon Backward-Induction Optimal Stopping)
 """
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from core import timing_dpg as dpg
+
 try:
     import torch
     HAS_TORCH = True
@@ -335,6 +336,7 @@ def test_dpg_numpy_parity_with_pytorch(tmp_path=None):
 def test_universal_rl_serving_and_webui_routes(tmp_path=None):
     import sqlite3
     import tempfile
+
     from core import rl_recommendations, track_record
 
     d = Path(tmp_path) if tmp_path is not None else Path(tempfile.mkdtemp())
@@ -383,6 +385,7 @@ def test_universal_rl_serving_and_webui_routes(tmp_path=None):
 
     try:
         from fastapi.testclient import TestClient
+
         import webapp
         from core import dashboard
     except ImportError:
@@ -430,9 +433,10 @@ def test_production_databases_and_keys_exist():
 
 
 def test_hourly_tracker_and_reconciliation_live(tmp_path):
-    from core import hourly_tracker
     from fastapi.testclient import TestClient
+
     import webapp
+    from core import hourly_tracker
 
     # 1. Summary structure test
     summary = hourly_tracker.hourly_performance_summary()

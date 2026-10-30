@@ -24,7 +24,7 @@ jobs:
         # is what makes an upgrade deliberate: unpinned, a new default rule set
         # lands as a red build on code nobody touched. Bump it on purpose, fix
         # what the new rules find, and move the pin in the same commit.
-        run: pip install ruff==0.16.1
+        run: pip install ruff==0.17.2
 
       - name: Lint (ruff)
         run: ruff check .

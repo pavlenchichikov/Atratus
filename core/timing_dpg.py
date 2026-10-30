@@ -19,12 +19,13 @@ by repairing two structural flaws in noisy, high-cost financial time series:
 Opt-in only (`GTRADE_TIMING_DPG=1`); changes zero existing behavior by default.
 """
 import os
+
 import numpy as np
 
 try:
     import torch
-    from torch import nn
     import torch.nn.functional as F
+    from torch import nn
     HAS_TORCH = True
 except ImportError:
     torch = None

@@ -12,16 +12,16 @@ Usage:
   python train_rl.py --status         # Print current RL model status, freshness & OOS metrics
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
-from datetime import UTC, datetime
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
 
 import numpy as np
 from scipy.stats import spearmanr
@@ -135,7 +135,15 @@ def _load_universal_daily_corpus():
 
 
 def _eval_daily_holdout(sides_by_asset, val_set):
-    from core.backtesting import COMMISSION, FOREX_COMMISSION, FOREX_SLIPPAGE, SLIPPAGE, sharpe_from_returns, simulate_positions, vol_cap
+    from core.backtesting import (
+        COMMISSION,
+        FOREX_COMMISSION,
+        FOREX_SLIPPAGE,
+        SLIPPAGE,
+        sharpe_from_returns,
+        simulate_positions,
+        vol_cap,
+    )
 
     rates = []
     all_pos, all_ret = [], []
@@ -181,6 +189,7 @@ def _atomic_copy(src, dst):
 
 def train_step_dpg(train_set, val_set):
     import torch
+
     from core import timing_dpg as dpg
 
     t0 = time.time()
