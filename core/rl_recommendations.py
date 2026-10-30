@@ -9,14 +9,12 @@ or per-market special-casing):
 Works identically in `jackpot_gpu` (without PyTorch) and `torch_gpu` (with PyTorch).
 All SQLite reads use read-only connections when opening existing database files.
 """
-import json
-import math
-import os
-import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
-UTC = timezone.utc
+from datetime import UTC, datetime
+import json
+import os
 from pathlib import Path
+import sqlite3
 
 import numpy as np
 import pandas as pd
@@ -87,7 +85,7 @@ def rl_status(model_dir=None):
     age_days = None
     if trained_at:
         try:
-            dt = datetime.fromisoformat(trained_at.replace("Z", "+00:00"))
+            dt = datetime.fromisoformat(trained_at)
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=UTC)
             age_days = round((datetime.now(UTC) - dt).total_seconds() / 86400.0, 1)
@@ -406,7 +404,7 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
             sigma_h = float(last_row["f_sigma_h"]) if pd.notna(last_row["f_sigma_h"]) and last_row["f_sigma_h"] > 1e-6 else 0.005
             X_sess = ier.build_session_State_matrix(grp, q=q, sig_strength=sig_strength)
             bar_idx = int(last_row["bar_idx"])
-            len_med = max(int(round(float(last_row["len_med"]) if pd.notna(last_row["len_med"]) else 8.0)), bar_idx + 1)
+            len_med = max(round(float(last_row["len_med"]) if pd.notna(last_row["len_med"]) else 8.0), bar_idx + 1)
             r_open_bp = float(last_row["f_r_open"] * sigma_h * 10000.0) if pd.notna(last_row["f_r_open"]) else 0.0
             last_bar_ts = str(bars[-1]["ts"])
             try:
@@ -521,7 +519,7 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
         dd = dpg_details[idx]
         dpg_act = _format_daily_action(dd["prev_side"], dd["side"])
 
-        iq_sides, iq_acts, iq_reasons, iq_q = iql_map[asset]
+        iq_sides, _iq_acts, iq_reasons, iq_q = iql_map[asset]
         iq_side = int(iq_sides[-1]) if len(iq_sides) else 0
         iq_prev = int(iq_sides[-2]) if len(iq_sides) >= 2 else 0
         iql_act = _format_daily_action(iq_prev, iq_side)

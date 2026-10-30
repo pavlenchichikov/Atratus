@@ -5,10 +5,9 @@ write to market.db, and a separate file makes that structural rather than
 careful. The transport is the existing net.http_get, so route selection,
 retries and the SOCKS5 fallback are inherited rather than rewritten.
 """
+from datetime import UTC, datetime
 import os
 import sqlite3
-from datetime import datetime, timezone
-UTC = timezone.utc
 from zoneinfo import ZoneInfo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))

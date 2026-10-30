@@ -13,9 +13,7 @@ import subprocess
 import sys
 import threading
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
-
-UTC = timezone.utc
+from datetime import UTC, datetime
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
@@ -879,13 +877,13 @@ def api_intraday_topup_start():
 
 
 @app.get("/api/intraday/performance")
-def api_intraday_performance(cat: str = "all", asset: str = None, days: int = 30):
+def api_intraday_performance(cat: str = "all", asset: str | None = None, days: int = 30):
     """Aggregated Hit Rate %, Miss Rate %, and alpha/PnL for hourly recommendations."""
     return dashboard.hourly_performance(cat=cat, asset=asset, days=days)
 
 
 @app.get("/api/intraday/recommendations")
-def api_intraday_recommendations(cat: str = "all", outcome: str = "all", asset: str = None, limit: int = 120):
+def api_intraday_recommendations(cat: str = "all", outcome: str = "all", asset: str | None = None, limit: int = 120):
     """Latest hourly model recommendations and fact evaluation outcomes."""
     return dashboard.hourly_recommendations(cat=cat, outcome=outcome, asset=asset, limit=limit)
 
@@ -914,7 +912,8 @@ def intraday_page(request: Request):
         last = max((b["ts"] for b in intraday_fetch.last_bars().values()), default=None)
     except Exception:
         last = None
-    fmt = lambda ts: ts[:16].replace("T", " ") if ts else ts
+    def fmt(ts):
+        return ts[:16].replace("T", " ") if ts else ts
     meta = {**meta, "bars_through": fmt(meta.get("bars_through"))} if meta else meta
     hourly_summary = dashboard.hourly_performance()
     hourly_rows = dashboard.hourly_recommendations(limit=100)

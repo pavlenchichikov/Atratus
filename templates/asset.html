@@ -551,25 +551,46 @@
     <span class="help">CatBoost models' probability that this asset beats its group's average over the next 5 to 250 trading days. Their live record is on the Strength page: every logged call is checked against what happened.</span>
   </div>
   {% endif %}
-  {% if session %}
-  <div class="stat fade">
-    <span class="stat-label">Session split ({{ session.market }})</span>
+  {% if session and session.today %}
+  <div class="stat stat-wide fade">
+    <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:2px;">
+      <span class="stat-label">Session split ({{ session.market }})</span>
+      {% if session.calls %}
+      <span class="mono dim" style="font-size:11px;">
+        <b class="t-buy">{{ session.correct }}</b>/<b class="t-sell">{{ session.missed }}</b> ({{ "%.0f"|format(session.acc * 100) }}%)
+      </span>
+      {% endif %}
+    </div>
     {%- set part_order = ['overnight', 'intraday', 'day'] %}
     {%- set part_span = {'overnight': 'close &rarr; open', 'intraday': 'open &rarr; close', 'day': 'close &rarr; close'} %}
     <table class="ss-parts">
       {#- reverse alphabetical = chronological: overnight, intraday, day #}
       {%- for c in (session.today|selectattr('target', 'in', part_order)|sort(attribute='target', reverse=True)|list) + (session.today|rejectattr('target', 'in', part_order)|list) %}
-      {%- set pct = c.conf * 100 %}
+      {%- set pct = (c.conf * 100) if c.conf is not none else 0 %}
       <tr class="{{ '' if c.strong or pct >= 50 else 'ss-weak' }}">
         <td>{{ c.target|capitalize }} <small>{{ (part_span.get(c.target) or '')|safe }}</small></td>
         <td><em class="{{ 't-buy' if c.side == 'BUY' else 't-sell' }}">{{ c.side }}</em></td>
         <td>{{ "%.0f"|format(pct) }}%</td>
-        <td>{{ '&#9733; strong'|safe if c.strong else 'above most' if pct >= 67 else 'middle' if pct >= 34 else 'weak' }}</td>
+        <td>{% if c.strong %}<b class="t-buy">&#9733; strong</b>{% elif pct >= 67 %}<span>above most</span>{% elif pct >= 34 %}<span class="dim">middle</span>{% else %}<span class="dim">weak</span>{% endif %}</td>
       </tr>
       {%- endfor %}
     </table>
-    <span class="stat-sub">{% if session.calls %}<em class="t-buy">{{ session.correct }}</em> correct / <em class="t-sell">{{ session.missed }}</em> missed, {{ "%.0f"|format(session.acc * 100) }}%{% if session.strong_calls %}; strong {{ session.strong_correct }}/{{ session.strong_calls }}{% endif %}{% else %}scored after the next bar{% endif %}{% if session.today %} &middot; called on {{ session.today[0].date }}{% endif %}</span>
+    <span class="stat-sub">{% if session.calls %}<em class="t-buy">{{ session.correct }}</em> correct / <em class="t-sell">{{ session.missed }}</em> missed ({{ "%.0f"|format(session.acc * 100) }}%){% if session.strong_calls %}; strong {{ session.strong_correct }}/{{ session.strong_calls }}{% endif %}{% else %}scored after the next bar{% endif %}{% if session.today and session.today[0].date %} &middot; called on {{ session.today[0].date }}{% endif %}</span>
     <span class="help">The session-split assembly's call on this asset for each part: overnight = this close to the next open, intraday = the next session, day = close to close. The side is the one that wins most often in this market for that part; the % is the assembly's rank toward it among the market's names (90% = more likely than 90% of them; below 50% the name is less likely than the market's middle one, so the row is dimmed). &#9733; = a strong call, the top or bottom tenth with the edge measured in history. Each call is scored on the next bar (BUY right when the move is up). Every asset's record is on the <a href="/sessions">Sessions page</a>.</span>
+  </div>
+  {% elif session %}
+  <div class="stat fade">
+    <span class="stat-label">Session split ({{ session.market }})</span>
+    <span class="stat-value mono dim">-</span>
+    <span class="stat-sub">{% if session.calls %}{{ session.correct }}/{{ session.calls }} correct ({{ "%.0f"|format(session.acc * 100) }}%){% else %}no active calls today{% endif %}</span>
+    <span class="help">No active session split forecast for today's session.</span>
+  </div>
+  {% else %}
+  <div class="stat fade">
+    <span class="stat-label">Session split</span>
+    <span class="stat-value mono dim">-</span>
+    <span class="stat-sub">Not evaluated for this asset</span>
+    <span class="help">Session split assembly covers RU, EU, US, Crypto, Commodities, and Forex trading hours.</span>
   </div>
   {% endif %}
   {% if watched_acc %}

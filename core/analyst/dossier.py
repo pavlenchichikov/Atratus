@@ -1010,7 +1010,7 @@ def build(asset, db_path=None, today=None):
         **_flow(asset, bars, atr, db_path, today),
         **_market_context(asset, bars, db_path, today),
         **_as_of(asset, today),
-        "lessons": _lessons(asset, today),
+        "lessons": _lessons(asset, today, db_path=db_path),
         # The day's top-down view (core/analyst/macro.py): regime, drivers and
         # the line for this asset's market. None when no recent view exists.
         "macro_view": _macro_view(asset, today),
@@ -1027,12 +1027,12 @@ def _macro_view(asset, today):
         return None
 
 
-def _lessons(asset, today):
+def _lessons(asset, today, db_path=None):
     """The analyst's own lessons from resolved calls; [] on any failure."""
     try:
         from config import radar_category
         from core.analyst.lessons import lessons_for
-        return lessons_for(asset, radar_category(asset), today=today)
+        return lessons_for(asset, radar_category(asset), today=today, db_path=db_path)
     except Exception:
         return []
 

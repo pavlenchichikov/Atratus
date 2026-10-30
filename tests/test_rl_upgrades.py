@@ -265,8 +265,8 @@ def test_intraday_exec_strict_signal_and_bar_causality():
     last_sess = eps[-1]["session"]
     bars_trunc = [b for b in bars if not (b["ts"].startswith(last_sess) and int(b["ts"][11:13]) >= 18)]
     eps_trunc = ier.extract_execution_episodes("TEST_US", bars_trunc, tz, d_dates, d_probs, market="US", entry_margin=0.05)
-    ep_full = [e for e in eps if e["session"] == last_sess][0]
-    ep_cut = [e for e in eps_trunc if e["session"] == last_sess][0]
+    ep_full = next(e for e in eps if e["session"] == last_sess)
+    ep_cut = next(e for e in eps_trunc if e["session"] == last_sess)
     np.testing.assert_allclose(ep_full["X"][:2], ep_cut["X"][:2], atol=1e-6)
 
 
@@ -430,11 +430,9 @@ def test_production_databases_and_keys_exist():
 
 
 def test_hourly_tracker_and_reconciliation_live(tmp_path):
-    import sqlite3
     from core import hourly_tracker
     from fastapi.testclient import TestClient
     import webapp
-    from core import dashboard
 
     # 1. Summary structure test
     summary = hourly_tracker.hourly_performance_summary()

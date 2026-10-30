@@ -23,7 +23,7 @@ import numpy as np
 
 try:
     import torch
-    import torch.nn as nn
+    from torch import nn
     import torch.nn.functional as F
     HAS_TORCH = True
 except ImportError:
@@ -44,6 +44,7 @@ DPG_FEATURE_NAMES = (
     "atr_pct",
     "risky",
 )
+NUM_DPG_FEATURES = len(DPG_FEATURE_NAMES)
 
 
 def dpg_enabled():
@@ -140,7 +141,7 @@ if HAS_TORCH:
     class MemorylessGruPolicy(nn.Module):
         """Baseline reproduction of research_local/research/rl/policy_net.py (`a_{t-1} = 0`)."""
 
-        def __init__(self, in_dim=len(DPG_FEATURE_NAMES), hidden_dim=32, long_only=False):
+        def __init__(self, in_dim=NUM_DPG_FEATURES, hidden_dim=32, long_only=False):
             super().__init__()
             self.gru = nn.GRU(in_dim + 1, hidden_dim, num_layers=1, batch_first=True)
             self.out = nn.Linear(hidden_dim, 1)
@@ -158,7 +159,7 @@ if HAS_TORCH:
 
         def __init__(
             self,
-            in_dim=len(DPG_FEATURE_NAMES),
+            in_dim=NUM_DPG_FEATURES,
             hidden_dim=32,
             long_only=False,
             discrete_ste=False,

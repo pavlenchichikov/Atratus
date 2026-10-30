@@ -109,7 +109,7 @@ def test_each_job_has_its_own_lock_and_command(where):
     cmds = [" ".join(c) for c in started]
     assert "ta_scan_hourly.py" in cmds[0] and "intraday_fetch.py --top-up" in cmds[1] and "ta_scan.py" in cmds[2]
     assert not sr.start("ta1h")[0] and len(started) == 3
-    assert len({sr._paths(k)[0] for k in sr.JOBS}) == 3 and len({sr._paths(k)[1] for k in sr.JOBS}) == 3
+    assert len({sr._paths(k)[0] for k in sr.JOBS}) == len(sr.JOBS) and len({sr._paths(k)[1] for k in sr.JOBS}) == len(sr.JOBS)
 
 
 def test_the_bar_update_runs_during_training_but_a_scan_does_not(where, monkeypatch):

@@ -14,8 +14,7 @@ Usage:
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime, timezone
-UTC = timezone.utc
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -25,7 +24,6 @@ import sys
 import time
 
 import numpy as np
-import pandas as pd
 from scipy.stats import spearmanr
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -72,6 +70,9 @@ def _connect_ro(db_path):
     import sqlite3
     uri = Path(os.path.abspath(db_path)).as_uri() + "?mode=ro"
     return sqlite3.connect(uri, uri=True)
+
+
+def _load_universal_daily_corpus():
     """Combine multi-year OOF session_split series (638 assets) + live prediction_log series (all 840+ assets)."""
     from core import rl_recommendations as rlr
     from rl_lab import eval_harness as eh
@@ -123,8 +124,7 @@ def _connect_ro(db_path):
         if n < 25:
             continue
         last_d = str(s["dates"][-1])[:10]
-        if last_d > max_date:
-            max_date = last_d
+        max_date = max(max_date, last_d)
         cut = max(15, int(n * 0.80))
         if n - cut < 8:
             cut = max(10, n - 8)

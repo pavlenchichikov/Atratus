@@ -10,16 +10,11 @@ Provides:
      breakdown by algorithm (RL 1H Stopping, DPG, IQL, Ensemble) and asset class.
 """
 from contextlib import closing
-from datetime import datetime, timezone
-UTC = timezone.utc
-import json
-import math
+from datetime import UTC, datetime
 import os
 from pathlib import Path
 import sqlite3
 
-import numpy as np
-import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MARKET_DB = os.path.join(ROOT, "market.db")

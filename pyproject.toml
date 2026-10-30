@@ -20,6 +20,7 @@ ignore = [
     "E402",   # module-level import not at top - intentional (TF GPU bootstrap)
     "E701",   # multiple statements on one line (colon) - author's compact style
     "E702",   # multiple statements on one line (semicolon) - author's compact style
+    "E731",   # do not assign a lambda expression, use a def - author's compact style
     "E741",   # ambiguous var name (l/I/O) - a couple of math vars, harmless
     "BLE001", # blind except - the codebase leans on documented fail-safe paths
               # ("a failure here must never cost the day's push"); catching
