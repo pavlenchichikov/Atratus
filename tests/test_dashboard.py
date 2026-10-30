@@ -46,6 +46,34 @@ def test_stale_ok_serves_the_old_value_and_refreshes_behind_it(monkeypatch):
     assert heavy() == 2              # the refreshed value
 
 
+def test_a_second_caller_waits_for_the_first_compute_instead_of_repeating_it():
+    """A visitor arriving while the startup warm-up builds a 60 s page must not start a copy."""
+    import threading
+    dash.cache_clear()
+    started, release = threading.Event(), threading.Event()
+    calls = {"n": 0}
+
+    @dash.ttl_cache(100)
+    def heavy():
+        calls["n"] += 1
+        started.set()
+        release.wait(5)
+        return calls["n"]
+
+    got = []
+    first = threading.Thread(target=lambda: got.append(heavy()))
+    first.start()
+    started.wait(5)
+    second = threading.Thread(target=lambda: got.append(heavy()))
+    second.start()
+    second.join(0.2)
+    assert second.is_alive()         # waiting on the first compute, not running its own
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert got == [1, 1] and calls["n"] == 1
+
+
 def test_global_regime_fallback_on_failure(monkeypatch):
     dash.cache_clear()
     import regime_detector

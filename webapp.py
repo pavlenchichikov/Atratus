@@ -13,7 +13,9 @@ import subprocess
 import sys
 import threading
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import datetime, timezone
+
+UTC = timezone.utc
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
@@ -61,18 +63,29 @@ def _warm_heavy_pages():
     """Compute the slow accessors once at startup, off the request path, so the
     first visitor to /levels or /news does not wait tens of seconds for them.
     From then on dashboard.ttl_cache(stale_ok=True) keeps them fresh behind the
-    page. Failures are left to the request that needs the value."""
-    for warm in (lambda: dashboard.levels_sheet(_levels_equity()),
-                 lambda: dashboard.news_digest(lang="all", category="all"),
-                 dashboard.sector_momentum, dashboard.sector_heatmap,
-                 dashboard.correlation_stress, dashboard.correlation_heatmap,
-                 dashboard.tail_index, dashboard.top_movers, dashboard.signal_noise,
-                 dashboard.range_index, dashboard.recommendations, dashboard.ta_summary,
-                 dashboard.global_regime, _warm_ta_found):
-        try:
-            warm()
-        except Exception:
-            pass
+    page. Failures are left to the request that needs the value.
+    Most visited first: the radar, the asset card (session split ~60 s, rel model
+    ~15 s cold), then Sessions / Hybrid / Risk / Today; the news digest is
+    network-bound and goes last."""
+    from core import breadth, hybrid_rank
+
+    def run(*accessors):
+        for warm in accessors:
+            try:
+                warm()
+            except Exception:
+                pass
+
+    run(dashboard.tail_index, dashboard.top_movers, dashboard.range_index,
+        dashboard.global_regime, dashboard.recommendations, dashboard.rl_recommendations)
+    with hybrid_rank.bars_memo():        # these read every asset's bars: once for all of them
+        run(dashboard.session_split, dashboard.rel_model, dashboard.hybrid_rank,
+            dashboard.vol_regime, breadth.breadth)
+    run(dashboard.rel_strength, dashboard.signal_noise, dashboard.ta_live_summary,
+        dashboard.ta_summary, lambda: dashboard.levels_sheet(_levels_equity()),
+        dashboard.sector_momentum, dashboard.sector_heatmap,
+        dashboard.correlation_stress, dashboard.correlation_heatmap, _warm_ta_found,
+        lambda: dashboard.news_digest(lang="all", category="all"))
 
 
 @asynccontextmanager
@@ -645,19 +658,23 @@ _TODAY_ORDER = {"ENTER LONG": 0, "ENTER SHORT": 0, "EXIT": 1, "HOLD": 2}
 
 @app.get("/today", response_class=HTMLResponse)
 def today_page(request: Request, cat: str = "all", actionable: int = 0,
-               proven_ta: int = 0):
+               proven_ta: int = 0, rl_only: int = 0):
     """Every asset's recommendation on one sheet, actionable rows first."""
     import intraday_fetch
     from core import recommendation
     tickets = [dict(t) for t in (dashboard.recommendations() or {}).values()]
+    rl_map = dashboard.rl_recommendations() or {}
     for t in tickets:
         t["cat"] = radar_category(t["asset"])
+        t["rl"] = rl_map.get(t["asset"]) or t.get("rl")
         leans = ((t.get("raw") or {}).get("timing_action") or "").startswith("ENTER")
         t["rank"] = _TODAY_ORDER.get(t["headline"], 3 if leans else 4)
     if cat != "all":
         tickets = [t for t in tickets if t["cat"] == cat]
     if actionable:
         tickets = [t for t in tickets if t["rank"] < 3]
+    if rl_only:
+        tickets = [t for t in tickets if t.get("rl") and t["rl"].get("rank", 4) < 3]
     try:
         from core.ta import live as ta_live
         counts = ta_live.today_counts(dates={t["asset"]: t["date"] for t in tickets})
@@ -675,8 +692,105 @@ def today_page(request: Request, cat: str = "all", actionable: int = 0,
         t["now"] = recommendation.intraday_state(t, [bar]) if bar else None
     return templates.TemplateResponse(request, "today.html", {
         "tickets": tickets, "cat": cat, "actionable": actionable, "proven_ta": proven_ta,
+        "rl_only": rl_only, "rl_status": dashboard.rl_status(),
         "cats": sorted({radar_category(a) for a in FULL_ASSET_MAP}),
         "breadth": _breadth_rows()})
+
+
+@app.get("/rl", response_class=HTMLResponse)
+def rl_page(request: Request, cat: str = "all", mode: str = "all"):
+    """Universal RL Recommendations Hub: DPG + Offline IQL + Intraday 1H Stopping across all assets."""
+    from core.ta import scan_runner
+    rl_map = dashboard.rl_recommendations() or {}
+    base_tickets = dashboard.recommendations() or {}
+    st = dashboard.rl_status()
+    job = scan_runner.status("rl")
+
+    all_rows = []
+    for asset, rec in rl_map.items():
+        r = dict(rec)
+        bt = base_tickets.get(asset)
+        r["base_headline"] = bt.get("headline") if bt else None
+        all_rows.append(r)
+
+    counts = {
+        "total": len(all_rows),
+        "strong_long": sum(1 for r in all_rows if r["consensus"] == "STRONG LONG"),
+        "strong_short": sum(1 for r in all_rows if r["consensus"] == "STRONG SHORT"),
+        "actionable": sum(1 for r in all_rows if r["rank"] < 3),
+        "iql_overrides": sum(1 for r in all_rows if (r.get("iql") or {}).get("override")),
+        "exec_now": sum(
+            1 for r in all_rows
+            if r["side"] != 0 and (r.get("intraday") or {}).get("decision") == "EXECUTE NOW"
+        ),
+        "wait_pullback": sum(
+            1 for r in all_rows
+            if r["side"] != 0 and (r.get("intraday") or {}).get("decision") == "WAIT PULLBACK"
+        ),
+    }
+
+    rows = all_rows
+    if cat != "all":
+        rows = [r for r in rows if r.get("cat") == cat]
+    if mode == "actionable":
+        rows = [r for r in rows if r["rank"] < 3]
+    elif mode == "strong":
+        rows = [r for r in rows if r["rank"] == 0]
+    elif mode == "exec_now":
+        rows = [r for r in rows if r["side"] != 0 and (r.get("intraday") or {}).get("decision") == "EXECUTE NOW"]
+
+    rows.sort(key=lambda r: (r["rank"], -abs((r.get("prob") or 0.5) - 0.5), r["asset"]))
+    return templates.TemplateResponse(request, "rl.html", {
+        "rows": rows,
+        "counts": counts,
+        "rl_status": st,
+        "job": job,
+        "cat": cat,
+        "mode": mode if mode in ("all", "actionable", "strong", "exec_now") else "all",
+        "cats": sorted({radar_category(a) for a in FULL_ASSET_MAP}),
+    })
+
+
+@app.get("/api/rl/status")
+def api_rl_status():
+    from core.ta import scan_runner
+    return {**dashboard.rl_status(), "job": scan_runner.status("rl")}
+
+
+@app.get("/api/rl/recommendations")
+def api_rl_recommendations(cat: str = "all", actionable: int = 0):
+    rl_map = dashboard.rl_recommendations() or {}
+    rows = list(rl_map.values())
+    if cat != "all":
+        rows = [r for r in rows if r.get("cat") == cat]
+    if actionable:
+        rows = [r for r in rows if r.get("rank", 4) < 3]
+    rows.sort(key=lambda r: (r.get("rank", 4), r["asset"]))
+    return {"status": dashboard.rl_status(), "count": len(rows), "rows": rows}
+
+
+@app.get("/api/rl/asset/{name}")
+def api_rl_asset(name: str):
+    name = name.upper()
+    if name not in FULL_ASSET_MAP:
+        raise HTTPException(404, f"Unknown asset: {name}")
+    return {"asset": name, "status": dashboard.rl_status(), "rl": dashboard.rl_for_asset(name)}
+
+
+@app.get("/api/rl/retrain")
+def api_rl_retrain_status():
+    from core.ta import scan_runner
+    st = scan_runner.status("rl")
+    if st.get("finished") and not st.get("running"):
+        dashboard.cache_clear("rl_recommendations", "rl_status", "recommendations")
+    return st
+
+
+@app.post("/api/rl/retrain")
+def api_rl_retrain_start():
+    from core.ta import scan_runner
+    ok, why = scan_runner.start("rl")
+    return {"started": ok, "why": why, **scan_runner.status("rl")}
 
 
 def _breadth_rows():
@@ -985,6 +1099,8 @@ def asset_page(request: Request, name: str):
         "analyst": _analyst_for_asset(name),
         "analyst_all": analyst_all,
         "analyst_intraday": _analyst_intraday_for_asset(name),
+        "rl": dashboard.rl_for_asset(name),
+        "rl_status": dashboard.rl_status(),
     })
 
 
@@ -1311,6 +1427,7 @@ def api_health():
 @app.get("/api/palette")
 def api_palette():
     pages = [
+        ["Today", "/today"], ["RL", "/rl"],
         ["Radar", "/"], ["Market", "/market"], ["Sectors", "/sectors"],
         ["Correlations", "/correlations"], ["Accuracy", "/performance"],
         ["News", "/news"], ["Guru", "/guru"], ["Models", "/models"],
@@ -1624,7 +1741,7 @@ def performance_page(request: Request):
     except Exception:
         recs = {"n": 0, "rows": []}
     try:
-        ta_live = performance_tracker.ta_live_summary()
+        ta_live = dashboard.ta_live_summary()
     except Exception:
         ta_live = {"rows": [], "n": 0}
     context = {

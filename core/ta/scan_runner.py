@@ -19,6 +19,7 @@ JOBS = {
     "ta": (["ta_scan.py", "--jobs", JOBS_N], r"\[ta_scan\] progress (\d+)/(\d+)", "[ta_scan] done", True),
     "ta1h": (["ta_scan_hourly.py", "--jobs", JOBS_N], r"\[ta_scan\] progress (\d+)/(\d+)", "[ta_scan] done", True),
     "topup": (["intraday_fetch.py", "--top-up"], r"\[(\d+)/(\d+)\]", "mode top_up:", False),
+    "rl": (["train_rl.py"], r"\[train_rl\] step (\d+)/(\d+)", "[train_rl] done", True),
 }
 # Windows process flags by value: the names exist in subprocess only on Windows, and the
 # tests run this path on Linux CI too

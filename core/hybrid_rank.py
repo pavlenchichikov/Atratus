@@ -28,7 +28,8 @@ import math
 import os
 import pickle
 import sqlite3
-from contextlib import closing
+import threading
+from contextlib import closing, contextmanager
 
 import numpy as np
 import pandas as pd
@@ -86,7 +87,36 @@ def members():
     return out
 
 
+_MEMO = threading.local()
+
+
+@contextmanager
+def bars_memo():
+    """Inside this block each asset's bars are read once per database and thread. The web
+    pages' accessors (session split, hybrid, rel model, vol regime, breadth) each read every
+    table in full, the session split alone four times: ~2800 reads, ~2 min for a cold card."""
+    if getattr(_MEMO, "bars", None) is not None:
+        yield
+        return
+    _MEMO.bars = {}
+    try:
+        yield
+    finally:
+        _MEMO.bars = None
+
+
 def _bars(con, asset):
+    memo = getattr(_MEMO, "bars", None)
+    if memo is not None:
+        key = (con.execute("PRAGMA database_list").fetchone()[2], asset)
+        if key not in memo:
+            memo[key] = _read_bars(con, asset)
+        d = memo[key]
+        return None if d is None else d.copy()     # callers add columns to the frame they get
+    return _read_bars(con, asset)
+
+
+def _read_bars(con, asset):
     from core.track_record import _table_name
     try:
         d = pd.read_sql('SELECT Date, open, high, low, close, volume FROM "%s"' % _table_name(asset), con)

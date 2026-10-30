@@ -1476,6 +1476,9 @@ def _ensure_ta_log(cur):
                 "side INTEGER, horizon INTEGER, actual_ret REAL, correct INTEGER)")
     cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_ta_log "
                 "ON ta_signal_log (date, asset, signal, horizon)")
+    # ta_live_record looks up by asset: without this every call scanned the whole journal (~65 ms)
+    cur.execute("CREATE INDEX IF NOT EXISTS ix_ta_log_asset "
+                "ON ta_signal_log (asset, signal, horizon)")
 
 
 def log_ta_events(rows):

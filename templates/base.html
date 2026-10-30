@@ -29,6 +29,7 @@
       <a class="brand" href="/"><span class="brand-mark">A</span><span class="brand-word">TRATUS</span><span class="brand-dot"></span></a>
       <nav>
         <a href="/today" {% if request.url.path == '/today' %}class="active"{% endif %}>Today</a>
+        <a href="/rl" {% if request.url.path == '/rl' %}class="active"{% endif %}>RL</a>
         <a href="/" {% if request.url.path == '/' %}class="active"{% endif %}>Radar</a>
         <a href="/strength" {% if request.url.path == '/strength' %}class="active"{% endif %}>Strength</a>
         <a href="/hybrid" {% if request.url.path == '/hybrid' %}class="active"{% endif %}>Hybrid</a>

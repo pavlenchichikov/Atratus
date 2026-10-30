@@ -1,0 +1,189 @@
+{% extends "base.html" %}
+{% block title %}RL Recommendations - Atratus{% endblock %}
+{% block content %}
+<h1 class="fade">RL Recommendations <span class="dim">DPG &middot; Offline IQL &middot; Intraday 1H across all assets</span></h1>
+
+<section class="panel fade" id="rl-ops">
+  <div class="panel-head">
+    <h2>Universal RL Model Suite <span class="dim mono">{% if rl_status.ready %}trained {{ rl_status.trained_at or '-' }}{% if rl_status.age_days is not none %} ({{ rl_status.age_days }}d ago){% endif %}{% else %}models not trained yet{% endif %}</span></h2>
+    <span class="dim mono">scheduler: rl_retrain (every 168h) &middot; CLI: python train_rl.py</span>
+  </div>
+  {% set m_dpg = (rl_status.meta or {}).get('dpg') or {} %}
+  {% set m_iql = (rl_status.meta or {}).get('iql') or {} %}
+  {% set m_int = (rl_status.meta or {}).get('intraday') or {} %}
+  <div class="statgrid" style="padding: 12px 16px 0;">
+    <div class="stat">
+      <span class="stat-label">1. Stateful DPG (Band)</span>
+      <span class="stat-value mono">{% if m_dpg %}<em class="{{ 't-buy' if (m_dpg.net_bp_per_bar or 0) > 0 else '' }}">{{ "%+.2f"|format(m_dpg.net_bp_per_bar or 0) }}</em> <small>bp/bar</small>{% elif rl_status.models.dpg %}READY{% else %}OFFLINE{% endif %}</span>
+      <span class="stat-sub">{% if m_dpg %}OOS Sharpe {{ "%.2f"|format(m_dpg.book_sharpe or 0) }} &middot; IC {{ "%+.4f"|format(m_dpg.rank_ic or 0) }} &middot; {{ m_dpg.n_assets or 0 }} assets{% else %}Shreve-Soner GRU No-Trade Band{% endif %}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">2. Offline DoubleIQL</span>
+      <span class="stat-value mono">{% if m_iql %}<em class="{{ 't-buy' if (m_iql.net_bp_per_bar or 0) > 0 else '' }}">{{ "%+.2f"|format(m_iql.net_bp_per_bar or 0) }}</em> <small>bp/bar</small>{% elif rl_status.models.iql %}READY{% else %}OFFLINE{% endif %}</span>
+      <span class="stat-sub">{% if m_iql %}OOS Sharpe {{ "%.2f"|format(m_iql.book_sharpe or 0) }} &middot; &delta;={{ m_iql.margin_delta_bp or 0 }} bp &middot; {{ m_iql.n_assets or 0 }} assets{% else %}Expectile V + Conservative Anchor{% endif %}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">3. Intraday 1H Stopping</span>
+      <span class="stat-value mono">{% if m_int %}<em class="{{ 't-buy' if (m_int.exec_alpha_bp_per_trade or 0) > 0 else '' }}">{{ "%+.2f"|format(m_int.exec_alpha_bp_per_trade or 0) }}</em> <small>bp/trade</small>{% elif rl_status.models.intraday %}READY{% else %}OFFLINE{% endif %}</span>
+      <span class="stat-sub">{% if m_int %}Bar-0 IC {{ "%+.4f"|format(m_int.bar0_rank_ic or 0) }} &middot; {{ m_int.n_assets or 0 }} assets ({{ m_int.n_episodes_total or 0 }} sess){% else %}Longstaff-Schwartz Snell Envelope{% endif %}</span>
+    </div>
+    <div class="stat {{ 'stat-warn' if rl_status.stale else '' }}">
+      <span class="stat-label">Universe Coverage</span>
+      <span class="stat-value mono">{{ counts.total }} <small>assets</small></span>
+      <span class="stat-sub">{{ counts.strong_long }} strong L &middot; {{ counts.strong_short }} strong S &middot; {{ counts.exec_now }} exec 1H now</span>
+    </div>
+  </div>
+  <div class="ta-bar" style="padding: 4px 16px 10px;">
+    <button type="button" class="fbtn" id="rl-retrain-btn" {% if job.running %}disabled{% endif %}>{% if job.running %}Retraining...{% else %}Retrain RL Models Now{% endif %}</button>
+    <span class="mono" id="rl-retrain-msg">
+      {% if job.running %}running since {{ job.started or 'now' }}{% if job.done %} (step {{ job.done }}/{{ job.total }}){% endif %}
+      {% elif job.error %}last run error: {{ job.error }}
+      {% elif rl_status.stale %}older than 14 days — recommended to retrain{% endif %}
+    </span>
+  </div>
+  <p class="help" style="padding: 0 16px 12px; margin: 0;">All three RL algorithms are trained as universal cross-sectional policies and applied uniformly to every asset in <code>market.db</code> and <code>intraday.db</code> with zero per-asset exclusions. Retraining runs in the background on GPU + 12 CPU threads (~1-2 min) via <code>train_rl.py</code> and atomically swaps weights in <code>models/rl/</code>.</p>
+</section>
+
+<div class="toolbar fade">
+  <form method="get" style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
+    <select name="cat" onchange="this.form.submit()">
+      <option value="all" {% if cat == 'all' %}selected{% endif %}>All classes ({{ counts.total }})</option>
+      {% for c in cats %}<option value="{{ c }}" {% if cat == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+    </select>
+    <select name="mode" onchange="this.form.submit()">
+      <option value="all" {% if mode == 'all' %}selected{% endif %}>All assets ({{ counts.total }})</option>
+      <option value="actionable" {% if mode == 'actionable' %}selected{% endif %}>RL actionable ({{ counts.actionable }})</option>
+      <option value="strong" {% if mode == 'strong' %}selected{% endif %}>Strong consensus DPG+IQL ({{ counts.strong_long + counts.strong_short }})</option>
+      <option value="exec_now" {% if mode == 'exec_now' %}selected{% endif %}>Active + 1H Execute Now ({{ counts.exec_now }})</option>
+    </select>
+    <input type="search" id="rl-search" placeholder="Find asset..." autocomplete="off" spellcheck="false">
+  </form>
+</div>
+
+<section class="panel fade">
+  {% if rows %}
+  <div style="overflow-x:auto">
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>Asset</th>
+        <th>RL Consensus</th>
+        <th>1. DPG Band (Daily)</th>
+        <th>2. Offline IQL (Daily)</th>
+        <th>3. Intraday 1H Stopping</th>
+        <th>Ensemble p</th>
+        <th>Base Ticket</th>
+        <th>Date</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for r in rows %}
+      <tr data-asset="{{ r.asset }}">
+        <td><a href="/asset/{{ r.asset }}">{{ r.asset }}</a> <span class="dim">{{ r.cat }}</span></td>
+        <td class="mono">
+          <b class="{{ 't-buy' if r.side > 0 else 't-sell' if r.side < 0 else 'dim' }}">{{ r.consensus }}</b>
+        </td>
+        <td class="mono">
+          <span class="{{ 't-buy' if r.dpg.side > 0 else 't-sell' if r.dpg.side < 0 else 'dim' }}">{{ r.dpg.action }}</span>
+          <div class="dim">band [{{ "%+.2f"|format(r.dpg.lower) }}, {{ "%+.2f"|format(r.dpg.upper) }}]</div>
+        </td>
+        <td class="mono">
+          <span class="{{ 't-buy' if r.iql.side > 0 else 't-sell' if r.iql.side < 0 else 'dim' }}">{{ r.iql.action }}</span>
+          {% if r.iql.override %} <span class="chip timing-badge" title="DoubleIQL Q-advantage overrode the Stage-A rules anchor">Q-override</span>{% endif %}
+          <div class="dim">{% if r.iql.adv_bp is not none %}&Delta;Q {{ "%+.1f"|format(r.iql.adv_bp) }} bp{% else %}{{ r.iql.reason }}{% endif %}</div>
+        </td>
+        <td class="mono">
+          {% if r.intraday and r.intraday.available %}
+            <b class="{{ 't-buy' if r.intraday.decision == 'EXECUTE NOW' else 'dim' }}">{{ r.intraday.decision }}</b>
+            <span class="dim">({{ r.intraday.side_label }}{% if r.intraday.source == 'if_traded' %}, if traded{% endif %})</span>
+            <div class="dim">bar {{ r.intraday.bar_num }}/{{ r.intraday.session_len }} &middot; wait {{ "%+.1f"|format(r.intraday.wait_adv_bp) }} bp{% if r.intraday.stale %} (stale){% endif %}</div>
+          {% else %}
+            <span class="dim">{{ r.intraday.decision if r.intraday else '-' }}</span>
+          {% endif %}
+        </td>
+        <td class="mono">{{ r.raw_signal }} {{ "%.2f"|format(r.prob) }}</td>
+        <td class="mono">{% if r.base_headline %}<span class="rec rec-{{ r.base_headline|replace(' ', '-')|lower }}">{{ r.base_headline }}</span>{% else %}-{% endif %}</td>
+        <td class="mono">{{ r.date }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="empty" id="rl-none" hidden>No asset matches.</p>
+  {% elif not rl_status.ready %}
+  <p class="empty">Universal RL models are still training or not yet built. Click "Retrain RL Models Now" above or run <code>python train_rl.py</code>.</p>
+  {% else %}
+  <p class="empty">No assets match the selected filter.</p>
+  {% endif %}
+  <p class="help">How to read: <b>STRONG LONG / SHORT</b> means both independent daily RL policies (Stateful DPG No-Trade Band and Offline CatBoost DoubleIQL) agree on holding the same direction after transaction costs. <b>Intraday 1H Stopping</b> evaluates the current hourly session via Snell-envelope backward induction to tell whether an order should fill at the current hour (<b>EXECUTE NOW</b>) or wait for an expected intra-session pullback (<b>WAIT PULLBACK</b>).</p>
+</section>
+
+<script>
+(function () {
+  var box = document.getElementById('rl-search');
+  if (box) {
+    box.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+    box.addEventListener('input', function () {
+      var q = box.value.trim().toUpperCase(), shown = 0;
+      document.querySelectorAll('tr[data-asset]').forEach(function (tr) {
+        var hit = tr.dataset.asset.toUpperCase().indexOf(q) !== -1;
+        tr.hidden = !hit;
+        if (hit) shown++;
+      });
+      var none = document.getElementById('rl-none');
+      if (none) none.hidden = shown > 0;
+    });
+  }
+
+  var btn = document.getElementById('rl-retrain-btn');
+  var msg = document.getElementById('rl-retrain-msg');
+  var pollTimer = null;
+
+  function pollStatus() {
+    fetch('/api/rl/retrain').then(function (r) { return r.json(); }).then(function (st) {
+      if (st.running) {
+        btn.disabled = true;
+        btn.textContent = 'Retraining...';
+        var prog = st.done ? (' step ' + st.done + '/' + st.total) : '';
+        msg.textContent = 'running' + prog + (st.started ? ' (started ' + st.started + ')' : '');
+      } else {
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        btn.disabled = false;
+        btn.textContent = 'Retrain RL Models Now';
+        if (st.error) {
+          msg.textContent = 'error: ' + st.error;
+        } else if (st.finished) {
+          msg.textContent = 'done — reloading fresh RL recommendations...';
+          setTimeout(function () { location.reload(); }, 600);
+        }
+      }
+    }).catch(function () {});
+  }
+
+  if (btn) {
+    if (btn.disabled) {
+      pollTimer = setInterval(pollStatus, 2500);
+    }
+    btn.addEventListener('click', function () {
+      btn.disabled = true;
+      msg.textContent = 'starting train_rl.py...';
+      fetch('/api/rl/retrain', { method: 'POST' })
+        .then(function (r) { return r.json(); })
+        .then(function (st) {
+          if (!st.started && !st.running) {
+            btn.disabled = false;
+            msg.textContent = st.why || 'could not start';
+            return;
+          }
+          pollStatus();
+          if (!pollTimer) pollTimer = setInterval(pollStatus, 2500);
+        })
+        .catch(function (e) {
+          btn.disabled = false;
+          msg.textContent = 'request failed';
+        });
+    });
+  }
+})();
+</script>
+{% endblock %}

@@ -245,6 +245,11 @@ def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn):
         p["hold"] = hold_from_positions(p["lengths"], pooled_hold)
         outcomes[asset] = entry_outcomes(p["rows"], by_date, dates, p["hold"])
         pooled.extend(outcomes[asset])
+    try:
+        from core import rl_recommendations as rlr
+        rl_map = rlr.build_live_rl_recommendations(db_path=db_path, assets=assets)
+    except Exception:
+        rl_map = {}
     out = {}
     for asset in (assets or per):
         p = per.get(asset)
@@ -313,6 +318,7 @@ def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn):
             "stop": lv.get("stop"), "trailing": bool(lv.get("trailing")),
             "target": close * (1 + side * move) if close and move and side else None,
             "ta": ta,
+            "rl": rl_map.get(asset),
         }
     return out
 

@@ -240,6 +240,15 @@ h1 {
 .stat-sep { color: var(--dim); margin: 0 3px; font-weight: 400; }
 .stat-sub { font-size: 12px; color: var(--dim); }
 
+/* session split card: one row per part, in time order */
+table.ss-parts { border-collapse: collapse; font-family: var(--mono); font-size: 14px; margin: 2px 0; }
+.ss-parts td { padding: 3px 12px 3px 0; white-space: nowrap; border-bottom: 1px dashed var(--line-soft); }
+.ss-parts tr:last-child td { border-bottom: none; }
+.ss-parts td:first-child { font-weight: 600; }
+.ss-parts td small, .ss-parts td:last-child { color: var(--dim); font-size: 12px; font-weight: 400; }
+.ss-parts em { font-style: normal; font-weight: 600; }
+.ss-parts tr.ss-weak td, .ss-parts tr.ss-weak em { opacity: 0.55; }
+
 .t-buy { color: var(--green); }
 .t-sell { color: var(--red); }
 .t-wait { color: var(--dim); }

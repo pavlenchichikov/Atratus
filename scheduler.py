@@ -26,6 +26,7 @@ DEFAULT_CONFIG = {
         "db_check": {"script": "db_check.py", "args": ["--fix"], "interval_hours": 24, "enabled": True},
         "news_scan": {"script": "news_analyzer.py", "interval_hours": 3, "enabled": True},
         "regime_check": {"script": "regime_detector.py", "interval_hours": 6, "enabled": True},
+        "rl_retrain": {"script": "train_rl.py", "interval_hours": 168, "enabled": True},
     }
 }
 
@@ -60,7 +61,12 @@ def load_config():
     if not os.path.exists(CONFIG_PATH):
         _save_json(CONFIG_PATH, DEFAULT_CONFIG)
         print(f"[{_now_str()}] [INFO] Created default config: {CONFIG_PATH}")
-    return _load_json(CONFIG_PATH, DEFAULT_CONFIG)
+    cfg = _load_json(CONFIG_PATH, DEFAULT_CONFIG)
+    tasks = cfg.setdefault("tasks", {})
+    for k, v in DEFAULT_CONFIG["tasks"].items():
+        if k not in tasks:
+            tasks[k] = dict(v)
+    return cfg
 
 
 def load_state():

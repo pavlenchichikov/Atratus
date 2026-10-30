@@ -13,6 +13,9 @@
       onchange="this.form.submit()"> actionable only</label>
     <label><input type="checkbox" name="proven_ta" value="1" {% if proven_ta %}checked{% endif %}
       onchange="this.form.submit()"> only proven TA</label>
+    <label><input type="checkbox" name="rl_only" value="1" {% if rl_only %}checked{% endif %}
+      onchange="this.form.submit()"> RL actionable</label>
+    <a class="fbtn" href="/rl">RL Hub</a>
     <input type="search" id="today-search" placeholder="Find asset..." autocomplete="off" spellcheck="false">
   </form>
 </div>
@@ -38,7 +41,7 @@
 <section class="panel fade">
   {% if tickets %}
   <table class="grid">
-    <thead><tr><th>Asset</th><th>Recommendation</th><th>Models</th><th>TA</th><th>Entry record</th>
+    <thead><tr><th>Asset</th><th>Recommendation</th><th>RL (DPG &middot; IQL &middot; 1H)</th><th>Models</th><th>TA</th><th>Entry record</th>
       <th>Move / hold</th><th>Entry zone</th><th>Stop</th><th>Now</th><th>Date</th></tr></thead>
     <tbody>
     {% for t in tickets %}
@@ -46,6 +49,7 @@
         <td><a href="/asset/{{ t.asset }}">{{ t.asset }}</a> <span class="dim">{{ t.cat }}</span></td>
         <td><b class="rec rec-{{ t.headline|replace(' ', '-')|lower }}">{{ t.headline }}</b>
           <div class="dim">{{ t.reason }}</div></td>
+        <td class="mono">{% if t.rl %}<b class="{{ 't-buy' if t.rl.side > 0 else 't-sell' if t.rl.side < 0 else 'dim' }}">{{ t.rl.consensus }}</b><div class="dim">DPG {{ t.rl.dpg.action }} &middot; IQL {{ t.rl.iql.action }}{% if t.rl.intraday and t.rl.intraday.available and t.rl.side != 0 %} &middot; 1H {{ t.rl.intraday.decision }}{% endif %}</div>{% else %}-{% endif %}</td>
         <td class="mono">{{ t.raw.signal or '-' }}{% if t.raw.probability is not none %} {{ "%.2f"|format(t.raw.probability) }}{% endif %}</td>
         <td class="mono">{% if t.ta_counts %}{{ t.ta_counts.up }} up {{ t.ta_counts.down }} down{% if t.ta_counts.proven %} <b>({{ t.ta_counts.proven }} proven)</b>{% endif %}{% else %}-{% endif %}</td>
         <td class="mono">{% if t.record.hit is not none %}{{ "%.0f"|format(t.record.hit * 100) }}% (n={{ t.record.n }}{% if t.record.pooled %}, all assets{% endif %}){% else %}-{% endif %}{% if t.acc_needed %}<div class="dim">needs {{ "%.0f"|format(t.acc_needed * 100) }}%</div>{% endif %}</td>
@@ -65,6 +69,7 @@
   <p class="help">The headline is FLAT unless this asset's past ENTER decisions were right
   often enough over the holding period to clear the break-even accuracy after costs
   ("needs"). With fewer than 30 entries of its own, the record of all assets is used.
+  The RL column shows the universal RL consensus (DPG + DoubleIQL + Intraday 1H Stopping) across all assets.
   The Models column is the raw call it was derived from. Now is where the last hourly
   price stands against the entry zone and stop; refresh the hourly bars on the asset card.</p>
 </section>

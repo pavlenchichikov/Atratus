@@ -65,15 +65,9 @@ def _members():
 
 
 def _bars(con, asset):
-    from core.track_record import _table_name
-    try:
-        d = pd.read_sql('SELECT Date, open, high, low, close, volume FROM "%s"' % _table_name(asset), con)
-    except Exception:
-        return None
-    d["Date"] = pd.to_datetime(d.Date.astype(str).str[:10])
-    d = d.drop_duplicates("Date", keep="last").sort_values("Date")
-    d = d[(d.Date.dt.weekday < 5) & (d.close > 0)].set_index("Date")
-    return d if len(d) >= 300 else None
+    """The same reader as hybrid_rank's, so both share its bars_memo()."""
+    from core import hybrid_rank
+    return hybrid_rank._bars(con, asset)
 
 
 def _features(d):

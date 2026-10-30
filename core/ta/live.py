@@ -103,7 +103,6 @@ def today_counts(db_path=None, dates=None):
     date (`dates`), or on its latest journaled date when no dates are given. A day
     with no events must count nothing, not repeat the last day that had some.
     A signal counts as proven only on a horizon where it is proven and not suspended."""
-    import performance_tracker
     # two plain reads joined here: the SQL join looked every journal row up among its asset's
     # ~500 stats rows (1.6 s on four journaled days), and the journal grows by a day a run
     days = sorted(set(dates.values())) if dates else []
@@ -119,18 +118,28 @@ def today_counts(db_path=None, dates=None):
                 "SELECT asset, signal, horizon, bar FROM ta_signal_stats WHERE proven=1")}
         except sqlite3.Error:
             bars = {}
-    rows = [(a, day, sig, side, h, (a, sig, h) in bars, bars.get((a, sig, h)))
-            for a, day, sig, side, h in log]
-    if dates is None:
-        dates = {}
-        for asset, day, *_ in rows:
-            dates[asset] = max(day, dates.get(asset, day))
+        rows = [(a, day, sig, side, h, (a, sig, h) in bars, bars.get((a, sig, h)))
+                for a, day, sig, side, h in log]
+        if dates is None:
+            dates = {}
+            for asset, day, *_ in rows:
+                dates[asset] = max(day, dates.get(asset, day))
+        rows = [r for r in rows if dates.get(r[0]) == r[1]]
+        # every proven key's matured outcomes in ONE read: a ta_live_record per key opened a
+        # connection and scanned the journal each time (88 keys, ~7 s per Today visit)
+        need = {(a, sig, h) for a, _d, sig, _s, h, proven, _b in rows if proven}
+        live = {}
+        if need:
+            for a, sig, h, c in con.execute(
+                    "SELECT asset, signal, horizon, correct FROM ta_signal_log WHERE correct IS NOT NULL "
+                    "AND asset IN (%s) ORDER BY date" % ",".join("?" * len({k[0] for k in need})),
+                    sorted({k[0] for k in need})):
+                if (a, sig, h) in need:
+                    live.setdefault((a, sig, h), []).append(bool(c))
     seen = {}
     for asset, day, sig, side, h, proven, bar in rows:
-        if dates.get(asset) != day:
-            continue
         key = (asset, sig, side)
-        ok = bool(proven) and not suspended(performance_tracker.ta_live_record(asset, sig, h), bar)
+        ok = bool(proven) and not suspended(live.get((asset, sig, h), []), bar)
         seen[key] = seen.get(key, False) or ok
     out = {}
     for (asset, _sig, side), ok in seen.items():

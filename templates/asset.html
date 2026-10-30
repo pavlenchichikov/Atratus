@@ -97,6 +97,34 @@
 </section>
 {% endif %}
 
+{% if rl %}
+<section class="panel fade" id="asset-rl-panel">
+  <div class="panel-head" data-fold="panel"><h2>RL Recommendations <span class="dim mono">DPG &middot; IQL &middot; Intraday 1H</span></h2></div>
+  <div class="rec-head">
+    <b class="{{ 't-buy' if rl.side > 0 else 't-sell' if rl.side < 0 else 'dim' }} mono">{{ rl.consensus }}</b>
+    <span class="dim">across 3 universal RL algorithms (bar {{ rl.date }}) &middot; <a href="/rl">all assets on /rl</a></span>
+  </div>
+  <div class="statgrid">
+    <div class="stat">
+      <span class="stat-label">1. Stateful DPG (Band)</span>
+      <span class="stat-value mono"><em class="{{ 't-buy' if rl.dpg.side > 0 else 't-sell' if rl.dpg.side < 0 else '' }}">{{ rl.dpg.action }}</em></span>
+      <span class="stat-sub mono">band [{{ "%+.2f"|format(rl.dpg.lower) }}, {{ "%+.2f"|format(rl.dpg.upper) }}] &middot; center {{ "%+.2f"|format(rl.dpg.center) }}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">2. Offline DoubleIQL</span>
+      <span class="stat-value mono"><em class="{{ 't-buy' if rl.iql.side > 0 else 't-sell' if rl.iql.side < 0 else '' }}">{{ rl.iql.action }}</em></span>
+      <span class="stat-sub mono">{% if rl.iql.adv_bp is not none %}&Delta;Q {{ "%+.1f"|format(rl.iql.adv_bp) }} bp{% endif %} &middot; {{ 'Q-override' if rl.iql.override else rl.iql.reason }}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">3. Intraday 1H Stopping</span>
+      <span class="stat-value mono">{% if rl.intraday and rl.intraday.available %}<em class="{{ 't-buy' if rl.intraday.decision == 'EXECUTE NOW' else '' }}">{{ rl.intraday.decision }}</em>{% else %}{{ rl.intraday.decision if rl.intraday else '-' }}{% endif %}</span>
+      <span class="stat-sub mono">{% if rl.intraday and rl.intraday.available %}{{ rl.intraday.side_label }} ({{ rl.intraday.source }}) &middot; bar {{ rl.intraday.bar_num }}/{{ rl.intraday.session_len }} &middot; wait {{ "%+.1f"|format(rl.intraday.wait_adv_bp) }} bp{% if rl.intraday.stale %} (stale){% endif %}{% else %}hourly Snell stopping envelope{% endif %}</span>
+    </div>
+  </div>
+  <p class="help">Universal cross-asset RL layer: <b>Stateful DPG</b> learns a dynamic Shreve-Soner no-trade band to filter costly whipsaws; <b>Offline DoubleIQL</b> overrides the rules anchor only when both CatBoost Q-critics confirm positive net advantage; <b>Intraday 1H Stopping</b> times intra-session execution on 1H bars.</p>
+</section>
+{% endif %}
+
 {% if ta %}
 <section class="panel fade">
   <div class="panel-head" data-fold="panel"><h2>Technical analysis</h2></div>
@@ -502,9 +530,22 @@
   {% if session %}
   <div class="stat fade">
     <span class="stat-label">Session split ({{ session.market }})</span>
-    <span class="stat-value">{% for c in session.today %}<em class="{{ 't-buy' if c.side == 'BUY' else 't-sell' }}">{{ c.side }}</em> <small>{{ c.target }} {{ "%.0f"|format(c.conf * 100) }}%{% if c.strong %} &#9733;{% endif %}</small>{{ " " if not loop.last }}{% endfor %}</span>
+    {%- set part_order = ['overnight', 'intraday', 'day'] %}
+    {%- set part_span = {'overnight': 'close &rarr; open', 'intraday': 'open &rarr; close', 'day': 'close &rarr; close'} %}
+    <table class="ss-parts">
+      {#- reverse alphabetical = chronological: overnight, intraday, day #}
+      {%- for c in (session.today|selectattr('target', 'in', part_order)|sort(attribute='target', reverse=True)|list) + (session.today|rejectattr('target', 'in', part_order)|list) %}
+      {%- set pct = c.conf * 100 %}
+      <tr class="{{ '' if c.strong or pct >= 50 else 'ss-weak' }}">
+        <td>{{ c.target|capitalize }} <small>{{ (part_span.get(c.target) or '')|safe }}</small></td>
+        <td><em class="{{ 't-buy' if c.side == 'BUY' else 't-sell' }}">{{ c.side }}</em></td>
+        <td>{{ "%.0f"|format(pct) }}%</td>
+        <td>{{ '&#9733; strong'|safe if c.strong else 'above most' if pct >= 67 else 'middle' if pct >= 34 else 'weak' }}</td>
+      </tr>
+      {%- endfor %}
+    </table>
     <span class="stat-sub">{% if session.calls %}<em class="t-buy">{{ session.correct }}</em> correct / <em class="t-sell">{{ session.missed }}</em> missed, {{ "%.0f"|format(session.acc * 100) }}%{% if session.strong_calls %}; strong {{ session.strong_correct }}/{{ session.strong_calls }}{% endif %}{% else %}scored after the next bar{% endif %}{% if session.today %} &middot; called on {{ session.today[0].date }}{% endif %}</span>
-    <span class="help">The session-split assembly's call on this asset for each part: overnight = this close to the next open, intraday = the next session, day = close to close. The side is the one that wins most often in this market for that part; the % is the assembly's rank toward it among the market's names (90% = more likely than 90% of them). &#9733; = a strong call, the top or bottom tenth with the edge measured in history. Each call is scored on the next bar (BUY right when the move is up). Every asset's record is on the <a href="/sessions">Sessions page</a>.</span>
+    <span class="help">The session-split assembly's call on this asset for each part: overnight = this close to the next open, intraday = the next session, day = close to close. The side is the one that wins most often in this market for that part; the % is the assembly's rank toward it among the market's names (90% = more likely than 90% of them; below 50% the name is less likely than the market's middle one, so the row is dimmed). &#9733; = a strong call, the top or bottom tenth with the edge measured in history. Each call is scored on the next bar (BUY right when the move is up). Every asset's record is on the <a href="/sessions">Sessions page</a>.</span>
   </div>
   {% endif %}
   {% if watched_acc %}

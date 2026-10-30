@@ -14,6 +14,7 @@ from functools import wraps
 _CACHE = {}
 _REFRESHING = set()
 _REFRESH_LOCK = threading.Lock()
+_FIRST_LOCKS = {}                # key -> lock held while the first value is computed
 
 # status to bull/bear gauge score (0 = max bearish, 100 = max bullish)
 _REGIME_SCORE = {
@@ -60,8 +61,16 @@ def ttl_cache(ttl_seconds, stale_ok=False):
                     threading.Thread(target=_refresh, name="ttl-refresh",
                                      daemon=True).start()
                 return hit[1]
-            value = fn(*args, **kwargs)
-            _CACHE[key] = (now, value)
+            # A visitor arriving while the startup warm-up (or another visitor) computes the
+            # same value waits for that result instead of running a second 30-60 s copy.
+            with _REFRESH_LOCK:
+                lock = _FIRST_LOCKS.setdefault(key, threading.Lock())
+            with lock:
+                hit = _CACHE.get(key)
+                if hit is not None and (stale_ok or time.time() - hit[0] < ttl_seconds):
+                    return hit[1]
+                value = fn(*args, **kwargs)
+                _CACHE[key] = (time.time(), value)
             return value
         return wrapper
     return deco
@@ -245,8 +254,10 @@ def rel_model():
     """{"rows": {asset: {h: newest model-rank row}}, "record": {h: forward record},
     "synergy": timing x rank journal}; empty on failure."""
     try:
+        from core import hybrid_rank as hr
         from core import rel_model as rm
-        return {"rows": rm.latest(), "record": rm.record_summary(), "synergy": rm.synergy()}
+        with hr.bars_memo():
+            return {"rows": rm.latest(), "record": rm.record_summary(), "synergy": rm.synergy()}
     except Exception:
         return {"rows": {}, "record": {}, "synergy": {"rows": [], "current": {}}}
 
@@ -257,9 +268,10 @@ def hybrid_rank():
     empty on failure."""
     try:
         from core import hybrid_rank as hr
-        s = hr.scored()
-        recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
-        return {"groups": hr.latest(), "record": hr.record_summary(), "recent": recent, "meta": hr._meta()}
+        with hr.bars_memo():
+            s = hr.scored()
+            recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
+            return {"groups": hr.latest(), "record": hr.record_summary(), "recent": recent, "meta": hr._meta()}
     except Exception:
         return {"groups": {}, "record": {}, "recent": [], "meta": None}
 
@@ -269,14 +281,16 @@ def session_split():
     """{"calls": newest calls per rule, "record": forward record, "recent": last scored calls,
     "assets": {asset: per-asset calls and correct / missed}}; empty on failure."""
     try:
+        from core import hybrid_rank as hr
         from core import session_split as ss
-        s = ss.scored()
-        recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
         from core import session_timing
-        every = ss.scored(table=ss.TABLE_ALL)
-        return {"calls": ss.latest(), "record": ss.record_summary(), "recent": recent, "meta": ss._meta(),
-                "assets": ss.by_asset(scored_df=every), "timing": session_timing.summary(),
-                "split": session_timing.split(), "vs_old": ss.vs_old(scored_df=every)}
+        with hr.bars_memo():
+            s = ss.scored()
+            recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
+            every = ss.scored(table=ss.TABLE_ALL)
+            return {"calls": ss.latest(), "record": ss.record_summary(), "recent": recent, "meta": ss._meta(),
+                    "assets": ss.by_asset(scored_df=every), "timing": session_timing.summary(),
+                    "split": session_timing.split(), "vs_old": ss.vs_old(scored_df=every)}
     except Exception:
         return {"calls": [], "record": {}, "recent": [], "meta": None, "assets": {}, "timing": {}, "split": {},
                 "vs_old": []}
@@ -286,8 +300,10 @@ def session_split():
 def vol_regime():
     """{"latest": newest day's roughest assets + regime counts, "record": forward record}; empty on failure."""
     try:
+        from core import hybrid_rank as hr
         from core import vol_regime as vr
-        return {"latest": vr.latest(), "record": vr.record_summary()}
+        with hr.bars_memo():
+            return {"latest": vr.latest(), "record": vr.record_summary()}
     except Exception:
         return {"latest": {"rows": [], "counts": {}, "date": None}, "record": {}}
 
@@ -968,9 +984,44 @@ def levels_sheet(equity=0.0):
 
 
 @ttl_cache(1800, stale_ok=True)
+def ta_live_summary():
+    """The Performance page's live TA hit by family (a join over the whole journal, ~1.5 s);
+    the journal only grows once a day."""
+    import performance_tracker
+    return performance_tracker.ta_live_summary()
+
+
+@ttl_cache(1800, stale_ok=True)
 def ta_summary():
     try:
         from core.ta import live as ta_live
         return ta_live.universe_summary()
     except Exception:
         return {"signals": [], "levels": [], "scanned_at": None}
+
+
+@ttl_cache(1800, stale_ok=True)
+def rl_recommendations():
+    """Universal RL recommendations (DPG + Offline IQL + Intraday 1H Stopping)
+    across EVERY asset in the project."""
+    try:
+        from core import rl_recommendations as rlr
+        return rlr.build_live_rl_recommendations()
+    except Exception:
+        return {}
+
+
+def rl_for_asset(asset):
+    """Universal RL recommendation dict for a single asset, or None."""
+    return (rl_recommendations() or {}).get(asset)
+
+
+@ttl_cache(60)
+def rl_status():
+    """Freshness, readiness, and OOS metrics of the universal RL model suite."""
+    try:
+        from core import rl_recommendations as rlr
+        return rlr.rl_status()
+    except Exception:
+        return {"ready": False, "models": {"dpg": False, "iql": False, "intraday": False},
+                "trained_at": None, "age_days": None, "stale": False, "meta": {}}

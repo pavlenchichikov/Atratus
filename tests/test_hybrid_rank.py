@@ -84,3 +84,20 @@ def test_groups_cover_the_universe_classes():
     assert hr._group("FOREX MAJORS") == "FOREX" and hr._group("COMMODITIES EXTRA") == "COMMOD"
     assert hr._group("BOND ETFS") == "ETFS" and hr._group("EU INDICES") == "INDICES"
     assert hr._group("VOLATILITY") is None
+
+
+def test_bars_memo_reads_each_table_once_and_hands_out_copies(tmp_path, monkeypatch):
+    path = _db(tmp_path, 0.9)
+    reads = []
+    real = hr._read_bars
+    monkeypatch.setattr(hr, "_read_bars", lambda con, a: reads.append(a) or real(con, a))
+    with hr.bars_memo(), sqlite3.connect(path) as con:
+        d = hr._bars(con, "A0")
+        d["x"] = 1.0                                   # a caller adding a column must not leak
+        with hr.bars_memo():                           # a nested accessor reuses the outer memo
+            again = hr._bars(sqlite3.connect(path), "A0")
+    assert reads == ["A0"]
+    assert "x" not in again and again.equals(real(sqlite3.connect(path), "A0"))
+    with sqlite3.connect(path) as con:                 # outside the block every call reads
+        hr._bars(con, "A0")
+    assert reads == ["A0", "A0"]
