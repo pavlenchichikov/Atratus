@@ -3,9 +3,9 @@
 Provides:
   1. Hourly Recommendations Logging: Captures real-time RL (DPG + IQL + 1H Stopping) and
      ensemble model recommendations on every 1-hour bar after each data update.
-  2. Fact Reconciliation (Сверка с фактом): Once subsequent 1-hour and session bars close,
+  2. Fact Reconciliation: Once subsequent 1-hour and session bars close,
      automatically evaluates the recommendation against actual price movements, calculating
-     hits (попадания), misses (промахи), and realized directional return in basis points (bp).
+     hits, misses, and realized directional return in basis points (bp).
   3. Model Productivity Analytics: Calculates Hit Rate %, Miss Rate %, mean alpha bp,
      breakdown by algorithm (RL 1H Stopping, DPG, IQL, Ensemble) and asset class.
 """

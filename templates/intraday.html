@@ -10,7 +10,7 @@
     <span class="mono" id="topup-state"></span>
   </div>
   <div class="ta-bar">
-    <button type="button" class="fbtn" id="reconcile-btn" style="border-color:var(--accent,#4caf50); font-weight:600;">Сверить с фактом сейчас</button>
+    <button type="button" class="fbtn" id="reconcile-btn" style="border-color:var(--accent,#4caf50); font-weight:600;">Reconcile fact now</button>
     <span class="mono" id="reconcile-state"></span>
   </div>
   <div class="ta-bar">
@@ -19,36 +19,36 @@
     <span class="mono" id="ta-scan-state"></span>
   </div>
   <p class="help">Hourly bars do not update on their own: press "Update hourly bars" (or run [4H] in the menu)
-  before reading this tab. Кнопка <b>«Сверить с фактом сейчас»</b> мгновенно сопоставляет почасовые рекомендации моделей с фактически закрытыми барами в <code>intraday.db</code>, вычисляет попадания/промахи и фактическую альфу.</p>
+  before reading this tab. "Reconcile fact now" matches hourly model recommendations against actual closed 1H bars in <code>intraday.db</code>, evaluating hits, misses, and realized alpha.</p>
 </section>
 
 <!-- Hourly Model Recommendations & Fact Reconciliation Section -->
 <section class="panel fade" id="hourly-tracker-panel">
   <div class="panel-head">
-    <h2>Почасовые рекомендации и сверка с фактом <span class="dim mono">RL &middot; DPG &middot; IQL &middot; 1H Stopping</span></h2>
-    <span class="dim mono" id="hourly-eval-badge">{{ hourly_summary.evaluated }} сверено &middot; {{ hourly_summary.pending }} ожидает следующего бара</span>
+    <h2>Hourly Recommendations & Fact Reconciliation <span class="dim mono">RL &middot; DPG &middot; IQL &middot; 1H Stopping</span></h2>
+    <span class="dim mono" id="hourly-eval-badge">{{ hourly_summary.evaluated }} evaluated &middot; {{ hourly_summary.pending }} pending next bar</span>
   </div>
 
   <div class="statgrid">
     <div class="stat">
-      <span class="stat-label">Процент попаданий (Hit Rate)</span>
+      <span class="stat-label">Hit Rate</span>
       <span class="stat-value mono t-buy" id="stat-hit-rate">{{ hourly_summary.hit_rate }}%</span>
-      <span class="stat-sub mono" id="stat-hits-sub">{{ hourly_summary.hits }} попаданий из {{ hourly_summary.evaluated }} сверенных</span>
+      <span class="stat-sub mono" id="stat-hits-sub">{{ hourly_summary.hits }} hits / {{ hourly_summary.evaluated }} evaluated</span>
     </div>
     <div class="stat">
-      <span class="stat-label">Процент промахов (Miss Rate)</span>
+      <span class="stat-label">Miss Rate</span>
       <span class="stat-value mono t-sell" id="stat-miss-rate">{{ hourly_summary.miss_rate }}%</span>
-      <span class="stat-sub mono" id="stat-misses-sub">{{ hourly_summary.misses }} промахов</span>
+      <span class="stat-sub mono" id="stat-misses-sub">{{ hourly_summary.misses }} misses</span>
     </div>
     <div class="stat">
-      <span class="stat-label">Средняя альфа / PnL (bp)</span>
+      <span class="stat-label">Mean Alpha / PnL (bp)</span>
       <span class="stat-value mono {{ 't-buy' if (hourly_summary.mean_pnl_bp or 0) >= 0 else 't-sell' }}" id="stat-pnl-bp">{{ "%+.1f"|format(hourly_summary.mean_pnl_bp or 0) }} bp</span>
-      <span class="stat-sub mono" id="stat-tot-pnl">всего {{ "%+.0f"|format(hourly_summary.total_pnl_bp or 0) }} bp</span>
+      <span class="stat-sub mono" id="stat-tot-pnl">total {{ "%+.0f"|format(hourly_summary.total_pnl_bp or 0) }} bp</span>
     </div>
     <div class="stat">
-      <span class="stat-label">Всего рекомендаций</span>
+      <span class="stat-label">Total Hourly Calls</span>
       <span class="stat-value mono" id="stat-total-signals">{{ hourly_summary.total }}</span>
-      <span class="stat-sub mono" id="stat-pending-sub">{{ hourly_summary.pending }} в ожидании 1H закрытия</span>
+      <span class="stat-sub mono" id="stat-pending-sub">{{ hourly_summary.pending }} pending 1H bar close</span>
     </div>
   </div>
 
@@ -57,9 +57,9 @@
   <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin: 16px 0;">
     {% if hourly_summary.by_model %}
     <div>
-      <h3 style="font-size:0.95em; margin-bottom:8px;" class="dim">Продуктивность по решениям моделей</h3>
+      <h3 style="font-size:0.95em; margin-bottom:8px;" class="dim">Productivity by RL Decision</h3>
       <table class="grid mono" style="font-size:0.85em;">
-        <thead><tr><th>Решение RL</th><th>Сигналов</th><th>Попаданий</th><th>Hit Rate</th><th>Ср. PnL</th></tr></thead>
+        <thead><tr><th>RL Decision</th><th>Signals</th><th>Hits</th><th>Hit Rate</th><th>Mean PnL</th></tr></thead>
         <tbody>
           {% for m in hourly_summary.by_model %}
           <tr>
@@ -77,9 +77,9 @@
 
     {% if hourly_summary.by_cat %}
     <div>
-      <h3 style="font-size:0.95em; margin-bottom:8px;" class="dim">Продуктивность по классам активов</h3>
+      <h3 style="font-size:0.95em; margin-bottom:8px;" class="dim">Productivity by Asset Class</h3>
       <table class="grid mono" style="font-size:0.85em;">
-        <thead><tr><th>Класс</th><th>Сигналов</th><th>Попаданий</th><th>Hit Rate</th><th>Ср. PnL</th></tr></thead>
+        <thead><tr><th>Class</th><th>Signals</th><th>Hits</th><th>Hit Rate</th><th>Mean PnL</th></tr></thead>
         <tbody>
           {% for c in hourly_summary.by_cat %}
           <tr>
@@ -99,19 +99,19 @@
 
   <!-- Filterable Interactive Table -->
   <div class="panel-head" style="margin-top:20px; border-top:1px solid var(--border); padding-top:14px;">
-    <h2>Журнал почасовых сигналов и сверка</h2>
-    <span class="dim mono">клик по активу открывает карточку актива</span>
+    <h2>Hourly Signal Journal & Fact Reconciliation</h2>
+    <span class="dim mono">click an asset to open its card</span>
   </div>
 
   <div class="ta-bar">
     <div class="filters" id="hourly-outcome-filters">
-      <button type="button" class="fbtn active" data-filter="all">Все</button>
-      <button type="button" class="fbtn" data-filter="hits">Только попадания</button>
-      <button type="button" class="fbtn" data-filter="misses">Только промахи</button>
-      <button type="button" class="fbtn" data-filter="pending">В ожидании</button>
+      <button type="button" class="fbtn active" data-filter="all">All</button>
+      <button type="button" class="fbtn" data-filter="hits">Hits only</button>
+      <button type="button" class="fbtn" data-filter="misses">Misses only</button>
+      <button type="button" class="fbtn" data-filter="pending">Pending</button>
     </div>
     <select id="hourly-cat-filter" class="fbtn">
-      <option value="">Все классы</option>
+      <option value="">All classes</option>
       <option value="CRYPTO">Crypto</option>
       <option value="STOCK_RU">Stock RU</option>
       <option value="STOCK_US">Stock US</option>
@@ -119,23 +119,23 @@
       <option value="FX">Forex</option>
       <option value="INDEX">Index</option>
     </select>
-    <input type="search" id="hourly-asset-search" class="fbtn" placeholder="Поиск актива..." size="14" autocomplete="off">
+    <input type="search" id="hourly-asset-search" class="fbtn" placeholder="Search asset..." size="14" autocomplete="off">
   </div>
 
   <div style="overflow-x:auto">
     <table class="grid mono" id="hourly-recs-table">
       <thead>
         <tr>
-          <th>Актив</th>
-          <th>Время (UTC)</th>
-          <th>Класс</th>
-          <th>Консенсус</th>
-          <th>1H Решение</th>
+          <th>Asset</th>
+          <th>Time (UTC)</th>
+          <th>Class</th>
+          <th>Consensus</th>
+          <th>1H Decision</th>
           <th>DPG</th>
           <th>IQL</th>
-          <th>Цена бара</th>
-          <th>След. 1H бар</th>
-          <th>Итог сверки</th>
+          <th>Bar Price</th>
+          <th>Next 1H Bar</th>
+          <th>Outcome</th>
           <th>PnL (bp)</th>
         </tr>
       </thead>
@@ -154,11 +154,11 @@
             <td>{% if r.next_1h_price %}{{ "%.4g"|format(r.next_1h_price) }}{% else %}<span class="dim">-</span>{% endif %}</td>
             <td>
               {% if r.hit == 1 %}
-                <span class="chip" style="color:var(--buy,#4caf50); border-color:var(--buy,#4caf50); font-weight:bold;">[HIT] ПОПАДАНИЕ</span>
+                <span class="chip" style="color:var(--buy,#4caf50); border-color:var(--buy,#4caf50); font-weight:bold;">[HIT]</span>
               {% elif r.hit == 0 %}
-                <span class="chip" style="color:var(--sell,#f44336); border-color:var(--sell,#f44336); font-weight:bold;">[MISS] ПРОМАХ</span>
+                <span class="chip" style="color:var(--sell,#f44336); border-color:var(--sell,#f44336); font-weight:bold;">[MISS]</span>
               {% else %}
-                <span class="chip dim">[PENDING] В РАБОТЕ</span>
+                <span class="chip dim">[PENDING]</span>
               {% endif %}
             </td>
             <td class="{{ 't-buy' if r.pnl_bp and r.pnl_bp > 0 else 't-sell' if r.pnl_bp and r.pnl_bp < 0 else 'dim' }}">
@@ -167,12 +167,12 @@
           </tr>
           {% endfor %}
         {% else %}
-          <tr><td colspan="11" class="empty">Пока нет сохраненных почасовых рекомендаций. Нажмите «Сверить с фактом сейчас» или запустите top-up.</td></tr>
+          <tr><td colspan="11" class="empty">No recorded hourly recommendations yet. Click "Reconcile fact now" or run top-up.</td></tr>
         {% endif %}
       </tbody>
     </table>
   </div>
-  <p class="help">Каждый час после закрытия очередной 1H свечи (при запуске <code>intraday_fetch.py --top-up</code> или по шедулеру), Atratus фиксирует рекомендации всех RL и ансамблевых моделей, а также сопоставляет предыдущие рекомендации с реальным движением следующего часа. <b>ПОПАДАНИЕ (HIT)</b> фиксируется, если цена пошла в сторону прогноза либо (при сигнале <code>WAIT PULLBACK</code>) совершила ожидаемый откат для более выгодного входа. <b>PnL (bp)</b> отражает чистый направленный результат в базисных пунктах (1 bp = 0.01%).</p>
+  <p class="help">Every hour after the close of each 1-hour bar (via <code>intraday_fetch.py --top-up</code> or the scheduler), Atratus logs live predictions across all RL and ensemble models and reconciles previous calls against actual subsequent 1H price action. A <b>HIT</b> is recorded when the directional move is realized or when a <code>WAIT PULLBACK</code> signal correctly anticipates an intraday retracement before entry. <b>PnL (bp)</b> represents the realized directional return in basis points (1 bp = 0.01%).</p>
 </section>
 
 <section class="panel fade">
@@ -215,17 +215,17 @@
   if (reconcileBtn) {
     reconcileBtn.addEventListener('click', async function() {
       reconcileBtn.disabled = true;
-      if (reconcileState) reconcileState.textContent = 'Сверка с fakt-барами...';
+      if (reconcileState) reconcileState.textContent = 'Reconciling with fact bars...';
       try {
         const resp = await fetch('/api/intraday/reconcile', { method: 'POST' });
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const data = await resp.json();
         if (reconcileState) {
-          reconcileState.textContent = `Готово: ${data.reconciled || 0} сверено, ${data.recorded || 0} новых записано. Обновление...`;
+          reconcileState.textContent = `Done: ${data.reconciled || 0} reconciled, ${data.recorded || 0} recorded. Reloading...`;
         }
-        setTimeout(() => { window.location.reload(); }, 900);
+        setTimeout(() => { window.location.reload(); }, 800);
       } catch (err) {
-        if (reconcileState) reconcileState.textContent = 'Ошибка сверки: ' + err.message;
+        if (reconcileState) reconcileState.textContent = 'Reconciliation error: ' + err.message;
         reconcileBtn.disabled = false;
       }
     });
