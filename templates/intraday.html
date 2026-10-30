@@ -1,20 +1,178 @@
 {% extends "base.html" %}
 {% block title %}Intraday - Atratus{% endblock %}
 {% block content %}
-<h1 class="fade">Intraday <span class="dim">patterns on 1-hour bars</span></h1>
+<h1 class="fade">Intraday <span class="dim">patterns on 1-hour bars & hourly RL tracker</span></h1>
 
 <section class="panel fade">
   <div class="panel-head"><h2>Bars and proofs</h2><span class="dim mono">newest hourly bar {{ last_bar or 'none' }}{% if last_bar %} UTC{% endif %}</span></div>
-  <div class="ta-bar"><button type="button" class="fbtn" id="topup-btn">Update hourly bars</button>
-    <span class="mono" id="topup-state"></span></div>
-  <div class="ta-bar"><button type="button" class="fbtn" id="ta-scan-btn">Rescan hourly</button>
+  <div class="ta-bar">
+    <button type="button" class="fbtn" id="topup-btn">Update hourly bars</button>
+    <span class="mono" id="topup-state"></span>
+  </div>
+  <div class="ta-bar">
+    <button type="button" class="fbtn" id="reconcile-btn" style="border-color:var(--accent,#4caf50); font-weight:600;">Сверить с фактом сейчас</button>
+    <span class="mono" id="reconcile-state"></span>
+  </div>
+  <div class="ta-bar">
+    <button type="button" class="fbtn" id="ta-scan-btn">Rescan hourly</button>
     <span class="mono dim">{% if meta.scanned_at %}last hourly scan {{ meta.scanned_at }} UTC, {{ meta.assets }} assets{% if meta.bars_through %}, bars through {{ meta.bars_through }}{% endif %}{% else %}no hourly scan yet: nothing is marked proven until one has run{% endif %}</span>
-    <span class="mono" id="ta-scan-state"></span></div>
+    <span class="mono" id="ta-scan-state"></span>
+  </div>
   <p class="help">Hourly bars do not update on their own: press "Update hourly bars" (or run [4H] in the menu)
-  before you read this tab; a pattern "1 bar ago" is as fresh as the newest bar above. Patterns are found
-  without a scan. The hourly scan (about 25 minutes) decides which of them are PROVEN; run it once a week or
-  after a new TA version. Not during a training run (the button refuses), nor during RS or an A/B run (the
-  button cannot see those).</p>
+  before reading this tab. Кнопка <b>«Сверить с фактом сейчас»</b> мгновенно сопоставляет почасовые рекомендации моделей с фактически закрытыми барами в <code>intraday.db</code>, вычисляет попадания/промахи и фактическую альфу.</p>
+</section>
+
+<!-- Hourly Model Recommendations & Fact Reconciliation Section -->
+<section class="panel fade" id="hourly-tracker-panel">
+  <div class="panel-head">
+    <h2>Почасовые рекомендации и сверка с фактом <span class="dim mono">RL &middot; DPG &middot; IQL &middot; 1H Stopping</span></h2>
+    <span class="dim mono" id="hourly-eval-badge">{{ hourly_summary.evaluated }} сверено &middot; {{ hourly_summary.pending }} ожидает следующего бара</span>
+  </div>
+
+  <div class="statgrid">
+    <div class="stat">
+      <span class="stat-label">Процент попаданий (Hit Rate)</span>
+      <span class="stat-value mono t-buy" id="stat-hit-rate">{{ hourly_summary.hit_rate }}%</span>
+      <span class="stat-sub mono" id="stat-hits-sub">{{ hourly_summary.hits }} попаданий из {{ hourly_summary.evaluated }} сверенных</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Процент промахов (Miss Rate)</span>
+      <span class="stat-value mono t-sell" id="stat-miss-rate">{{ hourly_summary.miss_rate }}%</span>
+      <span class="stat-sub mono" id="stat-misses-sub">{{ hourly_summary.misses }} промахов</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Средняя альфа / PnL (bp)</span>
+      <span class="stat-value mono {{ 't-buy' if (hourly_summary.mean_pnl_bp or 0) >= 0 else 't-sell' }}" id="stat-pnl-bp">{{ "%+.1f"|format(hourly_summary.mean_pnl_bp or 0) }} bp</span>
+      <span class="stat-sub mono" id="stat-tot-pnl">всего {{ "%+.0f"|format(hourly_summary.total_pnl_bp or 0) }} bp</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Всего рекомендаций</span>
+      <span class="stat-value mono" id="stat-total-signals">{{ hourly_summary.total }}</span>
+      <span class="stat-sub mono" id="stat-pending-sub">{{ hourly_summary.pending }} в ожидании 1H закрытия</span>
+    </div>
+  </div>
+
+  <!-- Productivity Breakdown -->
+  {% if hourly_summary.by_model or hourly_summary.by_cat %}
+  <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin: 16px 0;">
+    {% if hourly_summary.by_model %}
+    <div>
+      <h3 style="font-size:0.95em; margin-bottom:8px;" class="dim">Продуктивность по решениям моделей</h3>
+      <table class="grid mono" style="font-size:0.85em;">
+        <thead><tr><th>Решение RL</th><th>Сигналов</th><th>Попаданий</th><th>Hit Rate</th><th>Ср. PnL</th></tr></thead>
+        <tbody>
+          {% for m in hourly_summary.by_model %}
+          <tr>
+            <td><b>{{ m.decision }}</b></td>
+            <td>{{ m.n }}</td>
+            <td>{{ m.hits }}</td>
+            <td class="{{ 't-buy' if (m.hit_rate or 0) >= 55.0 else 't-sell' if (m.hit_rate or 0) < 45.0 else '' }}"><b>{{ m.hit_rate }}%</b></td>
+            <td class="{{ 't-buy' if m.mean_bp and m.mean_bp > 0 else 't-sell' if m.mean_bp and m.mean_bp < 0 else '' }}">{{ "%+.1f"|format(m.mean_bp or 0) }} bp</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if hourly_summary.by_cat %}
+    <div>
+      <h3 style="font-size:0.95em; margin-bottom:8px;" class="dim">Продуктивность по классам активов</h3>
+      <table class="grid mono" style="font-size:0.85em;">
+        <thead><tr><th>Класс</th><th>Сигналов</th><th>Попаданий</th><th>Hit Rate</th><th>Ср. PnL</th></tr></thead>
+        <tbody>
+          {% for c in hourly_summary.by_cat %}
+          <tr>
+            <td>{{ c.cat }}</td>
+            <td>{{ c.n }}</td>
+            <td>{{ c.hits }}</td>
+            <td class="{{ 't-buy' if (c.hit_rate or 0) >= 55.0 else 't-sell' if (c.hit_rate or 0) < 45.0 else '' }}"><b>{{ c.hit_rate }}%</b></td>
+            <td class="{{ 't-buy' if c.mean_bp and c.mean_bp > 0 else 't-sell' if c.mean_bp and c.mean_bp < 0 else '' }}">{{ "%+.1f"|format(c.mean_bp or 0) }} bp</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <!-- Filterable Interactive Table -->
+  <div class="panel-head" style="margin-top:20px; border-top:1px solid var(--border); padding-top:14px;">
+    <h2>Журнал почасовых сигналов и сверка</h2>
+    <span class="dim mono">клик по активу открывает карточку актива</span>
+  </div>
+
+  <div class="ta-bar">
+    <div class="filters" id="hourly-outcome-filters">
+      <button type="button" class="fbtn active" data-filter="all">Все</button>
+      <button type="button" class="fbtn" data-filter="hits">Только попадания</button>
+      <button type="button" class="fbtn" data-filter="misses">Только промахи</button>
+      <button type="button" class="fbtn" data-filter="pending">В ожидании</button>
+    </div>
+    <select id="hourly-cat-filter" class="fbtn">
+      <option value="">Все классы</option>
+      <option value="CRYPTO">Crypto</option>
+      <option value="STOCK_RU">Stock RU</option>
+      <option value="STOCK_US">Stock US</option>
+      <option value="COMMODITY">Commodities</option>
+      <option value="FX">Forex</option>
+      <option value="INDEX">Index</option>
+    </select>
+    <input type="search" id="hourly-asset-search" class="fbtn" placeholder="Поиск актива..." size="14" autocomplete="off">
+  </div>
+
+  <div style="overflow-x:auto">
+    <table class="grid mono" id="hourly-recs-table">
+      <thead>
+        <tr>
+          <th>Актив</th>
+          <th>Время (UTC)</th>
+          <th>Класс</th>
+          <th>Консенсус</th>
+          <th>1H Решение</th>
+          <th>DPG</th>
+          <th>IQL</th>
+          <th>Цена бара</th>
+          <th>След. 1H бар</th>
+          <th>Итог сверки</th>
+          <th>PnL (bp)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if hourly_rows %}
+          {% for r in hourly_rows %}
+          <tr data-outcome="{{ 'hits' if r.hit == 1 else ('misses' if r.hit == 0 else 'pending') }}" data-cat="{{ r.cat }}" data-asset="{{ r.asset }}">
+            <td><a href="/asset/{{ r.asset }}"><b>{{ r.asset }}</b></a></td>
+            <td class="dim">{{ r.ts_fmt }}</td>
+            <td class="dim">{{ r.cat }}</td>
+            <td><span class="{{ 't-buy' if r.side > 0 else 't-sell' if r.side < 0 else 'dim' }}"><b>{{ r.consensus }}</b></span></td>
+            <td><span class="{{ 't-buy' if r.intraday_decision == 'EXECUTE NOW' else '' }}">{{ r.intraday_decision }}</span></td>
+            <td>{{ r.dpg_action }}</td>
+            <td>{{ r.iql_action }}</td>
+            <td>{{ "%.4g"|format(r.price) }}</td>
+            <td>{% if r.next_1h_price %}{{ "%.4g"|format(r.next_1h_price) }}{% else %}<span class="dim">-</span>{% endif %}</td>
+            <td>
+              {% if r.hit == 1 %}
+                <span class="chip" style="color:var(--buy,#4caf50); border-color:var(--buy,#4caf50); font-weight:bold;">[HIT] ПОПАДАНИЕ</span>
+              {% elif r.hit == 0 %}
+                <span class="chip" style="color:var(--sell,#f44336); border-color:var(--sell,#f44336); font-weight:bold;">[MISS] ПРОМАХ</span>
+              {% else %}
+                <span class="chip dim">[PENDING] В РАБОТЕ</span>
+              {% endif %}
+            </td>
+            <td class="{{ 't-buy' if r.pnl_bp and r.pnl_bp > 0 else 't-sell' if r.pnl_bp and r.pnl_bp < 0 else 'dim' }}">
+              {% if r.pnl_bp is not none %}{{ "%+.1f"|format(r.pnl_bp) }} bp{% else %}<span class="dim">-</span>{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        {% else %}
+          <tr><td colspan="11" class="empty">Пока нет сохраненных почасовых рекомендаций. Нажмите «Сверить с фактом сейчас» или запустите top-up.</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+  <p class="help">Каждый час после закрытия очередной 1H свечи (при запуске <code>intraday_fetch.py --top-up</code> или по шедулеру), Atratus фиксирует рекомендации всех RL и ансамблевых моделей, а также сопоставляет предыдущие рекомендации с реальным движением следующего часа. <b>ПОПАДАНИЕ (HIT)</b> фиксируется, если цена пошла в сторону прогноза либо (при сигнале <code>WAIT PULLBACK</code>) совершила ожидаемый откат для более выгодного входа. <b>PnL (bp)</b> отражает чистый направленный результат в базисных пунктах (1 bp = 0.01%).</p>
 </section>
 
 <section class="panel fade">
@@ -43,7 +201,76 @@
   pattern drawn. Trend systems and hour-of-day effects were measured on hourly bars and do not pay; they are
   not shown.</p>
 </section>
+
 <script src="/static/echarts.min.js"></script>
 <script src="/static/js/ta_chart.js"></script>
 <script src="/static/js/ta_found.js"></script>
+
+<script>
+// Hourly Reconciliation and Interactive Filtering Logic
+(function() {
+  const reconcileBtn = document.getElementById('reconcile-btn');
+  const reconcileState = document.getElementById('reconcile-state');
+
+  if (reconcileBtn) {
+    reconcileBtn.addEventListener('click', async function() {
+      reconcileBtn.disabled = true;
+      if (reconcileState) reconcileState.textContent = 'Сверка с fakt-барами...';
+      try {
+        const resp = await fetch('/api/intraday/reconcile', { method: 'POST' });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const data = await resp.json();
+        if (reconcileState) {
+          reconcileState.textContent = `Готово: ${data.reconciled || 0} сверено, ${data.recorded || 0} новых записано. Обновление...`;
+        }
+        setTimeout(() => { window.location.reload(); }, 900);
+      } catch (err) {
+        if (reconcileState) reconcileState.textContent = 'Ошибка сверки: ' + err.message;
+        reconcileBtn.disabled = false;
+      }
+    });
+  }
+
+  // Interactive Table Filtering
+  const filterBtns = document.querySelectorAll('#hourly-outcome-filters button');
+  const catFilter = document.getElementById('hourly-cat-filter');
+  const searchInput = document.getElementById('hourly-asset-search');
+  const rows = document.querySelectorAll('#hourly-recs-table tbody tr');
+
+  let activeOutcome = 'all';
+
+  function applyFilters() {
+    const activeCat = (catFilter ? catFilter.value : '').toUpperCase();
+    const query = (searchInput ? searchInput.value.trim() : '').toUpperCase();
+
+    rows.forEach(tr => {
+      const outcome = tr.getAttribute('data-outcome');
+      const cat = (tr.getAttribute('data-cat') || '').toUpperCase();
+      const asset = (tr.getAttribute('data-asset') || '').toUpperCase();
+
+      let matchOutcome = (activeOutcome === 'all') || (outcome === activeOutcome);
+      let matchCat = !activeCat || (cat === activeCat);
+      let matchSearch = !query || asset.includes(query);
+
+      if (matchOutcome && matchCat && matchSearch) {
+        tr.style.display = '';
+      } else {
+        tr.style.display = 'none';
+      }
+    });
+  }
+
+  filterBtns.forEach(btn => {
+    btn.addEventListener('click', function() {
+      filterBtns.forEach(b => b.classList.remove('active'));
+      this.classList.add('active');
+      activeOutcome = this.getAttribute('data-filter') || 'all';
+      applyFilters();
+    });
+  });
+
+  if (catFilter) catFilter.addEventListener('change', applyFilters);
+  if (searchInput) searchInput.addEventListener('input', applyFilters);
+})();
+</script>
 {% endblock %}

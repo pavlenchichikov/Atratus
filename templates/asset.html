@@ -121,6 +121,30 @@
       <span class="stat-sub mono">{% if rl.intraday and rl.intraday.available %}{{ rl.intraday.side_label }} ({{ rl.intraday.source }}) &middot; bar {{ rl.intraday.bar_num }}/{{ rl.intraday.session_len }} &middot; wait {{ "%+.1f"|format(rl.intraday.wait_adv_bp) }} bp{% if rl.intraday.stale %} (stale){% endif %}{% else %}hourly Snell stopping envelope{% endif %}</span>
     </div>
   </div>
+  {% if hourly and hourly.evaluated > 0 %}
+  <div style="margin-top:14px; padding-top:10px; border-top:1px solid var(--border);">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <span class="mono" style="font-size:0.9em;">Hourly Hit Rate:
+        <b class="{{ 't-buy' if hourly.hit_rate >= 55.0 else 't-sell' if hourly.hit_rate < 45.0 else '' }}">
+          {{ hourly.hit_rate }}%
+        </b>
+        <span class="dim">({{ hourly.summary.hits }}/{{ hourly.evaluated }} &middot; mean {{ "%+.1f"|format(hourly.mean_bp) }} bp)</span>
+      </span>
+      <a href="/intraday#hourly-tracker-panel" class="dim mono" style="font-size:0.85em;">All hourly signals &rarr;</a>
+    </div>
+    {% if hourly.recent %}
+    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+      {% for hr in hourly.recent[:8] %}
+      <span class="chip mono" style="font-size:0.8em; padding:2px 6px;" title="Bar {{ hr.ts_fmt }} UTC &middot; {{ hr.intraday_decision }} &middot; {{ hr.pnl_bp }} bp">
+        {{ hr.ts_fmt[11:16] }}
+        <b class="{{ 't-buy' if hr.hit == 1 else 't-sell' if hr.hit == 0 else 'dim' }}">{{ hr.hit_label }}</b>
+        {% if hr.hit is not none %}<small class="dim">{{ "%+.0f"|format(hr.pnl_bp) }}bp</small>{% endif %}
+      </span>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
   <p class="help">Universal cross-asset RL layer: <b>Stateful DPG</b> learns a dynamic Shreve-Soner no-trade band to filter costly whipsaws; <b>Offline DoubleIQL</b> overrides the rules anchor only when both CatBoost Q-critics confirm positive net advantage; <b>Intraday 1H Stopping</b> times intra-session execution on 1H bars.</p>
 </section>
 {% endif %}

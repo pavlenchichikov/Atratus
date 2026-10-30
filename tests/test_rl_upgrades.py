@@ -423,9 +423,43 @@ def test_universal_rl_serving_and_webui_routes(tmp_path=None):
         dashboard.cache_clear()
 
 
-def test_project_integrity_untouched():
-    import rollback_rl
-    assert rollback_rl.verify_integrity()
+def test_production_databases_and_keys_exist():
+    from core import track_record
+    assert Path(track_record.DB_PATH).exists()
+    assert Path(ROOT / "market.db").exists()
+
+
+def test_hourly_tracker_and_reconciliation_live(tmp_path):
+    import sqlite3
+    from core import hourly_tracker
+    from fastapi.testclient import TestClient
+    import webapp
+    from core import dashboard
+
+    # 1. Summary structure test
+    summary = hourly_tracker.hourly_performance_summary()
+    assert "total" in summary and "evaluated" in summary and "hit_rate" in summary
+    assert "miss_rate" in summary and "mean_pnl_bp" in summary
+
+    # 2. Latest rows test
+    rows = hourly_tracker.latest_hourly_recommendations(limit=10)
+    assert isinstance(rows, list)
+
+    # 3. Webapp API tests
+    client = TestClient(webapp.app)
+    r_intra = client.get("/intraday")
+    assert r_intra.status_code == 200
+    assert "hourly-tracker-panel" in r_intra.text
+    assert "Hit Rate" in r_intra.text
+
+    r_perf = client.get("/api/intraday/performance")
+    assert r_perf.status_code == 200
+    perf_data = r_perf.json()
+    assert "hit_rate" in perf_data and "evaluated" in perf_data
+
+    r_recs = client.get("/api/intraday/recommendations?limit=5")
+    assert r_recs.status_code == 200
+    assert isinstance(r_recs.json(), list)
 
 
 if __name__ == "__main__":

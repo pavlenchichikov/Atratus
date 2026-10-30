@@ -67,7 +67,11 @@ def _slice_series(s, lo, hi):
     return out
 
 
-def _load_universal_daily_corpus():
+def _connect_ro(db_path):
+    """Open SQLite database strictly in read-only mode."""
+    import sqlite3
+    uri = Path(os.path.abspath(db_path)).as_uri() + "?mode=ro"
+    return sqlite3.connect(uri, uri=True)
     """Combine multi-year OOF session_split series (638 assets) + live prediction_log series (all 840+ assets)."""
     from core import rl_recommendations as rlr
     from rl_lab import eval_harness as eh
@@ -337,12 +341,11 @@ def train_step_iql(train_set, val_set):
 
 def train_step_intraday(combined_daily):
     from core import intraday_exec_rl as ier
-    from rl_lab.eval_harness import connect_ro
 
     t0 = time.time()
     print("[train_rl] step 3/3 — Training Universal Intraday 1H Optimal Stopping FQI across all assets...", flush=True)
 
-    with closing(connect_ro(INTRADAY_DB)) as con:
+    with closing(_connect_ro(INTRADAY_DB)) as con:
         tz_map = dict(con.execute("SELECT asset, tz FROM asset_tz").fetchall())
         max_ts_row = con.execute("SELECT MAX(ts) FROM bars_1h").fetchone()
         intraday_max_ts = max_ts_row[0] if max_ts_row else None
@@ -351,7 +354,7 @@ def train_step_intraday(combined_daily):
 
     def _extract_one(asset):
         s = combined_daily[asset]
-        with closing(connect_ro(INTRADAY_DB)) as con_w:
+        with closing(_connect_ro(INTRADAY_DB)) as con_w:
             # Recent ~2.5 years of hourly bars (~4,500 bars max) gives fast & fresh regime coverage across all assets
             rows = con_w.execute(
                 "SELECT ts, open, high, low, close, volume FROM bars_1h "

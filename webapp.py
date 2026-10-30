@@ -878,6 +878,33 @@ def api_intraday_topup_start():
     return {"started": ok, "why": why, **scan_runner.status("topup")}
 
 
+@app.get("/api/intraday/performance")
+def api_intraday_performance(cat: str = "all", asset: str = None, days: int = 30):
+    """Aggregated Hit Rate %, Miss Rate %, and alpha/PnL for hourly recommendations."""
+    return dashboard.hourly_performance(cat=cat, asset=asset, days=days)
+
+
+@app.get("/api/intraday/recommendations")
+def api_intraday_recommendations(cat: str = "all", outcome: str = "all", asset: str = None, limit: int = 120):
+    """Latest hourly model recommendations and fact evaluation outcomes."""
+    return dashboard.hourly_recommendations(cat=cat, outcome=outcome, asset=asset, limit=limit)
+
+
+@app.post("/api/intraday/reconcile")
+def api_intraday_reconcile():
+    """Immediately reconcile pending hourly recommendations with latest closed 1h bars."""
+    from core import hourly_tracker
+    reconciled = hourly_tracker.reconcile_hourly_outcomes()
+    recorded = hourly_tracker.record_live_hourly_recommendations()
+    try:
+        dashboard.hourly_performance.clear()
+        dashboard.hourly_recommendations.clear()
+    except Exception:
+        pass
+    summary = dashboard.hourly_performance()
+    return {"status": "ok", "reconciled": reconciled, "recorded": recorded, "summary": summary}
+
+
 @app.get("/intraday", response_class=HTMLResponse)
 def intraday_page(request: Request):
     import intraday_fetch
@@ -889,7 +916,14 @@ def intraday_page(request: Request):
         last = None
     fmt = lambda ts: ts[:16].replace("T", " ") if ts else ts
     meta = {**meta, "bars_through": fmt(meta.get("bars_through"))} if meta else meta
-    return templates.TemplateResponse(request, "intraday.html", {"meta": meta, "last_bar": fmt(last)})
+    hourly_summary = dashboard.hourly_performance()
+    hourly_rows = dashboard.hourly_recommendations(limit=100)
+    return templates.TemplateResponse(request, "intraday.html", {
+        "meta": meta,
+        "last_bar": fmt(last),
+        "hourly_summary": hourly_summary,
+        "hourly_rows": hourly_rows,
+    })
 
 
 @app.get("/asset/{name}", response_class=HTMLResponse)
@@ -1101,6 +1135,7 @@ def asset_page(request: Request, name: str):
         "analyst_intraday": _analyst_intraday_for_asset(name),
         "rl": dashboard.rl_for_asset(name),
         "rl_status": dashboard.rl_status(),
+        "hourly": dashboard.hourly_for_asset(name),
     })
 
 

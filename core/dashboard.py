@@ -1025,3 +1025,43 @@ def rl_status():
     except Exception:
         return {"ready": False, "models": {"dpg": False, "iql": False, "intraday": False},
                 "trained_at": None, "age_days": None, "stale": False, "meta": {}}
+
+
+@ttl_cache(60, stale_ok=True)
+def hourly_performance(cat="all", asset=None, days=30):
+    """Aggregated Hit Rate %, Miss Rate %, and PnL productivity of hourly recommendations."""
+    try:
+        from core import hourly_tracker
+        return hourly_tracker.hourly_performance_summary(cat=cat, asset=asset, days=days)
+    except Exception:
+        return {
+            "total": 0, "evaluated": 0, "pending": 0, "hits": 0, "misses": 0,
+            "hit_rate": 0.0, "miss_rate": 0.0, "mean_pnl_bp": 0.0, "total_pnl_bp": 0.0,
+            "by_model": [], "by_cat": [], "top_assets": []
+        }
+
+
+@ttl_cache(60, stale_ok=True)
+def hourly_recommendations(cat="all", outcome="all", asset=None, limit=120):
+    """Latest hourly model recommendations with actual fact outcomes."""
+    try:
+        from core import hourly_tracker
+        return hourly_tracker.latest_hourly_recommendations(limit=limit, cat=cat, outcome=outcome, asset=asset)
+    except Exception:
+        return []
+
+
+def hourly_for_asset(asset, limit=20):
+    """Hourly performance summary and recent hourly outcomes for an individual asset."""
+    try:
+        from core import hourly_tracker
+        return hourly_tracker.hourly_record_for_asset(asset, limit=limit)
+    except Exception:
+        return {
+            "summary": {"total": 0, "evaluated": 0, "pending": 0, "hits": 0, "misses": 0, "hit_rate": 0.0, "mean_pnl_bp": 0.0},
+            "recent": [],
+            "hit_rate": 0.0,
+            "evaluated": 0,
+            "mean_bp": 0.0
+        }
+

@@ -7,7 +7,8 @@ retries and the SOCKS5 fallback are inherited rather than rewritten.
 """
 import os
 import sqlite3
-from datetime import UTC, datetime
+from datetime import datetime, timezone
+UTC = timezone.utc
 from zoneinfo import ZoneInfo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -392,7 +393,24 @@ def main(argv=None):
                    help="every asset from the beginning; slow, heals everything")
     ap.add_argument("--assets", default=None,
                     help="comma-separated subset, for a smoke run")
+    ap.add_argument("--reconcile-only", action="store_true",
+                    help="only reconcile past hourly recommendations against actual outcomes")
+    ap.add_argument("--backfill-tracker", action="store_true",
+                    help="backfill hourly tracker history across recent sessions")
     args = ap.parse_args(argv)
+
+    if args.reconcile_only:
+        from core import hourly_tracker
+        reconciled = hourly_tracker.reconcile_hourly_outcomes()
+        recorded = hourly_tracker.record_live_hourly_recommendations()
+        print(f"Hourly RL tracker: {reconciled} reconciled, {recorded} recorded.")
+        return 0
+
+    if args.backfill_tracker:
+        from core import hourly_tracker
+        res = hourly_tracker.backfill_recent_hourly_history()
+        print(f"Hourly RL tracker backfill completed: {res} entries processed.")
+        return 0
 
     assets = ([a.strip().upper() for a in args.assets.split(",") if a.strip()]
               if args.assets else list(config.FULL_ASSET_MAP))
@@ -406,6 +424,16 @@ def main(argv=None):
           % (mode, added, skipped, len(bad)))
     if bad:
         print("errors: %s" % ", ".join(bad[:20]))
+
+    # Hourly RL tracker: reconcile past recommendations with freshly added bars and record new recommendations
+    try:
+        from core import hourly_tracker
+        reconciled = hourly_tracker.reconcile_hourly_outcomes()
+        recorded = hourly_tracker.record_live_hourly_recommendations()
+        print(f"Hourly RL tracker: {reconciled} past recommendations reconciled, {recorded} new hourly recommendations recorded.")
+    except Exception as exc:
+        print(f"Hourly RL tracker hook notice: {exc}")
+
     return 0
 
 

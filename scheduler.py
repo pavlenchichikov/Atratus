@@ -27,6 +27,7 @@ DEFAULT_CONFIG = {
         "news_scan": {"script": "news_analyzer.py", "interval_hours": 3, "enabled": True},
         "regime_check": {"script": "regime_detector.py", "interval_hours": 6, "enabled": True},
         "rl_retrain": {"script": "train_rl.py", "interval_hours": 168, "enabled": True},
+        "hourly_update": {"script": "intraday_fetch.py", "args": ["--top-up"], "interval_hours": 1, "enabled": True},
     }
 }
 
