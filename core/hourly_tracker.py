@@ -33,37 +33,48 @@ def _connect_db(path=None, ro=False):
 
 def ensure_hourly_tables(con):
     """Create `hourly_recommendations_log` and indexes if not present."""
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS hourly_recommendations_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ts TEXT,
-            date TEXT,
-            asset TEXT,
-            cat TEXT,
-            price REAL,
-            consensus TEXT,
-            side INTEGER,
-            dpg_action TEXT,
-            iql_action TEXT,
-            intraday_decision TEXT,
-            wait_adv_bp REAL,
-            raw_prob REAL,
-            target_price REAL,
-            stop_price REAL,
-            next_1h_price REAL,
-            next_1h_ret REAL,
-            session_close_price REAL,
-            session_ret REAL,
-            hit INTEGER,
-            pnl_bp REAL,
-            evaluated_at TEXT,
-            UNIQUE(asset, ts)
-        );
-    """)
-    con.execute("CREATE INDEX IF NOT EXISTS idx_hr_asset_ts ON hourly_recommendations_log (asset, ts);")
-    con.execute("CREATE INDEX IF NOT EXISTS idx_hr_hit ON hourly_recommendations_log (hit);")
-    con.execute("CREATE INDEX IF NOT EXISTS idx_hr_date ON hourly_recommendations_log (date);")
-    con.commit()
+    try:
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS hourly_recommendations_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT,
+                date TEXT,
+                asset TEXT,
+                cat TEXT,
+                price REAL,
+                consensus TEXT,
+                side INTEGER,
+                dpg_action TEXT,
+                iql_action TEXT,
+                intraday_decision TEXT,
+                wait_adv_bp REAL,
+                raw_prob REAL,
+                target_price REAL,
+                stop_price REAL,
+                next_1h_price REAL,
+                next_1h_ret REAL,
+                session_close_price REAL,
+                session_ret REAL,
+                hit INTEGER,
+                pnl_bp REAL,
+                evaluated_at TEXT,
+                UNIQUE(asset, ts)
+            );
+        """)
+        con.execute("CREATE INDEX IF NOT EXISTS idx_hr_asset_ts ON hourly_recommendations_log (asset, ts);")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_hr_hit ON hourly_recommendations_log (hit);")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_hr_date ON hourly_recommendations_log (date);")
+        con.commit()
+    except sqlite3.OperationalError:
+        pass
+
+
+def _has_hourly_table(con):
+    try:
+        r = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hourly_recommendations_log'").fetchone()
+        return bool(r)
+    except sqlite3.Error:
+        return False
 
 
 def _normalize_iso_ts(ts_str):
@@ -253,8 +264,13 @@ def hourly_performance_summary(db_path=None, cat="all", asset=None, days=30):
     """Aggregate comprehensive Hit Rate %, Miss Rate %, and PnL productivity statistics."""
     mkt_db = db_path or MARKET_DB
     with closing(_connect_db(mkt_db, ro=True)) as con:
-        ensure_hourly_tables(con)
         con.row_factory = sqlite3.Row
+        if not _has_hourly_table(con):
+            return {
+                "total": 0, "evaluated": 0, "pending": 0, "hits": 0, "misses": 0,
+                "hit_rate": 0.0, "miss_rate": 0.0, "mean_pnl_bp": 0.0, "total_pnl_bp": 0.0,
+                "by_model": [], "by_cat": [], "top_assets": [],
+            }
 
         where_clauses = ["1=1"]
         params = []
@@ -396,8 +412,9 @@ def latest_hourly_recommendations(db_path=None, limit=120, cat="all", outcome="a
     """Retrieve newest hourly recommendations with their actual fact results for WebUI."""
     mkt_db = db_path or MARKET_DB
     with closing(_connect_db(mkt_db, ro=True)) as con:
-        ensure_hourly_tables(con)
         con.row_factory = sqlite3.Row
+        if not _has_hourly_table(con):
+            return []
 
         where_clauses = ["1=1"]
         params = []

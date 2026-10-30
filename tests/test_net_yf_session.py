@@ -23,6 +23,10 @@ def test_a_live_proxy_is_handed_to_yfinance_not_to_the_caller(monkeypatch):
     proxies = {"http": "socks5://127.0.0.1:1080",
                "https": "socks5://127.0.0.1:1080"}
     monkeypatch.setattr(net, "proxies_for", lambda route="auto": proxies)
-    monkeypatch.setattr(yf.config.network, "proxy", None, raising=False)
-    assert net.yf_session() is None
-    assert yf.config.network.proxy == proxies
+    orig_proxy = getattr(yf.config.network, "proxy", None)
+    try:
+        yf.config.network.proxy = None
+        assert net.yf_session() is None
+        assert yf.config.network.proxy == proxies
+    finally:
+        yf.config.network.proxy = orig_proxy

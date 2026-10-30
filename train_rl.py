@@ -75,11 +75,12 @@ def _connect_ro(db_path):
 def _load_universal_daily_corpus():
     """Combine multi-year OOF session_split series (638 assets) + live prediction_log series (all 840+ assets)."""
     from core import rl_recommendations as rlr
-    from rl_lab import eval_harness as eh
 
     combined = {}
     # 1. Multi-year OOF history where available
     try:
+        from rl_lab import eval_harness as eh
+
         oof_series = eh.get_cached_session_series()
         for asset, s in oof_series.items():
             s_copy = dict(s)
