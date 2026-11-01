@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 
 namespace Atratus.Launcher
 {
@@ -19,11 +21,21 @@ namespace Atratus.Launcher
             string rootDir = AppDomain.CurrentDomain.BaseDirectory;
             Directory.SetCurrentDirectory(rootDir);
 
+            // Handle CLI flags if any
+            if (args != null && args.Length > 0)
+            {
+                if (args[0].Equals("--ru", StringComparison.OrdinalIgnoreCase)) Loc.SetLanguage(AppLanguage.RU);
+                if (args[0].Equals("--en", StringComparison.OrdinalIgnoreCase)) Loc.SetLanguage(AppLanguage.EN);
+            }
+
             while (true)
             {
                 RenderMenu();
                 Console.ForegroundColor = ConsoleColor.White;
-                Console.Write("\n Select option (or 0 to exit): ");
+                string prompt = Loc.CurrentLanguage == AppLanguage.RU
+                    ? "\n Введите код команды (или LANG для смены языка, 0 для выхода): "
+                    : "\n Enter command code (or LANG to toggle language, 0 to exit): ";
+                Console.Write(prompt);
                 string input = Console.ReadLine();
 
                 if (string.IsNullOrWhiteSpace(input)) continue;
@@ -31,13 +43,25 @@ namespace Atratus.Launcher
 
                 if (input == "0" || input.Equals("exit", StringComparison.OrdinalIgnoreCase) || input.Equals("q", StringComparison.OrdinalIgnoreCase))
                 {
-                    Console.WriteLine("Exiting Atratus Terminal. Goodbye.");
+                    string bye = Loc.CurrentLanguage == AppLanguage.RU
+                        ? "\nЗавершение работы терминала Atratus. До свидания!"
+                        : "\nExiting Atratus Terminal. Goodbye!";
+                    Console.WriteLine(bye);
                     break;
+                }
+
+                if (input.Equals("lang", StringComparison.OrdinalIgnoreCase))
+                {
+                    Loc.ToggleLanguage();
+                    continue;
                 }
 
                 ExecuteChoice(input, rootDir);
                 Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.WriteLine("\n[Press Enter to return to menu]");
+                string retPrompt = Loc.CurrentLanguage == AppLanguage.RU
+                    ? "\n[Нажмите Enter для возврата в главное меню]"
+                    : "\n[Press Enter to return to main menu]";
+                Console.WriteLine(retPrompt);
                 Console.ReadLine();
             }
         }
@@ -46,7 +70,7 @@ namespace Atratus.Launcher
         {
             Console.Clear();
             Console.ForegroundColor = ConsoleColor.Cyan;
-            Console.WriteLine("===============================================================================");
+            Console.WriteLine("=========================================================================================");
             Console.ForegroundColor = ConsoleColor.Green;
             Console.WriteLine(@"   /\                 _____ _____  _____ _____ ");
             Console.WriteLine(@"  /  \   .-'''-.     |  _  |_   _||  _  |  _  |");
@@ -55,36 +79,38 @@ namespace Atratus.Launcher
             Console.WriteLine(@"  /__\  \(o o ) |  \ |_| |_| |_|  |_| |_|_| |_|");
             Console.WriteLine(@"       \  ^   / ");
             Console.ForegroundColor = ConsoleColor.Cyan;
-            Console.WriteLine("                A T R A T U S   T E R M I N A L");
+            Console.WriteLine("                A T R A T U S   T E R M I N A L   //   Q U A N T   H U B");
             Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("          Multi-Model Universal RL & Quant Intelligence Hub");
+            Console.WriteLine(string.Format("          {0}", Loc.AppSubtitle));
             Console.ForegroundColor = ConsoleColor.Cyan;
-            Console.WriteLine("===============================================================================");
+            Console.WriteLine("=========================================================================================");
 
             List<CommandItem> commands = CommandRegistry.GetCommands();
             string currentCategory = "";
 
             foreach (CommandItem item in commands)
             {
-                if (item.Category != currentCategory)
+                if (item.CategoryTitle != currentCategory)
                 {
-                    currentCategory = item.Category;
+                    currentCategory = item.CategoryTitle;
                     Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("\n  --- " + currentCategory.ToUpper() + " ---");
+                    Console.WriteLine(string.Format("\n  --- {0} ---", currentCategory.ToUpper()));
                 }
 
-                Console.ForegroundColor = ConsoleColor.Green;
+                Console.ForegroundColor = item.IsService ? ConsoleColor.Magenta : ConsoleColor.Green;
                 Console.Write(string.Format("    [{0}]", item.Id.PadRight(4)));
                 Console.ForegroundColor = ConsoleColor.White;
-                Console.Write(string.Format(" {0}", item.Name.PadRight(28)));
+                Console.Write(string.Format(" {0}", item.Name.PadRight(34)));
                 Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.WriteLine(string.Format("- {0}", item.Description));
+                Console.WriteLine(string.Format("· {0}", item.Description));
             }
 
             Console.ForegroundColor = ConsoleColor.Cyan;
-            Console.WriteLine("\n===============================================================================");
+            Console.WriteLine("\n=========================================================================================");
+            Console.ForegroundColor = ConsoleColor.DarkCyan;
+            Console.Write(string.Format("    [LANG] {0}    ", Loc.CurrentLanguage == AppLanguage.RU ? "Язык интерфейса: RU (нажмите для смены на EN)" : "Active Language: EN (press to switch to RU)"));
             Console.ForegroundColor = ConsoleColor.DarkYellow;
-            Console.WriteLine("    [0   ] Exit Terminal");
+            Console.WriteLine(string.Format("[0   ] {0}", Loc.CurrentLanguage == AppLanguage.RU ? "Выход из программы" : "Exit Terminal"));
         }
 
         static void ExecuteChoice(string input, string rootDir)
@@ -95,19 +121,58 @@ namespace Atratus.Launcher
             if (selected == null)
             {
                 Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine(string.Format("\n[ERROR] Unknown command code: '{0}'. Please select from menu.", input));
+                string errMsg = Loc.CurrentLanguage == AppLanguage.RU
+                    ? string.Format("\n[ОШИБКА] Неизвестная команда: '{0}'. Пожалуйста, выберите код из меню выше.", input)
+                    : string.Format("\n[ERROR] Unknown command code: '{0}'. Please select from menu above.", input);
+                Console.WriteLine(errMsg);
                 return;
             }
 
             string pyPath = CommandRegistry.ResolvePython(selected.Env);
 
             Console.ForegroundColor = ConsoleColor.Cyan;
-            Console.WriteLine(string.Format("\n>>> Launching: {0}", selected.Name));
+            Console.WriteLine(string.Format("\n>>> [LAUNCH]: {0}", selected.Name));
             Console.ForegroundColor = ConsoleColor.DarkGray;
             Console.WriteLine(string.Format("    Interpreter: {0}", pyPath));
             Console.WriteLine(string.Format("    Command:     {0}", selected.Command));
             Console.WriteLine(string.Format("    Workspace:   {0}", rootDir));
-            Console.WriteLine("-------------------------------------------------------------------------------");
+
+            if (selected.Id.Equals("WU", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.ForegroundColor = ConsoleColor.Green;
+                Console.WriteLine(Loc.WebUiAutoPrompt);
+                Console.ResetColor();
+
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    bool launched = false;
+                    for (int i = 0; i < 40; i++)
+                    {
+                        Thread.Sleep(300);
+                        try
+                        {
+                            using (TcpClient client = new TcpClient())
+                            {
+                                IAsyncResult ar = client.BeginConnect("127.0.0.1", 8000, null, null);
+                                if (ar.AsyncWaitHandle.WaitOne(200) && client.Connected)
+                                {
+                                    client.EndConnect(ar);
+                                    Process.Start("http://127.0.0.1:8000");
+                                    launched = true;
+                                    break;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                    if (!launched)
+                    {
+                        try { Process.Start("http://127.0.0.1:8000"); } catch { }
+                    }
+                });
+            }
+
+            Console.WriteLine("-----------------------------------------------------------------------------------------");
             Console.ResetColor();
 
             try
@@ -124,6 +189,9 @@ namespace Atratus.Launcher
                     StandardOutputEncoding = Encoding.UTF8,
                     StandardErrorEncoding = Encoding.UTF8
                 };
+
+                psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+                psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
 
                 using (Process proc = new Process { StartInfo = psi })
                 {
@@ -174,7 +242,7 @@ namespace Atratus.Launcher
                     Console.WriteLine("\n[Ctrl+C] Stopping current process...");
                     Console.ResetColor();
                     currentProcess.Kill();
-                    e.Cancel = true; // Prevent exiting CLI launcher itself
+                    e.Cancel = true;
                 }
                 catch { }
             }
