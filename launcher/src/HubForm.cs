@@ -14,8 +14,9 @@ namespace Atratus.Launcher
     {
         private Panel topPanel;
         private Panel categorySidebar;
+        private FlowLayoutPanel categoryListPanel;
         private Panel middlePanel;
-        private Panel cardsContainer;
+        private FlowLayoutPanel cardsContainer;
         private Panel rightTerminalPanel;
         private TextBox txtSearch;
         private Label lblTitle;
@@ -43,7 +44,9 @@ namespace Atratus.Launcher
             this.rootDir = AppDomain.CurrentDomain.BaseDirectory;
             Directory.SetCurrentDirectory(this.rootDir);
 
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+            // Prevent WinForms font scaling calculation errors on 125%/150% DPI
+            this.AutoScaleMode = AutoScaleMode.None;
+            this.DoubleBuffered = true;
 
             InitializeComponents();
             SetupTimer();
@@ -52,8 +55,8 @@ namespace Atratus.Launcher
         private void InitializeComponents()
         {
             this.Text = "ATRATUS CONTROL HUB - Universal Quantitative Platform";
-            this.Size = new Size(1360, 860);
-            this.MinimumSize = new Size(1100, 700);
+            this.Size = new Size(1380, 880);
+            this.MinimumSize = new Size(1150, 720);
             this.StartPosition = FormStartPosition.CenterScreen;
             this.BackColor = Color.FromArgb(13, 17, 23);
             this.ForeColor = Color.FromArgb(240, 246, 252);
@@ -73,22 +76,25 @@ namespace Atratus.Launcher
             }
             catch { }
 
-            // 1. TOP HEADER PANEL
+            // =========================================================================
+            // 1. TOP HEADER PANEL (Dock Top, Height 84px)
+            // =========================================================================
             topPanel = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 72,
+                Height = 84,
                 BackColor = Color.FromArgb(22, 27, 34),
                 Padding = new Padding(20, 10, 20, 10)
             };
 
+            // Left brand titles
             lblTitle = new Label
             {
                 Text = Loc.AppTitle,
-                Font = new Font("Segoe UI", 15f, FontStyle.Bold),
+                Font = new Font("Segoe UI", 16f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(46, 224, 166),
                 AutoSize = true,
-                Location = new Point(18, 12)
+                Location = new Point(18, 14)
             };
 
             lblSubtitle = new Label
@@ -97,7 +103,18 @@ namespace Atratus.Launcher
                 Font = new Font("Segoe UI", 9f, FontStyle.Regular),
                 ForeColor = Color.FromArgb(139, 148, 158),
                 AutoSize = true,
-                Location = new Point(20, 42)
+                Location = new Point(20, 48)
+            };
+
+            topPanel.Controls.Add(lblTitle);
+            topPanel.Controls.Add(lblSubtitle);
+
+            // Right controls container
+            Panel topRightPanel = new Panel
+            {
+                Dock = DockStyle.Right,
+                Width = 560,
+                BackColor = Color.FromArgb(22, 27, 34)
             };
 
             lblWebStatus = new Label
@@ -106,8 +123,7 @@ namespace Atratus.Launcher
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(210, 153, 34),
                 AutoSize = true,
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(810, 24)
+                Location = new Point(10, 28)
             };
 
             btnLang = new Button
@@ -117,9 +133,8 @@ namespace Atratus.Launcher
                 BackColor = Color.FromArgb(33, 38, 45),
                 ForeColor = Color.FromArgb(88, 166, 255),
                 FlatStyle = FlatStyle.Flat,
-                Size = new Size(110, 36),
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(990, 17),
+                Size = new Size(110, 38),
+                Location = new Point(205, 20),
                 Cursor = Cursors.Hand
             };
             btnLang.FlatAppearance.BorderSize = 1;
@@ -137,9 +152,8 @@ namespace Atratus.Launcher
                 BackColor = Color.FromArgb(35, 134, 54),
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
-                Size = new Size(215, 36),
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(1115, 17),
+                Size = new Size(225, 38),
+                Location = new Point(325, 20),
                 Cursor = Cursors.Hand
             };
             btnOpenBrowser.FlatAppearance.BorderSize = 0;
@@ -148,38 +162,55 @@ namespace Atratus.Launcher
                 try { Process.Start("http://127.0.0.1:8000"); } catch { }
             };
 
-            topPanel.Controls.Add(lblTitle);
-            topPanel.Controls.Add(lblSubtitle);
-            topPanel.Controls.Add(lblWebStatus);
-            topPanel.Controls.Add(btnLang);
-            topPanel.Controls.Add(btnOpenBrowser);
+            topRightPanel.Controls.Add(lblWebStatus);
+            topRightPanel.Controls.Add(btnLang);
+            topRightPanel.Controls.Add(btnOpenBrowser);
+            topPanel.Controls.Add(topRightPanel);
 
-            // 2. CATEGORY SIDEBAR (LEFT, Width 220px)
+            // =========================================================================
+            // 2. CATEGORY SIDEBAR (Dock Left, Width 230px)
+            // =========================================================================
             categorySidebar = new Panel
             {
                 Dock = DockStyle.Left,
-                Width = 220,
+                Width = 230,
                 BackColor = Color.FromArgb(13, 17, 23),
-                Padding = new Padding(8, 12, 8, 12)
+                Padding = new Padding(10, 10, 10, 10)
             };
 
             lblCatHeader = new Label
             {
                 Text = Loc.SectionHeader,
-                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(88, 166, 255),
-                Location = new Point(12, 10),
-                Size = new Size(195, 20)
+                Dock = DockStyle.Top,
+                Height = 32,
+                TextAlign = ContentAlignment.MiddleLeft
             };
+
+            categoryListPanel = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoScroll = true,
+                BackColor = Color.FromArgb(13, 17, 23),
+                Padding = new Padding(0, 4, 0, 4)
+            };
+
+            // Order: Fill added FIRST, Top added SECOND so Top docks cleanly above Fill
+            categorySidebar.Controls.Add(categoryListPanel);
             categorySidebar.Controls.Add(lblCatHeader);
 
             BuildCategorySidebar();
 
-            // 3. MIDDLE PANEL: COMMAND CARDS (Width 470px)
+            // =========================================================================
+            // 3. MIDDLE PANEL: COMMAND CARDS (Dock Left, Width 490px)
+            // =========================================================================
             middlePanel = new Panel
             {
                 Dock = DockStyle.Left,
-                Width = 470,
+                Width = 490,
                 BackColor = Color.FromArgb(18, 22, 28),
                 Padding = new Padding(12)
             };
@@ -187,8 +218,8 @@ namespace Atratus.Launcher
             Panel searchPanel = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 46,
-                Padding = new Padding(0, 0, 0, 8)
+                Height = 50,
+                Padding = new Padding(2, 2, 2, 8)
             };
 
             txtSearch = new TextBox
@@ -196,7 +227,7 @@ namespace Atratus.Launcher
                 Dock = DockStyle.Fill,
                 BackColor = Color.FromArgb(28, 33, 40),
                 ForeColor = Color.FromArgb(240, 246, 252),
-                Font = new Font("Segoe UI", 10.5f, FontStyle.Regular),
+                Font = new Font("Segoe UI", 11f, FontStyle.Regular),
                 BorderStyle = BorderStyle.FixedSingle
             };
             txtSearch.TextChanged += delegate
@@ -212,28 +243,35 @@ namespace Atratus.Launcher
                 }
             };
             searchPanel.Controls.Add(txtSearch);
-            middlePanel.Controls.Add(searchPanel);
 
-            cardsContainer = new Panel
+            cardsContainer = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
                 AutoScroll = true,
-                BackColor = Color.FromArgb(18, 22, 28)
+                BackColor = Color.FromArgb(18, 22, 28),
+                Padding = new Padding(2, 6, 4, 12)
             };
-            middlePanel.Controls.Add(cardsContainer);
 
-            // 4. RIGHT PANEL: LIVE EXECUTION TERMINAL
+            // Order: Fill added FIRST, Top added SECOND so Search docks cleanly above Cards
+            middlePanel.Controls.Add(cardsContainer);
+            middlePanel.Controls.Add(searchPanel);
+
+            // =========================================================================
+            // 4. RIGHT PANEL: LIVE EXECUTION TERMINAL (Dock Fill)
+            // =========================================================================
             rightTerminalPanel = new Panel
             {
                 Dock = DockStyle.Fill,
                 BackColor = Color.FromArgb(9, 13, 19),
-                Padding = new Padding(14)
+                Padding = new Padding(12)
             };
 
             Panel terminalToolbar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 44,
+                Height = 46,
                 BackColor = Color.FromArgb(18, 22, 28),
                 Padding = new Padding(10, 6, 10, 6)
             };
@@ -244,7 +282,7 @@ namespace Atratus.Launcher
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(139, 148, 158),
                 AutoSize = true,
-                Location = new Point(10, 11)
+                Location = new Point(10, 12)
             };
 
             btnStop = new Button
@@ -254,9 +292,9 @@ namespace Atratus.Launcher
                 BackColor = Color.FromArgb(218, 54, 51),
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
-                Size = new Size(115, 28),
+                Size = new Size(120, 30),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(terminalToolbar.Width - 365, 7),
+                Location = new Point(terminalToolbar.Width - 375, 7),
                 Cursor = Cursors.Hand,
                 Enabled = false
             };
@@ -270,9 +308,9 @@ namespace Atratus.Launcher
                 BackColor = Color.FromArgb(33, 38, 45),
                 ForeColor = Color.FromArgb(240, 246, 252),
                 FlatStyle = FlatStyle.Flat,
-                Size = new Size(110, 28),
+                Size = new Size(115, 30),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(terminalToolbar.Width - 240, 7),
+                Location = new Point(terminalToolbar.Width - 245, 7),
                 Cursor = Cursors.Hand
             };
             btnCopy.FlatAppearance.BorderSize = 1;
@@ -294,9 +332,9 @@ namespace Atratus.Launcher
                 BackColor = Color.FromArgb(33, 38, 45),
                 ForeColor = Color.FromArgb(240, 246, 252),
                 FlatStyle = FlatStyle.Flat,
-                Size = new Size(100, 28),
+                Size = new Size(105, 30),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(terminalToolbar.Width - 115, 7),
+                Location = new Point(terminalToolbar.Width - 120, 7),
                 Cursor = Cursors.Hand
             };
             btnClear.FlatAppearance.BorderSize = 1;
@@ -319,10 +357,13 @@ namespace Atratus.Launcher
                 DetectUrls = true
             };
 
+            // Order: Fill added FIRST, Top added SECOND so Toolbar docks cleanly above Log
             rightTerminalPanel.Controls.Add(txtLog);
             rightTerminalPanel.Controls.Add(terminalToolbar);
 
+            // =========================================================================
             // 5. BOTTOM STATUS STRIP
+            // =========================================================================
             statusStrip = new StatusStrip
             {
                 BackColor = Color.FromArgb(22, 27, 34),
@@ -334,11 +375,15 @@ namespace Atratus.Launcher
             };
             statusStrip.Items.Add(lblFooterStatus);
 
+            // =========================================================================
+            // 6. FORM CONTROL ADDITION IN PROPER DOCK ORDER:
+            // Order: Fill (Right), Left 2 (Middle), Left 1 (Sidebar), Bottom (Status), Top (Header)
+            // =========================================================================
             this.Controls.Add(rightTerminalPanel);
             this.Controls.Add(middlePanel);
             this.Controls.Add(categorySidebar);
-            this.Controls.Add(topPanel);
             this.Controls.Add(statusStrip);
+            this.Controls.Add(topPanel);
 
             RenderCards(activeCategory, "");
             AppendWelcomeLog();
@@ -367,12 +412,8 @@ namespace Atratus.Launcher
 
         private void BuildCategorySidebar()
         {
-            categorySidebar.SuspendLayout();
-
-            foreach (Button b in categoryButtons)
-            {
-                categorySidebar.Controls.Remove(b);
-            }
+            categoryListPanel.SuspendLayout();
+            categoryListPanel.Controls.Clear();
             categoryButtons.Clear();
 
             string[][] cats = (Loc.CurrentLanguage == AppLanguage.RU)
@@ -399,7 +440,6 @@ namespace Atratus.Launcher
                     new string[] { "all", "★ All Commands (All)" }
                 };
 
-            int y = 35;
             foreach (string[] cat in cats)
             {
                 string catId = cat[0];
@@ -408,12 +448,12 @@ namespace Atratus.Launcher
                 Button catBtn = new Button
                 {
                     Text = "  " + catTitle,
-                    Location = new Point(6, y),
                     Size = new Size(205, 42),
+                    Margin = new Padding(0, 0, 0, 5),
                     FlatStyle = FlatStyle.Flat,
                     BackColor = (catId == activeCategory) ? Color.FromArgb(33, 38, 45) : Color.FromArgb(13, 17, 23),
                     ForeColor = (catId == activeCategory) ? Color.FromArgb(46, 224, 166) : Color.FromArgb(201, 209, 217),
-                    Font = new Font("Segoe UI", 9.5f, FontStyle.Regular),
+                    Font = (catId == activeCategory) ? new Font("Segoe UI", 9.5f, FontStyle.Bold) : new Font("Segoe UI", 9.5f, FontStyle.Regular),
                     TextAlign = ContentAlignment.MiddleLeft,
                     Cursor = Cursors.Hand,
                     Tag = catId
@@ -430,11 +470,10 @@ namespace Atratus.Launcher
                 };
 
                 categoryButtons.Add(catBtn);
-                categorySidebar.Controls.Add(catBtn);
-                y += 46;
+                categoryListPanel.Controls.Add(catBtn);
             }
 
-            categorySidebar.ResumeLayout();
+            categoryListPanel.ResumeLayout();
         }
 
         private void HighlightCategoryButton(string activeId)
@@ -484,26 +523,24 @@ namespace Atratus.Launcher
                 }
             }
 
-            int cardY = 8;
             foreach (CommandItem item in filtered)
             {
-                Panel card = CreateCommandCard(item, cardY);
+                Panel card = CreateCommandCard(item);
                 cardsContainer.Controls.Add(card);
-                cardY += 80;
             }
 
             cardsContainer.ResumeLayout();
         }
 
-        private Panel CreateCommandCard(CommandItem item, int y)
+        private Panel CreateCommandCard(CommandItem item)
         {
             Panel card = new Panel
             {
-                Location = new Point(6, y),
-                Size = new Size(436, 74),
+                Size = new Size(454, 92),
+                Margin = new Padding(0, 0, 0, 8),
                 BackColor = Color.FromArgb(22, 27, 34),
                 Cursor = Cursors.Hand,
-                Padding = new Padding(8)
+                Padding = new Padding(10)
             };
 
             Color badgeBg = Color.FromArgb(33, 38, 45);
@@ -516,6 +553,7 @@ namespace Atratus.Launcher
             else if (item.Category == "research") { badgeBg = Color.FromArgb(40, 30, 55); badgeFg = Color.FromArgb(190, 140, 255); }
             else if (item.Category == "services") { badgeBg = Color.FromArgb(25, 30, 35); badgeFg = Color.FromArgb(140, 210, 170); }
 
+            // Badge with Short Code
             Label lblBadge = new Label
             {
                 Text = item.Id,
@@ -523,10 +561,11 @@ namespace Atratus.Launcher
                 BackColor = badgeBg,
                 ForeColor = badgeFg,
                 TextAlign = ContentAlignment.MiddleCenter,
-                Size = new Size(48, 30),
-                Location = new Point(8, 8)
+                Size = new Size(52, 34),
+                Location = new Point(10, 12)
             };
 
+            // Tag Pill (Top Right)
             Label lblTag = new Label
             {
                 Text = item.Tag,
@@ -534,27 +573,29 @@ namespace Atratus.Launcher
                 ForeColor = Color.FromArgb(139, 148, 158),
                 BackColor = Color.FromArgb(30, 36, 44),
                 TextAlign = ContentAlignment.MiddleCenter,
-                Size = new Size(54, 18),
-                Location = new Point(372, 8)
+                Size = new Size(54, 20),
+                Location = new Point(card.Width - 64, 10)
             };
 
+            // Title (Top row: Height 22, AutoEllipsis ensures single-line fit with zero wrapping into description)
             Label lblName = new Label
             {
                 Text = item.Name,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(240, 246, 252),
-                Location = new Point(64, 8),
-                Size = new Size(300, 20),
+                Location = new Point(70, 10),
+                Size = new Size(card.Width - 140, 22),
                 AutoEllipsis = true
             };
 
+            // Description (Bottom row: starts at y=38, giving clean 6px margin below title)
             Label lblDesc = new Label
             {
                 Text = item.Description,
-                Font = new Font("Segoe UI", 8.2f, FontStyle.Regular),
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
                 ForeColor = Color.FromArgb(139, 148, 158),
-                Location = new Point(64, 30),
-                Size = new Size(362, 36),
+                Location = new Point(70, 38),
+                Size = new Size(card.Width - 84, 46),
                 AutoEllipsis = true
             };
 
