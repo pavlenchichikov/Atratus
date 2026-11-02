@@ -25,12 +25,6 @@ from core.calibration import apply_calibrator, apply_live_global, load_calibrato
 from core.ensemble import build_stacking_features
 from core.features import active_candidate_features
 from core.logger import get_logger
-from core.model_io import (
-    get_lookback,
-    load_lstm_model,
-    load_tcn_model,
-    load_transformer_model,
-)
 from core.scaling import load_or_fit_scaler
 
 logger = get_logger("scoring")
@@ -192,6 +186,13 @@ def score_asset(df, name, table, reg_entry, thresholds, model_dir):
         cb_prob = float(cb.predict_proba(X_all[-1:])[:, 1][0])
 
         # -- LSTM (2nd member) --------------------------------------------
+        from core.model_io import (
+            get_lookback,
+            load_lstm_model,
+            load_tcn_model,
+            load_transformer_model,
+        )
+
         lstm_prob = None
         mode = "CB"
         lookback = get_lookback(reg_entry, name)

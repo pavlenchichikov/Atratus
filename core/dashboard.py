@@ -99,6 +99,22 @@ def global_regime():
         return dict(_REGIME_FALLBACK)
 
 
+@ttl_cache(30, stale_ok=True)
+def latest_signals(db_path=None):
+    """Cached latest signals for web pages, updated in background."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    return track_record.latest_signals(db_path=path)
+
+
+@ttl_cache(60, stale_ok=True)
+def price_sparks(assets_tuple, days=30, db_path=None):
+    """Cached price series for sparklines."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    return track_record.price_series_many(list(assets_tuple), days=days, db_path=path)
+
+
 # status to the part of the gauge it may occupy; the inputs move the needle inside
 _REGIME_BAND = {
     "CRISIS": (0, 20),

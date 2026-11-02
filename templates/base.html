@@ -61,9 +61,13 @@
           <span class="led on" data-led="live"><i></i>LIVE</span>
         </span>
         <span class="live"><span class="live-dot"></span>{% block topright %}terminal{% endblock %}</span>
-        <button id="lang-btn" class="lang-switch-btn" title="Toggle Language (EN / RU)" type="button">
-          <span class="lang-globe">🌐</span>
-          <span id="lang-text">EN</span>
+        <button id="lang-btn" class="lang-switch-btn" title="Toggle Language / Сменить язык (EN / RU)" type="button">
+          <svg class="lang-icon" viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="2" y1="12" x2="22" y2="12"></line>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1 4-10z"></path>
+          </svg>
+          <span id="lang-text" class="lang-badge">EN</span>
         </button>
       </div>
     </div>

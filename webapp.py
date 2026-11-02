@@ -74,8 +74,8 @@ def _warm_heavy_pages():
             except Exception:
                 pass
 
-    run(dashboard.tail_index, dashboard.top_movers, dashboard.range_index,
-        dashboard.global_regime, dashboard.recommendations, dashboard.rl_recommendations)
+    run(dashboard.latest_signals, dashboard.tail_index, dashboard.top_movers, dashboard.range_index,
+        dashboard.global_regime, dashboard.rl_recommendations, dashboard.recommendations)
     with hybrid_rank.bars_memo():        # these read every asset's bars: once for all of them
         run(dashboard.session_split, dashboard.rel_model, dashboard.hybrid_rank,
             dashboard.vol_regime, breadth.breadth)
@@ -115,8 +115,17 @@ def _hms(seconds):
     return "%dh %02dm" % (total // 3600, (total % 3600) // 60)
 
 
+class CachedStaticFiles(StaticFiles):
+    """Serve static assets with aggressive client caching and stale-while-revalidate."""
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            response.headers["Cache-Control"] = "public, max-age=86400, stale-while-revalidate=604800"
+        return response
+
+
 templates.env.filters["hms"] = _hms
-app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
+app.mount("/static", CachedStaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
 
 LOOP_STATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loop_state.json")
 
@@ -613,12 +622,12 @@ def _grouped_signals(signals):
 
 @app.get("/", response_class=HTMLResponse)
 def radar(request: Request):
-    signals = track_record.latest_signals()
+    signals = [dict(s) for s in dashboard.latest_signals(track_record.DB_PATH)]
     tail = dashboard.tail_index()
     ranges = dashboard.range_index()
     soft_cap, hard_cap = RISK_CONFIG["tail_soft_rank"], RISK_CONFIG["tail_hard_rank"]
-    spark_series = track_record.price_series_many(
-        [s["asset"] for s in signals], days=30)
+    assets_tuple = tuple(s["asset"] for s in signals)
+    spark_series = dashboard.price_sparks(assets_tuple, days=30, db_path=track_record.DB_PATH)
     for s in signals:
         closes = [p["close"] for p in spark_series.get(s["asset"], [])]
         s["spark"] = _spark(closes)
@@ -1969,7 +1978,7 @@ def api_news(lang: str = "all", category: str = "all"):
 
 @app.get("/api/signals")
 def api_signals():
-    return track_record.latest_signals()
+    return dashboard.latest_signals()
 
 
 @app.get("/api/prices/{name}")

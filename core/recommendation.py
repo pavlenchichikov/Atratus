@@ -246,10 +246,18 @@ def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn):
         outcomes[asset] = entry_outcomes(p["rows"], by_date, dates, p["hold"])
         pooled.extend(outcomes[asset])
     try:
-        from core import rl_recommendations as rlr
-        rl_map = rlr.build_live_rl_recommendations(db_path=db_path, assets=assets)
+        if db_path is None and assets is None:
+            from core import dashboard
+            rl_map = dashboard.rl_recommendations() or {}
+        else:
+            from core import rl_recommendations as rlr
+            rl_map = rlr.build_live_rl_recommendations(db_path=db_path, assets=assets)
     except Exception:
-        rl_map = {}
+        try:
+            from core import rl_recommendations as rlr
+            rl_map = rlr.build_live_rl_recommendations(db_path=db_path, assets=assets)
+        except Exception:
+            rl_map = {}
     out = {}
     for asset in (assets or per):
         p = per.get(asset)

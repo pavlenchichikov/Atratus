@@ -129,8 +129,7 @@ def latest_signals(db_path=None, acc_last_n: int = ACC_LAST_N) -> list:
         except sqlite3.OperationalError:
             return []
         out = []
-        from core.scoring import thr_scale
-        use_model_scale = thr_scale() == "model"
+        use_model_scale = os.getenv("GTRADE_THR_SCALE", "model").strip().lower() != "calibrated"
         for asset, date, signal, prob, m_prob, shown, reason, t_act, t_rsn in rows:
             prob_final = (m_prob if (use_model_scale and m_prob is not None) else prob)
             out.append({

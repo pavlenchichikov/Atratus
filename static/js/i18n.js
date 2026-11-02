@@ -140,113 +140,127 @@
     return null;
   }
 
+  var isTranslating = false;
+  var debounceTimer = null;
+
   function applyLanguage(lang) {
-    document.documentElement.setAttribute("lang", lang);
+    if (isTranslating) return;
+    isTranslating = true;
+    try {
+      document.documentElement.setAttribute("lang", lang);
 
-    // Update switcher button
-    var langTextEl = document.getElementById("lang-text");
-    if (langTextEl) {
-      langTextEl.textContent = lang.toUpperCase();
-    }
-    var btn = document.getElementById("lang-btn");
-    if (btn) {
-      btn.setAttribute(
-        "title",
-        lang === "ru" ? "Язык: Русский (нажмите для English)" : "Language: English (click for Russian)"
-      );
-    }
-
-    // 1. Navigation items & dropdowns
-    var navLinks = document.querySelectorAll(".topbar nav a, .nav-menu a, .nav-more summary");
-    navLinks.forEach(function (el) {
-      if (!el.hasAttribute("data-orig-text")) {
-        el.setAttribute("data-orig-text", el.textContent.trim());
+      // Update switcher button
+      var langTextEl = document.getElementById("lang-text");
+      if (langTextEl && langTextEl.textContent !== lang.toUpperCase()) {
+        langTextEl.textContent = lang.toUpperCase();
       }
-      var orig = el.getAttribute("data-orig-text");
-      if (lang === "ru" && DICT.ru[orig]) {
-        el.textContent = DICT.ru[orig];
-      } else {
-        el.textContent = orig;
-      }
-    });
-
-    // 2. Footer
-    var footers = document.querySelectorAll("footer span");
-    footers.forEach(function (el) {
-      if (!el.hasAttribute("data-orig-text")) {
-        el.setAttribute("data-orig-text", el.textContent.trim());
-      }
-      var orig = el.getAttribute("data-orig-text");
-      if (lang === "ru" && DICT.ru[orig]) {
-        el.textContent = DICT.ru[orig];
-      } else {
-        el.textContent = orig;
-      }
-    });
-
-    // 3. Command Palette hints & inputs
-    var palInput = document.getElementById("palette-input");
-    if (palInput) {
-      if (!palInput.hasAttribute("data-orig-ph")) {
-        palInput.setAttribute("data-orig-ph", palInput.placeholder);
-      }
-      var phOrig = palInput.getAttribute("data-orig-ph");
-      palInput.placeholder = (lang === "ru" && DICT.ru[phOrig]) ? DICT.ru[phOrig] : phOrig;
-    }
-    var palHint = document.querySelector(".palette-hint");
-    if (palHint) {
-      var hintSpan = palHint.querySelector("span");
-      if (hintSpan) {
-        if (!hintSpan.hasAttribute("data-orig-text")) {
-          hintSpan.setAttribute("data-orig-text", hintSpan.textContent.trim());
+      var btn = document.getElementById("lang-btn");
+      if (btn) {
+        var btnTitle = lang === "ru" ? "Язык: Русский (нажмите для English)" : "Language: English (click for Russian)";
+        if (btn.getAttribute("title") !== btnTitle) {
+          btn.setAttribute("title", btnTitle);
         }
-        var hOrig = hintSpan.getAttribute("data-orig-text");
-        hintSpan.textContent = (lang === "ru" && DICT.ru[hOrig]) ? DICT.ru[hOrig] : hOrig;
       }
-    }
 
-    // 4. Search inputs on pages (radar #q, today-search)
-    var searchInputs = document.querySelectorAll("#q, #today-search");
-    searchInputs.forEach(function (inp) {
-      if (!inp.hasAttribute("data-orig-ph")) {
-        inp.setAttribute("data-orig-ph", inp.placeholder);
-      }
-      var orig = inp.getAttribute("data-orig-ph");
-      inp.placeholder = (lang === "ru" && DICT.ru[orig]) ? DICT.ru[orig] : orig;
-    });
-
-    // 5. Stat labels, panel heads, warnstrip & table headers
-    var targets = document.querySelectorAll(
-      ".stat-label, .panel-head h2, .warnstrip b, table.grid th, .filters button, .chip, select option, .fbtn"
-    );
-    targets.forEach(function (el) {
-      // Don't modify elements with specific complex children
-      if (el.children.length === 0 || (el.children.length === 1 && el.children[0].tagName === "SMALL")) {
+      // 1. Navigation items & dropdowns
+      var navLinks = document.querySelectorAll(".topbar nav a, .nav-menu a, .nav-more summary");
+      navLinks.forEach(function (el) {
         if (!el.hasAttribute("data-orig-text")) {
           el.setAttribute("data-orig-text", el.textContent.trim());
         }
         var orig = el.getAttribute("data-orig-text");
-        if (lang === "ru" && DICT.ru[orig]) {
-          el.textContent = DICT.ru[orig];
-        } else if (lang === "en" && orig) {
-          el.textContent = orig;
+        var target = (lang === "ru" && DICT.ru[orig]) ? DICT.ru[orig] : orig;
+        if (el.textContent !== target) {
+          el.textContent = target;
+        }
+      });
+
+      // 2. Footer
+      var footers = document.querySelectorAll("footer span");
+      footers.forEach(function (el) {
+        if (!el.hasAttribute("data-orig-text")) {
+          el.setAttribute("data-orig-text", el.textContent.trim());
+        }
+        var orig = el.getAttribute("data-orig-text");
+        var target = (lang === "ru" && DICT.ru[orig]) ? DICT.ru[orig] : orig;
+        if (el.textContent !== target) {
+          el.textContent = target;
+        }
+      });
+
+      // 3. Command Palette hints & inputs
+      var palInput = document.getElementById("palette-input");
+      if (palInput) {
+        if (!palInput.hasAttribute("data-orig-ph")) {
+          palInput.setAttribute("data-orig-ph", palInput.placeholder);
+        }
+        var phOrig = palInput.getAttribute("data-orig-ph");
+        var targetPh = (lang === "ru" && DICT.ru[phOrig]) ? DICT.ru[phOrig] : phOrig;
+        if (palInput.placeholder !== targetPh) {
+          palInput.placeholder = targetPh;
         }
       }
-    });
-
-    // 6. Topbar LEDs
-    var leds = document.querySelectorAll(".leds .led");
-    leds.forEach(function (led) {
-      var ledType = led.getAttribute("data-led");
-      if (ledType) {
-        var dot = led.querySelector("i");
-        var key = ledType.toUpperCase();
-        var label = (lang === "ru" && DICT.ru[key]) ? DICT.ru[key] : key;
-        led.innerHTML = "";
-        if (dot) led.appendChild(dot);
-        led.appendChild(document.createTextNode(label));
+      var palHint = document.querySelector(".palette-hint");
+      if (palHint) {
+        var hintSpan = palHint.querySelector("span");
+        if (hintSpan) {
+          if (!hintSpan.hasAttribute("data-orig-text")) {
+            hintSpan.setAttribute("data-orig-text", hintSpan.textContent.trim());
+          }
+          var hOrig = hintSpan.getAttribute("data-orig-text");
+          var targetH = (lang === "ru" && DICT.ru[hOrig]) ? DICT.ru[hOrig] : hOrig;
+          if (hintSpan.textContent !== targetH) {
+            hintSpan.textContent = targetH;
+          }
+        }
       }
-    });
+
+      // 4. Search inputs on pages (radar #q, today-search)
+      var searchInputs = document.querySelectorAll("#q, #today-search");
+      searchInputs.forEach(function (inp) {
+        if (!inp.hasAttribute("data-orig-ph")) {
+          inp.setAttribute("data-orig-ph", inp.placeholder);
+        }
+        var orig = inp.getAttribute("data-orig-ph");
+        var targetPh = (lang === "ru" && DICT.ru[orig]) ? DICT.ru[orig] : orig;
+        if (inp.placeholder !== targetPh) {
+          inp.placeholder = targetPh;
+        }
+      });
+
+      // 5. Stat labels, panel heads, warnstrip & table headers
+      var targets = document.querySelectorAll(
+        ".stat-label, .panel-head h2, .warnstrip b, table.grid th, .filters button, .chip, select option, .fbtn"
+      );
+      targets.forEach(function (el) {
+        if (el.children.length === 0 || (el.children.length === 1 && el.children[0].tagName === "SMALL")) {
+          if (!el.hasAttribute("data-orig-text")) {
+            el.setAttribute("data-orig-text", el.textContent.trim());
+          }
+          var orig = el.getAttribute("data-orig-text");
+          var target = (lang === "ru" && DICT.ru[orig]) ? DICT.ru[orig] : (lang === "en" ? orig : null);
+          if (target && el.textContent !== target) {
+            el.textContent = target;
+          }
+        }
+      });
+
+      // 6. Topbar LEDs
+      var leds = document.querySelectorAll(".leds .led");
+      leds.forEach(function (led) {
+        var ledType = led.getAttribute("data-led");
+        if (ledType) {
+          var key = ledType.toUpperCase();
+          var target = (lang === "ru" && DICT.ru[key]) ? DICT.ru[key] : key;
+          var last = led.lastChild;
+          if (last && last.nodeType === 3) {
+            if (last.nodeValue !== target) last.nodeValue = target;
+          }
+        }
+      });
+    } finally {
+      isTranslating = false;
+    }
   }
 
   function initI18n() {
@@ -263,11 +277,22 @@
       });
     }
 
-    // MutationObserver to translate dynamically rendered rows (live updates, radar filtering)
+    // Debounced MutationObserver that only reacts to newly inserted content (never triggers on our own edits)
     if (window.MutationObserver) {
       var obs = new MutationObserver(function (mutations) {
-        if (getLang() === "ru") {
-          applyLanguage("ru");
+        if (isTranslating || getLang() !== "ru") return;
+        var hasAddedNodes = false;
+        for (var i = 0; i < mutations.length; i++) {
+          if (mutations[i].addedNodes && mutations[i].addedNodes.length > 0) {
+            hasAddedNodes = true;
+            break;
+          }
+        }
+        if (hasAddedNodes) {
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(function () {
+            applyLanguage("ru");
+          }, 200);
         }
       });
       var main = document.querySelector("main");
@@ -276,6 +301,8 @@
       }
     }
   }
+
+  window.applyAtratusI18n = applyLanguage;
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", initI18n);
