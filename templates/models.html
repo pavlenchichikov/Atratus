@@ -9,7 +9,7 @@
     <span class="stat-sub">{% if summary.last_train %}trained {{ summary.last_train }}{% else %}no report{% endif %}</span>
   </div>
   <div class="stat fade">
-    <span class="stat-label">Stable / Unstable</span>
+    <span class="stat-label">Trusted / Unstable</span>
     <span class="stat-value"><em class="t-buy">{{ summary.stable }}</em><span class="stat-sep">/</span><em class="t-sell">{{ summary.unstable }}</em></span>
     <span class="stat-sub">walk-forward eval status</span>
   </div>
@@ -41,7 +41,7 @@
         <td><a class="asset-link" href="/asset/{{ s.asset }}">{{ s.asset }}</a></td>
         <td class="num mono">{{ "%.0f"|format(s.cb_age_days) }}</td>
         <td class="num mono">{{ "%.2f"|format(s.score) if s.score is not none else "-" }}</td>
-        <td><span class="chip chip-SELL">{{ s.status }}</span></td>
+        <td><span class="chip chip-{{ 'BUY' if s.status in ('TRUSTED', 'STABLE') else 'WAIT' }}">{{ s.status }}</span></td>
       </tr>
       {% endfor %}
     </tbody>
@@ -84,7 +84,7 @@
         <td class="num mono">{{ "%.1f"|format(r.lstm_acc * 100) if r.lstm_acc is not none else "-" }}%</td>
         <td class="num mono {{ 't-buy' if r.profit and r.profit > 0 else ('t-sell' if r.profit and r.profit < 0 else '') }}">
           {{ "%+.1f"|format(r.profit * 100) if r.profit is not none else "-" }}%</td>
-        <td><span class="chip chip-{{ 'BUY' if r.status == 'STABLE' else 'SELL' }}">{{ r.status }}</span></td>
+        <td><span class="chip chip-{{ 'BUY' if r.status in ('TRUSTED', 'STABLE') else 'WAIT' }}">{{ r.status }}</span></td>
         <td class="dim mono">{{ r.mode }}</td>
         <td class="num">
           {% if r.live_acc and r.live_acc.n %}

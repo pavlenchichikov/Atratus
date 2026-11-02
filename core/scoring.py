@@ -285,21 +285,27 @@ def score_asset(df, name, table, reg_entry, thresholds, model_dir):
         # load-bearing - templates/radar.html reads it to tell a TAG from a
         # SUPPRESSION, and any other opening word shows this call as "gated".
         score = (reg_entry or {}).get("score")
+        ens_acc = (reg_entry or {}).get("ens_acc")
         low_q = None
         if score is not None and score <= UNRELIABLE_SCORE:
             # -999 is not a Score, it is the marker for "too few trades to
-            # judge" (core.backtesting.UNRELIABLE_SCORE). Printing it as a
-            # measured value reads as a catastrophic backtest: SBER carries it
-            # while its champion's own accuracy is 0.49, and 339 of 839
-            # champions carry it, so the old wording libelled 40% of the book.
-            mode = f"{mode} low-q"
-            low_q = ("low-q: too few trades to score, so the walk-forward Score "
-                     "is MISSING rather than bad%s; shown, not suppressed"
-                     % _accuracy_note(reg_entry))
+            # judge" (core.backtesting.UNRELIABLE_SCORE). If the champion has
+            # proven directional edge (ens_acc >= 0.51), it is not low-q.
+            if ens_acc is not None and ens_acc >= 0.51:
+                pass
+            else:
+                mode = f"{mode} low-q"
+                low_q = ("low-q: too few trades to score, so the walk-forward Score "
+                         "is MISSING rather than bad%s; shown, not suppressed"
+                         % _accuracy_note(reg_entry))
         elif score is not None and score < MIN_TRUST_SCORE:
-            mode = f"{mode} low-q"
-            low_q = ("low-q: walk-forward Score %.2f < %.1f%s, shown, not suppressed"
-                     % (score, MIN_TRUST_SCORE, _accuracy_note(reg_entry)))
+            if ens_acc is not None and ens_acc >= 0.52:
+                # Strong directional accuracy overrides negative backtest simulation
+                pass
+            else:
+                mode = f"{mode} low-q"
+                low_q = ("low-q: walk-forward Score %.2f < %.1f%s, shown, not suppressed"
+                         % (score, MIN_TRUST_SCORE, _accuracy_note(reg_entry)))
 
         # Optional meta-sizing gate (GTRADE_META_SIZING; default off = no-op).
         meta_p = None

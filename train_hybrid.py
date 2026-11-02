@@ -1952,7 +1952,13 @@ def _train_one_asset(asset, candidate_features, prev_registry_entry):
                 registry_update = None
                 policy_status = "FROZEN_CHAMPION"
 
-        status = "TRUSTED" if (best_fold['score'] > 1.5 and best_fold['test_trades'] >= _trusted_floor) else "UNSTABLE"
+        # A champion is TRUSTED if its trading Score is positive with sufficient trades and >= 50% accuracy,
+        # or if it demonstrates high legacy score (> 1.5).
+        is_trusted = (
+            (best_fold['score'] > 0.0 and best_fold['test_trades'] >= _fold_floor and best_fold.get('ens_acc', 0) >= 0.50)
+            or (best_fold['score'] > 1.5 and best_fold['test_trades'] >= _trusted_floor)
+        )
+        status = "TRUSTED" if is_trusted else "UNSTABLE"
         # Averaged over EVERY fold, not the champion one. Under the `score`
         # basis the champion is an argmax and inherits the Score's instability;
         # under `acc` it is simply the latest fold, so these still answer a

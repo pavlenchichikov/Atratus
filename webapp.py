@@ -1246,7 +1246,7 @@ def models_page(request: Request):
     rows.sort(key=lambda r: r["score"] or 0, reverse=True)
 
     n = len(rows)
-    stable = sum(1 for r in rows if r["status"] == "STABLE")
+    stable = sum(1 for r in rows if r["status"] in ("TRUSTED", "STABLE"))
     last_train = max((r["updated"] for r in rows if r["updated"]), default=None)
     summary = {
         "total": n,
