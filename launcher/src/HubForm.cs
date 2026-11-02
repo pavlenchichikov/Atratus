@@ -13,16 +13,22 @@ namespace Atratus.Launcher
     public class HubForm : Form
     {
         private Panel topPanel;
+        private Panel headerBrandPanel;
+        private Panel topRightPanel;
         private Panel categorySidebar;
         private FlowLayoutPanel categoryListPanel;
         private Panel middlePanel;
         private FlowLayoutPanel cardsContainer;
         private Panel rightTerminalPanel;
+        private Panel terminalToolbar;
+        private Panel termBtnContainer;
         private TextBox txtSearch;
         private Label lblTitle;
+        private Label lblSuiteTag;
         private Label lblSubtitle;
         private Label lblCatHeader;
         private Label lblWebStatus;
+        private Label lblTermPrompt;
         private Label lblProcStatus;
         private Button btnOpenBrowser;
         private Button btnLang;
@@ -54,11 +60,11 @@ namespace Atratus.Launcher
 
         private void InitializeComponents()
         {
-            this.Text = "ATRATUS CONTROL HUB - Universal Quantitative Platform";
-            this.Size = new Size(1380, 880);
-            this.MinimumSize = new Size(1150, 720);
+            this.Text = "ATRATUS QUANTUM CONTROL HUB // EXECUTIVE SUITE";
+            this.Size = new Size(1420, 900);
+            this.MinimumSize = new Size(1180, 740);
             this.StartPosition = FormStartPosition.CenterScreen;
-            this.BackColor = Color.FromArgb(13, 17, 23);
+            this.BackColor = Color.FromArgb(8, 11, 17);
             this.ForeColor = Color.FromArgb(240, 246, 252);
             this.Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
 
@@ -77,68 +83,69 @@ namespace Atratus.Launcher
             catch { }
 
             // =========================================================================
-            // 1. TOP HEADER PANEL (Dock Top, Height 84px)
+            // 1. TOP HEADER PANEL (Dock Top, Height 86px)
             // =========================================================================
             topPanel = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 84,
-                BackColor = Color.FromArgb(22, 27, 34),
-                Padding = new Padding(20, 10, 20, 10)
+                Height = 86,
+                BackColor = Color.FromArgb(12, 16, 25)
             };
 
-            // Left brand titles
-            lblTitle = new Label
+            // Paint bottom accent divider line (Amber Quant Gold)
+            topPanel.Paint += delegate(object sender, PaintEventArgs e)
             {
-                Text = Loc.AppTitle,
-                Font = new Font("Segoe UI", 16f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(46, 224, 166),
-                AutoSize = true,
-                Location = new Point(18, 14)
+                using (Pen p = new Pen(Color.FromArgb(227, 162, 58), 2))
+                {
+                    e.Graphics.DrawLine(p, 0, topPanel.Height - 1, topPanel.Width, topPanel.Height - 1);
+                }
             };
 
-            lblSubtitle = new Label
-            {
-                Text = Loc.AppSubtitle,
-                Font = new Font("Segoe UI", 9f, FontStyle.Regular),
-                ForeColor = Color.FromArgb(139, 148, 158),
-                AutoSize = true,
-                Location = new Point(20, 48)
-            };
-
-            topPanel.Controls.Add(lblTitle);
-            topPanel.Controls.Add(lblSubtitle);
-
-            // Right controls container
-            Panel topRightPanel = new Panel
+            // Right controls container (Dock Right, Fixed Width 610)
+            topRightPanel = new Panel
             {
                 Dock = DockStyle.Right,
-                Width = 560,
-                BackColor = Color.FromArgb(22, 27, 34)
+                Width = 610,
+                BackColor = Color.FromArgb(12, 16, 25)
             };
 
             lblWebStatus = new Label
             {
                 Text = Loc.WebUiChecking,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(210, 153, 34),
-                AutoSize = true,
-                Location = new Point(10, 28)
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(227, 162, 58),
+                Location = new Point(10, 24),
+                Size = new Size(210, 38),
+                TextAlign = ContentAlignment.MiddleRight,
+                AutoSize = false,
+                AutoEllipsis = true
             };
 
             btnLang = new Button
             {
                 Text = Loc.LangToggleBtn,
                 Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                BackColor = Color.FromArgb(33, 38, 45),
-                ForeColor = Color.FromArgb(88, 166, 255),
+                BackColor = Color.FromArgb(18, 25, 38),
+                ForeColor = Color.FromArgb(0, 212, 255),
                 FlatStyle = FlatStyle.Flat,
-                Size = new Size(110, 38),
-                Location = new Point(205, 20),
+                Size = new Size(115, 38),
+                Location = new Point(230, 24),
                 Cursor = Cursors.Hand
             };
             btnLang.FlatAppearance.BorderSize = 1;
-            btnLang.FlatAppearance.BorderColor = Color.FromArgb(48, 54, 61);
+            btnLang.FlatAppearance.BorderColor = Color.FromArgb(36, 50, 74);
+            btnLang.MouseEnter += delegate
+            {
+                btnLang.FlatAppearance.BorderColor = Color.FromArgb(227, 162, 58);
+                btnLang.ForeColor = Color.FromArgb(227, 162, 58);
+                btnLang.BackColor = Color.FromArgb(26, 36, 54);
+            };
+            btnLang.MouseLeave += delegate
+            {
+                btnLang.FlatAppearance.BorderColor = Color.FromArgb(36, 50, 74);
+                btnLang.ForeColor = Color.FromArgb(0, 212, 255);
+                btnLang.BackColor = Color.FromArgb(18, 25, 38);
+            };
             btnLang.Click += delegate
             {
                 Loc.ToggleLanguage();
@@ -149,14 +156,44 @@ namespace Atratus.Launcher
             {
                 Text = Loc.OpenBrowserBtn,
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                BackColor = Color.FromArgb(35, 134, 54),
-                ForeColor = Color.White,
+                BackColor = Color.FromArgb(16, 75, 48),
+                ForeColor = Color.FromArgb(0, 255, 163),
                 FlatStyle = FlatStyle.Flat,
-                Size = new Size(225, 38),
-                Location = new Point(325, 20),
+                Size = new Size(235, 38),
+                Location = new Point(355, 24),
                 Cursor = Cursors.Hand
             };
-            btnOpenBrowser.FlatAppearance.BorderSize = 0;
+            btnOpenBrowser.FlatAppearance.BorderSize = 1;
+            btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(0, 255, 163);
+            btnOpenBrowser.MouseEnter += delegate
+            {
+                if (IsPortListening(8000))
+                {
+                    btnOpenBrowser.BackColor = Color.FromArgb(24, 105, 68);
+                    btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(50, 255, 185);
+                }
+                else
+                {
+                    btnOpenBrowser.BackColor = Color.FromArgb(28, 40, 58);
+                    btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(0, 212, 255);
+                    btnOpenBrowser.ForeColor = Color.FromArgb(235, 245, 255);
+                }
+            };
+            btnOpenBrowser.MouseLeave += delegate
+            {
+                if (IsPortListening(8000))
+                {
+                    btnOpenBrowser.BackColor = Color.FromArgb(16, 75, 48);
+                    btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(0, 255, 163);
+                    btnOpenBrowser.ForeColor = Color.FromArgb(0, 255, 163);
+                }
+                else
+                {
+                    btnOpenBrowser.BackColor = Color.FromArgb(20, 28, 40);
+                    btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(36, 48, 70);
+                    btnOpenBrowser.ForeColor = Color.FromArgb(160, 175, 195);
+                }
+            };
             btnOpenBrowser.Click += delegate
             {
                 TriggerWebUiAction();
@@ -165,27 +202,110 @@ namespace Atratus.Launcher
             topRightPanel.Controls.Add(lblWebStatus);
             topRightPanel.Controls.Add(btnLang);
             topRightPanel.Controls.Add(btnOpenBrowser);
+
+            // Left brand area container (Dock Fill so it expands cleanly)
+            headerBrandPanel = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(12, 16, 25)
+            };
+
+            // Left: Monogram Tile [A]
+            Panel monogram = new Panel
+            {
+                Size = new Size(42, 42),
+                Location = new Point(18, 22),
+                BackColor = Color.FromArgb(12, 28, 22),
+                Cursor = Cursors.Default
+            };
+            monogram.Paint += delegate(object s, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (Pen pen = new Pen(Color.FromArgb(0, 255, 163), 1.5f))
+                {
+                    e.Graphics.DrawRectangle(pen, 1, 1, 39, 39);
+                }
+                using (Font f = new Font("Consolas", 20f, FontStyle.Bold))
+                using (Brush b = new SolidBrush(Color.FromArgb(0, 255, 163)))
+                {
+                    StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                    e.Graphics.DrawString("A", f, b, new RectangleF(0, 0, 42, 42), sf);
+                }
+            };
+
+            // Brand Titles
+            lblTitle = new Label
+            {
+                Text = "ATRATUS",
+                Font = new Font("Segoe UI", 15f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(240, 246, 252),
+                AutoSize = true,
+                Location = new Point(70, 14)
+            };
+
+            lblSuiteTag = new Label
+            {
+                Text = "QUANTUM CONTROL HUB // EXECUTIVE SUITE",
+                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(0, 212, 255), // Cyan
+                AutoSize = true,
+                Location = new Point(175, 20)
+            };
+
+            lblSubtitle = new Label
+            {
+                Text = Loc.AppSubtitle,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+                ForeColor = Color.FromArgb(122, 138, 160),
+                Location = new Point(72, 45),
+                Size = new Size(500, 22),
+                AutoSize = false,
+                AutoEllipsis = true
+            };
+
+            headerBrandPanel.Controls.Add(monogram);
+            headerBrandPanel.Controls.Add(lblTitle);
+            headerBrandPanel.Controls.Add(lblSuiteTag);
+            headerBrandPanel.Controls.Add(lblSubtitle);
+
+            // Keep header labels positioned without overlapping on window resize
+            headerBrandPanel.Resize += delegate
+            {
+                lblSuiteTag.Location = new Point(lblTitle.Right + 12, 20);
+                int availableSubWidth = Math.Max(200, headerBrandPanel.Width - 80);
+                lblSubtitle.Width = availableSubWidth;
+            };
+
+            topPanel.Controls.Add(headerBrandPanel);
             topPanel.Controls.Add(topRightPanel);
 
             // =========================================================================
-            // 2. CATEGORY SIDEBAR (Dock Left, Width 230px)
+            // 2. CATEGORY SIDEBAR (Dock Left, Width 240px)
             // =========================================================================
             categorySidebar = new Panel
             {
                 Dock = DockStyle.Left,
-                Width = 230,
-                BackColor = Color.FromArgb(13, 17, 23),
+                Width = 240,
+                BackColor = Color.FromArgb(9, 12, 19),
                 Padding = new Padding(10, 10, 10, 10)
+            };
+            categorySidebar.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Color.FromArgb(24, 32, 48), 1))
+                {
+                    e.Graphics.DrawLine(p, categorySidebar.Width - 1, 0, categorySidebar.Width - 1, categorySidebar.Height);
+                }
             };
 
             lblCatHeader = new Label
             {
                 Text = Loc.SectionHeader,
                 Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(88, 166, 255),
+                ForeColor = Color.FromArgb(0, 212, 255),
                 Dock = DockStyle.Top,
-                Height = 32,
-                TextAlign = ContentAlignment.MiddleLeft
+                Height = 36,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(4, 0, 0, 0)
             };
 
             categoryListPanel = new FlowLayoutPanel
@@ -194,41 +314,73 @@ namespace Atratus.Launcher
                 FlowDirection = FlowDirection.TopDown,
                 WrapContents = false,
                 AutoScroll = true,
-                BackColor = Color.FromArgb(13, 17, 23),
+                BackColor = Color.FromArgb(9, 12, 19),
                 Padding = new Padding(0, 4, 0, 4)
             };
 
-            // Order: Fill added FIRST, Top added SECOND so Top docks cleanly above Fill
             categorySidebar.Controls.Add(categoryListPanel);
             categorySidebar.Controls.Add(lblCatHeader);
 
             BuildCategorySidebar();
 
             // =========================================================================
-            // 3. MIDDLE PANEL: COMMAND CARDS (Dock Left, Width 490px)
+            // 3. MIDDLE PANEL: COMMAND CARDS (Dock Left, Width 510px)
             // =========================================================================
             middlePanel = new Panel
             {
                 Dock = DockStyle.Left,
-                Width = 490,
-                BackColor = Color.FromArgb(18, 22, 28),
+                Width = 510,
+                BackColor = Color.FromArgb(11, 15, 23),
                 Padding = new Padding(12)
             };
+            middlePanel.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Color.FromArgb(24, 32, 48), 1))
+                {
+                    e.Graphics.DrawLine(p, middlePanel.Width - 1, 0, middlePanel.Width - 1, middlePanel.Height);
+                }
+            };
 
+            // Styled search box wrapper
             Panel searchPanel = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 50,
-                Padding = new Padding(2, 2, 2, 8)
+                Height = 52,
+                Padding = new Padding(2, 2, 2, 10),
+                BackColor = Color.FromArgb(11, 15, 23)
+            };
+
+            Panel searchWrapper = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(18, 24, 36),
+                Padding = new Padding(8, 6, 8, 6)
+            };
+            searchWrapper.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Color.FromArgb(32, 44, 66), 1))
+                {
+                    e.Graphics.DrawRectangle(p, 0, 0, searchWrapper.Width - 1, searchWrapper.Height - 1);
+                }
+            };
+
+            Label lblSearchIcon = new Label
+            {
+                Text = "🔍",
+                Font = new Font("Segoe UI", 9f),
+                ForeColor = Color.FromArgb(122, 138, 160),
+                Size = new Size(24, 22),
+                Dock = DockStyle.Left,
+                TextAlign = ContentAlignment.MiddleCenter
             };
 
             txtSearch = new TextBox
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(28, 33, 40),
+                BackColor = Color.FromArgb(18, 24, 36),
                 ForeColor = Color.FromArgb(240, 246, 252),
-                Font = new Font("Segoe UI", 11f, FontStyle.Regular),
-                BorderStyle = BorderStyle.FixedSingle
+                Font = new Font("Segoe UI", 10.5f, FontStyle.Regular),
+                BorderStyle = BorderStyle.None
             };
             txtSearch.TextChanged += delegate
             {
@@ -242,7 +394,10 @@ namespace Atratus.Launcher
                     RenderCards(activeCategory, "");
                 }
             };
-            searchPanel.Controls.Add(txtSearch);
+
+            searchWrapper.Controls.Add(txtSearch);
+            searchWrapper.Controls.Add(lblSearchIcon);
+            searchPanel.Controls.Add(searchWrapper);
 
             cardsContainer = new FlowLayoutPanel
             {
@@ -250,11 +405,10 @@ namespace Atratus.Launcher
                 FlowDirection = FlowDirection.TopDown,
                 WrapContents = false,
                 AutoScroll = true,
-                BackColor = Color.FromArgb(18, 22, 28),
+                BackColor = Color.FromArgb(11, 15, 23),
                 Padding = new Padding(2, 6, 4, 12)
             };
 
-            // Order: Fill added FIRST, Top added SECOND so Search docks cleanly above Cards
             middlePanel.Controls.Add(cardsContainer);
             middlePanel.Controls.Add(searchPanel);
 
@@ -264,57 +418,119 @@ namespace Atratus.Launcher
             rightTerminalPanel = new Panel
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(9, 13, 19),
+                BackColor = Color.FromArgb(6, 8, 12),
                 Padding = new Padding(12)
             };
 
-            Panel terminalToolbar = new Panel
+            terminalToolbar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 46,
-                BackColor = Color.FromArgb(18, 22, 28),
-                Padding = new Padding(10, 6, 10, 6)
+                Height = 48,
+                BackColor = Color.FromArgb(12, 16, 25),
+                Padding = new Padding(12, 6, 12, 6)
+            };
+            terminalToolbar.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Color.FromArgb(24, 32, 48), 1))
+                {
+                    e.Graphics.DrawLine(p, 0, terminalToolbar.Height - 1, terminalToolbar.Width, terminalToolbar.Height - 1);
+                }
+            };
+
+            // Industrial quant prompt label (Clean engineering style, NO Apple circles)
+            lblTermPrompt = new Label
+            {
+                Text = "CONSOLE //",
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(0, 212, 255),
+                Location = new Point(14, 15),
+                Size = new Size(82, 20),
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoSize = false
             };
 
             lblProcStatus = new Label
             {
                 Text = Loc.StatusIdle,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(139, 148, 158),
-                AutoSize = true,
-                Location = new Point(10, 12)
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(122, 138, 160),
+                Location = new Point(102, 14),
+                Size = new Size(200, 22),
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoSize = false,
+                AutoEllipsis = true
+            };
+
+            // Dedicated right container for terminal buttons
+            termBtnContainer = new Panel
+            {
+                Dock = DockStyle.Right,
+                Width = 356,
+                BackColor = Color.FromArgb(12, 16, 25)
             };
 
             btnStop = new Button
             {
                 Text = Loc.BtnStop,
                 Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                BackColor = Color.FromArgb(218, 54, 51),
-                ForeColor = Color.White,
+                BackColor = Color.FromArgb(60, 25, 30),
+                ForeColor = Color.FromArgb(180, 190, 205),
                 FlatStyle = FlatStyle.Flat,
-                Size = new Size(120, 30),
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(terminalToolbar.Width - 375, 7),
+                Size = new Size(110, 32),
+                Location = new Point(4, 8),
                 Cursor = Cursors.Hand,
                 Enabled = false
             };
-            btnStop.FlatAppearance.BorderSize = 0;
+            btnStop.FlatAppearance.BorderSize = 1;
+            btnStop.FlatAppearance.BorderColor = Color.FromArgb(80, 35, 40);
+            btnStop.MouseEnter += delegate
+            {
+                if (btnStop.Enabled)
+                {
+                    btnStop.BackColor = Color.FromArgb(215, 45, 50);
+                    btnStop.FlatAppearance.BorderColor = Color.FromArgb(255, 90, 95);
+                }
+            };
+            btnStop.MouseLeave += delegate
+            {
+                if (btnStop.Enabled)
+                {
+                    btnStop.BackColor = Color.FromArgb(170, 35, 40);
+                    btnStop.FlatAppearance.BorderColor = Color.FromArgb(210, 45, 50);
+                }
+                else
+                {
+                    btnStop.BackColor = Color.FromArgb(60, 25, 30);
+                    btnStop.FlatAppearance.BorderColor = Color.FromArgb(80, 35, 40);
+                }
+            };
             btnStop.Click += delegate { StopCurrentProcess(); };
 
             btnCopy = new Button
             {
                 Text = Loc.BtnCopy,
                 Font = new Font("Segoe UI", 9f, FontStyle.Regular),
-                BackColor = Color.FromArgb(33, 38, 45),
-                ForeColor = Color.FromArgb(240, 246, 252),
+                BackColor = Color.FromArgb(18, 24, 36),
+                ForeColor = Color.FromArgb(200, 215, 235),
                 FlatStyle = FlatStyle.Flat,
-                Size = new Size(115, 30),
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(terminalToolbar.Width - 245, 7),
+                Size = new Size(110, 32),
+                Location = new Point(122, 8),
                 Cursor = Cursors.Hand
             };
             btnCopy.FlatAppearance.BorderSize = 1;
-            btnCopy.FlatAppearance.BorderColor = Color.FromArgb(48, 54, 61);
+            btnCopy.FlatAppearance.BorderColor = Color.FromArgb(34, 46, 68);
+            btnCopy.MouseEnter += delegate
+            {
+                btnCopy.BackColor = Color.FromArgb(28, 38, 56);
+                btnCopy.FlatAppearance.BorderColor = Color.FromArgb(0, 212, 255);
+                btnCopy.ForeColor = Color.FromArgb(0, 212, 255);
+            };
+            btnCopy.MouseLeave += delegate
+            {
+                btnCopy.BackColor = Color.FromArgb(18, 24, 36);
+                btnCopy.FlatAppearance.BorderColor = Color.FromArgb(34, 46, 68);
+                btnCopy.ForeColor = Color.FromArgb(200, 215, 235);
+            };
             btnCopy.Click += delegate
             {
                 if (!string.IsNullOrEmpty(txtLog.Text))
@@ -329,35 +545,55 @@ namespace Atratus.Launcher
             {
                 Text = Loc.BtnClear,
                 Font = new Font("Segoe UI", 9f, FontStyle.Regular),
-                BackColor = Color.FromArgb(33, 38, 45),
-                ForeColor = Color.FromArgb(240, 246, 252),
+                BackColor = Color.FromArgb(18, 24, 36),
+                ForeColor = Color.FromArgb(200, 215, 235),
                 FlatStyle = FlatStyle.Flat,
-                Size = new Size(105, 30),
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(terminalToolbar.Width - 120, 7),
+                Size = new Size(110, 32),
+                Location = new Point(240, 8),
                 Cursor = Cursors.Hand
             };
             btnClear.FlatAppearance.BorderSize = 1;
-            btnClear.FlatAppearance.BorderColor = Color.FromArgb(48, 54, 61);
+            btnClear.FlatAppearance.BorderColor = Color.FromArgb(34, 46, 68);
+            btnClear.MouseEnter += delegate
+            {
+                btnClear.BackColor = Color.FromArgb(28, 38, 56);
+                btnClear.FlatAppearance.BorderColor = Color.FromArgb(0, 212, 255);
+                btnClear.ForeColor = Color.FromArgb(0, 212, 255);
+            };
+            btnClear.MouseLeave += delegate
+            {
+                btnClear.BackColor = Color.FromArgb(18, 24, 36);
+                btnClear.FlatAppearance.BorderColor = Color.FromArgb(34, 46, 68);
+                btnClear.ForeColor = Color.FromArgb(200, 215, 235);
+            };
             btnClear.Click += delegate { txtLog.Clear(); };
 
+            termBtnContainer.Controls.Add(btnStop);
+            termBtnContainer.Controls.Add(btnCopy);
+            termBtnContainer.Controls.Add(btnClear);
+
+            terminalToolbar.Controls.Add(lblTermPrompt);
             terminalToolbar.Controls.Add(lblProcStatus);
-            terminalToolbar.Controls.Add(btnStop);
-            terminalToolbar.Controls.Add(btnCopy);
-            terminalToolbar.Controls.Add(btnClear);
+            terminalToolbar.Controls.Add(termBtnContainer);
+
+            // Dynamically adjust lblProcStatus width so it NEVER collides with buttons
+            terminalToolbar.Resize += delegate
+            {
+                int avail = terminalToolbar.Width - termBtnContainer.Width - 114;
+                lblProcStatus.Width = Math.Max(80, avail);
+            };
 
             txtLog = new RichTextBox
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(9, 13, 19),
-                ForeColor = Color.FromArgb(240, 246, 252),
+                BackColor = Color.FromArgb(6, 8, 12),
+                ForeColor = Color.FromArgb(205, 215, 228),
                 Font = new Font("Consolas", 10f, FontStyle.Regular),
                 BorderStyle = BorderStyle.None,
                 ReadOnly = true,
                 DetectUrls = true
             };
 
-            // Order: Fill added FIRST, Top added SECOND so Toolbar docks cleanly above Log
             rightTerminalPanel.Controls.Add(txtLog);
             rightTerminalPanel.Controls.Add(terminalToolbar);
 
@@ -366,8 +602,15 @@ namespace Atratus.Launcher
             // =========================================================================
             statusStrip = new StatusStrip
             {
-                BackColor = Color.FromArgb(22, 27, 34),
-                ForeColor = Color.FromArgb(139, 148, 158)
+                BackColor = Color.FromArgb(8, 11, 17),
+                ForeColor = Color.FromArgb(110, 125, 145)
+            };
+            statusStrip.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Color.FromArgb(24, 32, 48), 1))
+                {
+                    e.Graphics.DrawLine(p, 0, 0, statusStrip.Width, 0);
+                }
             };
             lblFooterStatus = new ToolStripStatusLabel
             {
@@ -391,21 +634,19 @@ namespace Atratus.Launcher
 
         private void RefreshUiLanguage()
         {
-            lblTitle.Text = Loc.AppTitle;
+            lblTitle.Text = "ATRATUS";
+            lblSuiteTag.Text = "QUANTUM CONTROL HUB // EXECUTIVE SUITE";
             lblSubtitle.Text = Loc.AppSubtitle;
             lblCatHeader.Text = Loc.SectionHeader;
-            btnOpenBrowser.Text = Loc.OpenBrowserBtn;
             btnLang.Text = Loc.LangToggleBtn;
             btnStop.Text = Loc.BtnStop;
             btnCopy.Text = Loc.BtnCopy;
             btnClear.Text = Loc.BtnClear;
             lblFooterStatus.Text = Loc.ReadyStatus(this.rootDir);
 
-            if (currentProc == null || currentProc.HasExited)
-            {
-                lblProcStatus.Text = Loc.StatusIdle;
-            }
+            lblSuiteTag.Location = new Point(lblTitle.Right + 12, 20);
 
+            CheckWebUIStatus();
             BuildCategorySidebar();
             RenderCards(activeCategory, txtSearch.Text.Trim());
         }
@@ -416,49 +657,72 @@ namespace Atratus.Launcher
             categoryListPanel.Controls.Clear();
             categoryButtons.Clear();
 
-            string[][] cats = (Loc.CurrentLanguage == AppLanguage.RU)
-                ? new string[][]
-                {
-                    new string[] { "daily", "⚡ Главные операции" },
-                    new string[] { "rl", "🧠 RL и Обучение" },
-                    new string[] { "signals", "📊 Сигналы и Бэктест" },
-                    new string[] { "analytics", "📈 Аналитика и Рынки" },
-                    new string[] { "research", "🔬 Исследования (Lab)" },
-                    new string[] { "policies", "⚙️ Политики торговли" },
-                    new string[] { "services", "🛠️ Сервисы и База" },
-                    new string[] { "all", "★ Все команды (Все)" }
-                }
-                : new string[][]
-                {
-                    new string[] { "daily", "⚡ Daily Operations" },
-                    new string[] { "rl", "🧠 RL & Training" },
-                    new string[] { "signals", "📊 Signals & Backtest" },
-                    new string[] { "analytics", "📈 Market Analytics" },
-                    new string[] { "research", "🔬 Research & Lab" },
-                    new string[] { "policies", "⚙️ Trading Policies" },
-                    new string[] { "services", "🛠️ Services & DB" },
-                    new string[] { "all", "★ All Commands (All)" }
-                };
-
-            foreach (string[] cat in cats)
+            var categories = new[]
             {
-                string catId = cat[0];
-                string catTitle = cat[1];
+                new { Id = "daily",     En = "⚡ Daily Operations",  Ru = "⚡ Главные операции" },
+                new { Id = "rl",        En = "🧠 RL & Training",     Ru = "🧠 RL Обучение" },
+                new { Id = "signals",   En = "📡 Signals & Radar",   Ru = "📡 Сигналы и Радар" },
+                new { Id = "analytics", En = "📊 Analytics & News",  Ru = "📊 Аналитика и Рынок" },
+                new { Id = "research",  En = "🔬 Research & Tests",  Ru = "🔬 Ресерч и Тесты" },
+                new { Id = "services",  En = "⚙ Services & DB",     Ru = "⚙ Базы и Службы" },
+                new { Id = "all",       En = "🗂 All Operations",    Ru = "🗂 Все операции" }
+            };
+
+            foreach (var cat in categories)
+            {
+                string catId = cat.Id;
+                string catTitle = Loc.CurrentLanguage == AppLanguage.RU ? cat.Ru : cat.En;
 
                 Button catBtn = new Button
                 {
                     Text = "  " + catTitle,
-                    Size = new Size(205, 42),
-                    Margin = new Padding(0, 0, 0, 5),
+                    Size = new Size(218, 44),
+                    Margin = new Padding(0, 0, 0, 4),
                     FlatStyle = FlatStyle.Flat,
-                    BackColor = (catId == activeCategory) ? Color.FromArgb(33, 38, 45) : Color.FromArgb(13, 17, 23),
-                    ForeColor = (catId == activeCategory) ? Color.FromArgb(46, 224, 166) : Color.FromArgb(201, 209, 217),
+                    BackColor = (catId == activeCategory) ? Color.FromArgb(18, 25, 38) : Color.FromArgb(9, 12, 19),
+                    ForeColor = (catId == activeCategory) ? Color.FromArgb(0, 255, 163) : Color.FromArgb(140, 155, 175),
                     Font = (catId == activeCategory) ? new Font("Segoe UI", 9.5f, FontStyle.Bold) : new Font("Segoe UI", 9.5f, FontStyle.Regular),
                     TextAlign = ContentAlignment.MiddleLeft,
                     Cursor = Cursors.Hand,
                     Tag = catId
                 };
                 catBtn.FlatAppearance.BorderSize = 0;
+
+                catBtn.Paint += delegate(object s, PaintEventArgs e)
+                {
+                    Button b = (Button)s;
+                    string bId = (string)b.Tag;
+                    if (bId == activeCategory)
+                    {
+                        using (Brush brush = new SolidBrush(Color.FromArgb(0, 255, 163)))
+                        {
+                            e.Graphics.FillRectangle(brush, 0, 4, 3, b.Height - 8);
+                        }
+                    }
+                };
+
+                catBtn.MouseEnter += delegate
+                {
+                    if ((string)catBtn.Tag != activeCategory)
+                    {
+                        catBtn.BackColor = Color.FromArgb(16, 22, 34);
+                        catBtn.ForeColor = Color.FromArgb(235, 242, 252);
+                    }
+                };
+                catBtn.MouseLeave += delegate
+                {
+                    string bId = (string)catBtn.Tag;
+                    if (bId != activeCategory)
+                    {
+                        catBtn.BackColor = Color.FromArgb(9, 12, 19);
+                        catBtn.ForeColor = Color.FromArgb(140, 155, 175);
+                    }
+                    else
+                    {
+                        catBtn.BackColor = Color.FromArgb(18, 25, 38);
+                        catBtn.ForeColor = Color.FromArgb(0, 255, 163);
+                    }
+                };
 
                 string capturedId = catId;
                 catBtn.Click += delegate
@@ -483,16 +747,17 @@ namespace Atratus.Launcher
                 string bId = (string)b.Tag;
                 if (bId == activeId)
                 {
-                    b.BackColor = Color.FromArgb(33, 38, 45);
-                    b.ForeColor = Color.FromArgb(46, 224, 166);
+                    b.BackColor = Color.FromArgb(18, 25, 38);
+                    b.ForeColor = Color.FromArgb(0, 255, 163);
                     b.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
                 }
                 else
                 {
-                    b.BackColor = Color.FromArgb(13, 17, 23);
-                    b.ForeColor = Color.FromArgb(201, 209, 217);
+                    b.BackColor = Color.FromArgb(9, 12, 19);
+                    b.ForeColor = Color.FromArgb(140, 155, 175);
                     b.Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
                 }
+                b.Invalidate();
             }
         }
 
@@ -536,66 +801,107 @@ namespace Atratus.Launcher
         {
             Panel card = new Panel
             {
-                Size = new Size(454, 92),
+                Size = new Size(476, 98),
                 Margin = new Padding(0, 0, 0, 8),
-                BackColor = Color.FromArgb(22, 27, 34),
+                BackColor = Color.FromArgb(14, 18, 28),
                 Cursor = Cursors.Hand,
                 Padding = new Padding(10)
             };
 
-            Color badgeBg = Color.FromArgb(33, 38, 45);
-            Color badgeFg = Color.FromArgb(88, 166, 255);
+            Color badgeBg = Color.FromArgb(18, 25, 38);
+            Color badgeFg = Color.FromArgb(0, 212, 255);
+            Color badgeBorder = Color.FromArgb(32, 45, 68);
 
-            if (item.Category == "daily") { badgeBg = Color.FromArgb(14, 44, 30); badgeFg = Color.FromArgb(46, 224, 166); }
-            else if (item.Category == "rl") { badgeBg = Color.FromArgb(40, 20, 60); badgeFg = Color.FromArgb(210, 150, 255); }
-            else if (item.Category == "signals") { badgeBg = Color.FromArgb(15, 35, 60); badgeFg = Color.FromArgb(100, 190, 255); }
-            else if (item.Category == "analytics") { badgeBg = Color.FromArgb(50, 35, 10); badgeFg = Color.FromArgb(240, 180, 50); }
-            else if (item.Category == "research") { badgeBg = Color.FromArgb(40, 30, 55); badgeFg = Color.FromArgb(190, 140, 255); }
-            else if (item.Category == "services") { badgeBg = Color.FromArgb(25, 30, 35); badgeFg = Color.FromArgb(140, 210, 170); }
+            if (item.Category == "daily")
+            {
+                badgeBg = Color.FromArgb(10, 36, 24);
+                badgeFg = Color.FromArgb(0, 255, 163);
+                badgeBorder = Color.FromArgb(19, 75, 50);
+            }
+            else if (item.Category == "rl")
+            {
+                badgeBg = Color.FromArgb(34, 16, 51);
+                badgeFg = Color.FromArgb(210, 150, 255);
+                badgeBorder = Color.FromArgb(72, 32, 110);
+            }
+            else if (item.Category == "signals")
+            {
+                badgeBg = Color.FromArgb(11, 32, 52);
+                badgeFg = Color.FromArgb(0, 212, 255);
+                badgeBorder = Color.FromArgb(23, 67, 110);
+            }
+            else if (item.Category == "analytics")
+            {
+                badgeBg = Color.FromArgb(38, 24, 5);
+                badgeFg = Color.FromArgb(255, 170, 0);
+                badgeBorder = Color.FromArgb(82, 54, 14);
+            }
+            else if (item.Category == "research")
+            {
+                badgeBg = Color.FromArgb(31, 20, 47);
+                badgeFg = Color.FromArgb(176, 136, 255);
+                badgeBorder = Color.FromArgb(66, 42, 99);
+            }
+            else if (item.Category == "services")
+            {
+                badgeBg = Color.FromArgb(16, 32, 24);
+                badgeFg = Color.FromArgb(128, 224, 176);
+                badgeBorder = Color.FromArgb(33, 67, 50);
+            }
 
             // Badge with Short Code
             Label lblBadge = new Label
             {
                 Text = item.Id,
-                Font = new Font("Consolas", 10.5f, FontStyle.Bold),
+                Font = new Font("Consolas", 11f, FontStyle.Bold),
                 BackColor = badgeBg,
                 ForeColor = badgeFg,
                 TextAlign = ContentAlignment.MiddleCenter,
-                Size = new Size(52, 34),
-                Location = new Point(10, 12)
+                Size = new Size(52, 38),
+                Location = new Point(12, 16)
+            };
+            Color capturedBorder = badgeBorder;
+            lblBadge.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(capturedBorder, 1))
+                {
+                    e.Graphics.DrawRectangle(p, 0, 0, lblBadge.Width - 1, lblBadge.Height - 1);
+                }
             };
 
-            // Tag Pill (Top Right)
+            // Tag Pill (Top Right, fixed bounds)
             Label lblTag = new Label
             {
                 Text = item.Tag,
                 Font = new Font("Segoe UI", 7.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(139, 148, 158),
-                BackColor = Color.FromArgb(30, 36, 44),
+                ForeColor = Color.FromArgb(139, 152, 173),
+                BackColor = Color.FromArgb(24, 32, 48),
                 TextAlign = ContentAlignment.MiddleCenter,
-                Size = new Size(54, 20),
-                Location = new Point(card.Width - 64, 10)
+                Size = new Size(58, 20),
+                Location = new Point(card.Width - 70, 14)
             };
 
-            // Title (Top row: Height 22, AutoEllipsis ensures single-line fit with zero wrapping into description)
+            // Title (Top row: y=14..36, Width strictly bounded to prevent collision with lblTag)
             Label lblName = new Label
             {
                 Text = item.Name,
-                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(240, 246, 252),
-                Location = new Point(70, 10),
-                Size = new Size(card.Width - 140, 22),
+                Location = new Point(74, 14),
+                Size = new Size(card.Width - 152, 22),
+                AutoSize = false,
                 AutoEllipsis = true
             };
 
-            // Description (Bottom row: starts at y=38, giving clean 6px margin below title)
+            // Description (Bottom row: starts at y=40, height 48, never overlaps lblName)
             Label lblDesc = new Label
             {
                 Text = item.Description,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
-                ForeColor = Color.FromArgb(139, 148, 158),
-                Location = new Point(70, 38),
-                Size = new Size(card.Width - 84, 46),
+                Font = new Font("Segoe UI", 8.25f, FontStyle.Regular),
+                ForeColor = Color.FromArgb(135, 148, 168),
+                Location = new Point(74, 40),
+                Size = new Size(card.Width - 86, 48),
+                AutoSize = false,
                 AutoEllipsis = true
             };
 
@@ -604,23 +910,49 @@ namespace Atratus.Launcher
             card.Controls.Add(lblTag);
             card.Controls.Add(lblDesc);
 
-            Action setHover = delegate
+            bool isCardHovered = false;
+            card.Paint += delegate(object s, PaintEventArgs e)
             {
-                card.BackColor = Color.FromArgb(33, 38, 45);
-                lblName.ForeColor = Color.FromArgb(46, 224, 166);
-            };
-            Action setLeave = delegate
-            {
-                card.BackColor = Color.FromArgb(22, 27, 34);
-                lblName.ForeColor = Color.FromArgb(240, 246, 252);
+                Color bColor = isCardHovered ? Color.FromArgb(0, 255, 163) : Color.FromArgb(28, 38, 56);
+                using (Pen p = new Pen(bColor, 1))
+                {
+                    e.Graphics.DrawRectangle(p, 0, 0, card.Width - 1, card.Height - 1);
+                }
+                if (isCardHovered)
+                {
+                    using (Brush b = new SolidBrush(Color.FromArgb(0, 255, 163)))
+                    {
+                        e.Graphics.FillRectangle(b, 0, 0, 3, card.Height);
+                    }
+                }
             };
 
-            card.MouseEnter += delegate { setHover(); };
-            card.MouseLeave += delegate { setLeave(); };
-            lblBadge.MouseEnter += delegate { setHover(); };
-            lblName.MouseEnter += delegate { setHover(); };
-            lblDesc.MouseEnter += delegate { setHover(); };
-            lblTag.MouseEnter += delegate { setHover(); };
+            // Universal hover updater checking exact client bounds
+            // Guarantees highlight turns OFF immediately whenever cursor moves outside the card
+            Action updateHoverState = delegate
+            {
+                Point mousePos = card.PointToClient(Control.MousePosition);
+                bool inside = card.ClientRectangle.Contains(mousePos);
+                if (inside != isCardHovered)
+                {
+                    isCardHovered = inside;
+                    card.BackColor = inside ? Color.FromArgb(20, 28, 44) : Color.FromArgb(14, 18, 28);
+                    lblName.ForeColor = inside ? Color.FromArgb(0, 255, 163) : Color.FromArgb(240, 246, 252);
+                    lblDesc.ForeColor = inside ? Color.FromArgb(205, 218, 238) : Color.FromArgb(135, 148, 168);
+                    card.Invalidate();
+                }
+            };
+
+            card.MouseEnter += delegate { updateHoverState(); };
+            card.MouseLeave += delegate { updateHoverState(); };
+            lblBadge.MouseEnter += delegate { updateHoverState(); };
+            lblBadge.MouseLeave += delegate { updateHoverState(); };
+            lblName.MouseEnter += delegate { updateHoverState(); };
+            lblName.MouseLeave += delegate { updateHoverState(); };
+            lblDesc.MouseEnter += delegate { updateHoverState(); };
+            lblDesc.MouseLeave += delegate { updateHoverState(); };
+            lblTag.MouseEnter += delegate { updateHoverState(); };
+            lblTag.MouseLeave += delegate { updateHoverState(); };
 
             CommandItem captured = item;
             EventHandler onClick = delegate { LaunchCommand(captured); };
@@ -652,15 +984,18 @@ namespace Atratus.Launcher
             }
 
             string pyPath = CommandRegistry.ResolvePython(item.Env);
-            AppendLog(Loc.StatusStart(item.Name, item.Command, pyPath), Color.FromArgb(46, 224, 166));
+            AppendLog(Loc.StatusStart(item.Name, item.Command, pyPath), Color.FromArgb(0, 255, 163));
 
             lblProcStatus.Text = Loc.StatusRunning(item.Id, item.Name);
-            lblProcStatus.ForeColor = Color.FromArgb(46, 224, 166);
+            lblProcStatus.ForeColor = Color.FromArgb(0, 255, 163);
             btnStop.Enabled = true;
+            btnStop.BackColor = Color.FromArgb(170, 35, 40);
+            btnStop.FlatAppearance.BorderColor = Color.FromArgb(210, 45, 50);
+            btnStop.ForeColor = Color.White;
 
             if (item.Id.Equals("WU", StringComparison.OrdinalIgnoreCase))
             {
-                AppendLog(Loc.WebUiAutoPrompt, Color.FromArgb(88, 166, 255));
+                AppendLog(Loc.WebUiAutoPrompt, Color.FromArgb(0, 212, 255));
                 ThreadPool.QueueUserWorkItem(delegate
                 {
                     bool launched = false;
@@ -715,7 +1050,7 @@ namespace Atratus.Launcher
                 {
                     if (e.Data != null)
                     {
-                        this.BeginInvoke(new Action(delegate { AppendLog(e.Data + "\n", Color.FromArgb(240, 246, 252)); }));
+                        this.BeginInvoke(new Action(delegate { AppendLog(e.Data + "\n", Color.FromArgb(205, 215, 228)); }));
                     }
                 };
 
@@ -723,7 +1058,7 @@ namespace Atratus.Launcher
                 {
                     if (e.Data != null)
                     {
-                        this.BeginInvoke(new Action(delegate { AppendLog(e.Data + "\n", Color.FromArgb(210, 153, 34)); }));
+                        this.BeginInvoke(new Action(delegate { AppendLog(e.Data + "\n", Color.FromArgb(227, 162, 58)); }));
                     }
                 };
 
@@ -731,10 +1066,13 @@ namespace Atratus.Launcher
                 {
                     this.BeginInvoke(new Action(delegate
                     {
-                        AppendLog(Loc.StatusFinished(item.Name, currentProc != null ? currentProc.ExitCode : 0), Color.FromArgb(88, 166, 255));
+                        AppendLog(Loc.StatusFinished(item.Name, currentProc != null ? currentProc.ExitCode : 0), Color.FromArgb(0, 212, 255));
                         lblProcStatus.Text = Loc.StatusIdle;
-                        lblProcStatus.ForeColor = Color.FromArgb(139, 148, 158);
+                        lblProcStatus.ForeColor = Color.FromArgb(122, 138, 160);
                         btnStop.Enabled = false;
+                        btnStop.BackColor = Color.FromArgb(60, 25, 30);
+                        btnStop.FlatAppearance.BorderColor = Color.FromArgb(80, 35, 40);
+                        btnStop.ForeColor = Color.FromArgb(180, 190, 205);
                     }));
                 };
 
@@ -745,10 +1083,13 @@ namespace Atratus.Launcher
             catch (Exception ex)
             {
                 string errPrefix = Loc.CurrentLanguage == AppLanguage.RU ? "[ОШИБКА] Не удалось запустить процесс: " : "[ERROR] Failed to start process: ";
-                AppendLog(errPrefix + ex.Message + "\n", Color.FromArgb(248, 81, 73));
+                AppendLog(errPrefix + ex.Message + "\n", Color.FromArgb(255, 75, 101));
                 lblProcStatus.Text = Loc.CurrentLanguage == AppLanguage.RU ? "● Статус: Ошибка запуска" : "● Status: Launch Error";
-                lblProcStatus.ForeColor = Color.FromArgb(248, 81, 73);
+                lblProcStatus.ForeColor = Color.FromArgb(255, 75, 101);
                 btnStop.Enabled = false;
+                btnStop.BackColor = Color.FromArgb(60, 25, 30);
+                btnStop.FlatAppearance.BorderColor = Color.FromArgb(80, 35, 40);
+                btnStop.ForeColor = Color.FromArgb(180, 190, 205);
             }
         }
 
@@ -759,7 +1100,7 @@ namespace Atratus.Launcher
                 try
                 {
                     string stopMsg = Loc.CurrentLanguage == AppLanguage.RU ? "\n[СТОП] Принудительная остановка процесса...\n" : "\n[STOP] Terminating active process...\n";
-                    AppendLog(stopMsg, Color.FromArgb(248, 81, 73));
+                    AppendLog(stopMsg, Color.FromArgb(255, 75, 101));
                     currentProc.Kill();
                     currentProc.WaitForExit(1000);
                 }
@@ -768,8 +1109,11 @@ namespace Atratus.Launcher
                 {
                     currentProc = null;
                     lblProcStatus.Text = Loc.StatusIdle;
-                    lblProcStatus.ForeColor = Color.FromArgb(139, 148, 158);
+                    lblProcStatus.ForeColor = Color.FromArgb(122, 138, 160);
                     btnStop.Enabled = false;
+                    btnStop.BackColor = Color.FromArgb(60, 25, 30);
+                    btnStop.FlatAppearance.BorderColor = Color.FromArgb(80, 35, 40);
+                    btnStop.ForeColor = Color.FromArgb(180, 190, 205);
                 }
             }
         }
@@ -785,14 +1129,15 @@ namespace Atratus.Launcher
 
         private void AppendWelcomeLog()
         {
-            AppendLog("===========================================================================\n", Color.FromArgb(46, 224, 166));
-            AppendLog(" ATRATUS QUANTUM CONTROL HUB // CONTROL DASHBOARD\n", Color.FromArgb(46, 224, 166));
-            AppendLog("===========================================================================\n", Color.FromArgb(46, 224, 166));
-            AppendLog("• Select an operation from the sidebar or use the search bar above.\n", Color.FromArgb(201, 209, 217));
-            AppendLog("• To launch the web interface, click [WU] Web UI or the green button above.\n", Color.FromArgb(201, 209, 217));
-            AppendLog("• For model training, explore '🧠 RL & Training' -> [RL] or [5C].\n", Color.FromArgb(201, 209, 217));
-            AppendLog("• Toggle language (EN/RU) anytime using the '🌐 Lang: EN' button.\n", Color.FromArgb(88, 166, 255));
-            AppendLog("---------------------------------------------------------------------------\n\n", Color.FromArgb(48, 54, 61));
+            AppendLog("===========================================================================\n", Color.FromArgb(0, 255, 163));
+            AppendLog(" ATRATUS QUANTUM CONTROL HUB // EXECUTIVE SUITE v2.4\n", Color.FromArgb(0, 255, 163));
+            AppendLog(" UNIVERSAL QUANTITATIVE SYSTEM & REINFORCEMENT LEARNING ENGINES\n", Color.FromArgb(0, 212, 255));
+            AppendLog("===========================================================================\n", Color.FromArgb(0, 255, 163));
+            AppendLog("• Select an operation from the sidebar or filter commands with the search bar.\n", Color.FromArgb(205, 215, 228));
+            AppendLog("• To launch the realtime web interface, click [WU] Web UI or the green button.\n", Color.FromArgb(205, 215, 228));
+            AppendLog("• For model training, explore '🧠 RL & Training' -> [RL] or [5C].\n", Color.FromArgb(205, 215, 228));
+            AppendLog("• Toggle language (EN/RU) anytime using the '🌐 Lang' button above.\n", Color.FromArgb(0, 212, 255));
+            AppendLog("---------------------------------------------------------------------------\n\n", Color.FromArgb(32, 44, 66));
         }
 
         private void SetupTimer()
@@ -809,7 +1154,7 @@ namespace Atratus.Launcher
             if (IsPortListening(8000))
             {
                 Loc.OpenBrowser("http://127.0.0.1:8000");
-                AppendLog("    [Browser] Opening http://127.0.0.1:8000 in your browser...\n", Color.FromArgb(88, 166, 255));
+                AppendLog("    [Browser] Opening http://127.0.0.1:8000 in your browser...\n", Color.FromArgb(0, 212, 255));
             }
             else
             {
@@ -851,14 +1196,22 @@ namespace Atratus.Launcher
             if (isUp)
             {
                 lblWebStatus.Text = Loc.WebUiOnline;
-                lblWebStatus.ForeColor = Color.FromArgb(63, 185, 80);
-                btnOpenBrowser.BackColor = Color.FromArgb(35, 134, 54);
+                lblWebStatus.ForeColor = Color.FromArgb(0, 255, 163);
+                btnOpenBrowser.Text = Loc.CurrentLanguage == AppLanguage.RU ? "⚡ ОТКРЫТЬ WEB UI" : "⚡ OPEN WEB UI";
+                btnOpenBrowser.BackColor = Color.FromArgb(16, 75, 48);
+                btnOpenBrowser.ForeColor = Color.FromArgb(0, 255, 163);
+                btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(0, 255, 163);
+                btnOpenBrowser.FlatAppearance.BorderSize = 1;
             }
             else
             {
                 lblWebStatus.Text = Loc.WebUiOffline;
-                lblWebStatus.ForeColor = Color.FromArgb(139, 148, 158);
-                btnOpenBrowser.BackColor = Color.FromArgb(40, 70, 50);
+                lblWebStatus.ForeColor = Color.FromArgb(122, 138, 160);
+                btnOpenBrowser.Text = Loc.CurrentLanguage == AppLanguage.RU ? "▶ ЗАПУСТИТЬ WEB UI" : "▶ LAUNCH WEB UI";
+                btnOpenBrowser.BackColor = Color.FromArgb(20, 28, 40);
+                btnOpenBrowser.ForeColor = Color.FromArgb(160, 175, 195);
+                btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(36, 48, 70);
+                btnOpenBrowser.FlatAppearance.BorderSize = 1;
             }
         }
     }
