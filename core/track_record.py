@@ -114,7 +114,9 @@ def latest_signals(db_path=None, acc_last_n: int = ACC_LAST_N) -> list:
     with _connect(db_path) as con:
         gated = "sig_shown" in _plog_cols(con)
         has_timing = "timing_action" in _plog_cols(con)
-        extra = ", p.sig_shown, p.gate_reason" if gated else ", NULL, NULL"
+        has_model_prob = "model_prob" in _plog_cols(con)
+        extra = ", p.model_prob" if has_model_prob else ", NULL"
+        extra += ", p.sig_shown, p.gate_reason" if gated else ", NULL, NULL"
         extra += ", p.timing_action, p.timing_reason" if has_timing else ", NULL, NULL"
         try:
             rows = con.execute(
@@ -127,7 +129,10 @@ def latest_signals(db_path=None, acc_last_n: int = ACC_LAST_N) -> list:
         except sqlite3.OperationalError:
             return []
         out = []
-        for asset, date, signal, prob, shown, reason, t_act, t_rsn in rows:
+        from core.scoring import thr_scale
+        use_model_scale = thr_scale() == "model"
+        for asset, date, signal, prob, m_prob, shown, reason, t_act, t_rsn in rows:
+            prob_final = (m_prob if (use_model_scale and m_prob is not None) else prob)
             out.append({
                 "asset": asset,
                 "date": date,
@@ -135,7 +140,7 @@ def latest_signals(db_path=None, acc_last_n: int = ACC_LAST_N) -> list:
                 "signal": shown or signal,
                 "signal_raw": signal,
                 "gate_reason": reason,
-                "probability": prob,
+                "probability": prob_final,
                 "acc": _accuracy(con, asset, acc_last_n),
                 "timing_action": t_act,
                 "timing_reason": t_rsn,

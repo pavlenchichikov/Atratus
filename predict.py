@@ -35,7 +35,7 @@ except ImportError:
 
 from core.features import build_features
 from core.logger import get_logger
-from core.scoring import score_asset
+from core.scoring import score_asset, thr_scale
 
 logger = get_logger("predict")
 
@@ -360,14 +360,18 @@ def run_radar(names=None, jobs=1):
         if res:
             ta_events[name] = res.pop("ta_events", [])
             # display tuple keeps the OLD shape so the print section is untouched;
-            # sig is the GATED signal (what the user acts on)
-            results[name] = (res["sig"], res["prob"], res["price"], res["mode"],
+            # sig is the GATED signal (what the user acts on). When model_scale is
+            # active (GTRADE_THR_SCALE=model), display the model's true probability.
+            model_scale = thr_scale() == "model"
+            p_display = res.get("prob_model") if (model_scale and res.get("prob_model") is not None) else res["prob"]
+            results[name] = (res["sig"], p_display, res["price"], res["mode"],
                              res["meta_prob"], res["cb_prob"], res["lstm_prob"])
             # Log the RAW signal + RAW probability - the measurement stream that
             # rehabilitates a gated class; the gated view goes to sig_shown.
             if _do_log:
                 try:
-                    log_prediction(name, res["sig_raw"], res["prob_raw"],
+                    p_log = res.get("prob_model") if (model_scale and res.get("prob_model") is not None) else res["prob_raw"]
+                    log_prediction(name, res["sig_raw"], p_log,
                                    cb_prob=res["cb_prob"], lstm_prob=res["lstm_prob"],
                                    meta_prob=res["meta_prob"],
                                    tf_prob=res.get("tf_prob"),

@@ -55,6 +55,7 @@ from core.model_io import (
     load_lstm_model as _load_lstm_model,
 )
 from core.profiles import FOREX
+from core.scoring import thr_scale
 
 DB_PATH = os.path.join(BASE_DIR, "market.db")
 engine = create_engine(f"sqlite:///{DB_PATH}")
@@ -313,23 +314,26 @@ def run_forensic_test():
                 prob = p_cb
 
             # Calibrate raw ensemble prob (identity if no calibrator saved yet)
-            prob = float(apply_calibrator(calibrator, np.array([prob]))[0])
+            prob_raw = prob
+            prob_calib = float(apply_calibrator(calibrator, np.array([prob]))[0])
+            p_thr = prob_raw if thr_scale() == "model" else prob_calib
+            prob = prob_calib
 
             # --- Directional accuracy + Brier over every bar ---
             _tgt_ret = df_test["next_ret"].iloc[i]
             if not pd.isna(_tgt_ret):
                 _tgt = 1 if _tgt_ret > 0 else 0
                 n_eval += 1
-                if int(prob >= 0.5) == _tgt:
+                if int(prob_raw >= 0.5) == _tgt:
                     n_correct += 1
-                brier_sum += (prob - _tgt) ** 2
+                brier_sum += (prob_calib - _tgt) ** 2
 
             # Use tuned thresholds + no-trade band
-            if (buy_thr - no_trade_band) <= prob <= (sell_thr + no_trade_band):
+            if (buy_thr - no_trade_band) <= p_thr <= (sell_thr + no_trade_band):
                 continue
-            if prob < sell_thr:
+            if p_thr < sell_thr:
                 direction = -1
-            elif prob > buy_thr:
+            elif p_thr > buy_thr:
                 direction = 1
             else:
                 continue

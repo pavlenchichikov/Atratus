@@ -54,7 +54,7 @@ from sqlalchemy import create_engine
 
 from core import reports, track_record
 from core.features import build_features
-from core.scoring import score_asset
+from core.scoring import score_asset, thr_scale
 from risk_manager import RISK_CONFIG
 
 CHECK_INTERVAL = 3600
@@ -197,7 +197,8 @@ def analyze_asset(df, name, registry, thresholds):
         if action == "WAIT":
             return None
 
-        prob = res["prob"]
+        model_scale = thr_scale() == "model"
+        prob = res.get("prob_model") if (model_scale and res.get("prob_model") is not None) else res["prob"]
         cb_prob = res["cb_prob"]
         mode = res["mode"]
         current_price = res["price"]
