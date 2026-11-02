@@ -104,8 +104,8 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN
-                    ? "● WebUI: Online (port 8000)"
-                    : "● WebUI: Онлайн (порт 8000)";
+                    ? "[ONLINE] WebUI (port 8000)"
+                    : "[ОНЛАЙН] WebUI (порт 8000)";
             }
         }
 
@@ -114,8 +114,8 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN
-                    ? "○ WebUI: Offline"
-                    : "○ WebUI: Выключен";
+                    ? "[OFFLINE] WebUI"
+                    : "[ВЫКЛЮЧЕН] WebUI";
             }
         }
 
@@ -124,8 +124,8 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN
-                    ? "● WebUI: Checking..."
-                    : "● WebUI: Проверка...";
+                    ? "[...] WebUI Checking..."
+                    : "[...] Проверка WebUI...";
             }
         }
 
@@ -134,8 +134,8 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN
-                    ? "🌐 Open WebUI in Browser"
-                    : "🌐 Открыть WebUI в браузере";
+                    ? "Open WebUI in Browser"
+                    : "Открыть WebUI в браузере";
             }
         }
 
@@ -144,16 +144,16 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN
-                    ? "● Status: Idle (Ready to launch)"
-                    : "● Статус: Простой (Готов к запуску)";
+                    ? "Status: Idle (Ready to launch)"
+                    : "Статус: Простой (Готов к запуску)";
             }
         }
 
         public static string StatusRunning(string id, string name)
         {
             return CurrentLanguage == AppLanguage.EN
-                ? string.Format("● Running: [{0}] {1}...", id, name)
-                : string.Format("● Выполняется: [{0}] {1}...", id, name);
+                ? string.Format("Running: [{0}] {1}...", id, name)
+                : string.Format("Выполняется: [{0}] {1}...", id, name);
         }
 
         public static string StatusFinished(string name, int exitCode)
@@ -172,24 +172,24 @@ namespace Atratus.Launcher
 
         public static string BtnStop
         {
-            get { return CurrentLanguage == AppLanguage.EN ? "⏹ Stop Process" : "⏹ Остановить"; }
+            get { return CurrentLanguage == AppLanguage.EN ? "Stop Process" : "Остановить"; }
         }
 
         public static string BtnCopy
         {
-            get { return CurrentLanguage == AppLanguage.EN ? "📋 Copy Log" : "📋 Скопировать"; }
+            get { return CurrentLanguage == AppLanguage.EN ? "Copy Log" : "Скопировать"; }
         }
 
         public static string BtnClear
         {
-            get { return CurrentLanguage == AppLanguage.EN ? "🧹 Clear" : "🧹 Очистить"; }
+            get { return CurrentLanguage == AppLanguage.EN ? "Clear" : "Очистить"; }
         }
 
         public static string LangToggleBtn
         {
             get
             {
-                return CurrentLanguage == AppLanguage.EN ? "🌐 Lang: EN" : "🌐 Язык: RU";
+                return CurrentLanguage == AppLanguage.EN ? "Lang: EN" : "Язык: RU";
             }
         }
 

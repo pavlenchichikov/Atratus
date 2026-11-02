@@ -366,9 +366,9 @@ namespace Atratus.Launcher
 
             Label lblSearchIcon = new Label
             {
-                Text = "🔍",
-                Font = new Font("Segoe UI", 9f),
-                ForeColor = Color.FromArgb(122, 138, 160),
+                Text = ">",
+                Font = new Font("Consolas", 10.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(0, 212, 255),
                 Size = new Size(24, 22),
                 Dock = DockStyle.Left,
                 TextAlign = ContentAlignment.MiddleCenter
@@ -659,13 +659,13 @@ namespace Atratus.Launcher
 
             var categories = new[]
             {
-                new { Id = "daily",     En = "⚡ Daily Operations",  Ru = "⚡ Главные операции" },
-                new { Id = "rl",        En = "🧠 RL & Training",     Ru = "🧠 RL Обучение" },
-                new { Id = "signals",   En = "📡 Signals & Radar",   Ru = "📡 Сигналы и Радар" },
-                new { Id = "analytics", En = "📊 Analytics & News",  Ru = "📊 Аналитика и Рынок" },
-                new { Id = "research",  En = "🔬 Research & Tests",  Ru = "🔬 Ресерч и Тесты" },
-                new { Id = "services",  En = "⚙ Services & DB",     Ru = "⚙ Базы и Службы" },
-                new { Id = "all",       En = "🗂 All Operations",    Ru = "🗂 Все операции" }
+                new { Id = "daily",     En = "Daily Operations",  Ru = "Главные операции" },
+                new { Id = "rl",        En = "RL & Training",     Ru = "RL Обучение" },
+                new { Id = "signals",   En = "Signals & Radar",   Ru = "Сигналы и Радар" },
+                new { Id = "analytics", En = "Analytics & News",  Ru = "Аналитика и Рынок" },
+                new { Id = "research",  En = "Research & Tests",  Ru = "Ресерч и Тесты" },
+                new { Id = "services",  En = "Services & DB",     Ru = "Базы и Службы" },
+                new { Id = "all",       En = "All Operations",    Ru = "Все операции" }
             };
 
             foreach (var cat in categories)
@@ -1084,7 +1084,7 @@ namespace Atratus.Launcher
             {
                 string errPrefix = Loc.CurrentLanguage == AppLanguage.RU ? "[ОШИБКА] Не удалось запустить процесс: " : "[ERROR] Failed to start process: ";
                 AppendLog(errPrefix + ex.Message + "\n", Color.FromArgb(255, 75, 101));
-                lblProcStatus.Text = Loc.CurrentLanguage == AppLanguage.RU ? "● Статус: Ошибка запуска" : "● Status: Launch Error";
+                lblProcStatus.Text = Loc.CurrentLanguage == AppLanguage.RU ? "Статус: Ошибка запуска" : "Status: Launch Error";
                 lblProcStatus.ForeColor = Color.FromArgb(255, 75, 101);
                 btnStop.Enabled = false;
                 btnStop.BackColor = Color.FromArgb(60, 25, 30);
@@ -1135,8 +1135,8 @@ namespace Atratus.Launcher
             AppendLog("===========================================================================\n", Color.FromArgb(0, 255, 163));
             AppendLog("• Select an operation from the sidebar or filter commands with the search bar.\n", Color.FromArgb(205, 215, 228));
             AppendLog("• To launch the realtime web interface, click [WU] Web UI or the green button.\n", Color.FromArgb(205, 215, 228));
-            AppendLog("• For model training, explore '🧠 RL & Training' -> [RL] or [5C].\n", Color.FromArgb(205, 215, 228));
-            AppendLog("• Toggle language (EN/RU) anytime using the '🌐 Lang' button above.\n", Color.FromArgb(0, 212, 255));
+            AppendLog("• For model training, explore 'RL & Training' -> [RL] or [5C].\n", Color.FromArgb(205, 215, 228));
+            AppendLog("• Toggle language (EN/RU) anytime using the 'Lang' button above.\n", Color.FromArgb(0, 212, 255));
             AppendLog("---------------------------------------------------------------------------\n\n", Color.FromArgb(32, 44, 66));
         }
 
@@ -1197,7 +1197,7 @@ namespace Atratus.Launcher
             {
                 lblWebStatus.Text = Loc.WebUiOnline;
                 lblWebStatus.ForeColor = Color.FromArgb(0, 255, 163);
-                btnOpenBrowser.Text = Loc.CurrentLanguage == AppLanguage.RU ? "⚡ ОТКРЫТЬ WEB UI" : "⚡ OPEN WEB UI";
+                btnOpenBrowser.Text = Loc.CurrentLanguage == AppLanguage.RU ? "ОТКРЫТЬ WEB UI" : "OPEN WEB UI";
                 btnOpenBrowser.BackColor = Color.FromArgb(16, 75, 48);
                 btnOpenBrowser.ForeColor = Color.FromArgb(0, 255, 163);
                 btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(0, 255, 163);
@@ -1207,7 +1207,7 @@ namespace Atratus.Launcher
             {
                 lblWebStatus.Text = Loc.WebUiOffline;
                 lblWebStatus.ForeColor = Color.FromArgb(122, 138, 160);
-                btnOpenBrowser.Text = Loc.CurrentLanguage == AppLanguage.RU ? "▶ ЗАПУСТИТЬ WEB UI" : "▶ LAUNCH WEB UI";
+                btnOpenBrowser.Text = Loc.CurrentLanguage == AppLanguage.RU ? "ЗАПУСТИТЬ WEB UI" : "LAUNCH WEB UI";
                 btnOpenBrowser.BackColor = Color.FromArgb(20, 28, 40);
                 btnOpenBrowser.ForeColor = Color.FromArgb(160, 175, 195);
                 btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(36, 48, 70);

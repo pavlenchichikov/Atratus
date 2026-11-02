@@ -23,16 +23,7 @@ if %errorlevel% neq 0 (
 cls
 echo =======================================================
 echo.
-echo         /\                 _____ _____  _____ _____
-echo        /  \   .-'''-.     ^|  _  ^|_   _^|^|  _  ^|  _  ^|
-echo       /    \ /       \    ^| ^|_^| ^| ^| ^|  ^| ^|_^| ^| ^|_^| ^|
-echo      /  /\  \  .-. .-.^\   ^|  _  ^| ^| ^|  ^|  _  ^|  _  ^|
-echo     /  /  \  \(o o^) ^|  ^\  ^|_^| ^|_^| ^|_^|  ^|_^| ^|_^|_^| ^|_^|
-echo    /__/    \__\ ^^^   /__/       A T R A T U S
-echo         \      /  ^\_/
-echo          \____/          signals, levels, and the evidence for both
-echo.
-echo =======================================================
+echo         /\                 _____ _____  _____ _____\necho        /  \   .-'''-.     ^|  _  ^|_   _^|^|  _  ^|  _  ^|\necho       /    \ /       \    ^| ^|_^| ^| ^| ^|  ^| ^|_^| ^| ^|_^| ^|\necho      /  /\  \  .-. .-.^\   ^|  _  ^| ^| ^|  ^|  _  ^|  _  ^|\necho     /  /  \  \(o o^) ^|  ^\  ^|_^| ^|_^| ^|_^|  ^|_^| ^|_^|_^| ^|_^|\necho    /__/    \__\ ^^^   /__/       A T R A T U S\necho         \      /  ^\_/\necho          \____/          signals, levels, and the evidence for both\necho =======================================================
 echo.
 echo  DAILY
 echo    [1] Full Cycle      [3] Predict (Radar)     [4] Data Update
@@ -65,7 +56,7 @@ echo    [VR] Volatility regime: P(next 5 days rougher than usual) for every asse
 echo    [SS] Session split: overnight / intraday calls on RU, EU, US, crypto, commodities, forex + live record
 echo.
 echo  RESEARCH
-echo    [RS] Auto-research agent (own menu)         [AN] Analyst agent
+echo    [RS] Auto-research lab (own menu)           [AN] Fundamental analyst
 echo    [AL] Autonomous cycle: search, A/B, adopt   [ALS] Its stage / stop it
 echo    [LC] Daily loop cycle
 echo    [TA] Technical analysis: scan, summary, settings
@@ -254,10 +245,10 @@ echo   WHAT EVERY MENU ITEM IS FOR            page 2 of 2
 echo =======================================================
 echo.
 echo  RESEARCH          looks for improvements; adopts nothing on its own
-echo   [RS]  Auto-research  the search agent's own menu: mode, budget,
+echo   [RS]  Auto-research  the search lab's own menu: mode, budget,
 echo                        objective, score basis. Trains candidates into temp
 echo                        dirs, never into production.
-echo   [AN]  Analyst agent  an LLM opinion formed without seeing the ensemble's,
+echo   [AN]  Analyst        macro & fundamental analysis formed without seeing the ensemble's,
 echo                        scored against baselines. Costs money per run.
 echo   [AL]  Autonomous     search, then A/B, then adopt, cycling unattended.
 echo                        STOPS before the retrain and hands you the report.
