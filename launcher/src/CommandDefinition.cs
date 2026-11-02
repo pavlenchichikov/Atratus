@@ -53,6 +53,16 @@ namespace Atratus.Launcher
 
     public static class CommandRegistry
     {
+        public static CommandItem Find(string id)
+        {
+            foreach (CommandItem item in GetCommands())
+            {
+                if (item.Id.Equals(id, StringComparison.OrdinalIgnoreCase))
+                    return item;
+            }
+            return null;
+        }
+
         public static List<CommandItem> GetCommands()
         {
             return new List<CommandItem>

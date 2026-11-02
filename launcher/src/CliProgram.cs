@@ -154,10 +154,10 @@ namespace Atratus.Launcher
                             using (TcpClient client = new TcpClient())
                             {
                                 IAsyncResult ar = client.BeginConnect("127.0.0.1", 8000, null, null);
-                                if (ar.AsyncWaitHandle.WaitOne(200) && client.Connected)
+                                if (ar.AsyncWaitHandle.WaitOne(300) && client.Connected)
                                 {
                                     client.EndConnect(ar);
-                                    Process.Start("http://127.0.0.1:8000");
+                                    Loc.OpenBrowser("http://127.0.0.1:8000");
                                     launched = true;
                                     break;
                                 }
@@ -167,7 +167,7 @@ namespace Atratus.Launcher
                     }
                     if (!launched)
                     {
-                        try { Process.Start("http://127.0.0.1:8000"); } catch { }
+                        Loc.OpenBrowser("http://127.0.0.1:8000");
                     }
                 });
             }

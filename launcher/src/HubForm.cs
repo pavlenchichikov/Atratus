@@ -159,7 +159,7 @@ namespace Atratus.Launcher
             btnOpenBrowser.FlatAppearance.BorderSize = 0;
             btnOpenBrowser.Click += delegate
             {
-                try { Process.Start("http://127.0.0.1:8000"); } catch { }
+                TriggerWebUiAction();
             };
 
             topRightPanel.Controls.Add(lblWebStatus);
@@ -672,10 +672,10 @@ namespace Atratus.Launcher
                             using (TcpClient client = new TcpClient())
                             {
                                 IAsyncResult ar = client.BeginConnect("127.0.0.1", 8000, null, null);
-                                if (ar.AsyncWaitHandle.WaitOne(200) && client.Connected)
+                                if (ar.AsyncWaitHandle.WaitOne(300) && client.Connected)
                                 {
                                     client.EndConnect(ar);
-                                    Process.Start("http://127.0.0.1:8000");
+                                    Loc.OpenBrowser("http://127.0.0.1:8000");
                                     launched = true;
                                     break;
                                 }
@@ -685,7 +685,7 @@ namespace Atratus.Launcher
                     }
                     if (!launched)
                     {
-                        try { Process.Start("http://127.0.0.1:8000"); } catch { }
+                        Loc.OpenBrowser("http://127.0.0.1:8000");
                     }
                 });
             }
@@ -804,34 +804,61 @@ namespace Atratus.Launcher
             CheckWebUIStatus();
         }
 
-        private void CheckWebUIStatus()
+        private void TriggerWebUiAction()
         {
-            bool isUp = false;
+            if (IsPortListening(8000))
+            {
+                Loc.OpenBrowser("http://127.0.0.1:8000");
+                AppendLog("    [Browser] Opening http://127.0.0.1:8000 in your browser...\n", Color.FromArgb(88, 166, 255));
+            }
+            else
+            {
+                CommandItem wu = CommandRegistry.Find("WU");
+                if (wu != null)
+                {
+                    LaunchCommand(wu);
+                }
+                else
+                {
+                    Loc.OpenBrowser("http://127.0.0.1:8000");
+                }
+            }
+        }
+
+        private bool IsPortListening(int port)
+        {
             try
             {
                 using (TcpClient tcp = new TcpClient())
                 {
-                    IAsyncResult ar = tcp.BeginConnect("127.0.0.1", 8000, null, null);
-                    bool success = ar.AsyncWaitHandle.WaitOne(250);
+                    IAsyncResult ar = tcp.BeginConnect("127.0.0.1", port, null, null);
+                    bool success = ar.AsyncWaitHandle.WaitOne(300);
                     if (success && tcp.Connected)
                     {
-                        isUp = true;
                         tcp.EndConnect(ar);
+                        return true;
                     }
                 }
             }
             catch { }
+            return false;
+        }
+
+        private void CheckWebUIStatus()
+        {
+            bool isUp = IsPortListening(8000);
 
             if (isUp)
             {
                 lblWebStatus.Text = Loc.WebUiOnline;
                 lblWebStatus.ForeColor = Color.FromArgb(63, 185, 80);
-                btnOpenBrowser.Enabled = true;
+                btnOpenBrowser.BackColor = Color.FromArgb(35, 134, 54);
             }
             else
             {
                 lblWebStatus.Text = Loc.WebUiOffline;
                 lblWebStatus.ForeColor = Color.FromArgb(139, 148, 158);
+                btnOpenBrowser.BackColor = Color.FromArgb(40, 70, 50);
             }
         }
     }

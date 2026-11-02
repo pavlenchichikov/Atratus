@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 
 namespace Atratus.Launcher
@@ -221,6 +222,34 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN ? "Process Active" : "Процесс уже активен";
+            }
+        }
+
+        public static void OpenBrowser(string url)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = "/c start \"\" \"" + url + "\"",
+                    CreateNoWindow = true,
+                    UseShellExecute = false
+                };
+                Process.Start(psi);
+            }
+            catch
+            {
+                try
+                {
+                    ProcessStartInfo fallback = new ProcessStartInfo
+                    {
+                        FileName = url,
+                        UseShellExecute = true
+                    };
+                    Process.Start(fallback);
+                }
+                catch { }
             }
         }
     }
