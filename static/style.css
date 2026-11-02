@@ -141,7 +141,41 @@ body {
 .topbar nav a:hover { color: var(--text); }
 .topbar nav a.active { color: var(--amber); background: rgba(227, 162, 58, 0.08); }
 
-.topbar-right { margin-left: auto; }
+.topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.lang-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line-soft);
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  user-select: none;
+}
+
+.lang-switch-btn:hover {
+  color: var(--amber);
+  border-color: var(--amber);
+  background: rgba(227, 162, 58, 0.08);
+  box-shadow: 0 0 6px rgba(227, 162, 58, 0.2);
+}
+
+.lang-globe {
+  font-size: 11px;
+  line-height: 1;
+}
 
 .live {
   font-family: var(--mono);
