@@ -6,6 +6,7 @@ models in a request. Light analytics are computed on the fly behind the cache;
 heavy or network work reads precomputed artifacts.
 """
 
+import json
 import os
 import threading
 import time
@@ -101,10 +102,18 @@ def global_regime():
 
 @ttl_cache(30, stale_ok=True)
 def latest_signals(db_path=None):
-    """Cached latest signals for web pages, updated in background."""
+    """Cached latest signals for web pages, updated in background.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
     from core import track_record
     path = db_path or track_record.DB_PATH
-    return track_record.latest_signals(db_path=path)
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_latest_signals_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
+    res = track_record.latest_signals(db_path=path)
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 @ttl_cache(60, stale_ok=True)
@@ -113,6 +122,14 @@ def price_sparks(assets_tuple, days=30, db_path=None):
     from core import track_record
     path = db_path or track_record.DB_PATH
     return track_record.price_series_many(list(assets_tuple), days=days, db_path=path)
+
+
+@ttl_cache(120, stale_ok=True)
+def stale_assets(max_age_days: int = 7, db_path=None):
+    """Cached stale assets list for web pages, updated in background."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    return track_record.stale_assets(max_age_days=max_age_days, db_path=path)
 
 
 # status to the part of the gauge it may occupy; the inputs move the needle inside
@@ -684,15 +701,47 @@ def range_of(bars, moex=False):
     return {"typical": f["typical"], "q90": f["q90"], "ratio": ratio, "regime": regime}
 
 
+def _load_disk_cache(cache_file, db_path):
+    try:
+        if not os.path.exists(cache_file) or not os.path.exists(db_path):
+            return None
+        mtime = os.path.getmtime(db_path)
+        with open(cache_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("mtime") == mtime and "payload" in data:
+            return data["payload"]
+    except Exception:
+        pass
+    return None
+
+
+def _save_disk_cache(cache_file, db_path, payload):
+    try:
+        mtime = os.path.getmtime(db_path) if os.path.exists(db_path) else 0
+        tmp_file = cache_file + ".tmp"
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump({"mtime": mtime, "payload": payload}, f)
+        os.replace(tmp_file, cache_file)
+    except Exception:
+        pass
+
+
 @ttl_cache(1800, stale_ok=True)
-def range_index():
+def range_index(db_path=None):
     """{asset: range_of(...)} for every asset, over ONE connection (a connection
-    per asset costs ~13 ms of schema parse each). Daily data: 30 min is fresh."""
+    per asset costs ~13 ms of schema parse each). Daily data: 30 min is fresh.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
     from config import FULL_ASSET_MAP, MOEX_ASSETS
     from core import track_record
 
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_range_index_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     out = {}
-    con = track_record._connect()
+    con = track_record._connect(path)
     try:
         for asset in FULL_ASSET_MAP:
             r = range_of(track_record.ohlc_series(asset, days=90, con=con),
@@ -701,30 +750,41 @@ def range_index():
                 out[asset] = r
     finally:
         con.close()
+    _save_disk_cache(cache_file, path, out)
     return out
 
 
-@ttl_cache(300, stale_ok=True)
-def tail_index():
+@ttl_cache(1800, stale_ok=True)
+def tail_index(db_path=None):
     """Tail rank per asset: {asset: float|None}.
 
-    One DB read per asset, cached 5 min so the radar, market and risk pages do
-    not recompute every asset's rank on every request.
+    One DB read per asset, cached 30 min so the radar, market and risk pages do
+    not recompute every asset's rank on every request. Persisted to disk cache
+    keyed on market.db modification time for instant startup.
     """
     try:
         from config import FULL_ASSET_MAP
         from core import features, track_record
     except Exception:
         return {}
+
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_tail_index_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     out = {}
     series = track_record.price_series_many(list(FULL_ASSET_MAP),
-                                            days=TAIL_HISTORY_BARS)
+                                            days=TAIL_HISTORY_BARS,
+                                            db_path=path)
     for asset in FULL_ASSET_MAP:
         try:
             out[asset] = features.tail_rank(
                 [r["close"] for r in series.get(asset, [])])
         except Exception:
             out[asset] = None
+    _save_disk_cache(cache_file, path, out)
     return out
 
 

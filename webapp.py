@@ -74,8 +74,24 @@ def _warm_heavy_pages():
             except Exception:
                 pass
 
-    run(dashboard.latest_signals, dashboard.tail_index, dashboard.top_movers, dashboard.range_index,
-        dashboard.global_regime, dashboard.rl_recommendations, dashboard.recommendations)
+    def _warm_radar():
+        try:
+            sigs = dashboard.latest_signals(track_record.DB_PATH)
+            assets = tuple(s["asset"] for s in sigs)
+            dashboard.price_sparks(assets, days=30, db_path=track_record.DB_PATH)
+            dashboard.stale_assets(db_path=track_record.DB_PATH)
+        except Exception:
+            pass
+
+    run(lambda: dashboard.latest_signals(track_record.DB_PATH),
+        lambda: dashboard.range_index(track_record.DB_PATH),
+        lambda: dashboard.tail_index(track_record.DB_PATH),
+        dashboard.global_regime,
+        lambda: dashboard.stale_assets(db_path=track_record.DB_PATH),
+        _warm_radar,
+        dashboard.top_movers, dashboard.market_sentiment, dashboard.market_breadth,
+        dashboard.top_leaderboard, dashboard.leaderboard_chance,
+        dashboard.rl_recommendations, dashboard.recommendations)
     with hybrid_rank.bars_memo():        # these read every asset's bars: once for all of them
         run(dashboard.session_split, dashboard.rel_model, dashboard.hybrid_rank,
             dashboard.vol_regime, breadth.breadth)
@@ -623,8 +639,8 @@ def _grouped_signals(signals):
 @app.get("/", response_class=HTMLResponse)
 def radar(request: Request):
     signals = [dict(s) for s in dashboard.latest_signals(track_record.DB_PATH)]
-    tail = dashboard.tail_index()
-    ranges = dashboard.range_index()
+    tail = dashboard.tail_index(track_record.DB_PATH)
+    ranges = dashboard.range_index(track_record.DB_PATH)
     soft_cap, hard_cap = RISK_CONFIG["tail_soft_rank"], RISK_CONFIG["tail_hard_rank"]
     assets_tuple = tuple(s["asset"] for s in signals)
     spark_series = dashboard.price_sparks(assets_tuple, days=30, db_path=track_record.DB_PATH)
@@ -636,7 +652,7 @@ def radar(request: Request):
         s["range"] = ranges.get(s["asset"])
         s["exp_move"] = (dashboard.expected_move(s["probability"], s["range"]["typical"])
                          if s["range"] and s.get("probability") is not None else None)
-    stale = track_record.stale_assets()
+    stale = dashboard.stale_assets(db_path=track_record.DB_PATH)
     regime = dashboard.global_regime()
     score = dashboard.regime_score(regime)
     sentiment = dashboard.market_sentiment()
