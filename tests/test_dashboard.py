@@ -430,3 +430,17 @@ def test_leaderboard_runs_and_coin(tmp_path, monkeypatch):
     assert lb.loc["TWO", "Runs"] == 2 and lb.loc["TWO", "Coin"] == 0.25
     ch = pt.leaderboard_chance(lb.reset_index())
     assert ch["perfect"] == 1 and ch["board"] == 2 and abs(ch["coin"] - 2 / 32) < 1e-9
+
+
+def test_disk_cache_save_and_load(tmp_path, monkeypatch):
+    db_file = tmp_path / "test_market.db"
+    db_file.write_text("dummy")
+    cache_file = tmp_path / "_test_cache.json"
+    payload = {"status": "ok", "items": [1, 2, 3]}
+
+    dash._save_disk_cache(str(cache_file), str(db_file), payload)
+    assert cache_file.exists()
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    loaded = dash._load_disk_cache(str(cache_file), str(db_file))
+    assert loaded == payload

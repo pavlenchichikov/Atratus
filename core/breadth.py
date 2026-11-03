@@ -63,8 +63,27 @@ def _breadth(day, db_path):
 
 
 def breadth(db_path=None):
-    """{class: {"share", "n", "date"}}, rebuilt once a day per process."""
-    return _breadth(dt.date.today().isoformat(), db_path)
+    """{class: {"share", "n", "date"}}, rebuilt once a day per process.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    from core import rel_strength
+    path = db_path or rel_strength.DB_PATH
+    cache_file = None
+    try:
+        from core.dashboard import _load_disk_cache, _save_disk_cache
+        cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_breadth_cache.json")
+        cached = _load_disk_cache(cache_file, path)
+        if cached is not None:
+            return cached
+    except Exception:
+        pass
+
+    res = _breadth(dt.date.today().isoformat(), db_path)
+    if cache_file:
+        try:
+            _save_disk_cache(cache_file, path, res)
+        except Exception:
+            pass
+    return res
 
 
 def short_blocked(asset, db_path=None):

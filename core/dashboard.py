@@ -85,19 +85,80 @@ def cache_clear(*names, keep=()):
     if not names:
         for key in [k for k in _CACHE if k[0] not in keep]:
             _CACHE.pop(key, None)
-        return
-    for key in [k for k in _CACHE if k[0] in names]:
-        _CACHE.pop(key, None)
+    else:
+        for key in [k for k in _CACHE if k[0] in names]:
+            _CACHE.pop(key, None)
+
+    # Invalidate matching disk cache files
+    try:
+        from core import track_record
+        cdir = os.path.dirname(os.path.abspath(track_record.DB_PATH))
+        for fname in os.listdir(cdir):
+            if not (fname.startswith("_") and fname.endswith("_cache.json")):
+                continue
+            base = fname[1:-11]
+            if not names:
+                if any(base.startswith(k) for k in keep):
+                    continue
+                try:
+                    os.remove(os.path.join(cdir, fname))
+                except Exception:
+                    pass
+            else:
+                if any(base.startswith(n) for n in names):
+                    try:
+                        os.remove(os.path.join(cdir, fname))
+                    except Exception:
+                        pass
+    except Exception:
+        pass
 
 
-@ttl_cache(300)
-def global_regime():
-    """Global market regime dict; safe default on any failure."""
+def _load_disk_cache(cache_file, db_path):
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return None
+    try:
+        if not os.path.exists(cache_file) or not os.path.exists(db_path):
+            return None
+        mtime = os.path.getmtime(db_path)
+        with open(cache_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("mtime") == mtime and "payload" in data:
+            return data["payload"]
+    except Exception:
+        pass
+    return None
+
+
+def _save_disk_cache(cache_file, db_path, payload):
+    try:
+        mtime = os.path.getmtime(db_path) if os.path.exists(db_path) else 0
+        tmp_file = cache_file + ".tmp"
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump({"mtime": mtime, "payload": payload}, f)
+        os.replace(tmp_file, cache_file)
+    except Exception:
+        pass
+
+
+@ttl_cache(300, stale_ok=True)
+def global_regime(db_path=None):
+    """Global market regime dict; safe default on any failure.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_global_regime_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     try:
         from regime_detector import get_global_regime
-        return get_global_regime()
+        res = get_global_regime()
     except Exception:
-        return dict(_REGIME_FALLBACK)
+        res = dict(_REGIME_FALLBACK)
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 @ttl_cache(30, stale_ok=True)
@@ -116,20 +177,36 @@ def latest_signals(db_path=None):
     return res
 
 
-@ttl_cache(60, stale_ok=True)
+@ttl_cache(1800, stale_ok=True)
 def price_sparks(assets_tuple, days=30, db_path=None):
-    """Cached price series for sparklines."""
+    """Cached price series for sparklines.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
     from core import track_record
     path = db_path or track_record.DB_PATH
-    return track_record.price_series_many(list(assets_tuple), days=days, db_path=path)
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), f"_price_sparks_{days}_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None and isinstance(cached, dict) and len(cached) >= len(assets_tuple):
+        return cached
+
+    res = track_record.price_series_many(list(assets_tuple), days=days, db_path=path)
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
-@ttl_cache(120, stale_ok=True)
+@ttl_cache(300, stale_ok=True)
 def stale_assets(max_age_days: int = 7, db_path=None):
-    """Cached stale assets list for web pages, updated in background."""
+    """Cached stale assets list for web pages, updated in background.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
     from core import track_record
     path = db_path or track_record.DB_PATH
-    return track_record.stale_assets(max_age_days=max_age_days, db_path=path)
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_stale_assets_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
+    res = track_record.stale_assets(max_age_days=max_age_days, db_path=path)
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 # status to the part of the gauge it may occupy; the inputs move the needle inside
@@ -192,6 +269,7 @@ def top_leaderboard(days=30, limit=8):
         return []
 
 
+@ttl_cache(300)
 def leaderboard_chance(days=30):
     """{"board", "perfect", "coin"}: the 100% count beside a coin's."""
     try:
@@ -272,47 +350,85 @@ def gauge_zone(score):
 
 
 @ttl_cache(900, stale_ok=True)
-def sector_momentum(weeks=4):
-    """Per-sector momentum records (score, trend, best/worst); empty on failure."""
+def sector_momentum(weeks=4, db_path=None):
+    """Per-sector momentum records (score, trend, best/worst); empty on failure.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), f"_sector_momentum_{weeks}_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     try:
         import sector_rotation as sr
         df = sr.get_sector_momentum(weeks=weeks)
-        return [] if df is None or df.empty else df.to_dict("records")
+        res = [] if df is None or df.empty else df.to_dict("records")
     except Exception:
-        return []
+        res = []
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 @ttl_cache(1800, stale_ok=True)
-def rel_model():
+def rel_model(db_path=None):
     """{"rows": {asset: {h: newest model-rank row}}, "record": {h: forward record},
-    "synergy": timing x rank journal}; empty on failure."""
+    "synergy": timing x rank journal}; empty on failure.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_rel_model_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     try:
         from core import hybrid_rank as hr
         from core import rel_model as rm
         with hr.bars_memo():
-            return {"rows": rm.latest(), "record": rm.record_summary(), "synergy": rm.synergy()}
+            res = {"rows": rm.latest(), "record": rm.record_summary(), "synergy": rm.synergy()}
     except Exception:
-        return {"rows": {}, "record": {}, "synergy": {"rows": [], "current": {}}}
+        res = {"rows": {}, "record": {}, "synergy": {"rows": [], "current": {}}}
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 @ttl_cache(1800, stale_ok=True)
-def hybrid_rank():
+def hybrid_rank(db_path=None):
     """{"groups": {grp: newest ranking rows}, "record": forward record, "recent": last scored rows};
-    empty on failure."""
+    empty on failure.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_hybrid_rank_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     try:
         from core import hybrid_rank as hr
         with hr.bars_memo():
             s = hr.scored()
             recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
-            return {"groups": hr.latest(), "record": hr.record_summary(), "recent": recent, "meta": hr._meta()}
+            res = {"groups": hr.latest(), "record": hr.record_summary(), "recent": recent, "meta": hr._meta()}
     except Exception:
-        return {"groups": {}, "record": {}, "recent": [], "meta": None}
+        res = {"groups": {}, "record": {}, "recent": [], "meta": None}
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 @ttl_cache(1800, stale_ok=True)
-def session_split():
+def session_split(db_path=None):
     """{"calls": newest calls per rule, "record": forward record, "recent": last scored calls,
-    "assets": {asset: per-asset calls and correct / missed}}; empty on failure."""
+    "assets": {asset: per-asset calls and correct / missed}}; empty on failure.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_session_split_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     try:
         from core import hybrid_rank as hr
         from core import session_split as ss
@@ -321,46 +437,76 @@ def session_split():
             s = ss.scored()
             recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
             every = ss.scored(table=ss.TABLE_ALL)
-            return {"calls": ss.latest(), "record": ss.record_summary(), "recent": recent, "meta": ss._meta(),
-                    "assets": ss.by_asset(scored_df=every), "timing": session_timing.summary(),
-                    "split": session_timing.split(), "vs_old": ss.vs_old(scored_df=every)}
+            res = {"calls": ss.latest(), "record": ss.record_summary(), "recent": recent, "meta": ss._meta(),
+                   "assets": ss.by_asset(scored_df=every), "timing": session_timing.summary(),
+                   "split": session_timing.split(), "vs_old": ss.vs_old(scored_df=every)}
     except Exception:
-        return {"calls": [], "record": {}, "recent": [], "meta": None, "assets": {}, "timing": {}, "split": {},
-                "vs_old": []}
+        res = {"calls": [], "record": {}, "recent": [], "meta": None, "assets": {}, "timing": {}, "split": {},
+               "vs_old": []}
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 @ttl_cache(1800, stale_ok=True)
-def vol_regime():
-    """{"latest": newest day's roughest assets + regime counts, "record": forward record}; empty on failure."""
+def vol_regime(db_path=None):
+    """{"latest": newest day's roughest assets + regime counts, "record": forward record}; empty on failure.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_vol_regime_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     try:
         from core import hybrid_rank as hr
         from core import vol_regime as vr
         with hr.bars_memo():
-            return {"latest": vr.latest(), "record": vr.record_summary()}
+            res = {"latest": vr.latest(), "record": vr.record_summary()}
     except Exception:
-        return {"latest": {"rows": [], "counts": {}, "date": None}, "record": {}}
+        res = {"latest": {"rows": [], "counts": {}, "date": None}, "record": {}}
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 @ttl_cache(1800, stale_ok=True)
-def rel_strength():
+def rel_strength(db_path=None):
     """{"rows": {asset: ranking row} of the newest stored month, "paper": record,
     "sizes": {grp: book size}}; empty on failure. Changes once a month, so the long
-    ttl costs nothing."""
+    ttl costs nothing.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_rel_strength_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     try:
         from core import rel_strength as rs
-        return {"rows": rs.latest(), "paper": rs.paper(), "sizes": rs.sizes()}
+        res = {"rows": rs.latest(), "paper": rs.paper(), "sizes": rs.sizes()}
     except Exception:
-        return {"rows": {}, "paper": {"months": [], "total": None}, "sizes": {}}
+        res = {"rows": {}, "paper": {"months": [], "total": None}, "sizes": {}}
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 @ttl_cache(900, stale_ok=True)
-def sector_heatmap(weeks=8):
+def sector_heatmap(weeks=8, db_path=None):
     """Sector-by-week return matrix shaped for an ECharts heatmap.
 
     Returns {xLabels, yLabels, data: [[x, y, value], ...], min, max} with a
     symmetric colour range around zero. Values are weekly returns in percent.
+    Persisted to disk cache keyed on market.db modification time for instant startup.
     """
     empty = {"xLabels": [], "yLabels": [], "data": [], "min": -1, "max": 1}
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), f"_sector_heatmap_{weeks}_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     try:
         import pandas as pd
 
@@ -379,10 +525,12 @@ def sector_heatmap(weeks=8):
                     fv = round(float(v), 2)
                     data.append([xi, si, fv])
                     vmax = max(vmax, abs(fv))
-        return {"xLabels": week_cols, "yLabels": sectors, "data": data,
-                "min": round(-vmax, 2), "max": round(vmax, 2)}
+        res = {"xLabels": week_cols, "yLabels": sectors, "data": data,
+               "min": round(-vmax, 2), "max": round(vmax, 2)}
     except Exception:
-        return empty
+        res = empty
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 @ttl_cache(600, stale_ok=True)
@@ -701,31 +849,6 @@ def range_of(bars, moex=False):
     return {"typical": f["typical"], "q90": f["q90"], "ratio": ratio, "regime": regime}
 
 
-def _load_disk_cache(cache_file, db_path):
-    try:
-        if not os.path.exists(cache_file) or not os.path.exists(db_path):
-            return None
-        mtime = os.path.getmtime(db_path)
-        with open(cache_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if data.get("mtime") == mtime and "payload" in data:
-            return data["payload"]
-    except Exception:
-        pass
-    return None
-
-
-def _save_disk_cache(cache_file, db_path, payload):
-    try:
-        mtime = os.path.getmtime(db_path) if os.path.exists(db_path) else 0
-        tmp_file = cache_file + ".tmp"
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump({"mtime": mtime, "payload": payload}, f)
-        os.replace(tmp_file, cache_file)
-    except Exception:
-        pass
-
-
 @ttl_cache(1800, stale_ok=True)
 def range_index(db_path=None):
     """{asset: range_of(...)} for every asset, over ONE connection (a connection
@@ -890,10 +1013,18 @@ def signal_noise():
 
 
 @ttl_cache(1800, stale_ok=True)
-def recommendations():
+def recommendations(db_path=None):
     """Every asset's recommendation ticket (core.recommendation). Heavy: it reads
     the whole journal and computes levels per asset, so it is cached, warmed at
-    web startup, and dropped by predict.py after a new day is journaled."""
+    web startup, and dropped by predict.py after a new day is journaled.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_recommendations_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     try:
         import performance_tracker
         from core import recommendation
@@ -903,11 +1034,13 @@ def recommendations():
             ta = ta_live.proven_events()
         except Exception:
             ta = {}
-        return recommendation.build_tickets(
+        res = recommendation.build_tickets(
             forex=forex_assets(), journal_record=performance_tracker.recommendation_records().get,
             ta_fn=lambda a: ta.get(a, []))
     except Exception:
-        return {}
+        res = {}
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 @ttl_cache(300, stale_ok=True)
@@ -965,7 +1098,7 @@ def my_positions(equity=0.0, today=None):
 # Cached again 2026-10-09: 1a8da4d inserted my_positions between this decorator
 # and levels_sheet, so the sheet lost it and /levels took 30-50 s on every visit.
 @ttl_cache(300, stale_ok=True)
-def levels_sheet(equity=0.0):
+def levels_sheet(equity=0.0, db_path=None):
     """The trade-level sheet: one row per asset carrying an active signal.
 
     Lives here rather than in webapp.py because push_signals.py ships the same
@@ -976,6 +1109,7 @@ def levels_sheet(equity=0.0):
     size shrinks as the account draws down instead of being sized off the
     deposit forever. Zero means the account was never declared, and the caller
     shows percentages instead of money.
+    Persisted to disk cache keyed on market.db modification time for instant startup.
     """
     from config import MOEX_ASSETS
     from core import fills as fills_mod
@@ -983,6 +1117,12 @@ def levels_sheet(equity=0.0):
     from core import positions as positions_mod
     from core import timing_policy, track_record
     from risk_manager import RISK_CONFIG
+
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), f"_levels_sheet_{int(equity)}_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
 
     # Resolved once per sheet, not per row: this is the reversibility guard, and
     # it must match the radar exactly or the two pages disagree about the same
@@ -994,8 +1134,8 @@ def levels_sheet(equity=0.0):
     # One connection and one fills read for the whole sheet: a connection per
     # asset paid the ~13 ms schema parse 2000+ times (27 of 31 s, 2026-10-09).
     fills_open = fills_mod.open_fills()
-    con = track_record._connect()
-    for s in track_record.latest_signals():
+    con = track_record._connect(path)
+    for s in track_record.latest_signals(db_path=path):
         asset = s["asset"]
         # The side a trade would actually be placed on, not the raw call: the
         # sheet exists to be traded from, so a bar the policy sits out belongs
@@ -1056,6 +1196,7 @@ def levels_sheet(equity=0.0):
                      **lv, **sz})
     con.close()
     rows.sort(key=lambda r: (r["status"] != "ok", r["asset"]))
+    _save_disk_cache(cache_file, path, rows)
     return rows
 
 
@@ -1077,14 +1218,24 @@ def ta_summary():
 
 
 @ttl_cache(1800, stale_ok=True)
-def rl_recommendations():
+def rl_recommendations(db_path=None):
     """Universal RL recommendations (DPG + Offline IQL + Intraday 1H Stopping)
-    across EVERY asset in the project."""
+    across EVERY asset in the project.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_rl_recommendations_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     try:
         from core import rl_recommendations as rlr
-        return rlr.build_live_rl_recommendations()
+        res = rlr.build_live_rl_recommendations()
     except Exception:
-        return {}
+        res = {}
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 def rl_for_asset(asset):

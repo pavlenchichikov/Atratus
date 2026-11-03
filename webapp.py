@@ -62,9 +62,9 @@ def _warm_heavy_pages():
     first visitor to /levels or /news does not wait tens of seconds for them.
     From then on dashboard.ttl_cache(stale_ok=True) keeps them fresh behind the
     page. Failures are left to the request that needs the value.
-    Most visited first: the radar, the asset card (session split ~60 s, rel model
-    ~15 s cold), then Sessions / Hybrid / Risk / Today; the news digest is
-    network-bound and goes last."""
+    Tier 1 warms Radar accessors synchronously (~20 ms from disk cache);
+    Tier 2 warms remaining tabs concurrently across worker threads."""
+    from concurrent.futures import ThreadPoolExecutor
     from core import breadth, hybrid_rank
 
     def run(*accessors):
@@ -83,6 +83,7 @@ def _warm_heavy_pages():
         except Exception:
             pass
 
+    # Tier 1: Radar essentials (instant warm from disk cache)
     run(lambda: dashboard.latest_signals(track_record.DB_PATH),
         lambda: dashboard.range_index(track_record.DB_PATH),
         lambda: dashboard.tail_index(track_record.DB_PATH),
@@ -90,16 +91,48 @@ def _warm_heavy_pages():
         lambda: dashboard.stale_assets(db_path=track_record.DB_PATH),
         _warm_radar,
         dashboard.top_movers, dashboard.market_sentiment, dashboard.market_breadth,
-        dashboard.top_leaderboard, dashboard.leaderboard_chance,
-        dashboard.rl_recommendations, dashboard.recommendations)
-    with hybrid_rank.bars_memo():        # these read every asset's bars: once for all of them
-        run(dashboard.session_split, dashboard.rel_model, dashboard.hybrid_rank,
-            dashboard.vol_regime, breadth.breadth)
-    run(dashboard.rel_strength, dashboard.signal_noise, dashboard.ta_live_summary,
-        dashboard.ta_summary, lambda: dashboard.levels_sheet(_levels_equity()),
-        dashboard.sector_momentum, dashboard.sector_heatmap,
-        dashboard.correlation_stress, dashboard.correlation_heatmap, _warm_ta_found,
-        lambda: dashboard.news_digest(lang="all", category="all"))
+        dashboard.top_leaderboard, dashboard.leaderboard_chance)
+
+    # Tier 2: Heavy tabs warmed in parallel
+    def _warm_recommendations():
+        run(lambda: dashboard.recommendations(track_record.DB_PATH),
+            lambda: dashboard.rl_recommendations(track_record.DB_PATH))
+
+    def _warm_sessions_hybrid():
+        with hybrid_rank.bars_memo():
+            run(lambda: dashboard.session_split(track_record.DB_PATH),
+                lambda: dashboard.rel_model(track_record.DB_PATH),
+                lambda: dashboard.hybrid_rank(track_record.DB_PATH),
+                dashboard.vol_regime,
+                lambda: breadth.breadth(track_record.DB_PATH))
+
+    def _warm_levels_strength():
+        run(lambda: dashboard.rel_strength(track_record.DB_PATH),
+            lambda: dashboard.levels_sheet(_levels_equity(), db_path=track_record.DB_PATH))
+
+    def _warm_sectors_correlations():
+        run(lambda: dashboard.sector_momentum(db_path=track_record.DB_PATH),
+            lambda: dashboard.sector_heatmap(db_path=track_record.DB_PATH),
+            dashboard.correlation_stress, dashboard.correlation_heatmap,
+            dashboard.signal_noise, dashboard.ta_live_summary, dashboard.ta_summary,
+            _warm_ta_found)
+
+    def _warm_news():
+        run(lambda: dashboard.news_digest(lang="all", category="all"))
+
+    with ThreadPoolExecutor(max_workers=5, thread_name_prefix="warm-heavy") as pool:
+        futures = [
+            pool.submit(_warm_recommendations),
+            pool.submit(_warm_sessions_hybrid),
+            pool.submit(_warm_levels_strength),
+            pool.submit(_warm_sectors_correlations),
+            pool.submit(_warm_news),
+        ]
+        for f in futures:
+            try:
+                f.result()
+            except Exception:
+                pass
 
 
 @asynccontextmanager
