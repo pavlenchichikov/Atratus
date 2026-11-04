@@ -79,7 +79,7 @@
     <tbody>
     {% for r in rows %}
       <tr data-asset="{{ r.asset }}">
-        <td><a href="/asset/{{ r.asset }}">{{ r.asset }}</a> <span class="dim">{{ r.cat }}</span></td>
+        <td><a class="asset-link" href="/asset/{{ r.asset }}">{{ r.asset }}</a> <span class="dim">{{ r.cat }}</span></td>
         <td class="mono">
           <b class="{{ 't-buy' if r.side > 0 else 't-sell' if r.side < 0 else 'dim' }}">{{ r.consensus }}</b>
         </td>

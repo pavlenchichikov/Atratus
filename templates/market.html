@@ -96,7 +96,7 @@
     {% if tail_top %}
     <table class="kv">
       {% for t in tail_top %}
-      <tr><td><a href="/asset/{{ t.asset }}">{{ t.asset }}</a></td>
+      <tr><td><a class="asset-link" href="/asset/{{ t.asset }}">{{ t.asset }}</a></td>
           <td class="mono taleb-{{ t.regime }}">{{ "%.0f"|format(t.tail * 100) }}</td></tr>
       {% endfor %}
     </table>

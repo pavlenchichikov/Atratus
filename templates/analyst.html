@@ -325,7 +325,7 @@
       {% for r in recent %}
       <tr>
         <td class="mono">{{ r.date }}</td>
-        <td class="mono"><a href="/analyst?asset={{ r.asset }}">{{ r.asset }}</a></td>
+        <td class="mono"><a class="asset-link" href="/analyst?asset={{ r.asset }}">{{ r.asset }}</a></td>
         <td class="mono dim">{{ r.horizon }}d</td>
         <td>{{ r.direction }}</td>
         <td class="mono">{{ r.conviction }}</td>

@@ -143,7 +143,7 @@
         {% if hourly_rows %}
           {% for r in hourly_rows %}
           <tr data-outcome="{{ 'hits' if r.hit == 1 else ('misses' if r.hit == 0 else 'pending') }}" data-cat="{{ r.cat }}" data-asset="{{ r.asset }}">
-            <td><a href="/asset/{{ r.asset }}"><b>{{ r.asset }}</b></a></td>
+            <td><a class="asset-link" href="/asset/{{ r.asset }}">{{ r.asset }}</a></td>
             <td class="dim">{{ r.ts_fmt }}</td>
             <td class="dim">{{ r.cat }}</td>
             <td><span class="{{ 't-buy' if r.side > 0 else 't-sell' if r.side < 0 else 'dim' }}"><b>{{ r.consensus }}</b></span></td>

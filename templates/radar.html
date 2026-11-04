@@ -57,7 +57,7 @@
     <ol class="cc-leaders">
       {% for r in leaderboard %}
       <li><span class="rank">{{ loop.index }}</span>
-        <a href="/asset/{{ r.Asset }}">{{ r.Asset }}</a>
+        <a class="asset-link" href="/asset/{{ r.Asset }}">{{ r.Asset }}</a>
         <span class="mono lead-acc" title="{{ r.Correct }} of {{ r.Predictions }} calls in {{ r.Runs }} runs of one side; a coin gets this {{ "%.0f%%"|format((r.Coin or 0) * 100) }} of the time">{{ "%.0f%%"|format((r.Accuracy or 0) * 100) }} <span class="dim">{{ r.Runs }} run{{ "" if r.Runs == 1 else "s" }}</span></span></li>
       {% else %}
       <li class="dim">accuracy will accrue after the model runs</li>
