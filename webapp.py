@@ -65,6 +65,7 @@ def _warm_heavy_pages():
     Tier 1 warms Radar accessors synchronously (~20 ms from disk cache);
     Tier 2 warms remaining tabs concurrently across worker threads."""
     from concurrent.futures import ThreadPoolExecutor
+
     from core import breadth, hybrid_rank
 
     def run(*accessors):
