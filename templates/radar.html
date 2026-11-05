@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 {% block title %}Radar - Atratus{% endblock %}
+{% block body_class %}page-radar{% endblock %}
 {% block topright %}{{ now }}{% endblock %}
 {% block content %}
+<div class="radar-page">
 
 <section class="command-center">
   <div class="cc-card">
@@ -288,5 +290,5 @@ setInterval(() => {
      Accuracy fills in after a couple of days, once signals are reconciled with actual price moves.</p>
 </section>
 {% endif %}
-
+</div>
 {% endblock %}

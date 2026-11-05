@@ -536,6 +536,34 @@ table.grid td a:not(.chip):not(.fbtn):hover {
 .asset-link.t-buy, table.grid td a.t-buy { color: var(--green); }
 .asset-link.t-sell, table.grid td a.t-sell { color: var(--red); }
 
+/* ---- Radar tab: white asset display without underline on hover ---- */
+.page-radar .asset-link,
+.page-radar table.grid td a:not(.chip):not(.fbtn),
+.page-radar .cc-leaders a,
+.page-radar .topcard-head b,
+.radar-page .asset-link,
+.radar-page table.grid td a:not(.chip):not(.fbtn),
+.radar-page .cc-leaders a,
+.radar-page .topcard-head b {
+  color: #ffffff;
+  text-decoration: none;
+}
+
+.page-radar .asset-link:hover,
+.page-radar table.grid td a:not(.chip):not(.fbtn):hover,
+.page-radar .cc-leaders a:hover,
+.page-radar .topcard:hover,
+.page-radar .topcard:hover .topcard-head b,
+.radar-page .asset-link:hover,
+.radar-page table.grid td a:not(.chip):not(.fbtn):hover,
+.radar-page .cc-leaders a:hover,
+.radar-page .topcard:hover,
+.radar-page .topcard:hover .topcard-head b {
+  color: #ffffff;
+  text-decoration: none !important;
+  text-shadow: 0 0 6px rgba(255, 255, 255, 0.45);
+}
+
 .dim { color: var(--dim); }
 
 /* ---- signal chips ---- */
