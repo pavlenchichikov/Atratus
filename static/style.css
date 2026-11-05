@@ -36,14 +36,14 @@ body {
 .mono { font-family: var(--mono); }
 
 a {
-  color: #ffbe3d;
+  color: #ffffff;
   text-decoration: none;
   transition: color 0.15s ease;
 }
 
 a:hover {
   color: #ffffff;
-  text-decoration: underline;
+  text-decoration: none;
 }
 
 /* ---- header ---- */
@@ -505,61 +505,37 @@ table.grid { width: 100%; border-collapse: collapse; }
 
 th.num, td.num { text-align: right; }
 
-.asset-link {
-  color: #ffbe3d;
+.asset-link,
+table.grid td a:not(.chip):not(.fbtn) {
+  color: #ffffff !important;
   font-family: var(--mono);
   font-weight: 600;
   font-size: 13px;
   letter-spacing: 0.3px;
-  text-decoration: none;
+  text-decoration: none !important;
   transition: color 0.15s ease, text-shadow 0.15s ease;
 }
 
-.asset-link:hover {
-  color: #ffffff;
-  text-decoration: underline;
-  text-shadow: 0 0 8px rgba(255, 190, 61, 0.45);
-}
-
-table.grid td a:not(.chip):not(.fbtn) {
-  color: #ffbe3d;
-  font-family: var(--mono);
-  font-weight: 600;
-  text-decoration: none;
-}
-
+.asset-link:hover,
 table.grid td a:not(.chip):not(.fbtn):hover {
-  color: #ffffff;
-  text-decoration: underline;
+  color: #ffffff !important;
+  text-decoration: none !important;
+  text-shadow: 0 0 6px rgba(255, 255, 255, 0.45);
 }
 
-.asset-link.t-buy, table.grid td a.t-buy { color: var(--green); }
-.asset-link.t-sell, table.grid td a.t-sell { color: var(--red); }
+.asset-link.t-buy, table.grid td a.t-buy { color: var(--green) !important; }
+.asset-link.t-sell, table.grid td a.t-sell { color: var(--red) !important; }
 
-/* ---- Radar tab: white asset display without underline on hover ---- */
-.page-radar .asset-link,
-.page-radar table.grid td a:not(.chip):not(.fbtn),
-.page-radar .cc-leaders a,
-.page-radar .topcard-head b,
-.radar-page .asset-link,
-.radar-page table.grid td a:not(.chip):not(.fbtn),
-.radar-page .cc-leaders a,
-.radar-page .topcard-head b {
-  color: #ffffff;
-  text-decoration: none;
+/* ---- Radar and leaders white display without underline ---- */
+.cc-leaders a,
+.topcard-head b {
+  color: #ffffff !important;
+  text-decoration: none !important;
 }
 
-.page-radar .asset-link:hover,
-.page-radar table.grid td a:not(.chip):not(.fbtn):hover,
-.page-radar .cc-leaders a:hover,
-.page-radar .topcard:hover,
-.page-radar .topcard:hover .topcard-head b,
-.radar-page .asset-link:hover,
-.radar-page table.grid td a:not(.chip):not(.fbtn):hover,
-.radar-page .cc-leaders a:hover,
-.radar-page .topcard:hover,
-.radar-page .topcard:hover .topcard-head b {
-  color: #ffffff;
+.cc-leaders a:hover,
+.topcard:hover .topcard-head b {
+  color: #ffffff !important;
   text-decoration: none !important;
   text-shadow: 0 0 6px rgba(255, 255, 255, 0.45);
 }
@@ -1539,8 +1515,8 @@ body { padding-bottom: 30px; }
 .ta-found.is-on { outline: 1px solid var(--amber); opacity: 1; }
 .ta-found-name { font-weight: 600; }
 .ta-dim-row td { opacity: 0.6; }
-#found-table a { color: #ffbe3d; text-decoration: none; }
-#found-table a:hover { color: #ffffff; text-decoration: underline; }
+#found-table a { color: #ffffff; text-decoration: none; }
+#found-table a:hover { color: #ffffff; text-decoration: none !important; text-shadow: 0 0 6px rgba(255, 255, 255, 0.45); }
 #found-table tr.ta-row { cursor: pointer; }
 #found-table tr.ta-row:hover td { background: var(--panel-2); }
 #found-table tr.is-on td { background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--amber); }
