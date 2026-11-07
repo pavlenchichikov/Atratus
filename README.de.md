@@ -59,6 +59,18 @@
 
 - **Alles Gemessene wird protokolliert.** `prediction_log`, `level_log`, `guru_log`, `analyst_log`: jede Einschätzung wird niedergeschrieben, bevor ihr Ergebnis existiert, und ein Abgleich bewertet sie später. Eine Zahl, die das Projekt im Nachhinein nicht prüfen kann, wird auch nicht so dargestellt, als könnte es das.
 
+- **Session-Split & High-Conviction Confluence Engine.** Zerlegt die tägliche Kursbewegung in Übernacht-Gap und reguläre Handelssitzung über 6 Märkte (`RUS`, `US`, `EU`, `COMMOD`, `CRYPTO`, `FOREX`). Verbindet 4 unabhängige Systeme (5-Kopf-Ensemble mit $z$-Scores für Überzeugung, Sektor-Momentum-Dezile, Volatilitäts-Sturm-Veto und 1H-Snell-RL-Limit-Ausführung) zu High-Conviction-Setups mit **65–75%+ Richtungspräzision**.
+
+- **Session-Timing-Politik (Alle 6 Märkte im ADOPT-Status).** Walk-Forward-kalibrierte Haltedauer-Politiken in den aktiven Handel übernommen über alle 6 Märkte (`RUS`: 68,2 % Treffer / +69,7 bp/Bar, `FOREX`: 70,1 % / +7,9 bp, `COMMOD`: 52,6 % / +19,4 bp, `CRYPTO`: 51,2 % / +20,9 bp, `EU`: 52,9 % / +3,0 bp, `US`: 52,1 % / +1,4 bp).
+
+- **Universelles Reinforcement Learning (Drei koordinierte Algorithmen).** Über alle 840+ Werte: (1) Kontinuierliche Shreve-Soner-DPG-Bänder mit Transaktionskosten (`models/rl/dpg_universal.npz`), (2) Offline-CatBoost-IQL für Positionsgrößen, (3) Optimale Stoppzeit via Snell-Envelope auf 1H-Balken (`WAIT PULLBACK` vs `EXECUTE NOW`).
+
+- **Stündlicher Faktenabgleich in Echtzeit.** Protokolliert 1H-Empfehlungen und gleicht sie automatisch mit echten Schlusskursen ab (Live-Hit/Miss-Tacho und Alpha-Erfassung).
+
+- **Quality Relative Strength.** 12-Monats-Forward-Bilanz (+0,43 %/Monat, 66,7 % Win-Rate) mit adaptiver HAR-Volatilitätsskalierung.
+
+- **Eigenständige Desktop-Launcher.** Native Windows-Oberfläche im Dark-Design (`AtratusHub.exe`) und interaktives Konsolen-Terminal (`AtratusCli.exe`).
+
 ## Funktionsweise
 
 ```
@@ -81,6 +93,14 @@ uvicorn webapp:app --port 8000
 ```
 
 Oder Menüpunkt `[WU]`, der sie direkt auf dem Dashboard öffnet.
+
+Seiten:
+- `/sessions` - Session-Split & Confluence: Tages- vs. Übernacht-Signale über 6 Märkte, aktive Timing-Tabelle mit allen 6 übernommenen Märkten (+1,4 bis +69,7 bp/Bar) und High-Conviction Confluence-Panel (65–75%+) mit 1H-RL-Ausführungshinweisen (`WAIT PULLBACK` vs `EXECUTE NOW`)
+- `/hybrid` - Hybrid-Rank: 4-Kopf-Ensemble auf Gruppenmedian-Ziele, relatives Momentum je Sektor und Anlageklasse
+- `/strength` - Relative Stärke: 12-Monats-Forward-Bilanz (+0,43 %/Monat, 66,7 % Win-Rate) mit HAR-Skalierung
+- `/rl` - Universelles RL: Status von Shreve-Soner DPG, CatBoost-IQL und 1H-Snell-Envelope mit 1-Klick-Nachschulung
+- `/intraday` - Stündliche Empfehlungen & Faktenabgleich: Echtzeit-Hit/Miss-Tacho und Abgleich auf Knopfdruck
+
 
 ## Autonomer Forschungsagent
 

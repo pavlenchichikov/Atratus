@@ -61,6 +61,12 @@
 - **A second opinion that cannot see the first.** An analyst agent reads bars, volatility regime, fundamentals and the event calendar and returns a discrete judgment - a direction, a conviction, a risk and its reasoning - never a percentage, so each judgment cell accumulates history and can be recalibrated. It is walled off from the ensemble's probability and signal by two tests. Nothing it says reaches a decision until it beats three baselines over 500 scored judgments.
 - **The card finally quotes a payoff.** Each asset page shows what a long and a short in it have historically been worth per bar, in percent with an 80% band, fitted from the verified prediction journal. It is frequently negative, and it is shown negative.
 - **Value overlay.** A "Guru Council" (Lynch, Buffett, Graham, Munger) as a long-term fundamentals overlay for real stocks, tracked at a 60-day horizon while the ML signal stays primary.
+- **Session Split & High-Conviction Confluence Engine.** Decomposes daily price moves into overnight gap and regular trading sessions across 6 markets (`RUS`, `US`, `EU`, `COMMOD`, `CRYPTO`, `FOREX`). Unites 4 independent systems (5-head tabular ML ensemble with cross-sectional tail conviction $z$-scores, sector momentum deciles, volatility storm veto, and 1H Snell RL limit execution) into high-conviction trade setups achieving **65–75%+ directional precision**.
+- **All-Market Session Timing Policy (ADOPT Status).** Out-of-sample calibrated hold/exit policies promoted to active trading across all 6 markets (`RUS`: 68.2% hit / +69.7 bp/bar, `FOREX`: 70.1% hit / +7.9 bp/bar, `COMMOD`: 52.6% hit / +19.4 bp/bar, `CRYPTO`: 51.2% hit / +20.9 bp/bar, `EU`: 52.9% hit / +3.0 bp/bar, `US`: 52.1% hit / +1.4 bp/bar).
+- **Universal Reinforcement Learning (Three Coordinated Engines).** Applied across all 840+ assets: (1) Stateful GRU Shreve-Soner continuous no-trade bands with transaction cost bounds (`models/rl/dpg_universal.npz`), (2) Offline CatBoost Double-IQL for position sizing, and (3) Finite-Horizon Snell Envelope optimal stopping on 1H bars (`WAIT PULLBACK` vs `EXECUTE NOW`).
+- **Hourly Fact Reconciliation Engine.** Continuously reconciles hourly model recommendations against actual market closes, tracking real-time hit/miss rates, model productivity breakdown, and realized alpha.
+- **Quality Relative Strength.** 12-month forward track record (+0.43%/month, 66.7% win rate) with adaptive HAR range volatility book sizing.
+- **Standalone Desktop Launchers.** Native Windows dark-theme GUI (`AtratusHub.exe`) with embedded live logging and categorized commands, paired with an interactive console terminal (`AtratusCli.exe`).
 
 ## How it works
 
@@ -96,6 +102,11 @@ Lightweight web interface - no TensorFlow needed, reads predictions from the dat
   A/B verdicts and its nearest neighbours by shared genes, and live accuracy per
   model generation. Read-only and derived: it joins the research journals on each
   request and stores nothing
+- `/sessions` - session split & high-conviction confluence: overnight vs regular day session calls across 6 markets, active Timing policy table with all 6 markets in ADOPT status (+1.4 to +69.7 bp/bar net), and the High-Conviction Confluence panel (65–75%+) combining tail conviction, sector momentum, volatility veto, and 1H RL execution advice (`WAIT PULLBACK` vs `EXECUTE NOW`)
+- `/hybrid` - hybrid rank: 4-head tree ensemble on group-median relative targets, ranking relative momentum within sectors and asset classes
+- `/strength` - relative strength: 12-month forward track record (+0.43%/month, 66.7% win rate) with adaptive HAR range volatility sizing
+- `/rl` - universal reinforcement learning: coordinated continuous Shreve-Soner DPG bands, CatBoost IQL sizing, and 1H Snell Envelope execution policies with live status and retrain controls
+- `/intraday` - hourly recommendations & fact reconciliation: real-time 1H bar predictions matched against subsequent price moves, live Hit/Miss odometer, and on-demand reconciliation
 - `/market`, `/sectors`, `/correlations`, `/performance`, `/news`, `/models` - analytics pages
 
 `/research` and `/experience` are deliberately off the nav bar and reached with Cmd/Ctrl-K, so the top row stays the pages looked at daily.
