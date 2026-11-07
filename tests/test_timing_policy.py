@@ -387,3 +387,76 @@ def test_short_gate_menu_key_is_settable():
     from core.analyst import brains
     assert brains.env_key("GTRADE_SHORT_BREADTH_GATE") == "GTRADE_SHORT_BREADTH_GATE"
     assert not brains._VALID["GTRADE_SHORT_BREADTH_GATE"]("2")
+
+
+class TestSessionQExtensions:
+    def test_asymmetric_short_margin_and_regime_filter(self):
+        pol = tp.RulesPolicy({
+            **tp.DEFAULT_PARAMS,
+            "entry_margin": 0.40,
+            "entry_margin_short": 0.46,
+            "short_mkt_max": -0.01,
+            "long_mkt_min": -0.03,
+        })
+        # q = 0.08 fails stricter short margin (needs < 0.04); q = 0.02 blocked when mkt_r21 = +0.02 > -0.01
+        sides, actions, reasons = pol.apply(
+            _arr(0.08, 0.02, 0.02, 0.95),
+            buy_thr=0.5, sell_thr=0.5,
+            atr=np.full(4, 0.01), taleb_hi=np.zeros(4, dtype=bool),
+            risky=False, mkt_r21=_arr(-0.02, 0.02, -0.02, 0.01),
+        )
+        assert reasons[0] == "entry_margin" and sides[0] == 0
+        assert reasons[1] == "regime" and sides[1] == 0
+        assert actions[2] == "ENTER" and sides[2] == -1
+
+    def test_flip_margin_prevents_one_bar_wobble_from_bypassing_min_hold(self):
+        pol = tp.RulesPolicy({
+            **tp.DEFAULT_PARAMS,
+            "entry_margin": 0.40,
+            "exit_hysteresis": 0.05,
+            "flip_margin": 0.40,
+            "min_hold_days": 3,
+        })
+        # Enter at q=0.95; dip to q=0.48 (< 0.50, > 0.45 hysteresis, > 0.10 flip) -> holds!
+        # Dip to q=0.40 (< 0.45 hysteresis, > 0.10 flip) on bar 2 -> min_hold delays exit!
+        # Plunge to q=0.05 (< 0.10 flip) -> true flip exits immediately!
+        sides, actions, reasons = pol.apply(
+            _arr(0.95, 0.48, 0.40, 0.05),
+            buy_thr=0.5, sell_thr=0.5,
+            atr=np.full(4, 0.01), taleb_hi=np.zeros(4, dtype=bool), risky=False,
+        )
+        assert list(sides) == [1, 1, 1, 0]
+        assert (actions[1], reasons[1]) == ("HOLD", "ok")
+        assert (actions[2], reasons[2]) == ("HOLD", "min_hold")
+        assert (actions[3], reasons[3]) == ("EXIT", "flip")
+
+    def test_load_policy_reads_q_input_and_extra_keys(self, tmp_path):
+        import json
+        p = tmp_path / "timing_policy_session.json"
+        p.write_text(json.dumps({
+            "version": 2, "signal": "session", "input": "q", "params": None,
+            "by_market": {"RUS": {"entry_margin": 0.45, "entry_margin_short": 0.44, "flip_margin": 0.42}},
+        }), encoding="utf-8")
+        pol = tp.load_policy(str(p), market="RUS")
+        assert pol.input == "q"
+        assert pol.params["entry_margin_short"] == 0.44
+        assert pol.params["flip_margin"] == 0.42
+
+    def test_min_z_edge_filters_weak_dispersion_days_and_allows_high_conviction_tails(self):
+        pol = tp.RulesPolicy({
+            **tp.DEFAULT_PARAMS,
+            "entry_margin": 0.40,
+            "entry_margin_short": 0.40,
+            "min_z_edge": 1.80,
+        })
+        # q = 0.96 clears entry_margin (0.90), but bar 0 has z = +1.10 (< 1.80) -> blocked;
+        # bar 1 has z = +2.10 (>= 1.80) -> enters long; bar 3 has q = 0.04 & z = -2.20 -> enters short
+        sides, actions, reasons = pol.apply(
+            _arr(0.96, 0.96, 0.40, 0.04),
+            buy_thr=0.5, sell_thr=0.5,
+            atr=np.full(4, 0.01), taleb_hi=np.zeros(4, dtype=bool),
+            risky=False, z_edge=_arr(1.10, 2.10, -0.20, -2.20),
+        )
+        assert list(sides) == [0, 1, 0, -1]
+        assert (actions[0], reasons[0]) == ("STAY_OUT", "entry_margin")
+        assert actions[1] == "ENTER" and actions[3] == "ENTER"

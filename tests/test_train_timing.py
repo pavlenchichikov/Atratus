@@ -394,3 +394,117 @@ def test_split_by_date_cuts_every_asset_at_the_same_dates():
     assert pd.Timestamp(te["S"]["dates"][0]) == cut_a                # same calendar cut for both
     assert pd.Timestamp(tr["S"]["dates"][-1]) < pd.Timestamp(va["L"]["dates"][0])
     assert len(tr["L"]["probs"]) == len(tr["L"]["dates"]) == len(tr["L"]["next_ret"])
+
+
+def test_gate_session_policy_rejects_zero_trade_policy_that_only_beats_churn():
+    """Regression for 2026-10-27 session timing bug: a high-margin policy making 0 trades beat the 0.5/0.5
+    every-bar baseline (which bled -10 bp/bar to commissions) with p < 1e-10, and got stamped ADOPT."""
+    import pandas as pd
+    dates = pd.date_range("2024-01-01", periods=260, freq="D").values
+    by_asset = {}
+    rng = np.random.default_rng(11)
+    for i in range(12):
+        # Alternating around 0.5 so 0.5/0.5 flips frequently and bleeds commission
+        q = np.where(np.arange(260) % 2 == 0, 0.55, 0.45)
+        nr = rng.normal(0.0, 0.005, 260)
+        nr[-1] = np.nan
+        by_asset[f"Z{i}"] = {
+            "probs": q, "next_ret": nr, "mkt_r21": np.zeros(260), "mkt_next_ret": np.zeros(260),
+            "atr": np.full(260, 0.01), "taleb_hi": np.zeros(260, dtype=bool),
+            "buy_thr": 0.5, "sell_thr": 0.5, "risky": False, "is_forex": False, "dates": dates,
+        }
+    dead_params = {**tp.SESSION_DEFAULT_PARAMS, "entry_margin": 0.49, "entry_margin_short": 0.49}
+    old_gate = tt.gate_policy(by_asset, dead_params)
+    ses_gate = tt.gate_session_policy(by_asset, dead_params)
+    assert old_gate["cand_trades"] == 0 and old_gate["verdict"] == "ADOPT"
+    assert ses_gate["cand_trades"] == 0 and ses_gate["verdict"] == "HOLD"
+
+
+def test_gate_session_policy_adopts_cash_positive_excess_alpha_policy():
+    import pandas as pd
+    dates = pd.date_range("2024-01-01", periods=260, freq="D").values
+    by_asset = {}
+    rng = np.random.default_rng(21)
+    for i in range(12):
+        q = rng.uniform(0.0, 1.0, 260)
+        # Strong positive excess return when q > 0.92
+        nr = np.where(q > 0.92, 0.012, rng.normal(0.0, 0.004, 260))
+        nr[-1] = np.nan
+        by_asset[f"W{i}"] = {
+            "probs": q, "next_ret": nr, "mkt_r21": np.zeros(260), "mkt_next_ret": np.zeros(260),
+            "atr": np.full(260, 0.01), "taleb_hi": np.zeros(260, dtype=bool),
+            "buy_thr": 0.5, "sell_thr": 0.5, "risky": False, "is_forex": False, "dates": dates,
+        }
+    good = {**tp.SESSION_DEFAULT_PARAMS, "entry_margin": 0.42, "entry_margin_short": 0.52,
+            "exit_hysteresis": -0.10, "flip_margin": 0.42, "min_hold_days": 1, "max_hold_days": 3}
+    res = tt.gate_session_policy(by_asset, good)
+    assert res["verdict"] == "ADOPT"
+    assert res["cand_trades"] >= 25 and res["net_bp_held"] > 2.0 and res["held_hit"] > 0.55
+
+
+def test_save_session_policy_by_market_never_leaks_pooled_params_into_hold_markets(tmp_path):
+    import json
+    path = str(tmp_path / "timing_policy_session.json")
+    pooled = {"verdict": "ADOPT", "p": 1e-6, "p_date": 1e-5, "mean_d": 0.001, "n": 100}
+    gates = {
+        "RUS": {"verdict": "ADOPT", "p": 1e-4, "p_date": 1e-4, "mean_d": 0.002, "n": 50},
+        "CRYPTO": {"verdict": "HOLD", "p": 0.4, "p_date": 0.5, "mean_d": 0.0, "n": 25},
+    }
+    by = {"RUS": {"entry_margin": 0.45}, "CRYPTO": {"entry_margin": 0.35}}
+    assert tt.save_session_policy({"entry_margin": 0.38}, pooled, by, gates, path, input_kind="q")
+    blob = json.load(open(path, encoding="utf-8"))
+    assert blob["params"] is None
+    assert tp.load_policy(path, market="RUS") is not None
+    assert tp.load_policy(path, market="CRYPTO") is None
+
+
+def test_gate_session_policy_adopts_selective_high_alpha_when_always_in_flip_is_also_positive():
+    """When a market's daily signal is strong enough that 100%-invested 0.5/0.5 flipping has higher unnormalized
+    cumulative return than a 5%-exposure policy, a selective policy with far higher net return per held bar,
+    higher accuracy, p_cash < 0.05, and p_excess_date < 0.05 must still ADOPT rather than be penalized for cash."""
+    import pandas as pd
+    dates = pd.date_range("2024-01-01", periods=260, freq="D").values
+    by_asset = {}
+    rng = np.random.default_rng(31)
+    for i in range(16):
+        # Persistent blocks keep 0.5/0.5 flip commission low so always-in-market flip earns ~+8 bp/bar on 100% of bars
+        base_q = np.repeat(rng.uniform(0.02, 0.98, 26), 10)
+        edge = np.where(base_q > 0.90, 0.014, np.where(base_q < 0.10, -0.014, 0.002 * np.sign(base_q - 0.5)))
+        nr = edge + rng.normal(0.0, 0.003, 260)
+        nr[-1] = np.nan
+        by_asset[f"R{i}"] = {
+            "probs": base_q, "next_ret": nr, "mkt_r21": np.zeros(260), "mkt_next_ret": np.zeros(260),
+            "atr": np.full(260, 0.01), "taleb_hi": np.zeros(260, dtype=bool),
+            "buy_thr": 0.5, "sell_thr": 0.5, "risky": False, "is_forex": False, "dates": dates,
+        }
+    sel = {**tp.SESSION_DEFAULT_PARAMS, "entry_margin": 0.42, "entry_margin_short": 0.42,
+           "exit_hysteresis": -0.05, "flip_margin": 0.42, "min_hold_days": 1, "max_hold_days": 5}
+    old_gate = tt.gate_policy(by_asset, sel)
+    ses_gate = tt.gate_session_policy(by_asset, sel)
+    assert old_gate["verdict"] == "HOLD"
+    assert ses_gate["verdict"] == "ADOPT"
+    assert ses_gate["net_bp_held"] > ses_gate["ref_bp_held"] + 2.0
+    assert ses_gate["held_hit"] > ses_gate["ref_hit"]
+
+
+def test_split_by_date_and_walk_policy_preserve_z_edge():
+    import pandas as pd
+    dates = pd.date_range("2022-01-01", periods=360, freq="D").values
+    s = {
+        "probs": np.full(360, 0.97),
+        "z_edge": np.r_[np.full(300, 0.50), np.full(60, 2.20)],
+        "next_ret": np.full(360, 0.005),
+        "mkt_r21": np.zeros(360),
+        "mkt_next_ret": np.zeros(360),
+        "atr": np.full(360, 0.01),
+        "taleb_hi": np.zeros(360, dtype=bool),
+        "buy_thr": 0.5, "sell_thr": 0.5, "risky": False, "is_forex": False, "dates": dates,
+    }
+    tr, _va, te = tt.split_by_date({"X": s}, min_bars=50)
+    assert len(te["X"]["z_edge"]) == len(te["X"]["probs"])
+    pol = tp.RulesPolicy({**tp.SESSION_DEFAULT_PARAMS, "entry_margin": 0.40, "min_z_edge": 1.80})
+    sides_tr, _ = tt.walk_policy(tr["X"], pol)
+    sides_te, _ = tt.walk_policy(te["X"], pol)
+    assert int((sides_tr != 0).sum()) == 0
+    assert int((sides_te != 0).sum()) > 0
+

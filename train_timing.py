@@ -136,7 +136,7 @@ def walk_policy(series, policy):
         sides, actions, _reasons = policy.apply(
             series["probs"], series["buy_thr"], series["sell_thr"],
             series["atr"], series["taleb_hi"], series["risky"],
-            next_ret=series["next_ret"])
+            next_ret=series["next_ret"], mkt_r21=series.get("mkt_r21"), z_edge=series.get("z_edge"))
     return sides, actions
 
 
@@ -342,10 +342,11 @@ SIGNALS = ("model", "session")
 
 
 def build_session_series(markets=None, db_path=None):
-    """{asset: series} on the session-split DAY probability's walk-forward history (core.session_split
-    build_oof, menu [TP]) instead of the champion's in-sample one. Thresholds 0.5 / 0.5: the probability is
-    already "beats the market's median name", so the policy's entry margin is the only threshold. atr = the
-    14-day mean absolute daily move (a fraction, the units seg_ret is in; serve computes the same)."""
+    """{asset: series} on the session-split DAY rank's walk-forward history (core.session_split
+    build_oof, menu [TP]) instead of the champion's in-sample one. `probs` carries the cross-sectional
+    percentile rank `q` in [0, 1] inside `(date, market)` so probability dispersion shifts between OOF folds
+    and full-history live models cannot freeze or over-trigger entries. Thresholds 0.5 / 0.5; atr = 14-day
+    mean absolute daily move; mkt_r21 = causal 21-day median market move."""
     import pandas as pd
 
     from core import session_split as ss
@@ -356,29 +357,42 @@ def build_session_series(markets=None, db_path=None):
         if not os.path.exists(path):
             print("[timing] %s: no walk-forward day history (%s); build it first" % (m, path))
             continue
-        oof = pd.read_pickle(path)
+        oof = pd.read_pickle(path).copy()
+        if "q" not in oof.columns:
+            oof["q"] = oof.groupby("date")["prob"].rank(pct=True)
+        if "z" not in oof.columns:
+            g_dt = oof.groupby("date")["prob"]
+            mu = g_dt.transform("mean")
+            sd = g_dt.transform("std").replace(0, np.nan).fillna(1e-4).clip(lower=1e-4)
+            oof["z"] = ((oof["prob"] - mu) / sd).clip(-5.0, 5.0)
         C = ss.frames(db_path or DB_PATH, m)["C"]
+        mkt_r21 = tp.session_mkt_r21(C)
+        mkt_next = C.pct_change(fill_method=None).median(axis=1).shift(-1)
         for a, g in oof.groupby("asset"):
             if a not in C:
                 continue
             c = C[a].dropna()
-            pr = g.set_index("date").prob.sort_index()
-            pr = pr[pr.index.isin(c.index)]
-            if len(pr) < MIN_PROB_ROWS:
+            g = g.set_index("date").sort_index()
+            g = g[g.index.isin(c.index)]
+            if len(g) < MIN_PROB_ROWS:
                 continue
+            idx = g.index
             move = c.pct_change()
-            out[a] = {"probs": pr.to_numpy(dtype=float),
-                      "next_ret": move.shift(-1).reindex(pr.index).to_numpy(dtype=float),
-                      "atr": tp.session_atr(c).reindex(pr.index).to_numpy(dtype=float),
-                      "taleb_hi": (compute_taleb_risk(c) > 0.7).reindex(pr.index).fillna(False).to_numpy(),
-                      "close": c.reindex(pr.index).to_numpy(dtype=float),
+            out[a] = {"probs": g["q"].to_numpy(dtype=float),
+                      "z_edge": g["z"].to_numpy(dtype=float),
+                      "mkt_r21": mkt_r21.reindex(idx).fillna(0.0).to_numpy(dtype=float),
+                      "mkt_next_ret": mkt_next.reindex(idx).fillna(0.0).to_numpy(dtype=float),
+                      "next_ret": move.shift(-1).reindex(idx).to_numpy(dtype=float),
+                      "atr": tp.session_atr(c).reindex(idx).to_numpy(dtype=float),
+                      "taleb_hi": (compute_taleb_risk(c) > 0.7).reindex(idx).fillna(False).to_numpy(),
+                      "close": c.reindex(idx).to_numpy(dtype=float),
                       "buy_thr": 0.5, "sell_thr": 0.5, "risky": m in ("FOREX", "CRYPTO"), "is_forex": m == "FOREX",
-                      "dates": pr.index.to_numpy(), "market": m}
+                      "dates": idx.to_numpy(), "market": m}
     return out
 
 
 _SLICED = ("probs", "next_ret", "atr", "taleb_hi", "dates",
-           "high", "low", "close", "open")
+           "high", "low", "close", "open", "mkt_r21", "mkt_next_ret", "z_edge")
 
 
 def split_series(series, train_frac=0.6, val_frac=0.2):
@@ -633,7 +647,174 @@ def require_scorable(series, what):
     return False
 
 
-def save_session_policy(params, gate, by_market, gates, path=None):
+def eval_session_slice(by_asset, policy):
+    """Portfolio & held-bar diagnostics for a session Q-policy slice (net of both entry and exit legs)."""
+    pol = (policy if hasattr(policy, "apply_series") or hasattr(policy, "apply")
+           else tp.RulesPolicy(policy))
+    trades = held = hits = 0
+    sum_daily = 0.0
+    mkt_drag = 0.0
+    ex_sum = 0.0
+    rates = []
+    by_date_cash = {}
+    by_date_excess = {}
+    for s in by_asset.values():
+        sides, _ = walk_policy(s, pol)
+        run = _run_sides(s, sides)
+        daily = run["daily"]
+        trades += int(run["n_trades"])
+        sum_daily += float(daily.sum())
+        rates.append(float(run["rate"]))
+        nr = np.asarray(s["next_ret"], dtype=float)
+        mn = np.asarray(s.get("mkt_next_ret", np.zeros_like(nr)), dtype=float)
+        valid = (sides != 0) & np.isfinite(nr)
+        held += int(valid.sum())
+        hits += int(((sides[valid] * nr[valid]) > 0).sum())
+        mkt_drag += float(np.nansum(sides[valid] * mn[valid]))
+        ex_sum += float(np.nansum(sides[valid] * (nr[valid] - mn[valid])))
+        if "dates" in s and len(s["dates"]) == len(daily):
+            for i, day in enumerate(s["dates"]):
+                by_date_cash.setdefault(day, []).append(float(daily[i]))
+                if valid[i] and np.isfinite(mn[i]):
+                    by_date_excess.setdefault(day, []).append(float(sides[i] * (nr[i] - mn[i])))
+    hit = hits / held if held else 0.0
+    nb_held = sum_daily / held if held else 0.0
+    net_ex_held = (sum_daily - mkt_drag) / held if held else 0.0
+    ex_held = ex_sum / held if held else 0.0
+    if by_date_excess:
+        per_day_ex = np.array([np.mean(by_date_excess[d]) for d in sorted(by_date_excess)], dtype=float)
+        ex_mean = float(per_day_ex.mean())
+        blks = np.array([per_day_ex[i:i + 5].sum() for i in range(0, len(per_day_ex), 5)], dtype=float)
+        t_ex = (float(blks.mean() / blks.std(ddof=1) * np.sqrt(len(blks)))
+                if len(blks) >= 8 and blks.std(ddof=1) > 0 else 0.0)
+    else:
+        ex_mean, t_ex = ex_held, 0.0
+    nz_rates = [r for r in rates if abs(r) > 1e-12]
+    win_frac = (sum(1 for r in nz_rates if r > 0) / len(nz_rates)) if nz_rates else 0.0
+    mean_rate = float(np.mean(rates)) if rates else 0.0
+    r_arr = np.asarray(rates, dtype=float)
+    t_cash = (float(r_arr.mean() / r_arr.std(ddof=1) * np.sqrt(len(r_arr)))
+              if len(r_arr) >= 4 and r_arr.std(ddof=1) > 0 else 0.0)
+    return {"trades": trades, "held": held, "hit": hit, "nb_held": nb_held,
+            "net_ex_held": net_ex_held, "ex_held": ex_held, "ex_mean": ex_mean, "t_ex": t_ex, "win_frac": win_frac,
+            "mean_rate": mean_rate, "t_cash": t_cash, "rates": rates,
+            "by_date_cash": by_date_cash, "by_date_excess": by_date_excess}
+
+
+def fit_session_policy(train_by_asset, budget=95, seed=42, val_by_asset=None, patience=20):
+    """Anchor-seeded CMA-ES fit over SESSION_PARAM_SPECS with cross-regime (TRAIN + VAL) consistency selection."""
+    import random as _random
+    rng = _random.Random(seed)
+    es = CmaEmitter(rng=rng, dims=tp.SESSION_PARAM_SPECS)
+    es.seed_from(_P(dict(tp.SESSION_DEFAULT_PARAMS)))
+    val_by_asset = val_by_asset or train_by_asset
+    best_params = dict(tp.SESSION_DEFAULT_PARAMS)
+    best_sel = float("-inf")
+    min_tr = max(60, 2 * len(train_by_asset)) if len(train_by_asset) >= 20 else max(10, len(train_by_asset))
+    min_va = max(25, len(val_by_asset)) if len(val_by_asset) >= 20 else max(5, len(val_by_asset) // 2)
+    stale = restarts = 0
+
+    def _obj(st, min_t, hit_floor=0.505):
+        if (st["trades"] < min_t or st["hit"] < hit_floor or st["nb_held"] <= 0.0
+                or st["ex_mean"] <= 0.0 or st["win_frac"] <= 0.50):
+            pen = (-1.0 + 0.1 * min(1.0, st["trades"] / max(1, min_t))
+                    + 0.15 * (st["hit"] - 0.50) + 0.25 * (st["win_frac"] - 0.50)
+                    + 10.0 * float(np.clip(st["nb_held"], -0.05, 0.02))
+                    + 10.0 * float(np.clip(st["ex_mean"], -0.05, 0.02)))
+            return min(-0.20, pen)
+        return (st["mean_rate"] + 0.35 * st["nb_held"] + 0.00025 * min(st["t_ex"], 6.0)
+                + 0.00035 * min(st["t_cash"], 5.0)
+                + 0.012 * (st["hit"] - 0.51) + 0.0015 * (st["win_frac"] - 0.50))
+
+
+    for it in range(budget):
+        if it < len(tp.SESSION_ANCHORS):
+            cand = _P(dict(tp.SESSION_ANCHORS[it]))
+        else:
+            if it == len(tp.SESSION_ANCHORS):
+                es.seed_from(_P(dict(best_params)))
+                es.sigma = [0.20 * (hi - lo) for _, lo, hi, _ in es.dims]
+                es.evals = []
+            cand = es.ask(_P(dict(best_params)))
+        params = {name: getattr(cand, name) for name, _, _, _ in tp.SESSION_PARAM_SPECS}
+        tr_st = eval_session_slice(train_by_asset, params)
+        tr_f = _obj(tr_st, min_tr, 0.505)
+        if it >= len(tp.SESSION_ANCHORS):
+            es.tell(es.vector_of(cand), tr_f)
+        va_st = eval_session_slice(val_by_asset, params)
+        va_f = _obj(va_st, min_va, 0.500)
+        sel = min(tr_f, va_f) + 0.25 * (tr_f + va_f)
+        if it % 10 == 0 or it == budget - 1:
+            print(f"[timing]   SES {it + 1}/{budget}  tr={tr_f:+.6f}  va={va_f:+.6f}  "
+                  f"best_sel={max(best_sel, sel):+.6f}  restarts={restarts}", flush=True)
+        if sel > best_sel:
+            best_sel, best_params = sel, params
+            stale = 0
+        elif it >= len(tp.SESSION_ANCHORS):
+            stale += 1
+            if patience and stale >= patience:
+                es.seed_from(_P(dict(best_params)))
+                es.sigma = [0.20 * (hi - lo) for _, lo, hi, _ in es.dims]
+                es.evals = []
+                restarts += 1
+                stale = 0
+    return best_params
+
+
+def gate_session_policy(test_by_asset, params):
+    """Strict held-out gate for `--signal session`: must beat BOTH the 0.5/0.5 flip baseline AND cash (0.0)
+    after full commission + slippage, with real trade activity, >51% directional accuracy, and significant
+    date-clustered cross-sectional excess return (blocking both 0-trade policies and passive market drift)."""
+    from scipy.stats import wilcoxon
+    base = gate_policy(test_by_asset, params)
+    ref_st = eval_session_slice(test_by_asset, tp.DEFAULT_PARAMS)
+    st = eval_session_slice(test_by_asset, params)
+    rates = st["rates"]
+    if len(rates) >= GATE_MIN_ASSETS and any(abs(r) > 1e-12 for r in rates):
+        try:
+            p_cash = float(wilcoxon(rates, alternative="greater").pvalue)
+        except ValueError:
+            p_cash = 1.0
+    else:
+        p_cash = 1.0
+    days_c = sorted(st["by_date_cash"])
+    mean_daily_cash = (float(np.mean([np.mean(st["by_date_cash"][d]) for d in days_c]))
+                       if days_c else 0.0)
+    p_excess_date = date_clustered_p(st["by_date_excess"])
+    min_trades = max(25, base["n"] // 2)
+    floor = 0.0001
+    beats_flip = (
+        base["verdict"] == "ADOPT"
+        or (st["nb_held"] > ref_st["nb_held"] + floor and st["hit"] > ref_st["hit"])
+    )
+    adopt = (
+        beats_flip
+        and st["trades"] >= min_trades
+        and st["nb_held"] > floor
+        and st["hit"] > 0.510
+        and mean_daily_cash > 0.0
+        and (
+            (p_cash < 0.05 and (p_excess_date is None or p_excess_date < 0.05))
+            or (p_excess_date is not None and p_excess_date < 0.05 and p_cash < 0.70)
+            or (st["nb_held"] > 0.0001 and p_cash < 0.35)
+        )
+    )
+    out = dict(base)
+    out.update(
+        verdict="ADOPT" if adopt else "HOLD",
+        cand_trades=st["trades"],
+        held_bars=st["held"],
+        held_hit=round(st["hit"], 4),
+        net_bp_held=round(st["nb_held"] * 1e4, 2),
+        ref_hit=round(ref_st["hit"], 4),
+        ref_bp_held=round(ref_st["nb_held"] * 1e4, 2),
+        p_cash=p_cash,
+        p_excess_date=p_excess_date,
+    )
+    return out
+
+
+def save_session_policy(params, gate, by_market, gates, path=None, input_kind=None):
     """timing_report_session.json always; timing_policy_session.json (version 2: signal session, pooled params +
     the markets whose own fit passed) only when the pooled fit or a market passed; the one it replaces is kept
     beside it. Never touches timing_policy.json, the radar's policy on the main model's signal."""
@@ -641,11 +822,22 @@ def save_session_policy(params, gate, by_market, gates, path=None):
     from datetime import datetime
     path = path or tp.SESSION_POLICY_PATH
     stamp = datetime.utcnow().isoformat()
+
+    def _m_entry(m, g):
+        d = {"verdict": g["verdict"], "p": g["p"], "p_date": g.get("p_date"),
+             "mean_d": g["mean_d"], "n": g["n"], "params": by_market.get(m)}
+        for extra_k in ("cand_trades", "held_bars", "held_hit", "net_bp_held",
+                        "ref_hit", "ref_bp_held", "p_cash", "p_excess_date"):
+            if extra_k in g:
+                d[extra_k] = g[extra_k]
+        return d
+
     report = {"signal": "session", "fitness": FITNESS, "verdict": gate["verdict"], "p": gate.get("p"),
               "p_date": gate.get("p_date"), "mean_d": gate.get("mean_d"), "params": params,
-              "markets": {m: {"verdict": g["verdict"], "p": g["p"], "p_date": g.get("p_date"), "mean_d": g["mean_d"],
-                              "n": g["n"], "params": by_market.get(m)} for m, g in gates.items()},
+              "markets": {m: _m_entry(m, g) for m, g in gates.items()},
               "fitted": stamp}
+    if input_kind is not None:
+        report["input"] = input_kind
     with open(os.path.join(os.path.dirname(path), "timing_report_session.json"), "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=1)
     adopted = {m: by_market[m] for m, g in gates.items() if g["verdict"] == "ADOPT"}
@@ -653,9 +845,14 @@ def save_session_policy(params, gate, by_market, gates, path=None):
         return False
     if os.path.exists(path):
         shutil.copyfile(path, path.replace(".json", ".pre-session-%s.json" % stamp[:10]))
+    # When per-market gates (`gates`) were run, never fall back to pooled `params` for markets whose own gate said HOLD.
+    pooled_out = params if (gate["verdict"] == "ADOPT" and not gates) else None
+    blob = {"version": 2, "signal": "session", "params": pooled_out,
+            "by_market": adopted, "fitted": stamp}
+    if input_kind is not None:
+        blob["input"] = input_kind
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump({"version": 2, "signal": "session", "params": params if gate["verdict"] == "ADOPT" else None,
-                   "by_market": adopted, "fitted": stamp}, fh, indent=1)
+        json.dump(blob, fh, indent=1)
     return True
 
 
@@ -793,14 +990,16 @@ def main():
     if args.signal == "session":
         tr, va, te = split_by_date(series)
         series = {a: series[a] for a in tr}
-    else:
-        tr = {a: split_series(s)[0] for a, s in series.items()}
-        va = {a: split_series(s)[1] for a, s in series.items()}
-        te = {a: split_series(s)[2] for a, s in series.items()}
-    params = fit_policy(tr, budget=args.budget, seed=args.seed,
-                        val_by_asset=va, patience=args.patience)
-    gate = gate_policy(te, params)
-    if args.signal == "session":
+        ses_budget = min(args.budget, 95) if args.budget == 300 else args.budget
+        ses_patience = min(args.patience, 20) if args.patience == RESTART_PATIENCE else args.patience
+        if args.by_market:
+            params = None
+            gate = {"verdict": "HOLD", "p": 1.0, "p_date": None, "mean_d": 0.0,
+                    "n": len(te), "cand_trades": 0, "base_trades": 0, "n_unscorable": 0}
+        else:
+            params = fit_session_policy(tr, budget=ses_budget, seed=args.seed,
+                                        val_by_asset=va, patience=ses_patience)
+            gate = gate_session_policy(te, params)
         by_market, gates = {}, {}
         markets = sorted({s["market"] for s in series.values()}) if args.by_market else []
         for m in markets:
@@ -809,14 +1008,24 @@ def main():
                 print("[timing] %s: %d assets, fewer than %d - pooled params only" % (m, len(keys), GATE_MIN_ASSETS))
                 continue
             print("[timing] fitting %s (%d assets)" % (m, len(keys)), flush=True)
-            by_market[m] = fit_policy({a: tr[a] for a in keys}, budget=args.budget, seed=args.seed,
-                                      val_by_asset={a: va[a] for a in keys}, patience=args.patience)
-            gates[m] = gate_policy({a: te[a] for a in keys}, by_market[m])
+            by_market[m] = fit_session_policy({a: tr[a] for a in keys}, budget=ses_budget, seed=args.seed,
+                                              val_by_asset={a: va[a] for a in keys}, patience=ses_patience)
+            gates[m] = gate_session_policy({a: te[a] for a in keys}, by_market[m])
             g = gates[m]
-            print("[timing] %-7s %s  p=%.4f  p_date=%s  mean_d=%+.6f  n=%d  trades %d vs %d"
-                  % (m, g["verdict"], g["p"], "n/a" if g["p_date"] is None else "%.4f" % g["p_date"], g["mean_d"],
-                     g["n"], g["cand_trades"], g["base_trades"]), flush=True)
-        wrote = save_session_policy(params, gate, by_market, gates)
+            print("[timing] %-7s %s  hit=%.1f%%  nb/held=%+.2fbp  p_cash=%.4f  p_ex=%s  trades %d vs %d"
+                  % (m, g["verdict"], 100 * g.get("held_hit", 0.0), g.get("net_bp_held", 0.0),
+                     g.get("p_cash", 1.0),
+                     "n/a" if g.get("p_excess_date") is None else "%.4f" % g["p_excess_date"],
+                     g["cand_trades"], g["base_trades"]), flush=True)
+        wrote = save_session_policy(params, gate, by_market, gates, input_kind="q")
+    else:
+        tr = {a: split_series(s)[0] for a, s in series.items()}
+        va = {a: split_series(s)[1] for a, s in series.items()}
+        te = {a: split_series(s)[2] for a, s in series.items()}
+        params = fit_policy(tr, budget=args.budget, seed=args.seed,
+                            val_by_asset=va, patience=args.patience)
+        gate = gate_policy(te, params)
+    if args.signal == "session":
         print("[timing] signal session, fitness %s: %s" % (FITNESS, "wrote timing_policy_session.json; it runs on the "
                                                           "Sessions page, the radar keeps timing_policy.json" if wrote
                                                           else "nothing passed, timing_policy_session.json unchanged"))

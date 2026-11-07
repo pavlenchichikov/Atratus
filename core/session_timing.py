@@ -32,6 +32,13 @@ def _cost(market):
     return (bt.FOREX_COMMISSION + bt.FOREX_SLIPPAGE) if market == "FOREX" else (bt.COMMISSION + bt.SLIPPAGE)
 
 
+def _active_markets(markets):
+    """Subset of `markets` with an active session policy (all of them if no session policy file is present)."""
+    if tp.load_policy(tp.SESSION_POLICY_PATH) is None:
+        return set(markets)
+    return {m for m in markets if tp.load_policy(tp.SESSION_POLICY_PATH, market=m) is not None}
+
+
 def step(today, db_path=None, log=print):
     """One decision per name with today's day probability (a session_split score_today frame). Returns the
     number of rows written; nothing when no session policy is fitted."""
@@ -45,14 +52,33 @@ def step(today, db_path=None, log=print):
     with closing(sqlite3.connect(db_path or ss.DB_PATH)) as con:
         _ensure(con)
         for market, part in day_rows.groupby("market"):
-            pol = tp.load_policy(tp.SESSION_POLICY_PATH, market=market)
-            if pol is None:
-                continue
             day = str(pd.Timestamp(part.date.iloc[0]).date())
             if con.execute(f"SELECT 1 FROM {TABLE} WHERE date = ? AND market = ? LIMIT 1", (day, market)).fetchone():
                 continue
+            pol = tp.load_policy(tp.SESSION_POLICY_PATH, market=market)
+            if pol is None:
+                for r in part.itertuples():
+                    prev = con.execute(
+                        f"SELECT pos FROM {TABLE} WHERE asset = ? AND date < ? ORDER BY date DESC LIMIT 1",
+                        (r.asset, day),
+                    ).fetchone()
+                    if prev is not None and int(prev[0]) != 0:
+                        out.append((day, market, r.asset, float(r.prob), "EXIT", "retired", 0,
+                                    json.dumps(dict(tp.FRESH_STATE)), stamp))
+                continue
             C = ss.frames(db_path or ss.DB_PATH, market, pd.Timestamp(day) - pd.Timedelta(days=ss.HISTORY_DAYS))["C"]
             C.index = C.index.strftime("%Y-%m-%d")
+            mkt_r21_s = tp.session_mkt_r21(C)
+            mkt_now = (float(mkt_r21_s.loc[day])
+                       if day in mkt_r21_s.index and pd.notna(mkt_r21_s.loc[day]) else 0.0)
+            use_q = getattr(pol, "input", "prob") == "q"
+            q_map = (dict(zip(part.asset, part.q))
+                     if (use_q and "q" in part.columns)
+                     else dict(zip(part.asset, part.prob.rank(pct=True))))
+            if "z" in part.columns:
+                z_map = dict(zip(part.asset, part.z))
+            else:
+                z_map = dict(zip(part.asset, ss._cs_z(part.prob.to_numpy(dtype=float))))
             for r in part.itertuples():
                 if r.asset not in C or day not in C.index:
                     continue
@@ -67,8 +93,10 @@ def step(today, db_path=None, log=print):
                 atr = float(tp.session_atr(c).iloc[-1]) if len(c) > 1 else 0.0
                 taleb = compute_taleb_risk(c)
                 taleb_hi = bool(len(taleb) and taleb.iloc[-1] > 0.7)
-                act, reason, st2 = tp.policy_step(pol, float(r.prob), 0.5, 0.5, atr, taleb_hi,
-                                                  market in ("FOREX", "CRYPTO"), st)
+                sig_in = float(q_map[r.asset]) if use_q else float(r.prob)
+                act, reason, st2 = tp.policy_step(pol, sig_in, 0.5, 0.5, atr, taleb_hi,
+                                                  market in ("FOREX", "CRYPTO"), st, mkt_r21=mkt_now,
+                                                  z_edge=float(z_map[r.asset]))
                 label = ("ENTER:%+d" % st2["pos"]) if act == "ENTER" else act
                 out.append((day, market, r.asset, float(r.prob), label, reason, int(st2["pos"]), json.dumps(st2), stamp))
         con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?,?)", out)
@@ -106,6 +134,8 @@ def split(db_path=None):
     with closing(sqlite3.connect(db_path or ss.DB_PATH)) as con:
         try:
             d = pd.read_sql(f"SELECT date, market, pos FROM {TABLE}", con)
+            if not d.empty:
+                d = d[d.market.isin(_active_markets(d.market.unique()))]
             source = "policy"
         except Exception:
             d = pd.DataFrame()
@@ -141,6 +171,8 @@ def summary(db_path=None):
             log = pd.read_sql(f"SELECT date, market, asset, prob, action, reason, pos FROM {TABLE}", con)
         except Exception:
             return {}
+    if not log.empty:
+        log = log[log.market.isin(_active_markets(log.market.unique()))]
     if log.empty:
         return {}
     start = pd.Timestamp(log.date.min()) - pd.Timedelta(days=10)

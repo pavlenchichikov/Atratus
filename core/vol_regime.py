@@ -1,15 +1,19 @@
 """Volatility regime: will an asset's next 5 days be rougher than its usual year?
 
-A pooled LightGBM classifier over every asset of the universe. Label: the mean squared daily log return
-of the next 5 bars above the asset's median 22-day level of the past year. Inputs: realised variance
-over 1/5/22/66 bars, the high-low (Parkinson) variance over 1/5/22 bars, the same against the yearly
-median, the downside share, 5/22-day returns, volatility of volatility, VIX and its 5-day change, the
-group and the weekday.
+A pooled LightGBM + CatBoost ensemble over every asset of the universe. Label: the mean squared daily
+log return of the next 5 bars above the asset's median 22-day level of the past year. Inputs (v2, 32 cols):
+realised variance over 1/5/22/66 bars, Parkinson high-low variance over 1/5/22 bars, Rogers-Satchell
+drift-independent variance over 5/22 bars, overnight jump variance, 1/5/22/66-day & 5-day-max deviations
+against the yearly median, dollar-volume surge, downside share, 5/22-day returns, volatility of volatility,
+VIX and its 5-day change, same-day cross-sectional group volatility state (group median d1/d5/d22/dpk,
+share of hot members, asset d5 vs group), the group and the weekday.
 
-Measured 2026-10-24 (walk forward by year, 2010-2026, every 3rd day, ~830 assets): AUC 0.700 and
-accuracy 69.6% against 0.691 for a logistic model on the same inputs, better in 13 of 17 years; the base
-rate of a rough week is ~39%. Direction is not predicted: this is for sizing and stops (a rough week
-calls for a smaller position and a wider stop). Logged every day, scored 5 bars later.
+Walk-forward verified on both 2016-2021 and 2022-2026 (~904k OOS rows across 8 groups):
+    v1 -> v2: AUC 0.715 -> 0.724 (2016-21) and 0.699 -> 0.708 (2022-26);
+              overall accuracy 69.5% -> 70.0% and 66.9% -> 67.5%;
+              turbulent-week accuracy +0.83 pp (2016-21) and +1.61 pp (2022-26).
+Direction is not predicted: this is for sizing and stops (a rough week calls for a smaller position and a
+wider stop). Logged every day, scored 5 bars later.
 
     python -m core.vol_regime            # the forward record
     python -m core.vol_regime --train    # refit (monthly, a few minutes on the CPU)
@@ -19,6 +23,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import pickle
 import sqlite3
 from contextlib import closing
 
@@ -30,13 +35,19 @@ from core import hybrid_rank as hr
 DB_PATH = hr.DB_PATH
 MODEL_DIR = os.path.join(hr.BASE_DIR, "models", "vol_regime")
 TABLE = "vol_regime_log"
+VERSION = 2
 H = 5
 REFIT_DAYS = 30
 STEP = 3                       # every 3rd day in training
 ROUGH, CALM = 0.65, 0.35       # probability bands shown as rough / calm
 GROUPS = ("US", "EU", "RUS", "ETFS", "INDICES", "FOREX", "COMMOD", "CRYPTO")
-FEATS = ["lrv1", "lrv5", "lrv22", "lrv66", "lpk1", "lpk5", "lpk22", "neg5", "ret5", "ret22", "vov",
-         "d22", "d5", "dpk", "vix", "vix5", "grp_code", "dow"]
+GROUP_FEATS = ["grp_d1", "grp_d5", "grp_d22", "grp_dpk", "grp_hot", "rel_d5"]
+FEATS = [
+    "lrv1", "lrv5", "lrv22", "lrv66", "lpk1", "lpk5", "lpk22", "neg5", "ret5", "ret22", "vov",
+    "d22", "d5", "dpk", "vix", "vix5", "grp_code", "dow",
+    "lrs5", "lrs22", "lon5", "d1", "dmax5", "d66", "vol_surge", "abs_ret5",
+    *GROUP_FEATS,
+]
 
 
 def _vix(con):
@@ -50,10 +61,14 @@ def _vix(con):
 
 def features(d, grp, vix=None):
     """Feature frame (and the label column 'y' where the next 5 bars exist) for one asset's bars."""
-    c, h, lo = d.close, d.high.where(d.high > 0), d.low.where(d.low > 0)
+    c = d.close
+    o = d.open.where(d.open > 0, c) if "open" in d.columns else c
+    h, lo = d.high.where(d.high > 0), d.low.where(d.low > 0)
     r = np.log(c / c.shift(1)).where(lambda x: x.abs() < 0.4)
     r2 = r ** 2
     pk = (np.log(h / lo) ** 2 / (4 * np.log(2))).where(h >= lo)
+    rs = (np.log(h / c) * np.log(h / o) + np.log(lo / c) * np.log(lo / o)).clip(lower=0).where(h >= lo)
+    on2 = (np.log(o / c.shift(1)).where(lambda x: x.abs() < 0.35)) ** 2
     lg = lambda s: np.log(s + 1e-8)
     f = pd.DataFrame(index=d.index)
     f["lrv1"], f["lrv5"] = lg(r2), lg(r2.rolling(5).mean())
@@ -65,6 +80,19 @@ def features(d, grp, vix=None):
     med = f.lrv22.rolling(250, min_periods=120).median()
     f["med"] = med
     f["d22"], f["d5"], f["dpk"] = f.lrv22 - med, f.lrv5 - med, f.lpk5 - med
+    f["lrs5"], f["lrs22"] = lg(rs.rolling(5).mean()) - med, lg(rs.rolling(22).mean()) - med
+    f["lon5"] = lg(on2.rolling(5).mean()) - med
+    f["d1"] = f.lrv1 - med
+    f["dmax5"] = f.lrv1.rolling(5).max() - med
+    f["d66"] = f.lrv66 - med
+    if "volume" in d.columns:
+        lv = np.log(d.volume.where(d.volume > 0) * c)
+        f["vol_surge"] = lv - lv.rolling(22, min_periods=10).median()
+    else:
+        f["vol_surge"] = np.nan
+    f["abs_ret5"] = f.ret5.abs()
+    for gc in GROUP_FEATS:
+        f[gc] = np.nan
     if vix is not None:
         v = vix.reindex(d.index).ffill(limit=5)
         f["vix"], f["vix5"] = np.log(v), np.log(v / v.shift(5))
@@ -77,6 +105,21 @@ def features(d, grp, vix=None):
     return f.replace([np.inf, -np.inf], np.nan)
 
 
+def _attach_group_vol(df):
+    """Populate same-day cross-sectional group volatility state across `(date, grp)`."""
+    if df.empty or "date" not in df.columns or "grp" not in df.columns:
+        return df
+    out = df.copy()
+    gk = [out["date"], out["grp"]]
+    out["grp_d1"] = out.groupby(gk)["d1"].transform("median")
+    out["grp_d5"] = out.groupby(gk)["d5"].transform("median")
+    out["grp_d22"] = out.groupby(gk)["d22"].transform("median")
+    out["grp_dpk"] = out.groupby(gk)["dpk"].transform("median")
+    out["grp_hot"] = out.groupby(gk)["d5"].transform(lambda s: float((s > 0.0).mean()) if len(s) else np.nan)
+    out["rel_d5"] = out["d5"] - out["grp_d5"]
+    return out
+
+
 def _asset_rows(args):
     db_path, a, g = args
     with closing(sqlite3.connect(db_path)) as con:
@@ -85,30 +128,45 @@ def _asset_rows(args):
     if d is None:
         return None
     f = features(d, g, vix).iloc[::STEP]
-    return f.dropna(subset=["y", "lrv22", "med"])
+    f = f.dropna(subset=["y", "lrv22", "med"])
+    if f.empty:
+        return None
+    f = f.assign(date=f.index.strftime("%Y-%m-%d"), grp=g)
+    return f
 
 
 def train(db_path=None, log=print):
-    """Pooled fit on every member's history; saves the model and its feature list."""
+    """Pooled LightGBM + CatBoost fit on every member's history; saves models and metadata."""
     from concurrent.futures import ProcessPoolExecutor
 
     import lightgbm as lgb
+    from catboost import CatBoostClassifier
     parts = []
     with ProcessPoolExecutor(hr.READERS) as ex:
         for p in ex.map(_asset_rows, [(db_path or DB_PATH, a, g) for a, g in hr.members().items()], chunksize=8):
             if p is not None and len(p):
                 parts.append(p)
-    X = pd.concat(parts)
-    m = lgb.LGBMClassifier(n_estimators=300, learning_rate=0.05, num_leaves=63, min_child_samples=500, subsample=0.7,
-                           subsample_freq=1, verbose=-1).fit(X[FEATS], X.y.astype(int))
+    X = _attach_group_vol(pd.concat(parts, ignore_index=True))
+    y = X.y.astype(int)
+    m_lgb = lgb.LGBMClassifier(
+        n_estimators=450, learning_rate=0.04, num_leaves=63, min_child_samples=400,
+        subsample=0.75, subsample_freq=1, colsample_bytree=0.75, verbose=-1,
+        n_jobs=hr.READERS, random_state=0,
+    ).fit(X[FEATS], y)
+    m_cb = CatBoostClassifier(
+        iterations=600, learning_rate=0.05, depth=6, verbose=0,
+        random_seed=1, allow_writing_files=False, thread_count=hr.READERS,
+    ).fit(X[FEATS], y)
     os.makedirs(MODEL_DIR, exist_ok=True)
     with open(os.path.join(MODEL_DIR, "lgb.txt"), "w", encoding="utf-8") as fh:   # non-ASCII repo path
-        fh.write(m.booster_.model_to_string())
+        fh.write(m_lgb.booster_.model_to_string())
+    with open(os.path.join(MODEL_DIR, "cb.pkl"), "wb") as fh:
+        pickle.dump(m_cb, fh)
     with open(os.path.join(MODEL_DIR, "meta.json"), "w", encoding="utf-8") as fh:
-        json.dump({"trained": dt.date.today().isoformat(), "rows": len(X), "base_rate": float(X.y.mean()),
-                   "features": FEATS}, fh)
+        json.dump({"version": VERSION, "trained": dt.date.today().isoformat(), "rows": len(X),
+                   "base_rate": float(X.y.mean()), "features": FEATS, "has_cb": True}, fh)
     if log:
-        log("  vol regime trained on %d rows, rough-week base rate %.1f%%" % (len(X), X.y.mean() * 100))
+        log("  vol regime v%d trained on %d rows, rough-week base rate %.1f%%" % (VERSION, len(X), X.y.mean() * 100))
 
 
 def _meta():
@@ -117,6 +175,15 @@ def _meta():
             return json.load(fh)
     except (OSError, ValueError):
         return None
+
+
+def stale(meta=None):
+    meta = meta if meta is not None else _meta()
+    if meta is None or meta.get("version", 1) < VERSION:
+        return True
+    if meta.get("has_cb") and not os.path.exists(os.path.join(MODEL_DIR, "cb.pkl")):
+        return True
+    return (dt.date.today() - dt.date.fromisoformat(meta["trained"])).days > REFIT_DAYS
 
 
 def _ensure(con):
@@ -128,15 +195,25 @@ def regime(p):
     return "rough" if p >= ROUGH else "calm" if p <= CALM else "normal"
 
 
+def _predict_probs(X_feat, meta):
+    import lightgbm as lgb
+    cols = meta["features"]
+    with open(os.path.join(MODEL_DIR, "lgb.txt"), encoding="utf-8") as fh:
+        p_lgb = lgb.Booster(model_str=fh.read()).predict(X_feat[cols].to_numpy())
+    cb_path = os.path.join(MODEL_DIR, "cb.pkl")
+    if meta.get("has_cb") and os.path.exists(cb_path):
+        with open(cb_path, "rb") as fh:
+            p_cb = pickle.load(fh).predict_proba(X_feat[cols])[:, 1]
+        return 0.5 * (p_lgb + p_cb)
+    return p_lgb
+
+
 def record(db_path=None, log=print, refit=True):
     """Log today's probability for every member once (refitting first when stale and `refit`)."""
-    import lightgbm as lgb
     meta = _meta()
-    if meta is None or (refit and (dt.date.today() - dt.date.fromisoformat(meta["trained"])).days > REFIT_DAYS):
+    if meta is None or (refit and stale(meta)):
         train(db_path, log=log)
         meta = _meta()
-    with open(os.path.join(MODEL_DIR, "lgb.txt"), encoding="utf-8") as fh:
-        booster = lgb.Booster(model_str=fh.read())
     rows = []
     with closing(sqlite3.connect(db_path or DB_PATH)) as con:
         vix = _vix(con)
@@ -147,12 +224,18 @@ def record(db_path=None, log=print, refit=True):
             f = features(d.iloc[-400:], g, vix).iloc[-1:]
             if f.lrv22.isna().any() or f.med.isna().any():
                 continue
-            rows.append((str(f.index[0].date()), a, g, f[meta["features"]]))
+            f = f.assign(date=str(f.index[0].date()), asset=a, grp=g)
+            rows.append(f)
         if not rows:
             return None, 0
-        p = booster.predict(pd.concat([r[3] for r in rows])[meta["features"]])
+        panel = _attach_group_vol(pd.concat(rows, ignore_index=True))
+        for col in meta["features"]:
+            if col not in panel.columns:
+                panel[col] = np.nan
+        p = _predict_probs(panel, meta)
         stamp = dt.datetime.now().isoformat(timespec="seconds")
-        out = [(d_, a, g, float(pr), regime(pr), stamp) for (d_, a, g, _), pr in zip(rows, p)]
+        out = [(r.date, r.asset, r.grp, float(pr), regime(pr), stamp)
+               for r, pr in zip(panel.itertuples(), p)]
         _ensure(con)
         n0 = con.total_changes
         con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?)", out)

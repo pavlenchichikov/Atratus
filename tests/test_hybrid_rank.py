@@ -1,4 +1,5 @@
 import sqlite3
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -61,6 +62,27 @@ def test_combine_ranks_inside_each_group_and_day():
     # trees and the nets, which favour the other member
     assert s.iloc[1] > s.iloc[0] and s.iloc[3] == s.iloc[2]
     assert s.iloc[1] == hr.W_NEAR + 2.0
+
+
+def test_combine_v2_applies_group_specific_near52_and_four_tree_heads():
+    assert hr.VERSION == 2
+    # In FOREX (W_NEAR_BY_GROUP == 0.0), a higher near52 must NOT override unanimous ML agreement on asset 0
+    f = pd.DataFrame({"date": ["d", "d", "d", "d"], "grp": ["FOREX", "FOREX", "CRYPTO", "CRYPTO"],
+                      "near52": [0.5, 0.99, 0.5, 0.99], "r5": [0.01, 0.01, 0.01, 0.01]})
+    p = np.array([0.9, 0.1, 0.9, 0.1])
+    s = hr.combine(f, p, p, p, p_hub=p, p_cb=p)
+    assert s.iloc[0] > s.iloc[1]     # FOREX: ML wins without the hardcoded 2 * near52 override
+    assert s.iloc[2] > s.iloc[3]     # CRYPTO: ML weight (2.0) slightly beats near52 (1.8) when unanimous
+
+
+def test_scalars_clips_extreme_drop_without_log1p_warning():
+    X = np.zeros((2, hr.WIN, 6), dtype=np.float32)
+    X[0, :, 3] = -1.0                # clipped extreme bar that used to emit RuntimeWarning in log1p
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        S, _ = hr.scalars(X)
+    assert S.shape == (2, 8) and np.isfinite(S).all()
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
 
 
 def test_record_logs_once_per_group_and_latest_lists_picks(tmp_path, monkeypatch):

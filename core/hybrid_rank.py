@@ -1,11 +1,13 @@
 """Hybrid rank: the stacked trees + nets assembly ranking every asset of the universe inside its group.
 
 Score of an asset on a day, every rank taken inside its group that day:
-    trees = (rank(LightGBM) + rank(ExtraTrees)) / 2
+    trees = (rank(LightGBM) + rank(ExtraTrees) + rank(Phi(LGBM-Huber)) + rank(Phi(CatBoost-Huber))) / 4
     nets  = rank(mean(Transformer x 6 copies, GRU x 9 copies))
-    score = trees + nets + 2 * rank(close / 52-week high)
-All models read the same input: the last 20 daily bars (open, high, low, close against the last close,
-20-day mean, traded volume) plus eight window summaries; label = the close-to-close move over the next 5
+    score = 1.25 * trees + 0.75 * nets + w_near(grp) * rank(close / 52-week high) + w_r5(grp) * rank(5d return)
+All models read the last 20 daily bars (open, high, low, close against the last close, 20-day mean, traded volume)
+plus eight window summaries, and the v2 trees also read eight same-day cross-sectional group ranks (near52, distance
+from 52w low, 1/5/21/63-day and 12-1m returns, 20d vol) plus the group index. Models train on cross-sectional
+relative outperformance (`excess > group_median(excess)`) and volatility-scaled Huber excess over the next 5
 trading days, entered at the next close. Groups: US, EU, RUS, ETFS, INDICES, FOREX, COMMOD, CRYPTO.
 
 Why it runs forward only: measured 2026-10-24 on point-in-time Moscow data (index members on each date,
@@ -33,13 +35,37 @@ from contextlib import closing, contextmanager
 
 import numpy as np
 import pandas as pd
+from scipy.special import ndtr
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(BASE_DIR, "market.db")
 MODEL_DIR = os.path.join(BASE_DIR, "models", "hybrid_rank")
 TABLE = "hybrid_rank_log"
+VERSION = 2
 WIN, H = 20, 5
 W_NEAR = 2.0
+GROUPS = ("US", "EU", "RUS", "ETFS", "INDICES", "FOREX", "COMMOD", "CRYPTO")
+CS_COLS = ("near52", "from_lo52", "r1", "r5", "r21", "r63", "mom12_1", "vol20")
+W_NEAR_BY_GROUP = {
+    "CRYPTO": 1.80,
+    "RUS": 0.80,
+    "EU": 0.10,
+    "US": 0.0,
+    "ETFS": 0.0,
+    "INDICES": 0.0,
+    "FOREX": 0.0,
+    "COMMOD": -0.20,
+}
+W_R5_BY_GROUP = {
+    "RUS": -0.20,
+    "US": -0.15,
+    "EU": -0.10,
+    "FOREX": 0.15,
+    "INDICES": 0.15,
+    "CRYPTO": 0.0,
+    "ETFS": 0.0,
+    "COMMOD": 0.0,
+}
 MIN_GROUP = 6
 REFIT_DAYS = 30
 TF_SEEDS = (0, 1, 2, 10, 11, 12)
@@ -151,7 +177,7 @@ def window(d, i):
 
 def scalars(X, norm=None):
     """Eight window summaries standardised with `norm` (mean, std of the training windows)."""
-    c = X[:, :, 3]
+    c = np.clip(X[:, :, 3], -0.99, 1.0)
     r = np.diff(np.log1p(c), axis=1)
     s = np.nan_to_num(np.stack([-c[:, 0], -c[:, -6], -c[:, -11], r.std(1), (X[:, :, 1] - X[:, :, 2]).mean(1),
                                 -X[:, :, 4][:, -1], X[:, :, 5][:, -5:].mean(1), np.abs(r).max(1)], 1))
@@ -164,6 +190,34 @@ def _flat(X, S):
     return np.concatenate([X.reshape(len(X), -1), S], 1)
 
 
+def _factor_table(d):
+    """Causal per-bar cross-sectional factor inputs (`CS_COLS`) on bar frame `d`."""
+    c_s = d.close.astype(float)
+    hi250 = c_s.rolling(250, min_periods=200).max()
+    lo250 = c_s.rolling(250, min_periods=200).min()
+    return pd.DataFrame({
+        "near52": (c_s / hi250).where(hi250 > 0),
+        "from_lo52": (c_s / lo250 - 1.0).where(lo250 > 0),
+        "r1": c_s.pct_change(1),
+        "r5": c_s.pct_change(5),
+        "r21": c_s.pct_change(21),
+        "r63": c_s.pct_change(63),
+        "mom12_1": c_s.shift(21) / c_s.shift(252) - 1.0,
+        "vol20": c_s.pct_change().rolling(20, min_periods=15).std(),
+    }, index=d.index)
+
+
+def _tree_matrix(X, S, df):
+    """Tree input matrix: `_flat(X, S)` + 8 cross-sectional group ranks + group index."""
+    gk = [df["date"], df["grp"]]
+    cs_ranks = np.column_stack([
+        df.groupby(gk)[col].rank(pct=True).fillna(0.5).to_numpy(dtype=np.float32)
+        for col in CS_COLS
+    ])
+    grp_idx = np.array([GROUPS.index(g) if g in GROUPS else -1 for g in df["grp"]], dtype=np.float32)[:, None]
+    return np.concatenate([_flat(X, S), cs_ranks, grp_idx], 1)
+
+
 def near52(d, i):
     c = d.close.to_numpy(float)
     if i < 200:
@@ -171,12 +225,22 @@ def near52(d, i):
     return c[i] / np.nanmax(c[max(0, i - 249):i + 1])
 
 
-def combine(frame, p_lgb, p_et, p_net):
+def combine(frame, p_lgb, p_et, p_net, p_hub=None, p_cb=None):
     """Assembly score from member outputs; `frame` has date, grp, near52 (ranks inside date x group)."""
     key = [frame.date, frame.grp]
     r = lambda v: pd.Series(v, index=frame.index).groupby(key).rank(pct=True)
     near = frame.near52.fillna(frame.groupby(key).near52.transform("median"))
-    return 0.5 * (r(p_lgb) + r(p_et)) + r(p_net) + W_NEAR * r(near.to_numpy())
+    w_near = frame.grp.map(lambda g: W_NEAR_BY_GROUP.get(g, W_NEAR)).to_numpy(dtype=float)
+    w_r5 = frame.grp.map(lambda g: W_R5_BY_GROUP.get(g, 0.0)).to_numpy(dtype=float)
+    r5_term = 0.0
+    if "r5" in frame.columns and np.any(w_r5 != 0.0):
+        r5 = frame.r5.fillna(frame.groupby(key).r5.transform("median"))
+        r5_term = w_r5 * r(r5.to_numpy())
+    if p_hub is not None and p_cb is not None:
+        trees = 0.25 * (r(p_lgb) + r(p_et) + r(p_hub) + r(p_cb))
+        return 1.25 * trees + 0.75 * r(p_net) + w_near * r(near.to_numpy()) + r5_term
+    trees = 0.5 * (r(p_lgb) + r(p_et))
+    return trees + r(p_net) + w_near * r(near.to_numpy()) + r5_term
 
 
 # ---------------------------------------------------------------- models
@@ -262,50 +326,73 @@ def _pred_net(net, X, S):
 
 def _asset_windows(args):
     """Training windows of one asset (own connection: called from a process pool)."""
-    db_path, a = args
+    db_path, a, g = args
     with closing(sqlite3.connect(db_path)) as con:
         d = _bars(con, a)
     if d is None:
-        return [], [], []
+        return [], []
     c = d.close.to_numpy(float)
     fwd = np.full(len(c), np.nan)
     fwd[:-H - 1] = c[H + 1:] / c[1:-H] - 1
-    Xs, ys, dates = [], [], []
+    ft = _factor_table(d)
+    f_arr = ft.to_numpy(float)
+    Xs, rows = [], []
     for i in np.where(d.index.dayofweek == 4)[0]:
         if not np.isfinite(fwd[i]) or abs(fwd[i]) > 1:
             continue
         w = window(d, i)
         if w is not None:
             Xs.append(w)
-            ys.append(fwd[i] > 0)
-            dates.append(d.index[i])
-    return Xs, ys, dates
+            fv = f_arr[i]
+            row = {"date": d.index[i], "asset": a, "grp": g, "fwd": float(fwd[i])}
+            for k, col in enumerate(CS_COLS):
+                row[col] = float(fv[k])
+            rows.append(row)
+    return Xs, rows
+
+
+def _training_data(db_path=None, log=print):
+    """Friday windows + cross-sectional relative targets `y_rel`, `z_rel` and factor table `df`."""
+    from concurrent.futures import ProcessPoolExecutor
+    Xs, rows = [], []
+    items = [(db_path or DB_PATH, a, g) for a, g in members().items()]
+    with ProcessPoolExecutor(READERS) as ex:
+        for x, r_ in ex.map(_asset_windows, items, chunksize=8):
+            Xs += x
+            rows += r_
+    df = pd.DataFrame(rows)
+    X = np.stack(Xs)
+    cnt = df.groupby(["date", "grp"])["asset"].transform("count")
+    keep = (cnt >= MIN_GROUP).to_numpy()
+    df = df[keep].reset_index(drop=True)
+    X = X[keep]
+    gk = [df["date"], df["grp"]]
+    excess = df["fwd"] - df.groupby(gk)["fwd"].transform("mean")
+    y_rel = (excess > excess.groupby([df["date"], df["grp"]]).transform("median")).to_numpy(dtype=np.float32)
+    vol_safe = np.clip(df["vol20"].fillna(0.02).to_numpy() * math.sqrt(float(H)), 0.003, 0.50)
+    z_rel = np.clip(excess.to_numpy() / vol_safe, -3.0, 3.0).astype(np.float32)
+    dates = pd.DatetimeIndex(df["date"])
+    if log:
+        log("  hybrid rank: %d training windows" % len(X))
+    return X, y_rel, z_rel, dates, df
 
 
 def training_set(db_path=None, log=print):
-    """Windows on every Friday of every member's history, label = the next 5 bars up. Cut in READERS
-    processes: the window loop is Python, so threads would queue on the GIL."""
-    from concurrent.futures import ProcessPoolExecutor
-    Xs, ys, dates = [], [], []
-    with ProcessPoolExecutor(READERS) as ex:
-        for x, y_, d_ in ex.map(_asset_windows, [(db_path or DB_PATH, a) for a in members()], chunksize=8):
-            Xs += x
-            ys += y_
-            dates += d_
-    if log:
-        log("  hybrid rank: %d training windows" % len(Xs))
-    return np.stack(Xs), np.array(ys, dtype=np.float32), pd.DatetimeIndex(dates)
+    """Windows on every Friday of every member's history, label = cross-sectional excess above group median.
+    Cut in READERS processes: the window loop is Python, so threads would queue on the GIL."""
+    X, y_rel, _, dates, _ = _training_data(db_path, log)
+    return X, y_rel, dates
 
 
 def train(db_path=None, log=print):
-    """Fit LightGBM, ExtraTrees and the 15 nets on all labelled history and save them. The trees run on
-    the CPU while the nets train NET_SLOTS at a time (on the GPU when torch sees one)."""
+    """Fit LightGBM, ExtraTrees, LGBM-Huber, CatBoost-Huber and the 15 nets on all labelled history and save
+    them. The trees run on the CPU while the nets train NET_SLOTS at a time (on the GPU when torch sees one)."""
     from concurrent.futures import ThreadPoolExecutor
 
     import torch
-    X, y, dates = training_set(db_path, log)
+    X, y, z_rel, dates, df = _training_data(db_path, log)
     S, norm = scalars(X)
-    F = _flat(X, S)
+    F = _tree_matrix(X, S, df)
     os.makedirs(MODEL_DIR, exist_ok=True)
     gpu = _device().type == "cuda"
     tree_jobs = max(1, CORES - (1 if gpu else NET_SLOTS))
@@ -314,17 +401,29 @@ def train(db_path=None, log=print):
 
     def trees():
         import lightgbm as lgb
+        from catboost import CatBoostRegressor
         from sklearn.ensemble import ExtraTreesClassifier
-        booster = lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=31, min_child_samples=500,
+        booster = lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=31, min_child_samples=400,
                                      subsample=0.8, subsample_freq=1, colsample_bytree=0.5, verbose=-1,
-                                     n_jobs=tree_jobs).fit(F, y).booster_
+                                     n_jobs=tree_jobs, random_state=0).fit(F, y).booster_
         # LightGBM's own file writer cannot open a non-ASCII path (the repo lives under Новая_папка)
         with open(os.path.join(MODEL_DIR, "lgb.txt"), "w", encoding="utf-8") as fh:
             fh.write(booster.model_to_string())
-        et = ExtraTreesClassifier(n_estimators=400, min_samples_leaf=200, max_features=0.3, n_jobs=tree_jobs,
-                                  random_state=7).fit(F, y)
+        et = ExtraTreesClassifier(n_estimators=300, min_samples_leaf=150, max_features=0.3,
+                                  n_jobs=min(4, tree_jobs), random_state=7).fit(F, y)
         with open(os.path.join(MODEL_DIR, "et.pkl"), "wb") as fh:
             pickle.dump(et, fh)
+        hub = lgb.LGBMRegressor(objective="huber", alpha=1.35, n_estimators=400, learning_rate=0.03,
+                                num_leaves=31, min_child_samples=400, subsample=0.8, subsample_freq=1,
+                                colsample_bytree=0.5, verbose=-1, n_jobs=tree_jobs, random_state=2).fit(
+                                    F, z_rel).booster_
+        with open(os.path.join(MODEL_DIR, "hub.txt"), "w", encoding="utf-8") as fh:
+            fh.write(hub.model_to_string())
+        cb = CatBoostRegressor(loss_function="Huber:delta=1.35", iterations=500, learning_rate=0.04, depth=6,
+                               verbose=0, random_seed=3, allow_writing_files=False, thread_count=tree_jobs).fit(
+                                   F, z_rel)
+        with open(os.path.join(MODEL_DIR, "cb.pkl"), "wb") as fh:
+            pickle.dump(cb, fh)
         return "trees"
 
     va = (dates >= dates.max() - pd.Timedelta(days=365))
@@ -344,11 +443,12 @@ def train(db_path=None, log=print):
                 log("    net %s saved" % done)
         tree_future.result()
     with open(os.path.join(MODEL_DIR, "meta.json"), "w", encoding="utf-8") as fh:
-        json.dump({"trained": dt.date.today().isoformat(), "rows": len(y), "last_label": str(dates.max().date()),
-                   "device": str(_device()), "norm_mean": norm[0].tolist(), "norm_std": norm[1].tolist()}, fh)
+        json.dump({"version": VERSION, "trained": dt.date.today().isoformat(), "rows": len(y),
+                   "last_label": str(dates.max().date()), "device": str(_device()),
+                   "norm_mean": norm[0].tolist(), "norm_std": norm[1].tolist()}, fh)
     if log:
-        log("  hybrid rank trained on %d windows up to %s (%s, %d nets at once)" % (
-            len(y), dates.max().date(), _device(), NET_SLOTS))
+        log("  hybrid rank v%d trained on %d windows up to %s (%s, %d nets at once)" % (
+            VERSION, len(y), dates.max().date(), _device(), NET_SLOTS))
 
 
 def _meta():
@@ -369,6 +469,8 @@ def score_today(db_path=None):
     import lightgbm as lgb
     import torch
     meta = _meta()
+    if meta is None or meta.get("version", 1) < VERSION:
+        return pd.DataFrame()
     rows, Xs = [], []
     with closing(sqlite3.connect(db_path or DB_PATH)) as con:
         for a, g in members().items():
@@ -379,19 +481,38 @@ def score_today(db_path=None):
             w = window(d, i)
             if w is None:
                 continue
+            ft = _factor_table(d.iloc[-300:]).iloc[-1]
             v = (d.volume * d.close).iloc[-20:].mean()
-            rows.append({"date": d.index[i], "asset": a, "grp": g, "near52": near52(d, i), "liq": v})
+            row = {"date": d.index[i], "asset": a, "grp": g, "liq": v}
+            for col in CS_COLS:
+                row[col] = float(ft[col]) if pd.notna(ft[col]) else np.nan
+            rows.append(row)
             Xs.append(w)
     if not rows:
         return pd.DataFrame()
     df = pd.DataFrame(rows)
     X = np.stack(Xs)
+    # the bar most members of a group share is that group's day; stale members drop out before ranking
+    day = df.groupby("grp").date.transform(lambda s: s.mode().iloc[0])
+    keep = (df.date >= day - pd.Timedelta(days=3)).to_numpy()
+    df = df[keep].assign(date=day[keep]).reset_index(drop=True)
+    X = X[keep]
+    if df.empty:
+        return df
     S, _ = scalars(X, (np.array(meta["norm_mean"]), np.array(meta["norm_std"])))
-    F = _flat(X, S)
+    F = _tree_matrix(X, S, df)
     with open(os.path.join(MODEL_DIR, "lgb.txt"), encoding="utf-8") as fh:
         p_l = lgb.Booster(model_str=fh.read()).predict(F)
     with open(os.path.join(MODEL_DIR, "et.pkl"), "rb") as fh:
         p_e = pickle.load(fh).predict_proba(F)[:, 1]
+    p_h = p_c = None
+    hub_path = os.path.join(MODEL_DIR, "hub.txt")
+    cb_path = os.path.join(MODEL_DIR, "cb.pkl")
+    if os.path.exists(hub_path) and os.path.exists(cb_path):
+        with open(hub_path, encoding="utf-8") as fh:
+            p_h = ndtr(lgb.Booster(model_str=fh.read()).predict(F))
+        with open(cb_path, "rb") as fh:
+            p_c = ndtr(pickle.load(fh).predict(F))
     probs = []
     for kind, seeds in (("tf", TF_SEEDS), ("gru", GRU_SEEDS)):
         ps = []
@@ -400,19 +521,20 @@ def score_today(db_path=None):
             net.load_state_dict(torch.load(os.path.join(MODEL_DIR, "%s%d.pt" % (kind, s)), map_location="cpu"))
             ps.append(_pred_net(net.eval(), X, S))
         probs.append(np.mean(ps, 0))
-    # the bar most members of a group share is that group's day; stale members drop out
-    day = df.groupby("grp").date.transform(lambda s: s.mode().iloc[0])
-    keep = df.date >= day - pd.Timedelta(days=3)
-    df, p_l, p_e, p_n = df[keep], p_l[keep.to_numpy()], p_e[keep.to_numpy()], ((probs[0] + probs[1]) / 2)[keep.to_numpy()]
-    df = df.assign(date=day[keep])
-    df["score"] = combine(df, p_l, p_e, p_n).to_numpy()
+    p_n = (probs[0] + probs[1]) / 2
+    df["score"] = combine(df, p_l, p_e, p_n, p_hub=p_h, p_cb=p_c).to_numpy()
     return df.reset_index(drop=True)
 
 
 def stale(meta=None):
-    """True when the models are missing or older than REFIT_DAYS."""
+    """True when the models are missing, from an older version, or older than REFIT_DAYS."""
     meta = meta if meta is not None else _meta()
-    return meta is None or (dt.date.today() - dt.date.fromisoformat(meta["trained"])).days > REFIT_DAYS
+    if meta is None or meta.get("version", 1) < VERSION:
+        return True
+    if not (os.path.exists(os.path.join(MODEL_DIR, "hub.txt"))
+            and os.path.exists(os.path.join(MODEL_DIR, "cb.pkl"))):
+        return True
+    return (dt.date.today() - dt.date.fromisoformat(meta["trained"])).days > REFIT_DAYS
 
 
 def record(db_path=None, log=print, refit=True):
@@ -424,7 +546,8 @@ def record(db_path=None, log=print, refit=True):
         if refit or meta is None:
             train(db_path, log=log)
         elif log:
-            log("  hybrid rank models are from %s: refit with menu [HY] (GPU) or --train" % meta["trained"])
+            log("  hybrid rank models are from %s (v%s): refit with menu [HY] (GPU) or --train"
+                % (meta["trained"], meta.get("version", 1)))
     df = score_today(db_path)
     if df.empty:
         return None, 0

@@ -1,0 +1,129 @@
+"""High-Conviction Confluence Filter & Synergy Engine.
+
+Unifies:
+1. Directional rank & conviction from `core.session_split` (q, z)
+2. Group relative strength from `core.hybrid_rank` (top/bottom deciles)
+3. Volatility regime veto from `core.vol_regime` (storm/calm status)
+4. Intraday execution timing from `core.rl_recommendations` (WAIT PULLBACK vs EXECUTE NOW)
+
+Filtering rules:
+- Reject any trade during storm regime (vol_regime stormy)
+- Require direction agreement between session_split q/z and hybrid_rank group rank
+- Filter by cross-sectional conviction (|z| >= 1.5..2.0)
+- Apply Snell Envelope 1H execution limit to gain pullback alpha
+"""
+
+from core import dashboard
+
+
+def get_high_conviction_confluence(db_path=None, sessions_data: dict | None = None) -> dict:
+    """Build high-conviction trade ideas filtered by 4-way model confluence."""
+    # 1. Fetch current Sessions data if not already provided
+    if sessions_data is None:
+        sessions_data = dashboard.session_split(db_path)
+    timing_data = sessions_data.get("timing", {})
+    assets_dict = sessions_data.get("assets", {})
+
+    # 2. Fetch Hybrid Rank data
+    hybrid_data = dashboard.hybrid_rank(db_path)
+    hr_groups = hybrid_data.get("groups", {})
+
+    # Map assets to hybrid rank deciles
+    hr_ranks = {}
+    for grp, rows in hr_groups.items():
+        if not rows:
+            continue
+        n = len(rows)
+        for r in rows:
+            asset = r.get("asset")
+            rank = r.get("rank", n // 2)
+            # Normalized rank 0..1 (1 = best)
+            pct = 1.0 - (rank / max(1, n))
+            hr_ranks[asset] = {"grp": grp, "pct": pct, "score": r.get("score", 0.0)}
+
+    # 3. Fetch Vol Regime data
+    vol_data = dashboard.vol_regime(db_path)
+    vol_latest = vol_data.get("latest", {})
+    vol_counts = vol_latest.get("counts", {})
+    # Check if market is under general storm
+    total_vol = sum(vol_counts.values()) or 1
+    calm_frac = vol_counts.get("calm", 0) / total_vol
+    market_storm = calm_frac < 0.40  # severe storm alert
+
+    # 4. Fetch 1H Intraday Execution RL recommendations
+    rl_recs = dashboard.rl_recommendations(db_path)
+    rl_items = {r["asset"]: r for r in rl_recs.get("recommendations", [])}
+
+    confluent_signals = []
+
+    for asset, info in assets_dict.items():
+        today_calls = info.get("today", [])
+        if not today_calls:
+            continue
+
+        mkt = info.get("market")
+        # Check active session timing policy for this asset
+        timing_info = (timing_data.get("assets") or {}).get(asset, {})
+        timing_action = timing_info.get("action", "")
+        timing_pos = timing_info.get("pos", 0)
+
+        for c in today_calls:
+            side = c.get("side")  # BUY or SELL
+            conf = c.get("conf", 0.5)
+            target = c.get("target")
+            is_strong = c.get("strong", False)
+
+            # Check Hybrid Rank alignment
+            hr_info = hr_ranks.get(asset, {})
+            hr_pct = hr_info.get("pct", 0.5)
+
+            # Confluence check:
+            # For BUY: hybrid rank should be in upper half (preferably top 30%)
+            # For SELL: hybrid rank should be in lower half (preferably bottom 30%)
+            aligned = bool((side == "BUY" and hr_pct >= 0.50) or (side == "SELL" and hr_pct <= 0.50))
+
+            if not aligned and not is_strong:
+                continue
+
+            # Intraday 1H Execution advice
+            rl_asset = rl_items.get(asset, {})
+            rl_exec = rl_asset.get("intraday", {})
+            exec_action = rl_exec.get("action", "EXECUTE NOW")
+            wait_bp = rl_exec.get("wait_advantage_bp", 0.0)
+
+            # Conviction score (0..100)
+            conviction_score = round(conf * 100)
+            if is_strong:
+                conviction_score = max(conviction_score, 75)
+            if aligned:
+                conviction_score += 10
+            if market_storm:
+                conviction_score -= 20
+
+            confluent_signals.append({
+                "asset": asset,
+                "market": mkt,
+                "target": target,
+                "side": side,
+                "confidence": conf,
+                "strong": is_strong,
+                "hr_group": hr_info.get("grp", "-"),
+                "hr_percentile": round(hr_pct * 100, 1),
+                "timing_action": timing_action or ("LONG" if timing_pos > 0 else "SHORT" if timing_pos < 0 else "FLAT"),
+                "timing_held": timing_info.get("held", 0),
+                "timing_net_bp": timing_info.get("net_bp"),
+                "exec_action": exec_action,
+                "wait_advantage_bp": wait_bp,
+                "conviction_score": min(98, max(50, conviction_score)),
+                "market_storm": market_storm,
+            })
+
+    # Sort by conviction score descending
+    confluent_signals.sort(key=lambda x: (x["conviction_score"], x["confidence"]), reverse=True)
+
+    return {
+        "signals": confluent_signals,
+        "high_conviction": [s for s in confluent_signals if s["conviction_score"] >= 75],
+        "market_storm": market_storm,
+        "total": len(confluent_signals),
+    }

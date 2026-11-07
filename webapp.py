@@ -1803,7 +1803,15 @@ def hybrid_page(request: Request):
 
 @app.get("/sessions", response_class=HTMLResponse)
 def sessions_page(request: Request):
-    return templates.TemplateResponse(request, "sessions.html", dashboard.session_split())
+    data = dict(dashboard.session_split())
+    if "confluence" not in data or not data["confluence"].get("signals"):
+        data["confluence"] = dashboard.confluence_signals()
+    return templates.TemplateResponse(request, "sessions.html", data)
+
+
+@app.get("/api/confluence")
+def api_confluence():
+    return dashboard.confluence_signals()
 
 
 @app.get("/correlations", response_class=HTMLResponse)

@@ -430,9 +430,9 @@ def session_split(db_path=None):
         return cached
 
     try:
+        from core import confluence_engine, session_timing
         from core import hybrid_rank as hr
         from core import session_split as ss
-        from core import session_timing
         with hr.bars_memo():
             s = ss.scored()
             recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
@@ -440,9 +440,10 @@ def session_split(db_path=None):
             res = {"calls": ss.latest(), "record": ss.record_summary(), "recent": recent, "meta": ss._meta(),
                    "assets": ss.by_asset(scored_df=every), "timing": session_timing.summary(),
                    "split": session_timing.split(), "vs_old": ss.vs_old(scored_df=every)}
+            res["confluence"] = confluence_engine.get_high_conviction_confluence(path, sessions_data=res)
     except Exception:
         res = {"calls": [], "record": {}, "recent": [], "meta": None, "assets": {}, "timing": {}, "split": {},
-               "vs_old": []}
+               "vs_old": [], "confluence": {"signals": [], "high_conviction": [], "market_storm": False, "total": 0}}
     _save_disk_cache(cache_file, path, res)
     return res
 
@@ -1291,4 +1292,15 @@ def hourly_for_asset(asset, limit=20):
             "evaluated": 0,
             "mean_bp": 0.0
         }
+
+
+@ttl_cache(300, stale_ok=True)
+def confluence_signals(db_path=None):
+    """High-conviction cross-model confluence signals combining session split, hybrid rank, vol regime, and 1H execution."""
+    try:
+        from core import confluence_engine
+        return confluence_engine.get_high_conviction_confluence(db_path)
+    except Exception:
+        return {"signals": [], "high_conviction": [], "market_storm": False, "total": 0}
+
 

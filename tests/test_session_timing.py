@@ -76,3 +76,68 @@ def test_split_falls_back_to_day_calls_without_a_policy(tmp_path):
     con.commit()
     s = st.split(db)
     assert s["source"] == "calls" and (s["cards"][0]["LONG"], s["cards"][0]["SHORT"]) == (2, 1)
+
+
+def test_step_uses_cross_sectional_q_when_policy_input_is_q(tmp_path, monkeypatch):
+    pol = tmp_path / "timing_policy_session.json"
+    pol.write_text(json.dumps({
+        "version": 2, "signal": "session", "input": "q", "params": None,
+        "by_market": {"RUS": {"entry_margin": 0.40, "entry_margin_short": 0.52, "flip_margin": 0.42}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(tp, "SESSION_POLICY_PATH", str(pol))
+    idx = pd.date_range("2026-01-01", periods=40, freq="D")
+    C = pd.DataFrame({"A": 100 * 1.005 ** np.arange(40), "B": np.full(40, 50.0)}, index=idx)
+    monkeypatch.setattr(ss, "frames", lambda db, m, start=None: {"C": C.copy()})
+    db = str(tmp_path / "market.db")
+    day = str(idx[30].date())
+    # Narrow raw probs (0.512 vs 0.498) would never clear 0.5 + 0.40, but q=0.96 does!
+    frame = pd.DataFrame({
+        "date": pd.Timestamp(day), "market": "RUS", "target": "day",
+        "asset": ["A", "B"], "prob": [0.512, 0.498], "q": [0.96, 0.20],
+        "size_q": np.nan, "calm": False,
+    })
+    assert st.step(frame, db, log=None) == 2
+    rows = dict(sqlite3.connect(db).execute(f"SELECT asset, pos FROM {st.TABLE}").fetchall())
+    assert rows == {"A": 1, "B": 0}
+
+
+def test_step_enforces_min_z_edge_on_standardized_day_probabilities(tmp_path, monkeypatch):
+    pol = tmp_path / "timing_policy_session.json"
+    pol.write_text(json.dumps({
+        "version": 2, "signal": "session", "input": "q", "params": None,
+        "by_market": {"RUS": {"entry_margin": 0.35, "entry_margin_short": 0.52, "min_z_edge": 1.50}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(tp, "SESSION_POLICY_PATH", str(pol))
+    idx = pd.date_range("2026-01-01", periods=40, freq="D")
+    C = pd.DataFrame({k: 100 * 1.002 ** np.arange(40) for k in ("A", "B", "C", "D", "E")}, index=idx)
+    monkeypatch.setattr(ss, "frames", lambda db, m, start=None: {"C": C.copy()})
+    db = str(tmp_path / "market.db")
+    day = str(idx[30].date())
+    # Outlier A has z > +1.9 (clears min_z_edge=1.50), while B also has q=0.80 (>0.85? give B q=0.90, z=0.40) -> blocked!
+    frame = pd.DataFrame({
+        "date": pd.Timestamp(day), "market": "RUS", "target": "day",
+        "asset": ["A", "B", "C", "D", "E"],
+        "prob": [0.75, 0.52, 0.50, 0.49, 0.48],
+        "q": [0.98, 0.90, 0.60, 0.40, 0.20],
+        "z": [1.95, 0.40, -0.45, -0.80, -1.10],
+        "size_q": np.nan, "calm": False,
+    })
+    assert st.step(frame, db, log=None) == 5
+    rows = dict(sqlite3.connect(db).execute(f"SELECT asset, pos FROM {st.TABLE}").fetchall())
+    assert rows["A"] == 1 and rows["B"] == 0
+
+
+def test_retired_market_closes_open_positions_and_hides_from_active_strip(tmp_path, monkeypatch):
+    db, idx = _setup(tmp_path, monkeypatch, {"entry_margin": 0.02})
+    d1, d2 = str(idx[30].date()), str(idx[31].date())
+    st.step(_today(d1, {"A": 0.60, "B": 0.51}), db, log=None)
+    # Retire RUS by switching by_market to US only
+    pol = tmp_path / "timing_policy_session.json"
+    pol.write_text(json.dumps({"version": 2, "signal": "session", "params": None,
+                               "by_market": {"US": {"entry_margin": 0.02}}}), encoding="utf-8")
+    assert st.step(_today(d2, {"A": 0.60, "B": 0.51}), db, log=None) == 1
+    row = sqlite3.connect(db).execute(
+        f"SELECT action, reason, pos FROM {st.TABLE} WHERE date = ? AND asset = 'A'", (d2,)
+    ).fetchone()
+    assert row == ("EXIT", "retired", 0)
+    assert st.summary(db) == {}

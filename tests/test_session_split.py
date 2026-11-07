@@ -55,6 +55,7 @@ def test_record_logs_each_market_once_a_day(tmp_path, monkeypatch):
     monkeypatch.setattr(ss, "score_today", lambda db_path=None: _today("EU", "overnight"))
     monkeypatch.setattr(ss, "refresh_hourly", lambda log=None: None)
     monkeypatch.setattr(ss, "refresh_rates", lambda db_path=None, log=None: None)
+    monkeypatch.setattr(ss, "refresh_cot", lambda db_path=None, log=None: None)
     day, n = ss.record(path, log=None)
     assert day == "2026-10-23" and n == 2
     assert ss.record(path, log=None)[1] == 0
@@ -135,14 +136,51 @@ def test_hourly_inputs_from_moex_bars(tmp_path):
 
 
 def test_columns_per_market_and_target():
-    ru, us = ss.columns("RUS"), ss.columns("US")
-    assert us == ss.FEATS and ru[:18] == ss.FEATS[:18] and ru[-6:] == ss.FEATS[18:]
-    assert set(ss.HOURLY) <= set(ru) and "clv1" in ru
+    assert ss.VERSION == 4 and abs(ss.W_TREE - 0.75) < 1e-9
+    ru, us, fx, cr = ss.columns("RUS"), ss.columns("US"), ss.columns("FOREX"), ss.columns("CRYPTO")
+    assert fx == ss.FEATS and cr == ss.FEATS
+    assert ru[:18] == ss.FEATS[:18] and ru[-6:] == ss.FEATS[18:]
+    assert us[:18] == ss.FEATS[:18] and us[-6:] == ss.FEATS[18:]
+    assert set(ss.HOURLY) <= set(ru) and "clv1" in ru and "clv1" in us
     on = [ru[k] for k in ss.target_cols("RUS", "overnight")]
+    intra = [ru[k] for k in ss.target_cols("RUS", "intraday")]
     day = [ru[k] for k in ss.target_cols("RUS", "day")]
-    assert "liqz1" in on and "liqz1" not in day and "h_last1" in day
+    assert "liqz1" in on and "liqz1" in day and "liqz1" not in intra
+    assert "idio1" in intra and "ibs_r1" in day and "h_last1" in day
+    us_on = [us[k] for k in ss.target_cols("US", "overnight")]
+    us_day = [us[k] for k in ss.target_cols("US", "day")]
+    assert "clv1" in us_on and "clv1" not in us_day and "on250" in us_day
     eu_day = [ss.columns("EU")[k] for k in ss.target_cols("EU", "day")]
-    assert "clv1" in eu_day and "on250" not in eu_day
+    assert "clv1" in eu_day and "liqz1" in eu_day and "idio1" in eu_day and "on250" not in eu_day
+    cm_on = [ss.columns("COMMOD")[k] for k in ss.target_cols("COMMOD", "overnight")]
+    cm_day = [ss.columns("COMMOD")[k] for k in ss.target_cols("COMMOD", "day")]
+    assert "cot_net" in cm_day and "cot_net" not in cm_on and "idio1" in cm_on
+
+
+def test_tree_inputs_preserve_native_nan_for_lgb_and_median_for_et():
+    row = np.array([[np.nan, 0.8, np.nan, 0.01, -0.02, 0.03, np.nan, -0.05, 4.0]], dtype=np.float32)
+    x_lgb, x_et = ss._tree_inputs(row, "US")
+    assert np.isnan(x_lgb[0, 0]) and np.isnan(x_lgb[0, 2])
+    assert x_lgb[0, -3] == 0.0                                       # state NaN zeroed
+    assert np.allclose(x_et[0, :3], [0.5, 0.8, 0.5])                 # missing ranks imputed to neutral 0.5
+    assert x_et[0, -3] == 0.0
+    fx_lgb, fx_et = ss._tree_inputs(row, "FOREX")
+    assert fx_lgb[0, 0] == 0.0 and fx_et[0, 0] == 0.0
+
+
+def test_cot_frames_enforce_post_friday_causal_lag(tmp_path):
+    path = str(tmp_path / "cot.db")
+    with sqlite3.connect(path) as con:
+        con.execute("CREATE TABLE cot (asset TEXT, report_date TEXT, available_date TEXT, "
+                    "open_interest REAL, noncomm_long REAL, noncomm_short REAL)")
+        # Report dated Tuesday 2026-10-13, released Friday 2026-10-16 15:30 ET -> available on Monday 2026-10-19
+        con.execute("INSERT INTO cot VALUES ('GOLD', '2026-10-13', '2026-10-16', 1000, 700, 300)")
+    idx = pd.bdate_range("2026-10-15", periods=4)                    # Thu 15, Fri 16, Mon 19, Tue 20
+    C = pd.DataFrame({"GOLD": [2600.0, 2610.0, 2620.0, 2630.0], "SILVER": [30.0] * 4}, index=idx)
+    cf = ss.cot_frames(C, path)
+    assert np.isnan(cf["cot_net"].loc["2026-10-16", "GOLD"])         # Friday bar cannot peek at 15:30 ET release
+    assert abs(cf["cot_net"].loc["2026-10-19", "GOLD"] - 0.4) < 1e-12
+    assert cf["cot_net"]["SILVER"].isna().all()
 
 
 def test_two_sided_groups_call_both_tails_and_every_name_by_rank():
@@ -153,7 +191,10 @@ def test_two_sided_groups_call_both_tails_and_every_name_by_rank():
     assert by[("COMMOD", "SELL")] == ["S0"]                          # bottom 5% on a calm-market day
     assert by[("FOREX", "BUY")] == ["S19"] and by[("FOREX", "SELL")] == ["S0", "S1"]   # top 5% + small move / bottom 10%
     assert ss.call_side("CRYPTO", "day", 0.7) == "BUY" and ss.call_side("FOREX", "day", 0.3) == "SELL"
+    assert ss.call_side("EU", "day", 0.8) == "BUY" and ss.call_side("EU", "day", 0.2) == "SELL"
     assert ss.call_side("RUS", "overnight", 0.1) == "BUY"           # a part with a side keeps it at any rank
+    z = ss._cs_z([0.40, 0.50, 0.60])
+    assert z.shape == (3,) and z[2] > 1.0 and z[0] < -1.0 and abs(z[1]) < 1e-6
 
 
 def test_currency_model_pieces(tmp_path, monkeypatch):

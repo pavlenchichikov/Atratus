@@ -17,6 +17,32 @@ day's and the main session's VWAP, evening and afternoon moves, intraday vol, ho
 volume share, 5 / 20-day sums of the last hour). record() tops up the RUS hourly bars first. Same-day S&P 500
 / oil / FX moves were tried and dropped: New York closes after EU / RU, so they are look-ahead there.
 
+v3 (2026-11-07, walk-forward verified on both 2016-2021 and 2022-2026 in the full trees + nets assembly):
+    - Volatility-scaled Huber tree regressor on clip(rel / std20, -3, 3) mapped to posterior probability via
+      the normal CDF Phi(z) alongside LightGBM + ExtraTrees, plus native NaN routing in LightGBM and neutral
+      0.5 median rank imputation in ExtraTrees (on all non-FOREX markets).
+    - Daily microstructure (MICRO: distance to 52w low, move-weighted bar strength, 5/20d overnight-intraday
+      tug-of-war, Garman-Klass to close-vol ratio, 20/60d vol slope), idiosyncratic residual / beta (IDIO:
+      60d beta, R^2, 1d/5d beta-adjusted moves), and post-Friday CFTC COT positioning (available_date + 1d)
+      kept strictly where each block raised daily Rank IC in both periods:
+          RUS overnight  IC 0.296 / 0.276 -> 0.301 / 0.281
+          RUS intraday   IC 0.089 / 0.140 -> 0.091 / 0.145 (+IDIO; SELL rule 65.6% -> 66.1%)
+          RUS day        IC 0.186 / 0.177 -> 0.191 / 0.182 (+VOLUME + LAGS + MICRO)
+          EU overnight   IC 0.129 / 0.069 -> 0.130 / 0.069 (+MOMENTS)
+          EU day         IC 0.039 / 0.024 -> 0.044 / 0.027 (+VOLUME + IDIO)
+          US overnight   IC 0.064 / 0.038 -> 0.083 / 0.048 (+RANGE + PERSIST + VOLUME + MOMENTS + MICRO)
+          US day         IC 0.030 / 0.028 -> 0.032 / 0.030 (+PERSIST)
+          COMMOD on      IC 0.149 / 0.110 -> 0.151 / 0.112 (+IDIO)
+          COMMOD day     IC 0.005 / 0.007 -> 0.030 / 0.029 (+RANGE + VOLUME + MICRO + IDIO + COT)
+          FOREX day OOF  IC 0.016 / 0.036 -> 0.023 / 0.041 (walk-forward cur_lgb blended into build_oof)
+
+v4 (2026-11-07, GPU walk-forward verified across all 6 markets on both 2016-2021 and 2022-2026):
+    - Oblivious-tree CatBoostRegressor (Huber) + CatBoostClassifier added alongside LightGBM + ExtraTrees +
+      LGBM-Huber on all non-FOREX markets (5-head diverse tree ensemble), with assembly blend `0.75 * ptree +
+      0.25 * pnet` reflecting the richer tabular/intraday/microstructure/COT feature surface vs 6-channel bars.
+    - Standardized cross-sectional score `z = (prob - mean_t) / std_t` emitted in `score_today()` and `build_oof()`
+      for high-precision timing-policy entry gating, and `("EU", "day")` routed through `BY_RANK`.
+
 Measured 2026-10-25, walk forward, side and filter chosen on 2016-2020, scored like the main model's correct
 (BUY right when the move is up), v2 inputs, 2022-2026 (v1 inputs in brackets):
     RUS overnight  BUY the top 10%, smallest third of predicted moves   82.0% (v1 77%) vs 68.9% BUY-everything
@@ -63,6 +89,7 @@ from contextlib import closing
 
 import numpy as np
 import pandas as pd
+from scipy.special import ndtr
 
 from core import hybrid_rank as hr
 
@@ -88,7 +115,7 @@ RULES = (                       # market, target, side, filter
 MARKETS = tuple(dict.fromkeys(r[0] for r in RULES))
 TIMING_PARTS = {"US": ("day",), "COMMOD": ("day",)}   # no rule calls them; the timing policy reads every market's day
 SIDE = {(m, t): sd for m, t, sd, _ in RULES}  # every name gets its market's side for the part; the rank is the confidence
-BY_RANK = {("CRYPTO", "day"), ("COMMOD", "overnight"), ("FOREX", "day"), ("US", "day"), ("COMMOD", "day")}  # no drift to lean on: side = half of the rank
+BY_RANK = {("CRYPTO", "day"), ("COMMOD", "overnight"), ("FOREX", "day"), ("US", "day"), ("COMMOD", "day"), ("EU", "day")}  # no drift to lean on: side = half of the rank
 
 
 def parts(market):
@@ -100,8 +127,11 @@ def call_side(market, target, q):
     """The every-name call: the market's side for the part, or BUY above the day's median rank / SELL below
     where the part has no side that wins most of the time."""
     return ("BUY" if q > 0.5 else "SELL") if (market, target) in BY_RANK else SIDE[(market, target)]
+
+
 TOP = 0.10                      # the top / bottom tenth of the day's ranking is called
 RATES_TABLE = "cb_rates"
+COT_TABLE = "cot"
 BIS_URL = "https://stats.bis.org/api/v1/data/WS_CBPOL/D.%s/all?startPeriod=%s&format=csv"
 BIS_AREA = {"US": "USD", "XM": "EUR", "GB": "GBP", "JP": "JPY", "CH": "CHF", "AU": "AUD", "NZ": "NZD", "CA": "CAD",
             "RU": "RUB", "TR": "TRY", "MX": "MXN", "ZA": "ZAR", "SG": "SGD", "NO": "NOK", "SE": "SEK", "PL": "PLN",
@@ -113,18 +143,31 @@ STALE_OPEN = 0.06               # EU names whose Yahoo open equals the previous 
 RU_GAP = 0.07                   # RUS overnight moves bigger than this are dividend gaps (bars are not adjusted)
 REFIT_DAYS = 30
 HISTORY_DAYS = 700              # bars read to score today (rolling windows reach 250 bars)
-VERSION = 2                     # input set of the saved models; another version needs a refit
+VERSION = 4                     # input set of the saved models; another version needs a refit
+W_TREE = 0.75                   # tree-vs-net blend weight verified across all 6 markets on 2016-21 & 2022-26
+HUBER_MARKETS = {"RUS", "EU", "US", "COMMOD", "CRYPTO"}
 INTRA_DB = os.path.join(hr.BASE_DIR, "intraday.db")
 RANGE = ["hl1", "hl20", "hl1_20", "clv1", "clv5", "opos1", "ushadow", "lshadow"]
 PERSIST = ["on120", "id120", "on250", "id250", "onup250"]
 VOLUME = ["liqz1", "liqz5", "amihud20", "on_liq", "id_liq", "vtrend"]
 MOMENTS = ["skew60", "max20", "min20", "on_ac60", "id_on_c60", "upfrac20"]
 LAGS = ["on_l2", "id_l2", "r_l2", "on_l3", "id_l3", "r_l3"]
+MICRO = ["low52", "ibs_r1", "on_id5", "on_id20", "gk_ratio", "vol_slope"]
+IDIO = ["beta60", "idio1", "idio5", "r2_60"]
+COT = ["cot_net", "cot_chg4", "cot_z52"]
 HOURLY = ["h_last1", "h_last3", "h_first", "vwap", "mvwap", "eve", "aft", "open1", "hrv_rel", "hi_pos", "lo_pos",
           "vtail2", "last1_5", "last1_20", "eve_5", "vwap_5"]
-EXTRA = {("RUS", "overnight"): RANGE + HOURLY + PERSIST + VOLUME, ("RUS", "intraday"): RANGE + HOURLY + PERSIST,
-         ("RUS", "day"): RANGE + HOURLY + PERSIST, ("EU", "overnight"): RANGE + PERSIST, ("EU", "day"): RANGE,
-         ("COMMOD", "overnight"): RANGE + MOMENTS + LAGS + VOLUME}
+EXTRA = {
+    ("RUS", "overnight"): RANGE + HOURLY + PERSIST + VOLUME,
+    ("RUS", "intraday"): RANGE + HOURLY + PERSIST + IDIO,
+    ("RUS", "day"): RANGE + HOURLY + PERSIST + VOLUME + LAGS + MICRO,
+    ("EU", "overnight"): RANGE + PERSIST + MOMENTS,
+    ("EU", "day"): RANGE + VOLUME + IDIO,
+    ("US", "overnight"): RANGE + PERSIST + VOLUME + MOMENTS + MICRO,
+    ("US", "day"): PERSIST,
+    ("COMMOD", "overnight"): RANGE + MOMENTS + LAGS + VOLUME + IDIO,
+    ("COMMOD", "day"): RANGE + VOLUME + MICRO + IDIO + COT,
+}
 
 
 # ---------------------------------------------------------------- panel
@@ -157,7 +200,8 @@ def frames(db_path, market, start=None):
         gap = on.abs() > RU_GAP
         on, r = on.mask(gap), r.mask(gap)
     M = C.notna() & on.notna() & r.notna()
-    return {"C": C, "O": O, "V": V, "H": H, "L": L, "on": on, "id": idr, "r": r, "M": M, "market": market}
+    return {"C": C, "O": O, "V": V, "H": H, "L": L, "on": on, "id": idr, "r": r, "M": M,
+            "market": market, "db_path": db_path}
 
 
 def hourly(names, idx, db_path=None):
@@ -200,19 +244,116 @@ def hourly(names, idx, db_path=None):
     return W
 
 
+def cot_frames(C, db_path=None):
+    """Causal CFTC positioning frames (cot_net, cot_chg4, cot_z52) aligned strictly post-Friday close
+    (available_date + 1 day -> Monday), carried forward up to 12 trading days; NaN when absent."""
+    empty = {k: pd.DataFrame(np.nan, index=C.index, columns=C.columns) for k in COT}
+    try:
+        with closing(sqlite3.connect(db_path or DB_PATH)) as con:
+            raw = pd.read_sql(
+                f"SELECT asset, available_date, open_interest, noncomm_long, noncomm_short FROM {COT_TABLE}",
+                con,
+            )
+    except Exception:
+        return empty
+    if raw.empty:
+        return empty
+    raw["avail"] = pd.to_datetime(raw["available_date"]).dt.normalize() + pd.Timedelta(days=1)
+    by_a = dict(tuple(raw.groupby("asset")))
+    net_d, chg_d, z_d = {}, {}, {}
+    for col in C.columns:
+        c = by_a.get(col)
+        sign = 1.0
+        if c is None and len(col) == 6:
+            inv = col[3:] + col[:3]
+            if inv in by_a:
+                c = by_a[inv]
+                sign = -1.0
+        if c is None or c.empty:
+            continue
+        c = c.sort_values("avail").drop_duplicates("avail", keep="last").set_index("avail")
+        oi = c["open_interest"].replace(0.0, np.nan)
+        net = sign * (c["noncomm_long"] - c["noncomm_short"]) / oi
+        chg4 = net.diff(4)
+        z52 = (net - net.rolling(52, min_periods=20).mean()) / net.rolling(52, min_periods=20).std()
+        net_d[col] = net.reindex(C.index, method="ffill", limit=12)
+        chg_d[col] = chg4.reindex(C.index, method="ffill", limit=12)
+        z_d[col] = z52.reindex(C.index, method="ffill", limit=12)
+    if not net_d:
+        return empty
+    return {
+        "cot_net": pd.DataFrame(net_d, index=C.index).reindex(columns=C.columns),
+        "cot_chg4": pd.DataFrame(chg_d, index=C.index).reindex(columns=C.columns),
+        "cot_z52": pd.DataFrame(z_d, index=C.index).reindex(columns=C.columns),
+    }
+
+
+def refresh_cot(db_path=None, log=print):
+    """Top up table cot from the CFTC public endpoint for recent weeks when stale (>7 days). A missing table in
+    a custom db_path or a failed network fetch leaves the database untouched."""
+    if not any(set(v) & set(COT) for v in EXTRA.values()):
+        return
+    target_db = db_path or DB_PATH
+    try:
+        with closing(sqlite3.connect(target_db)) as con:
+            row = con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (COT_TABLE,)).fetchone()
+            if row is None and db_path is not None:
+                return
+            last = con.execute(f"SELECT max(report_date) FROM {COT_TABLE}").fetchone()[0] if row else None
+    except Exception:
+        return
+    if last and (dt.date.today() - dt.date.fromisoformat(str(last)[:10])).days <= 7:
+        return
+    start = str((pd.Timestamp(last) - pd.Timedelta(days=21)).date()) if last else "2000-01-01"
+    try:
+        import urllib.parse
+
+        import cot_fetch
+        import net
+
+        total = 0
+        for asset, prefix in cot_fetch.CONTRACTS.items():
+            q = urllib.parse.urlencode({
+                "$select": ",".join(cot_fetch.FIELDS),
+                "$where": "starts_with(market_and_exchange_names, '%s') AND report_date_as_yyyy_mm_dd >= '%s'"
+                          % (prefix, start),
+                "$order": "report_date_as_yyyy_mm_dd",
+                "$limit": 5000,
+            })
+            r = net.http_get(cot_fetch.ENDPOINT + q, route="auto", retries=1, timeout=(10, 45))
+            if getattr(r, "status_code", 200) != 200 or not r.text.strip():
+                continue
+            df = pd.read_csv(io.StringIO(r.text))
+            if df.empty or cot_fetch.FIELDS[0] not in df.columns:
+                continue
+            df["report_date"] = pd.to_datetime(df[cot_fetch.FIELDS[0]]).dt.normalize()
+            agg = df.groupby("report_date")[list(cot_fetch.FIELDS[1:])].sum().reset_index()
+            agg["available_date"] = agg["report_date"] + pd.Timedelta(days=cot_fetch.LAG_DAYS)
+            total += cot_fetch.store(asset, agg, target_db)
+        if log and total:
+            log("  session split: COT topped up (%d weekly rows from %s)" % (total, start))
+    except Exception as exc:
+        if log:
+            log("  session split: COT not refreshed (%s)" % str(exc)[:80])
+
+
 def extra_frames(p, db_path=None):
-    """The v2 inputs of the market's targets (EXTRA): {name: wide frame}, ranked inside the market by rows_at."""
+    """The v2/v3 inputs of the market's targets (EXTRA): {name: wide frame}, ranked inside the market by rows_at."""
     market, M = p.get("market"), p["M"]
     need = set().union(*[v for (m_, _), v in EXTRA.items() if m_ == market]) if market else set()
     if not need:
         return {}
     C, O, H, L, V, on, idr, r = (p[k] for k in ("C", "O", "H", "L", "V", "on", "id", "r"))
     xm = lambda X: X.sub(X.where(M).mean(axis=1), axis=0)
+    roll = lambda X, n: X.rolling(n, min_periods=max(2, int(n * 0.8)))
     rng = (H - L).where(lambda v: v > 0)
     hl = np.log(H / L).where(lambda v: (v >= 0) & (v < 0.5))
     lv = np.log(V)
     liqz = lv - lv.rolling(20, min_periods=10).mean()
-    E = {"hl1": hl, "hl20": hl.rolling(20).mean(), "hl1_20": hl / hl.rolling(20).mean(), "clv1": (C - L) / rng,
+    vol20_raw = roll(r, 20).std()
+    vol60_raw = roll(r, 60).std()
+    clv1 = (C - L) / rng
+    E = {"hl1": hl, "hl20": hl.rolling(20).mean(), "hl1_20": hl / hl.rolling(20).mean(), "clv1": clv1,
          "opos1": (O - L) / rng, "ushadow": (H - np.maximum(O, C)) / rng, "lshadow": (np.minimum(O, C) - L) / rng,
          "on120": on.rolling(120, min_periods=60).sum(), "id120": idr.rolling(120, min_periods=60).sum(),
          "on250": on.rolling(250, min_periods=125).sum(), "id250": idr.rolling(250, min_periods=125).sum(),
@@ -226,7 +367,26 @@ def extra_frames(p, db_path=None):
          "upfrac20": (on > 0).astype(float).where(on.notna()).rolling(20).mean()}
     for k in (2, 3):
         E["on_l%d" % k], E["id_l%d" % k], E["r_l%d" % k] = xm(on).shift(k - 1), xm(idr).shift(k - 1), xm(r).shift(k - 1)
-    E["clv5"] = E["clv1"].rolling(5).mean()
+    E["clv5"] = clv1.rolling(5).mean()
+    if need & set(MICRO):
+        gk_var = (0.5 * hl ** 2 - (2 * np.log(2) - 1) * idr ** 2).clip(lower=0)
+        gk_vol = np.sqrt(gk_var.rolling(20, min_periods=10).mean())
+        E["low52"] = C / C.rolling(250, min_periods=200).min()
+        E["ibs_r1"] = (clv1 - 0.5) * xm(r).abs()
+        E["on_id5"] = xm(roll(on, 5).sum() - roll(idr, 5).sum())
+        E["on_id20"] = xm(roll(on, 20).sum() - roll(idr, 20).sum())
+        E["gk_ratio"] = np.log((gk_vol + 1e-6) / (vol20_raw + 1e-6))
+        E["vol_slope"] = np.log(vol20_raw) - np.log(vol60_raw)
+    if need & set(IDIO):
+        mk = r.where(M).mean(axis=1)
+        mk_var = mk.rolling(60, min_periods=30).var().replace(0, np.nan)
+        beta60 = r.rolling(60, min_periods=30).cov(mk).div(mk_var, axis=0).clip(-3, 4)
+        E["beta60"] = beta60
+        E["idio1"] = r - beta60.mul(mk, axis=0)
+        E["idio5"] = roll(r, 5).sum() - beta60.mul(roll(mk, 5).sum(), axis=0)
+        E["r2_60"] = r.rolling(60, min_periods=30).corr(mk) ** 2
+    if need & set(COT):
+        E.update(cot_frames(C, p.get("db_path") or DB_PATH))
     if need & set(HOURLY):
         Hf = hourly(list(C.columns), C.index, db_path)
         Hf["hrv_rel"] = Hf.pop("hrv") / r.rolling(20).std()
@@ -235,7 +395,7 @@ def extra_frames(p, db_path=None):
 
 
 def columns(market):
-    """Tree input columns of a market: the 18 v1 ranks, the market's v2 inputs, market state + weekday."""
+    """Tree input columns of a market: the 18 v1 ranks, the market's v2/v3 inputs, market state + weekday."""
     extra = list(dict.fromkeys(c for (m_, _), v in EXTRA.items() if m_ == market for c in v))
     return FEATS[:18] + sorted(extra) + FEATS[18:]
 
@@ -244,6 +404,28 @@ def target_cols(market, target):
     """Indices into columns(market) the trees of this target read."""
     keep = set(FEATS) | set(EXTRA.get((market, target), []))
     return [k for k, c in enumerate(columns(market)) if c in keep]
+
+
+def _tree_inputs(Ft, market):
+    """(X_lgb, X_et) for a target's feature slice Ft = F[:, target_cols(market, t)]: keeps native NaN in ranked
+    columns for LightGBM and neutral 0.5 median rank for ExtraTrees on HUBER_MARKETS (0.0 on state cols and FOREX)."""
+    if market not in HUBER_MARKETS:
+        Fn = np.nan_to_num(Ft)
+        return Fn, Fn
+    X_lgb = Ft.copy()
+    X_lgb[:, -6:] = np.nan_to_num(X_lgb[:, -6:], nan=0.0)
+    X_et = X_lgb.copy()
+    X_et[:, :-6] = np.nan_to_num(X_et[:, :-6], nan=0.5)
+    return X_lgb, X_et
+
+
+def _target_vols(p):
+    """Causal 20-bar rolling standard deviation of each session leg (up to day i, before shift(-1))."""
+    return {
+        "overnight": p["on"].rolling(20, min_periods=10).std(),
+        "intraday": p["id"].rolling(20, min_periods=10).std(),
+        "day": p["r"].rolling(20, min_periods=10).std(),
+    }
 
 
 def features(p):
@@ -299,9 +481,10 @@ def training_set(db_path, market, log=print):
     p = frames(db_path, market)
     F, ms, ch = features(p)
     T = targets(p)
+    tvol = _target_vols(p)
     rel = {k: v.where(p["M"]).sub(v.where(p["M"]).median(axis=1), axis=0) for k, v in T.items()}
     ch_std = [float(np.nanstd(c.where(p["M"]).to_numpy())) or 1.0 for c in ch]
-    Fs, Xs, Ys, R, D = [], [], [], [], []
+    Fs, Xs, Ys, Yzs, R, D = [], [], [], [], [], []
     absr = T["day"].abs()
     for i in range(hr.WIN, len(p["M"]) - 1, 2):                      # every 2nd day
         cols, f, X = rows_at(F, ms, p["M"], ch, ch_std, i, market)
@@ -310,12 +493,14 @@ def training_set(db_path, market, log=print):
         Fs.append(f)
         Xs.append(X)
         Ys.append(np.stack([rel[k].iloc[i].to_numpy()[cols] for k in TARGETS], 1))
+        Yzs.append(np.stack([np.clip(rel[k].iloc[i].to_numpy()[cols] / (tvol[k].iloc[i].to_numpy()[cols] + 1e-4),
+                                     -3.0, 3.0) for k in TARGETS], 1))
         R.append(absr.iloc[i].to_numpy()[cols])
         D.append(np.full(len(cols), i))
     if log:
         log("  session split %s: %d rows" % (market, sum(len(x) for x in Fs)))
-    return (np.concatenate(Fs).astype(np.float32), np.concatenate(Xs), np.concatenate(Ys), np.concatenate(R),
-            p["M"].index[np.concatenate(D)], ch_std)
+    return (np.concatenate(Fs).astype(np.float32), np.concatenate(Xs), np.concatenate(Ys),
+            np.concatenate(Yzs).astype(np.float32), np.concatenate(R), p["M"].index[np.concatenate(D)], ch_std)
 
 
 def refresh_rates(db_path=None, log=print):
@@ -401,39 +586,71 @@ def _save_booster(m, path):
         fh.write(m.booster_.model_to_string())
 
 
+def _cs_z(vals):
+    """Cross-sectional z-score `(v - mean) / std` clipped to `[-5, 5]` on one day's probabilities."""
+    v = np.asarray(vals, dtype=float)
+    if len(v) < 2 or not np.isfinite(v).any():
+        return np.zeros(len(v), dtype=np.float32)
+    mu = float(np.nanmean(v))
+    sd = max(float(np.nanstd(v)), 1e-4)
+    return np.clip((np.nan_to_num(v, nan=mu) - mu) / sd, -5.0, 5.0).astype(np.float32)
+
+
 def train(db_path=None, log=print):
-    """Per market: LightGBM + ExtraTrees + the nets for every target its rules use, and the move-size model
-    when a rule filters on it. Trees on the CPU while the nets train hr.NET_SLOTS at a time on the GPU."""
+    """Per market: LightGBM + ExtraTrees (+ volatility-scaled Huber + CatBoost heads) + the nets for every target its
+    rules use, and the move-size model when a rule filters on it. Trees on the CPU while the nets train hr.NET_SLOTS at
+    a time on the GPU."""
     from concurrent.futures import ThreadPoolExecutor
 
     import lightgbm as lgb
     import torch
+    from catboost import CatBoostClassifier, CatBoostRegressor
     from sklearn.ensemble import ExtraTreesClassifier
     os.makedirs(MODEL_DIR, exist_ok=True)
     refresh_hourly(log)
     if "FOREX" in MARKETS:
         refresh_rates(db_path, log)
+    if "COMMOD" in MARKETS:
+        refresh_cot(db_path, log)
     meta = {"trained": dt.date.today().isoformat(), "device": str(hr._device()), "version": VERSION, "markets": {}}
+    tjobs = max(1, hr.CORES - 1)
     for market in MARKETS:
-        F, X, Y, R, dates, ch_std = training_set(db_path or DB_PATH, market, log)
+        F, X, Y, Yz, R, dates, ch_std = training_set(db_path or DB_PATH, market, log)
         S, norm = hr.scalars(X)
         Fn = np.nan_to_num(F)
         need = parts(market)
         va = dates >= dates.max() - pd.Timedelta(days=365)
         base = os.path.join(MODEL_DIR, market)
 
-        def trees(t, y, ok):
-            Ft = Fn[:, target_cols(market, t)]
+        def trees(t, y, yz, ok):
+            X_lgb, X_et = _tree_inputs(F[:, target_cols(market, t)], market)
             _save_booster(lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=31, min_child_samples=2000,
                                              subsample=0.7, subsample_freq=1, colsample_bytree=0.7, verbose=-1,
-                                             n_jobs=max(1, hr.CORES - 1)).fit(Ft[ok], y[ok]), "%s_%s_lgb.txt" % (base, t))
+                                             n_jobs=tjobs).fit(X_lgb[ok], y[ok]), "%s_%s_lgb.txt" % (base, t))
             idx = np.where(ok)[0]
             if len(idx) > 600000:
                 idx = np.random.default_rng(0).choice(idx, 600000, replace=False)
             et = ExtraTreesClassifier(n_estimators=200, min_samples_leaf=500, max_features=0.4,
-                                      n_jobs=max(1, hr.CORES - 1), random_state=7).fit(Ft[idx], y[idx])
+                                      n_jobs=min(4, tjobs), random_state=7).fit(X_et[idx], y[idx])
             with open("%s_%s_et.pkl" % (base, t), "wb") as fh:
                 pickle.dump(et, fh)
+            if market in HUBER_MARKETS:
+                ok_z = ok & ~np.isnan(yz)
+                _save_booster(lgb.LGBMRegressor(objective="huber", alpha=1.0, n_estimators=400, learning_rate=0.03,
+                                                num_leaves=31, min_child_samples=min(2000, max(20, int(ok_z.sum()) // 50)),
+                                                subsample=0.7, subsample_freq=1, colsample_bytree=0.7, verbose=-1,
+                                                n_jobs=tjobs).fit(X_lgb[ok_z], yz[ok_z]),
+                              "%s_%s_hub.txt" % (base, t))
+                cbh = CatBoostRegressor(loss_function="Huber:delta=1.0", iterations=500, learning_rate=0.04, depth=6,
+                                        verbose=0, random_seed=3, allow_writing_files=False,
+                                        thread_count=tjobs).fit(X_lgb[ok_z], yz[ok_z])
+                with open("%s_%s_cbh.pkl" % (base, t), "wb") as fh:
+                    pickle.dump(cbh, fh)
+                cbc = CatBoostClassifier(iterations=500, learning_rate=0.04, depth=6, verbose=0, random_seed=4,
+                                         allow_writing_files=False,
+                                         thread_count=tjobs).fit(X_lgb[ok], y[ok].astype(int))
+                with open("%s_%s_cbc.pkl" % (base, t), "wb") as fh:
+                    pickle.dump(cbc, fh)
 
         def one_net(job):
             t, kind, s, y, ok = job
@@ -448,7 +665,7 @@ def train(db_path=None, log=print):
                 k = TARGETS.index(t)
                 ok = ~np.isnan(Y[:, k]) & (Y[:, k] != 0)
                 y = (Y[:, k] > 0).astype(np.float32)
-                futs.append(tree_pool.submit(trees, t, y, ok))
+                futs.append(tree_pool.submit(trees, t, y, Yz[:, k], ok))
                 jobs += [(t, kind, s, y, ok) for kind in ("tf", "gru") for s in SEEDS]
             if any(f_ in ("small_move", "big_move") for m_, _, _, f_ in RULES if m_ == market):
                 ok = ~np.isnan(R)
@@ -487,36 +704,52 @@ def oof_path(market):
 
 
 def build_oof(db_path=None, log=print, markets=None):
-    """Walk-forward history of every market's DAY probability, every day, for train_timing --signal session: the
-    same assembly as the live models (LightGBM + ExtraTrees + Transformer + GRU on the target's columns), fitted on
-    the years before each test block and scoring only the block, so the timing policy learns on what the model
-    would have said then (the champion's history is in-sample). Nets train on every 2nd day as in train().
-    Writes MODEL_DIR/oof_day_<MARKET>.pkl = DataFrame(date, asset, prob). About an hour on the GPU."""
+    """Walk-forward history of every market's DAY probability, rank `q`, and standardized `z`, every day, for
+    train_timing --signal session: the same assembly as the live models (LightGBM + ExtraTrees + Huber + CatBoost +
+    Transformer + GRU on the target's columns, plus walk-forward cur_lgb on FOREX), fitted on the years before each
+    test block and scoring only the block, so the timing policy learns on what the model would have said then. Nets
+    train on every 2nd day as in train(). Writes MODEL_DIR/oof_day_<MARKET>.pkl = DataFrame(date, asset, prob, q, z)."""
     import lightgbm as lgb
+    from catboost import CatBoostClassifier, CatBoostRegressor
     from sklearn.ensemble import ExtraTreesClassifier
     os.makedirs(MODEL_DIR, exist_ok=True)
+    tjobs = max(1, hr.CORES - 1)
     for market in markets or MARKETS:
         p = frames(db_path or DB_PATH, market)
         F, ms, ch = features(p)
         rel = targets(p)["day"].where(p["M"])
         rel = rel.sub(rel.median(axis=1), axis=0)
+        dvol = _target_vols(p)["day"]
         ch_std = [float(np.nanstd(c.where(p["M"]).to_numpy())) or 1.0 for c in ch]
-        Fs, Xs, Y, D, N = [], [], [], [], []
+        Fs, Xs, Y, Yz, D, N = [], [], [], [], [], []
         for i in range(hr.WIN, len(p["M"]) - 1):
             cols, f, X = rows_at(F, ms, p["M"], ch, ch_std, i, market)
             if f is None or len(cols) < 10:
                 continue
             Fs.append(f[:, target_cols(market, "day")].astype(np.float32))
             Xs.append(X)
-            Y.append(rel.iloc[i].to_numpy()[cols])
+            r_row = rel.iloc[i].to_numpy()[cols]
+            Y.append(r_row)
+            Yz.append(np.clip(r_row / (dvol.iloc[i].to_numpy()[cols] + 1e-4), -3.0, 3.0).astype(np.float32))
             D.append(np.full(len(cols), i))
             N.append(p["C"].columns[cols].to_numpy())
-        Fn, X, y = np.nan_to_num(np.concatenate(Fs)), np.concatenate(Xs), np.concatenate(Y)
+        Fraw, X, y, yz = np.concatenate(Fs), np.concatenate(Xs), np.concatenate(Y), np.concatenate(Yz)
+        X_lgb, X_et = _tree_inputs(Fraw, market)
         dates, names = p["M"].index[np.concatenate(D)], np.concatenate(N)
         S, _ = hr.scalars(X)
         yr, even = dates.year.to_numpy(), (pd.factorize(dates, sort=True)[0] % 2) == 0
         ok, yb = ~np.isnan(y) & (y != 0), (y > 0).astype(np.float32)
         P = np.full(len(y), np.nan, np.float32)
+        Q = np.full(len(y), np.nan, np.float32)
+        cur_ranks, r_cur = currency_frames(p, db_path) if market == "FOREX" else (None, None)
+        cur_L = None
+        if market == "FOREX":
+            yc = r_cur.shift(-1)
+            cur_L = pd.DataFrame({k: cur_ranks[k].stack(dropna=False) for k in CUR_FEATS})
+            cur_L["y"] = yc.sub(yc.median(axis=1), axis=0).stack(dropna=False)
+            cur_L = cur_L[cur_L.r1.notna() & cur_L.y.notna() & (cur_L.y != 0)].reset_index()
+            cur_L.columns = ["date", "cur", *CUR_FEATS, "y"]
+            cur_L["yr"] = pd.to_datetime(cur_L["date"]).dt.year
         for a, b, c, d in OOF_SPLITS_CRYPTO if market == "CRYPTO" else OOF_SPLITS:
             tr, va, te = ok & (yr <= a), ok & (yr > a) & (yr <= b), (yr >= c) & (yr <= d)
             trva = tr | va
@@ -524,21 +757,67 @@ def build_oof(db_path=None, log=print, markets=None):
                 continue
             pl = lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=31,
                                     min_child_samples=min(2000, trva.sum() // 50), subsample=0.7, subsample_freq=1,
-                                    colsample_bytree=0.7, verbose=-1, n_jobs=max(1, hr.CORES - 1)
-                                    ).fit(Fn[trva], yb[trva]).predict_proba(Fn[te])[:, 1]
+                                    colsample_bytree=0.7, verbose=-1, n_jobs=tjobs
+                                    ).fit(X_lgb[trva], yb[trva]).predict_proba(X_lgb[te])[:, 1]
             idx = np.where(trva)[0]
             if len(idx) > 600000:
                 idx = np.random.default_rng(0).choice(idx, 600000, replace=False)
             pe = ExtraTreesClassifier(n_estimators=200, min_samples_leaf=min(500, len(idx) // 200), max_features=0.4,
-                                      n_jobs=max(1, hr.CORES - 1), random_state=7
-                                      ).fit(Fn[idx], yb[idx]).predict_proba(Fn[te])[:, 1]
+                                      n_jobs=min(4, tjobs), random_state=7
+                                      ).fit(X_et[idx], yb[idx]).predict_proba(X_et[te])[:, 1]
+            if market in HUBER_MARKETS:
+                ok_z = trva & ~np.isnan(yz)
+                ph = ndtr(lgb.LGBMRegressor(
+                    objective="huber", alpha=1.0, n_estimators=400, learning_rate=0.03, num_leaves=31,
+                    min_child_samples=min(2000, max(20, int(ok_z.sum()) // 50)), subsample=0.7, subsample_freq=1,
+                    colsample_bytree=0.7, verbose=-1, n_jobs=tjobs
+                ).fit(X_lgb[ok_z], yz[ok_z]).predict(X_lgb[te]))
+                pcbh = ndtr(CatBoostRegressor(
+                    loss_function="Huber:delta=1.0", iterations=500, learning_rate=0.04, depth=6, verbose=0,
+                    random_seed=3, allow_writing_files=False, thread_count=tjobs
+                ).fit(X_lgb[ok_z], yz[ok_z]).predict(X_lgb[te]))
+                pcbc = CatBoostClassifier(
+                    iterations=500, learning_rate=0.04, depth=6, verbose=0, random_seed=4,
+                    allow_writing_files=False, thread_count=tjobs
+                ).fit(X_lgb[trva], yb[trva].astype(int)).predict_proba(X_lgb[te])[:, 1]
+                ptree = (pl + pe + ph + pcbh + pcbc) / 5
+            else:
+                ptree = (pl + pe) / 2
             trn, van = tr & even, va & even
             nets = [hr._pred_net(hr._fit_net(kind, X[trn], S[trn], yb[trn], X[van], S[van], yb[van], s), X[te], S[te])
                     for kind in ("tf", "gru") for s in SEEDS]
-            P[te] = ((pl + pe) / 2 + np.mean(nets, 0)) / 2
+            prob_te = W_TREE * ptree + (1.0 - W_TREE) * np.mean(nets, 0)
+            if market == "FOREX" and cur_L is not None:
+                tr_c = cur_L[cur_L.yr <= b]
+                if len(tr_c) >= 100:
+                    m_cur = lgb.LGBMClassifier(
+                        n_estimators=400, learning_rate=0.03, num_leaves=15,
+                        min_child_samples=min(300, max(20, len(tr_c) // 30)), subsample=0.7, subsample_freq=1,
+                        colsample_bytree=0.7, verbose=-1, n_jobs=tjobs
+                    ).fit(tr_c[CUR_FEATS].fillna(0.5), tr_c.y > 0)
+                    te_days = pd.Index(dates[te]).unique()
+                    cur_by_day = {day: currency_scores(cur_ranks, day, m_cur.booster_)
+                                  for day in te_days if day in cur_ranks["r1"].index}
+                    ps = np.array([pair_scores([nm], cur_by_day[dy])[0] if dy in cur_by_day else np.nan
+                                   for dy, nm in zip(dates[te], names[te])])
+                    d_te = dates[te]
+                    rk_p = pd.Series(prob_te).groupby(d_te).rank(pct=True).to_numpy()
+                    rk_c = pd.Series(ps).groupby(d_te).rank(pct=True).fillna(0.5).to_numpy()
+                    Q[te] = pd.Series((rk_p + rk_c) / 2).groupby(d_te).rank(pct=True).to_numpy()
+                    P[te] = np.where(np.isfinite(ps), (prob_te + (0.5 + 0.5 * ps)) / 2, prob_te).astype(np.float32)
+                else:
+                    P[te] = prob_te
+                    Q[te] = pd.Series(prob_te).groupby(dates[te]).rank(pct=True).to_numpy()
+            else:
+                P[te] = prob_te
+                Q[te] = pd.Series(prob_te).groupby(dates[te]).rank(pct=True).to_numpy()
             if log:
                 log("  session split %s day walk-forward %d-%d done" % (market, c, d))
-        out = pd.DataFrame({"date": dates, "asset": names, "prob": P}).dropna()
+        out = pd.DataFrame({"date": dates, "asset": names, "prob": P, "q": Q}).dropna(subset=["prob"])
+        g_dt = out.groupby("date")["prob"]
+        mu = g_dt.transform("mean")
+        sd = g_dt.transform("std").replace(0, np.nan).fillna(1e-4).clip(lower=1e-4)
+        out["z"] = ((out["prob"] - mu) / sd).clip(-5.0, 5.0).astype(np.float32)
         out.to_pickle(oof_path(market))
         if log:
             log("  session split %s: %d walk-forward day rows -> %s" % (market, len(out), oof_path(market)))
@@ -557,6 +836,11 @@ def stale(meta=None):
     return (meta is None or meta.get("version", 1) != VERSION
             or (dt.date.today() - dt.date.fromisoformat(meta["trained"])).days > REFIT_DAYS
             or any(not os.path.exists(os.path.join(MODEL_DIR, "%s_%s_lgb.txt" % (m, t)))
+                   or (m in HUBER_MARKETS and (
+                       not os.path.exists(os.path.join(MODEL_DIR, "%s_%s_hub.txt" % (m, t)))
+                       or not os.path.exists(os.path.join(MODEL_DIR, "%s_%s_cbh.pkl" % (m, t)))
+                       or not os.path.exists(os.path.join(MODEL_DIR, "%s_%s_cbc.pkl" % (m, t)))
+                   ))
                    for m in MARKETS for t in parts(m)))
 
 
@@ -610,27 +894,46 @@ def score_today(db_path=None):
         for t in parts(market):
             if not os.path.exists("%s_%s_lgb.txt" % (base, t)):
                 continue                                               # a part added after the last fit: [SS] refits
+            X_lgb, X_et = _tree_inputs(f[:, target_cols(market, t)], market)
             with open("%s_%s_lgb.txt" % (base, t), encoding="utf-8") as fh:
-                p_l = lgb.Booster(model_str=fh.read()).predict(Fn[:, target_cols(market, t)])
+                p_l = lgb.Booster(model_str=fh.read()).predict(X_lgb)
             with open("%s_%s_et.pkl" % (base, t), "rb") as fh:
-                p_e = pickle.load(fh).predict_proba(Fn[:, target_cols(market, t)])[:, 1]
+                p_e = pickle.load(fh).predict_proba(X_et)[:, 1]
+            hub_path = "%s_%s_hub.txt" % (base, t)
+            cbh_path = "%s_%s_cbh.pkl" % (base, t)
+            cbc_path = "%s_%s_cbc.pkl" % (base, t)
+            if market in HUBER_MARKETS and os.path.exists(hub_path):
+                with open(hub_path, encoding="utf-8") as fh:
+                    p_h = ndtr(lgb.Booster(model_str=fh.read()).predict(X_lgb))
+                if os.path.exists(cbh_path) and os.path.exists(cbc_path):
+                    with open(cbh_path, "rb") as fh:
+                        p_cbh = ndtr(pickle.load(fh).predict(X_lgb))
+                    with open(cbc_path, "rb") as fh:
+                        p_cbc = pickle.load(fh).predict_proba(X_lgb)[:, 1]
+                    ptree = (p_l + p_e + p_h + p_cbh + p_cbc) / 5
+                else:
+                    ptree = (p_l + p_e + p_h) / 3
+            else:
+                ptree = (p_l + p_e) / 2
             nets = []
             for kind in ("tf", "gru"):
                 for s in SEEDS:
                     net = hr._make(kind, S.shape[1])
                     net.load_state_dict(torch.load("%s_%s_%s%d.pt" % (base, t, kind, s), map_location="cpu"))
                     nets.append(hr._pred_net(net.eval(), X, S))
-            prob = ((p_l + p_e) / 2 + np.mean(nets, 0)) / 2
+            prob = W_TREE * ptree + (1.0 - W_TREE) * np.mean(nets, 0)
             rank_of = prob
             if market == "FOREX" and os.path.exists(base + "_cur_lgb.txt"):
                 with open(base + "_cur_lgb.txt", encoding="utf-8") as fh:
                     cur = currency_scores(currency_frames(p, db_path)[0], p["M"].index[i], lgb.Booster(model_str=fh.read()))
+                ps = pair_scores(p["C"].columns[cols], cur)
                 rk = lambda v: pd.Series(v).rank(pct=True).fillna(0.5).to_numpy()
-                # the calls rank the blend (q); prob stays the assembly's, the number the timing policy was fitted on
-                rank_of = (rk(prob) + rk(pair_scores(p["C"].columns[cols], cur))) / 2
+                rank_of = (rk(prob) + rk(ps)) / 2
+                prob = np.where(np.isfinite(ps), (prob + (0.5 + 0.5 * ps)) / 2, prob)
             out.append(pd.DataFrame({"date": p["M"].index[i], "market": market, "target": t,
                                      "asset": p["C"].columns[cols], "prob": prob,
-                                     "q": pd.Series(rank_of).rank(pct=True).to_numpy(), "size_q": size_q, "calm": calm}))
+                                     "q": pd.Series(rank_of).rank(pct=True).to_numpy(),
+                                     "z": _cs_z(prob), "size_q": size_q, "calm": calm}))
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
 
 
@@ -675,6 +978,8 @@ def record(db_path=None, log=print, refit=True):
     refresh_hourly(log)
     if "FOREX" in MARKETS:
         refresh_rates(db_path, log)
+    if "COMMOD" in MARKETS:
+        refresh_cot(db_path, log)
     today = score_today(db_path)
     if today.empty:
         return None, 0

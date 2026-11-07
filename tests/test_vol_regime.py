@@ -49,3 +49,15 @@ def test_scored_rows_and_summary(tmp_path, monkeypatch):
     assert rec["total"]["correct"] == 2 and rec["total"]["missed"] == 0 and rec["total"]["auc"] == 1.0
     lat = vr.latest(path)
     assert lat["date"] == str(b.index[-1].date()) and lat["rows"][0]["regime"] == "rough"
+
+
+def test_group_vol_context_attaches_same_day_cross_sectional_state():
+    b1 = _bars(calm_until=360, seed=1)
+    b2 = _bars(calm_until=350, seed=2)
+    f1 = vr.features(b1, "US").iloc[[-2]].assign(date="2025-05-01", asset="A1", grp="US")
+    f2 = vr.features(b2, "US").iloc[[-2]].assign(date="2025-05-01", asset="A2", grp="US")
+    panel = vr._attach_group_vol(pd.concat([f1, f2], ignore_index=True))
+    assert len(vr.FEATS) == 32
+    assert panel["grp_d5"].notna().all() and panel["rel_d5"].notna().all()
+    assert abs(panel["rel_d5"].sum()) < 1e-9
+
