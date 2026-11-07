@@ -311,7 +311,8 @@ def record_summary(db_path=None):
 
     def one(x, h):
         sp = x.groupby("date").apply(
-            lambda p: p[p.third == "top"].excess.mean() - p[p.third == "bottom"].excess.mean()).dropna()
+            lambda p: p[p.third == "top"].excess.mean() - p[p.third == "bottom"].excess.mean(),
+            include_groups=False).dropna()
         nonover = sp.iloc[::h]
         t = (nonover.mean() / nonover.std() * math.sqrt(len(nonover))
              if len(nonover) > 2 and nonover.std() else None)
