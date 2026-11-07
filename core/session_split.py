@@ -306,10 +306,11 @@ def refresh_cot(db_path=None, log=print):
         return
     start = str((pd.Timestamp(last) - pd.Timedelta(days=21)).date()) if last else "2000-01-01"
     try:
+        import importlib
         import urllib.parse
 
-        import cot_fetch
-        import net
+        cot_fetch = importlib.import_module("cot_fetch")
+        net = importlib.import_module("net")
 
         total = 0
         for asset, prefix in cot_fetch.CONTRACTS.items():
