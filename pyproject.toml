@@ -6,6 +6,7 @@
 [tool.ruff]
 line-length = 120
 target-version = "py311"
+extend-exclude = ["scratch"]
 
 [tool.ruff.lint]
 # The tree is linted against the CURRENT ruff default rule set, not a frozen

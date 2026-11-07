@@ -1,8 +1,10 @@
 import sys
+
 sys.path.insert(0, ".")
 import sqlite3
+
 import pandas as pd
-import numpy as np
+
 from core import rel_strength as rs
 
 con = sqlite3.connect(rs.DB_PATH)
