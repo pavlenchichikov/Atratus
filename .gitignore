@@ -12,6 +12,8 @@ __pycache__/
 dist/
 build/
 .eggs/
+.pytest_cache/
+.ruff_cache/
 
 # ML models (binary, too large for git)
 *.pkl
@@ -96,6 +98,7 @@ PLAN.md
 Thumbs.db
 
 # Local validation (AB tests / scratch scripts (not part of the pipeline)
+scratch/
 ab_validate.py
 ab_features.py
 ab_labeling.py
