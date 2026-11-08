@@ -38,6 +38,7 @@ import os
 import sqlite3
 from contextlib import closing
 
+import numpy as np
 import pandas as pd
 
 from core import rel_strength
@@ -71,7 +72,7 @@ def _bars(con, asset):
 
 
 def _features(d):
-    """engineer_features plus momentum and the forward labels, indexed by date."""
+    """engineer_features plus momentum, volatility, and forward labels, indexed by date."""
     from core.features import engineer_features
     f = engineer_features(d, keep_last=True)
     f = f.set_index(f.columns[0]) if not isinstance(f.index, pd.DatetimeIndex) else f
@@ -79,6 +80,12 @@ def _features(d):
     c = d.close
     f["mom12"] = (c.shift(21) / c.shift(252) - 1).reindex(f.index)
     f["mom6"] = (c.shift(21) / c.shift(126) - 1).reindex(f.index)
+    # Mathematical factors: realized vol, vol-adjusted momentum, 1M reversal, and 52w high proximity
+    vol20 = c.pct_change().rolling(20, min_periods=10).std().reindex(f.index)
+    f["vol20"] = vol20
+    f["sharpe12"] = (f["mom12"] / (vol20 * np.sqrt(252) + 1e-4)).clip(-10.0, 10.0)
+    f["reversal_1m"] = (c / c.shift(21) - 1.0).reindex(f.index)
+    f["near52"] = (c / c.rolling(252, min_periods=60).max()).reindex(f.index)
     for h in HORIZONS:
         f["fwd%d" % h] = (c.shift(-h - 1) / c.shift(-1) - 1).reindex(f.index)
     return f
@@ -117,14 +124,14 @@ def _frame(con, members, grid):
     df = df[df.groupby(["t", "grp"]).asset.transform("size") >= MIN_GROUP]
     for h in HORIZONS:
         fwd = df["fwd%d" % h].where(df["fwd%d" % h].abs() < 2)
-        df["ex%d" % h] = fwd - fwd.groupby([df.t, df.grp]).transform("mean")
+        df["ex%d" % h] = fwd - fwd.groupby([df.t, df.grp]).transform("median")
     return df, base
 
 
 def _fit(x, feats, y):
     from catboost import CatBoostClassifier
-    m = CatBoostClassifier(iterations=250, depth=5, learning_rate=0.05, verbose=0, thread_count=8,
-                           random_seed=7, allow_writing_files=False)
+    m = CatBoostClassifier(iterations=350, depth=6, learning_rate=0.04, l2_leaf_reg=5.0,
+                           verbose=0, thread_count=8, random_seed=7, allow_writing_files=False)
     m.fit(x[feats], y)
     return m
 
@@ -296,7 +303,7 @@ def scored(db_path=None):
     log = log[log.fwd.abs() < 2]
     if log.empty:
         return log
-    log["excess"] = log.fwd - log.groupby(["date", "grp", "h"]).fwd.transform("mean")
+    log["excess"] = log.fwd - log.groupby(["date", "grp", "h"]).fwd.transform("median")
     g = log.groupby(["date", "grp", "h"])
     log["correct"] = ((log.prob > g.prob.transform("median"))
                       == (log.excess > g.excess.transform("median"))).astype(int)
@@ -375,7 +382,7 @@ def calibration(db_path=None, refresh=False):
             th["fwd"] = pd.concat(fwd)
             th = th[th.fwd.abs() < 2]
             th["grp"] = th.asset.map(members)
-            th["ex"] = th.fwd - th.groupby(["date", "grp"]).fwd.transform("mean")
+            th["ex"] = th.fwd - th.groupby(["date", "grp"]).fwd.transform("median")
             for (g, t), x in th.groupby(["grp", "third"]):
                 out.setdefault(g, {}).setdefault(h, {})[t] = {
                     "excess": float(x.ex.mean()), "beat": float((x.ex > 0).mean()), "n": int(x.date.nunique())}
