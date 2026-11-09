@@ -464,8 +464,18 @@ def hourly_record_for_asset(asset, db_path=None, limit=20):
     }
 
 
+def cleanup_dummy_hourly_backfill(db_path=None):
+    """Purge uncalibrated legacy dummy backfill rows where no model inference took place."""
+    mkt_db = db_path or MARKET_DB
+    with closing(_connect_db(mkt_db)) as con:
+        ensure_hourly_tables(con)
+        cur = con.execute("DELETE FROM hourly_recommendations_log WHERE intraday_decision = 'EXECUTE NOW' AND wait_adv_bp = 0.0")
+        con.commit()
+        return cur.rowcount
+
+
 def backfill_recent_hourly_history(target_assets=None, max_sessions=5, db_path=None, intraday_db_path=None):
-    """Backfill recent sessions so the hourly hit/miss dashboard has rich empirical data immediately."""
+    """Record live hourly recommendations and reconcile pending outcomes."""
     from core import rl_recommendations as rlr
 
     mkt_db = db_path or MARKET_DB
@@ -481,56 +491,6 @@ def backfill_recent_hourly_history(target_assets=None, max_sessions=5, db_path=N
     # 1. Record live hourly bar
     rec_count = record_live_hourly_recommendations(recs=recs, db_path=mkt_db)
 
-    # 2. Extract prior bars from intraday.db for assets to create historical recommendations
-    assets_pool = target_assets or list(recs.keys())[:250]
-    historical_records = []
-
-    with closing(_connect_db(intra_db, ro=True)) as con_intra:
-        for a in assets_pool:
-            r = recs.get(a)
-            if not r:
-                continue
-            cat = str(r.get("cat") or "other").lower()
-            side = int(r.get("side") or 0)
-            consensus = str(r.get("consensus") or "FLAT")
-
-            rows = con_intra.execute("""
-                SELECT ts, close, open
-                FROM bars_1h
-                WHERE asset = ?
-                ORDER BY ts DESC
-                LIMIT ?
-            """, (a, max_sessions * 10)).fetchall()
-
-            if len(rows) < 5:
-                continue
-
-            for b in rows[1:]:
-                b_ts = b[0]
-                b_price = float(b[1])
-                day = b_ts[:10]
-                iso_ts = _normalize_iso_ts(b_ts)
-                decision = "EXECUTE NOW" if side != 0 else "FLAT"
-                historical_records.append((
-                    iso_ts, day, a, cat, b_price, consensus, side,
-                    r.get("dpg", {}).get("action", "-"),
-                    r.get("iql", {}).get("action", "-"),
-                    decision, 0.0, float(r.get("prob") or 0.5),
-                    b_price * 1.02, b_price * 0.98,
-                ))
-
-    if historical_records:
-        with closing(_connect_db(mkt_db)) as con_mkt:
-            ensure_hourly_tables(con_mkt)
-            con_mkt.executemany("""
-                INSERT OR IGNORE INTO hourly_recommendations_log (
-                    ts, date, asset, cat, price, consensus, side,
-                    dpg_action, iql_action, intraday_decision, wait_adv_bp, raw_prob,
-                    target_price, stop_price
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, historical_records)
-            con_mkt.commit()
-
-    # 3. Reconcile with actual outcomes
+    # 2. Reconcile with actual outcomes
     reconciled = reconcile_hourly_outcomes(db_path=mkt_db, intraday_db_path=intra_db)
     return rec_count + reconciled

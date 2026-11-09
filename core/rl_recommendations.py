@@ -370,7 +370,22 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
             sig_strength = float(ord_info["sig_strength"])
             ord_src = ord_info["source"]
             if q == 0:
-                out[asset] = {"available": False, "decision": "NO DIRECTION", "source": ord_src}
+                out[asset] = {
+                    "available": True,
+                    "decision": "FLAT",
+                    "note": "no active trade leg (flat / awaiting setup)",
+                    "q": 0,
+                    "side_label": "FLAT",
+                    "source": ord_src,
+                    "wait_adv_bp": 0.0,
+                    "w_sigma": 0.0,
+                    "bar_num": 0,
+                    "session_len": 0,
+                    "r_open_bp": 0.0,
+                    "last_ts": None,
+                    "last_price": None,
+                    "stale": False,
+                }
                 continue
             try:
                 rows = con.execute(
@@ -455,12 +470,12 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
             if is_last_bar:
                 decision = "EXECUTE NOW"
                 note = "closing hour of session"
-            elif w_sigma <= thr:
-                decision = "EXECUTE NOW"
-                note = f"favorable fill (wait E[gain] {wait_adv_bp:+.1f} bp)"
-            else:
+            elif w_sigma > thr and wait_adv_bp >= 4.0:
                 decision = "WAIT PULLBACK"
                 note = f"expected better fill {wait_adv_bp:+.1f} bp ahead"
+            else:
+                decision = "EXECUTE NOW"
+                note = f"favorable fill (wait E[gain] {wait_adv_bp:+.1f} bp)"
             out[m["asset"]] = {
                 "available": True,
                 "decision": decision,
@@ -512,6 +527,18 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
     # 2. Batched Algorithm 2: Offline CatBoost DoubleIQL across ALL assets
     iql_map = bundle["iql"].apply_many(series_by_asset, return_last_info=True)
 
+    # Load session timing policy actions to condition intraday execution on genuine alpha
+    session_timing_map = {}
+    try:
+        with closing(_connect_ro_or_rw(mkt_db)) as con:
+            st_rows = con.execute(
+                "SELECT asset, action, pos FROM session_timing_log "
+                "WHERE (asset, date) IN (SELECT asset, MAX(date) FROM session_timing_log GROUP BY asset)"
+            ).fetchall()
+            session_timing_map = {r[0]: {"action": str(r[1]), "pos": int(r[2] or 0)} for r in st_rows}
+    except Exception:
+        session_timing_map = {}
+
     # 3. Determine execution order direction `q` for Algorithm 3 across ALL assets uniformly
     asset_orders = {}
     daily_tmp = {}
@@ -547,9 +574,28 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
         else:
             cons, cons_side, rank = "FLAT", 0, 4
 
+        # Check Sessions & Session Timing Policy
+        st = session_timing_map.get(asset) or {}
+        st_act = st.get("action") or ""
+        st_pos = st.get("pos", 0)
+
+        session_q = 0
+        if st_act.startswith("ENTER:+1"):
+            session_q = 1
+        elif st_act.startswith("ENTER:-1"):
+            session_q = -1
+        elif st_act == "HOLD" and st_pos != 0:
+            session_q = 1 if st_pos > 0 else -1
+
         prob_now = latest_meta[asset]["prob"]
-        # Direction for 1H execution timing: active RL trade leg if non-flat, else exit leg, else probability lean
-        if cons_side != 0:
+        # Direction for 1H execution timing: active RL or Session trade leg, else exit leg, else reject/flat
+        if session_q != 0 and cons_side != 0 and session_q == cons_side:
+            exec_q = session_q
+            exec_src = "confluence"
+        elif session_q != 0:
+            exec_q = session_q
+            exec_src = "session_timing"
+        elif cons_side != 0:
             exec_q = cons_side
             exec_src = "rl_order"
         elif dpg_act == "EXIT" and dd["prev_side"] != 0:
@@ -559,8 +605,8 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
             exec_q = -int(iq_prev)
             exec_src = "rl_exit"
         else:
-            exec_q = 1 if prob_now >= 0.5 else -1
-            exec_src = "if_traded"
+            exec_q = 0
+            exec_src = "flat"
 
         asset_orders[asset] = {
             "q": exec_q,
