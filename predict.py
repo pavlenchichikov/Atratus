@@ -304,7 +304,161 @@ def _scan(names, jobs=1):
         yield from pool.map(_scan_one, names)
 
 
-def run_radar(names=None, jobs=None):
+def run_sessions_radar(names=None):
+    """Fast modern radar: scores the universe using cross-sectional session models
+    and session timing policy in seconds, without loading hundreds of slow per-asset networks."""
+    t0 = time.time()
+    try:
+        from core.levels import acting_side, issues_levels
+        from performance_tracker import (
+            log_intraday_reach,
+            log_levels,
+            log_prediction,
+            update_actuals,
+            update_intraday_reach,
+            update_level_outcomes,
+        )
+        update_actuals()
+        update_level_outcomes()
+        update_intraday_reach()
+        _do_log = True
+    except Exception as e:
+        logger.warning("Actuals update failed: %s", e)
+        _do_log = False
+    _score_recommendations()
+
+    now = datetime.now().strftime('%Y-%m-%d %H:%M')
+    print()
+    print("=" * W)
+    print(f"  REAL-TIME RADAR (SESSIONS & TIMING)  |  {now}")
+    print("=" * W)
+
+    from core import session_split as ss
+    from core import session_timing, dashboard
+
+    print("  Scoring cross-sectional session models across all markets...")
+    today_df = ss.score_today()
+    if today_df is None or today_df.empty:
+        print("  [error] No session scores produced.")
+        return
+
+    print("  Evaluating session timing policy...")
+    session_timing.step(today_df)
+
+    dashboard.cache_clear("session_split", "latest_signals", "radar_table")
+    sessions_data = dashboard.session_split()
+    timing_assets = (sessions_data.get("timing") or {}).get("assets") or {}
+
+    all_names = list(names) if names else list(FULL_ASSET_MAP.keys())
+    target_names = set(all_names)
+    day_df = today_df[today_df.target == "day"]
+    day_map = {r.asset: r for r in day_df.itertuples()}
+
+    results = {}
+    logged = 0
+    bar_dates = {}
+
+    for name in target_names:
+        row = day_map.get(name)
+        st = timing_assets.get(name) or {}
+        act = st.get("action") or ""
+        pos = st.get("pos", 0)
+
+        if act.startswith("ENTER:+1"):
+            sig = "BUY"
+            display_sig = "ENTER LONG"
+        elif act.startswith("ENTER:-1"):
+            sig = "SELL"
+            display_sig = "ENTER SHORT"
+        elif act == "HOLD":
+            sig = "BUY" if pos > 0 else "SELL"
+            display_sig = f"HOLD {'LONG' if pos > 0 else 'SHORT'}"
+        elif act == "EXIT":
+            sig = "WAIT"
+            display_sig = "EXIT"
+        else:
+            if row:
+                sig = "BUY" if row.q > 0.5 else "SELL"
+                display_sig = sig
+            else:
+                sig = "WAIT"
+                display_sig = "FLAT"
+
+        prob = float(row.prob) if row else 0.5
+        q = float(row.q) if row and hasattr(row, "q") else 0.5
+        bar_date = str(row.date) if row else datetime.now().strftime("%Y-%m-%d")
+
+        price = 0.0
+        try:
+            table = name.lower().replace("^", "").replace(".", "").replace("-", "")
+            pr_row = pd.read_sql(f"SELECT Close FROM {table} ORDER BY Date DESC LIMIT 1", engine)
+            if not pr_row.empty:
+                price = float(pr_row["Close"].iloc[0])
+        except Exception:
+            pass
+
+        results[name] = (display_sig, q, price, "session_v4", prob, act, pos)
+
+        if _do_log and row:
+            try:
+                log_prediction(name, sig, prob,
+                               sig_shown=sig,
+                               timing_action=act or None,
+                               timing_reason=st.get("label"),
+                               model_version="session_v4",
+                               date=bar_date)
+                logged += 1
+                bar_dates[name] = bar_date
+                if issues_levels(act):
+                    log_levels(name, acting_side(sig, name, act), date=bar_date)
+                log_intraday_reach(name)
+            except Exception as e:
+                logger.debug("Log prediction failed for %s: %s", name, e)
+
+    if _do_log and bar_dates:
+        _journal_recommendations(bar_dates)
+
+    counts = {"BUY": 0, "SELL": 0, "WAIT": 0}
+    col_hdr = f"  {'Asset':<10}  {'Signal':<14}  {'Conf(q)':>7}  {'Price':>12}  Action"
+
+    for group, members in _GROUPS.items():
+        rows = [(n, results[n]) for n in members if n in results]
+        if not rows:
+            continue
+        tag = f"  -- {group} "
+        print(tag + "-" * max(0, W - len(tag)))
+        print(col_hdr)
+
+        for name, (dsig, conf_q, price, mode, raw_p, act, pos) in rows:
+            clr = _CLR.get("BUY" if ("BUY" in dsig or "LONG" in dsig) else ("SELL" if ("SELL" in dsig or "SHORT" in dsig) else "WAIT"), _RST)
+            sig_col = f"{clr}{dsig:<14}{_RST}"
+            act_col = f"{act}" if act else "-"
+            print(f"  {name:<10}  {sig_col}  {conf_q:>6.1%}  {_fmt_price(price)}  {act_col}")
+            if "BUY" in dsig or "LONG" in dsig:
+                counts["BUY"] += 1
+            elif "SELL" in dsig or "SHORT" in dsig:
+                counts["SELL"] += 1
+            else:
+                counts["WAIT"] += 1
+        print()
+
+    split_cards = (sessions_data.get("split") or {}).get("cards") or []
+    if split_cards:
+        c0 = split_cards[0]
+        print(f"  POLICY BREADTH: LONG {c0.get('LONG', 0)} | SHORT {c0.get('SHORT', 0)} | FLAT {c0.get('FLAT', 0)} (Total {c0.get('total', 0)})")
+
+    elapsed = time.time() - t0
+    scanned = sum(counts.values())
+    buy_s  = f"\033[92mBUY  {counts['BUY']:>2}{_RST}"
+    sell_s = f"\033[91mSELL {counts['SELL']:>2}{_RST}"
+    wait_s = f"\033[90mWAIT {counts['WAIT']:>2}{_RST}"
+    print("-" * W)
+    log_info = f"  Logged {logged}" if _do_log and logged else ""
+    print(f"  {buy_s}   {sell_s}   {wait_s}   Total {scanned}   {elapsed:.1f}s{log_info}")
+    print("=" * W)
+
+
+def run_legacy_radar(names=None, jobs=None):
     """Scan `names` (default: every asset in the map) and journal the signals. The
     journal is written here, in one process, whatever `jobs` is."""
     if jobs is None:
@@ -461,6 +615,15 @@ def run_radar(names=None, jobs=None):
     print("=" * W)
 
 
+def run_radar(names=None, jobs=None, legacy=False):
+    """Entry point for radar scanning.
+    By default runs the ultra-fast modern Sessions & Timing engine (~20-25s).
+    If `legacy=True`, runs legacy per-asset models as a background shadow scan."""
+    if legacy:
+        return run_legacy_radar(names=names, jobs=jobs)
+    return run_sessions_radar(names=names)
+
+
 if __name__ == "__main__":
     import argparse
 
@@ -471,6 +634,8 @@ if __name__ == "__main__":
     ap.add_argument("--jobs", type=int, default=int(os.environ.get("GTRADE_PREDICT_JOBS", "6")),
                     help="processes scoring assets (default GTRADE_PREDICT_JOBS or 6; "
                          "each holds about 1.5 GB)")
+    ap.add_argument("--legacy", action="store_true",
+                    help="run legacy per-asset models (slow background shadow scan)")
     args = ap.parse_args()
     names = [a.strip().upper() for a in (args.assets or "").split(",") if a.strip()]
     unknown = [n for n in names if n not in FULL_ASSET_MAP]
@@ -480,4 +645,4 @@ if __name__ == "__main__":
         sys.exit("--fetch refreshes named assets only; the full refresh is data_engine.py")
     if args.fetch:
         _refresh_bars(names)
-    run_radar(names, jobs=args.jobs)
+    run_radar(names, jobs=args.jobs, legacy=args.legacy)

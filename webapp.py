@@ -673,27 +673,116 @@ def _grouped_signals(signals):
 @app.get("/", response_class=HTMLResponse)
 def radar(request: Request):
     signals = [dict(s) for s in dashboard.latest_signals(track_record.DB_PATH)]
+    try:
+        sessions_data = dashboard.session_split(track_record.DB_PATH) or {}
+    except Exception:
+        sessions_data = {}
+    session_timing_map = (sessions_data.get("timing") or {}).get("assets") or {}
+    session_assets_map = sessions_data.get("assets") or {}
+    session_split_info = sessions_data.get("split") or {}
+    session_record = sessions_data.get("record") or {}
+
     tail = dashboard.tail_index(track_record.DB_PATH)
     ranges = dashboard.range_index(track_record.DB_PATH)
     soft_cap, hard_cap = RISK_CONFIG["tail_soft_rank"], RISK_CONFIG["tail_hard_rank"]
     assets_tuple = tuple(s["asset"] for s in signals)
     spark_series = dashboard.price_sparks(assets_tuple, days=30, db_path=track_record.DB_PATH)
     for s in signals:
-        closes = [p["close"] for p in spark_series.get(s["asset"], [])]
+        asset = s["asset"]
+        s["legacy_signal"] = s.get("signal")
+        s["legacy_prob"] = s.get("probability")
+
+        st = session_timing_map.get(asset) or {}
+        sa = session_assets_map.get(asset) or {}
+        today_calls = sa.get("today", [])
+        day_call = next((c for c in today_calls if c.get("target") == "day"), None) or (today_calls[0] if today_calls else None)
+
+        act = st.get("action") or ""
+        pos = st.get("pos", 0)
+        s["session_action"] = act
+        s["session_label"] = st.get("label", "")
+        s["session_pos"] = pos
+        s["session_held"] = st.get("held", 0)
+        s["session_net_bp"] = st.get("net_bp")
+        s["session_hits"] = st.get("hits", 0)
+        s["session_calls"] = sa.get("calls", 0)
+        s["session_correct"] = sa.get("correct", 0)
+        s["session_acc"] = sa.get("acc")
+
+        if act.startswith("ENTER:+1"):
+            primary_sig = "BUY"
+            badge = "ENTER LONG"
+            actionable = True
+        elif act.startswith("ENTER:-1"):
+            primary_sig = "SELL"
+            badge = "ENTER SHORT"
+            actionable = True
+        elif act == "HOLD":
+            primary_sig = "BUY" if pos > 0 else "SELL"
+            badge = f"HOLD {'LONG' if pos > 0 else 'SHORT'}"
+            actionable = True
+        elif act == "EXIT":
+            primary_sig = "WAIT"
+            badge = "EXIT"
+            actionable = False
+        else:
+            if day_call:
+                primary_sig = day_call.get("side", "WAIT")
+                badge = primary_sig
+                actionable = bool(day_call.get("strong"))
+            else:
+                primary_sig = "WAIT"
+                badge = "FLAT"
+                actionable = False
+
+        s["signal"] = primary_sig
+        s["action_badge"] = badge
+        s["actionable"] = actionable
+        if day_call and day_call.get("conf") is not None:
+            s["probability"] = float(day_call["conf"])
+        elif act in ("ENTER:+1", "HOLD") and pos > 0:
+            s["probability"] = 0.65
+        elif act in ("ENTER:-1", "HOLD") and pos < 0:
+            s["probability"] = 0.35
+
+        closes = [p["close"] for p in spark_series.get(asset, [])]
         s["spark"] = _spark(closes)
-        s["tail"] = tail.get(s["asset"])
+        s["tail"] = tail.get(asset)
         s["tail_regime"] = dashboard.tail_regime(s["tail"], soft_cap, hard_cap)
-        s["range"] = ranges.get(s["asset"])
+        s["range"] = ranges.get(asset)
         s["exp_move"] = (dashboard.expected_move(s["probability"], s["range"]["typical"])
                          if s["range"] and s.get("probability") is not None else None)
+
     stale = dashboard.stale_assets(db_path=track_record.DB_PATH)
     regime = dashboard.global_regime()
     score = dashboard.regime_score(regime)
     sentiment = dashboard.market_sentiment()
+
+    cards = session_split_info.get("cards", [])
+    if cards:
+        c0 = cards[0]
+        tot = c0.get("total") or len(signals) or 1
+        breadth = {
+            "BUY": c0.get("LONG", 0),
+            "SELL": c0.get("SHORT", 0),
+            "WAIT": c0.get("FLAT", 0),
+            "total": tot,
+            "actionable": c0.get("LONG", 0) + c0.get("SHORT", 0),
+        }
+    else:
+        breadth = dashboard.market_breadth()
+
+    top_candidates = [s for s in signals if s.get("session_action", "").startswith("ENTER") or s.get("actionable")]
+    if len(top_candidates) < 5:
+        more = [s for s in signals if s["signal"] in ("BUY", "SELL") and s not in top_candidates]
+        more.sort(key=lambda s: abs((s.get("probability") or 0.5) - 0.5), reverse=True)
+        top_candidates.extend(more[:(5 - len(top_candidates))])
+    top_list = top_candidates[:5]
+
     return templates.TemplateResponse(request, "radar.html", {
         "groups": _grouped_signals(signals),
         "summary": _summary(signals, stale),
-        "top": _top_signals(signals),
+        "top": top_list,
         "stale": stale[:8],
         "now": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "regime": regime,
@@ -701,9 +790,10 @@ def radar(request: Request):
         "zone": dashboard.gauge_zone(score),
         "sentiment": sentiment,
         "sent_zone": dashboard.gauge_zone(sentiment["score"]),
-        "breadth": dashboard.market_breadth(),
+        "breadth": breadth,
         "leaderboard": dashboard.top_leaderboard(limit=5),
         "lb_chance": dashboard.leaderboard_chance(),
+        "session_record": session_record,
         "config": RISK_CONFIG,
     })
 
