@@ -977,6 +977,13 @@ namespace Atratus.Launcher
 
         private void LaunchCommand(CommandItem item)
         {
+            if (item.Id.Equals("WU", StringComparison.OrdinalIgnoreCase) && IsPortListening(8000))
+            {
+                AppendLog("    [WebUI] Server is already active on http://127.0.0.1:8000. Opening browser...\n", Color.FromArgb(0, 255, 163));
+                Loc.OpenBrowser("http://127.0.0.1:8000");
+                return;
+            }
+
             if (currentProc != null && !currentProc.HasExited)
             {
                 DialogResult dr = MessageBox.Show(

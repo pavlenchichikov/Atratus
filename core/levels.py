@@ -186,6 +186,7 @@ def move_band(bars, horizon, weekdays_only=False):
     # ponytail: today's 1-day HAR scales every horizon, but a wide regime
     # fades within weeks, so 20-day bands run wide on wild days. Scale long
     # horizons by a fitted multi-day HAR if that starts to matter.
+    horizon = int(horizon)
     if weekdays_only:
         bars = _weekdays(bars)
     har = har_series(bars)

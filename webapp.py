@@ -1301,10 +1301,13 @@ def _rank_rows(name, moex):
     bars = track_record.ohlc_series(name, days=1600)
     close = bars[-1]["close"] if bars else None
     out = []
-    for h, x in sorted(mr.items()):
-        c = (calib.get(x["grp"]) or {}).get(h, {}).get(x["third"]) or {}
-        mv = levels_mod.move_band(bars, h, weekdays_only=moex) if close else None
-        r = dict(x, h=h, excess=c.get("excess"), beat=c.get("beat"), close=close,
+    for h, x in sorted(mr.items(), key=lambda t: int(t[0]) if str(t[0]).isdigit() else str(t[0])):
+        h_int = int(h) if str(h).isdigit() else h
+        c = (calib.get(x["grp"]) or {}).get(str(h), {}).get(x["third"]) or {}
+        if not c:
+            c = (calib.get(x["grp"]) or {}).get(h_int, {}).get(x["third"]) or {}
+        mv = levels_mod.move_band(bars, h_int, weekdays_only=moex) if close else None
+        r = dict(x, h=h_int, excess=c.get("excess"), beat=c.get("beat"), close=close,
                  move=mv["typical"] if mv else None)
         if mv:
             r.update(lo=close * (1 - mv["typical"]), hi=close * (1 + mv["typical"]),
