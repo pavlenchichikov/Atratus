@@ -251,6 +251,15 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
             r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
 
+        sessions_data = {}
+        try:
+            from core import dashboard
+            sessions_data = dashboard.session_split(db_path) or {}
+        except Exception:
+            sessions_data = {}
+        session_assets = sessions_data.get("assets") or {}
+        session_timing_map = (sessions_data.get("timing") or {}).get("assets") or {}
+
         series_by_asset = {}
         latest_meta = {}
         for asset, a_rows in by_log.items():
@@ -317,6 +326,20 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
             mk_map = {"RU": "RUS", "US": "US", "EU": "EU", "FX": "FOREX", "CRYPTO": "CRYPTO", "CMD": "COMMOD"}
             market_key = mk_map.get(cat, "_default")
 
+            sa = session_assets.get(asset) or {}
+            today_calls = sa.get("today", [])
+            day_call = next((c for c in today_calls if c.get("target") == "day"), None) or (today_calls[0] if today_calls else None)
+            st = session_timing_map.get(asset) or {}
+
+            last_r = tail_rows[-1]
+            latest_prob = float(probs[-1])
+            latest_sig = last_r.get("sig_shown") or last_r.get("signal") or "WAIT"
+            if day_call and day_call.get("conf") is not None:
+                latest_prob = float(day_call["conf"])
+                latest_sig = day_call.get("side", "WAIT")
+                if len(probs):
+                    probs[-1] = latest_prob
+
             series_by_asset[asset] = {
                 "asset": asset,
                 "market": market_key,
@@ -332,12 +355,14 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
                 "next_ret": rets,
                 "cs_rank": ranks,
             }
-            last_r = tail_rows[-1]
             latest_meta[asset] = {
                 "date": dates[-1],
-                "prob": float(probs[-1]),
-                "raw_signal": last_r.get("sig_shown") or last_r.get("signal") or "WAIT",
-                "timing_action": last_r.get("timing_action"),
+                "prob": latest_prob,
+                "raw_signal": latest_sig,
+                "timing_action": st.get("action") or last_r.get("timing_action"),
+                "session_action": st.get("action"),
+                "session_pos": st.get("pos", 0),
+                "session_label": st.get("label", ""),
                 "cat": cat,
                 "close": last_close,
             }
@@ -530,12 +555,9 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
     # Load session timing policy actions to condition intraday execution on genuine alpha
     session_timing_map = {}
     try:
-        with closing(_connect_ro_or_rw(mkt_db)) as con:
-            st_rows = con.execute(
-                "SELECT asset, action, pos FROM session_timing_log "
-                "WHERE (asset, date) IN (SELECT asset, MAX(date) FROM session_timing_log GROUP BY asset)"
-            ).fetchall()
-            session_timing_map = {r[0]: {"action": str(r[1]), "pos": int(r[2] or 0)} for r in st_rows}
+        from core import dashboard
+        sessions_data = dashboard.session_split(mkt_db) or {}
+        session_timing_map = (sessions_data.get("timing") or {}).get("assets") or {}
     except Exception:
         session_timing_map = {}
 
@@ -555,29 +577,12 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
         if iq_q["q0"] is not None and iq_q["q1"] is not None:
             adv_bp = round((iq_q["q1"] - iq_q["q0"]) * 10000.0, 1)
 
-        # Consensus across the two daily RL algorithms
         s_dpg, s_iql = int(dd["side"]), int(iq_side)
-        if s_dpg == 1 and s_iql == 1:
-            cons, cons_side, rank = "STRONG LONG", 1, 0
-        elif s_dpg == -1 and s_iql == -1:
-            cons, cons_side, rank = "STRONG SHORT", -1, 0
-        elif s_dpg * s_iql == -1:
-            cons, cons_side, rank = "CONFLICT", 0, 3
-        elif s_dpg == 1 or s_iql == 1:
-            src_tag = "DPG" if s_dpg == 1 else "IQL"
-            cons, cons_side, rank = f"RL LONG ({src_tag})", 1, 1
-        elif s_dpg == -1 or s_iql == -1:
-            src_tag = "DPG" if s_dpg == -1 else "IQL"
-            cons, cons_side, rank = f"RL SHORT ({src_tag})", -1, 1
-        elif dpg_act == "EXIT" or iql_act == "EXIT":
-            cons, cons_side, rank = "EXIT", 0, 2
-        else:
-            cons, cons_side, rank = "FLAT", 0, 4
 
-        # Check Sessions & Session Timing Policy
+        # Check Sessions & Session Timing Policy as primary trading authority
         st = session_timing_map.get(asset) or {}
         st_act = st.get("action") or ""
-        st_pos = st.get("pos", 0)
+        st_pos = int(st.get("pos", 0))
 
         session_q = 0
         if st_act.startswith("ENTER:+1"):
@@ -588,25 +593,68 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
             session_q = 1 if st_pos > 0 else -1
 
         prob_now = latest_meta[asset]["prob"]
-        # Direction for 1H execution timing: active RL or Session trade leg, else exit leg, else reject/flat
-        if session_q != 0 and cons_side != 0 and session_q == cons_side:
-            exec_q = session_q
-            exec_src = "confluence"
-        elif session_q != 0:
-            exec_q = session_q
-            exec_src = "session_timing"
-        elif cons_side != 0:
-            exec_q = cons_side
-            exec_src = "rl_order"
-        elif dpg_act == "EXIT" and dd["prev_side"] != 0:
-            exec_q = -int(dd["prev_side"])
-            exec_src = "rl_exit"
-        elif iql_act == "EXIT" and iq_prev != 0:
-            exec_q = -int(iq_prev)
-            exec_src = "rl_exit"
-        else:
+
+        # Unified Consensus and Execution Direction across RL and Sessions
+        if st_act == "EXIT":
+            cons, cons_side, rank = "EXIT", 0, 2
             exec_q = 0
-            exec_src = "flat"
+            if dd["prev_side"] != 0:
+                exec_q = -int(dd["prev_side"])
+                exec_src = "rl_exit"
+            elif iq_prev != 0:
+                exec_q = -int(iq_prev)
+                exec_src = "rl_exit"
+            else:
+                exec_src = "session_exit"
+        elif st_act == "STAY_OUT" or (session_q == 0 and st_pos == 0 and st_act):
+            # Session timing explicitly stays out: market edge is too weak to enter
+            cons, cons_side, rank = "FLAT", 0, 4
+            exec_q = 0
+            exec_src = "session_timing"
+        elif session_q == 1:
+            if s_dpg == 1 and s_iql == 1:
+                cons, cons_side, rank = "STRONG LONG", 1, 0
+                exec_src = "confluence"
+            elif s_dpg == 1 or s_iql == 1:
+                src_tag = "DPG" if s_dpg == 1 else "IQL"
+                cons, cons_side, rank = f"RL LONG ({src_tag})", 1, 1
+                exec_src = "rl_order"
+            else:
+                cons, cons_side, rank = "LONG (Session)", 1, 2
+                exec_src = "session_timing"
+            exec_q = 1
+        elif session_q == -1:
+            if s_dpg == -1 and s_iql == -1:
+                cons, cons_side, rank = "STRONG SHORT", -1, 0
+                exec_src = "confluence"
+            elif s_dpg == -1 or s_iql == -1:
+                src_tag = "DPG" if s_dpg == -1 else "IQL"
+                cons, cons_side, rank = f"RL SHORT ({src_tag})", -1, 1
+                exec_src = "rl_order"
+            else:
+                cons, cons_side, rank = "SHORT (Session)", -1, 2
+                exec_src = "session_timing"
+            exec_q = -1
+        else:
+            # Fallback when session timing is unmapped or has no policy entry
+            if s_dpg == 1 and s_iql == 1:
+                cons, cons_side, rank = "STRONG LONG", 1, 0
+            elif s_dpg == -1 and s_iql == -1:
+                cons, cons_side, rank = "STRONG SHORT", -1, 0
+            elif s_dpg * s_iql == -1:
+                cons, cons_side, rank = "CONFLICT", 0, 3
+            elif s_dpg == 1 or s_iql == 1:
+                src_tag = "DPG" if s_dpg == 1 else "IQL"
+                cons, cons_side, rank = f"RL LONG ({src_tag})", 1, 1
+            elif s_dpg == -1 or s_iql == -1:
+                src_tag = "DPG" if s_dpg == -1 else "IQL"
+                cons, cons_side, rank = f"RL SHORT ({src_tag})", -1, 1
+            elif dpg_act == "EXIT" or iql_act == "EXIT":
+                cons, cons_side, rank = "EXIT", 0, 2
+            else:
+                cons, cons_side, rank = "FLAT", 0, 4
+            exec_q = cons_side
+            exec_src = "rl_order" if exec_q != 0 else "flat"
 
         asset_orders[asset] = {
             "q": exec_q,
