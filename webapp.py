@@ -670,6 +670,72 @@ def _grouped_signals(signals):
     return groups
 
 
+def _resolve_session_signal(asset, session_timing_map, session_assets_map,
+                            fallback_signal=None, fallback_prob=None):
+    """Resolve primary signal, badge, actionable status and probability from
+    the cross-sectional session models and session timing policy."""
+    st = session_timing_map.get(asset) or {}
+    sa = session_assets_map.get(asset) or {}
+    today_calls = sa.get("today", [])
+    day_call = next((c for c in today_calls if c.get("target") == "day"), None) or (today_calls[0] if today_calls else None)
+
+    act = st.get("action") or ""
+    pos = st.get("pos", 0)
+
+    if act.startswith("ENTER:+1"):
+        primary_sig = "BUY"
+        badge = "ENTER LONG"
+        actionable = True
+        prob = 0.65
+    elif act.startswith("ENTER:-1"):
+        primary_sig = "SELL"
+        badge = "ENTER SHORT"
+        actionable = True
+        prob = 0.35
+    elif act == "HOLD":
+        primary_sig = "BUY" if pos > 0 else "SELL"
+        badge = f"HOLD {'LONG' if pos > 0 else 'SHORT'}"
+        actionable = True
+        prob = 0.65 if pos > 0 else 0.35
+    elif act == "EXIT":
+        primary_sig = "WAIT"
+        badge = "EXIT"
+        actionable = False
+        prob = 0.50
+    else:
+        if day_call:
+            primary_sig = day_call.get("side", "WAIT")
+            badge = primary_sig
+            actionable = bool(day_call.get("strong"))
+            prob = float(day_call["conf"]) if day_call.get("conf") is not None else None
+        else:
+            primary_sig = fallback_signal or "WAIT"
+            badge = fallback_signal or "FLAT"
+            actionable = False
+            prob = fallback_prob
+
+    if day_call and day_call.get("conf") is not None:
+        prob = float(day_call["conf"])
+
+    return {
+        "primary_sig": primary_sig,
+        "badge": badge,
+        "actionable": actionable,
+        "prob": prob,
+        "session_action": act,
+        "session_label": st.get("label", ""),
+        "session_pos": pos,
+        "session_held": st.get("held", 0),
+        "session_net_bp": st.get("net_bp"),
+        "session_hits": st.get("hits", 0),
+        "session_calls": sa.get("calls", 0),
+        "session_correct": sa.get("correct", 0),
+        "session_acc": sa.get("acc"),
+        "day_call": day_call,
+        "today_calls": today_calls,
+    }
+
+
 @app.get("/", response_class=HTMLResponse)
 def radar(request: Request):
     signals = [dict(s) for s in dashboard.latest_signals(track_record.DB_PATH)]
@@ -692,58 +758,25 @@ def radar(request: Request):
         s["legacy_signal"] = s.get("signal")
         s["legacy_prob"] = s.get("probability")
 
-        st = session_timing_map.get(asset) or {}
-        sa = session_assets_map.get(asset) or {}
-        today_calls = sa.get("today", [])
-        day_call = next((c for c in today_calls if c.get("target") == "day"), None) or (today_calls[0] if today_calls else None)
+        res = _resolve_session_signal(
+            asset, session_timing_map, session_assets_map,
+            fallback_signal=s.get("signal"), fallback_prob=s.get("probability")
+        )
+        s["session_action"] = res["session_action"]
+        s["session_label"] = res["session_label"]
+        s["session_pos"] = res["session_pos"]
+        s["session_held"] = res["session_held"]
+        s["session_net_bp"] = res["session_net_bp"]
+        s["session_hits"] = res["session_hits"]
+        s["session_calls"] = res["session_calls"]
+        s["session_correct"] = res["session_correct"]
+        s["session_acc"] = res["session_acc"]
 
-        act = st.get("action") or ""
-        pos = st.get("pos", 0)
-        s["session_action"] = act
-        s["session_label"] = st.get("label", "")
-        s["session_pos"] = pos
-        s["session_held"] = st.get("held", 0)
-        s["session_net_bp"] = st.get("net_bp")
-        s["session_hits"] = st.get("hits", 0)
-        s["session_calls"] = sa.get("calls", 0)
-        s["session_correct"] = sa.get("correct", 0)
-        s["session_acc"] = sa.get("acc")
-
-        if act.startswith("ENTER:+1"):
-            primary_sig = "BUY"
-            badge = "ENTER LONG"
-            actionable = True
-        elif act.startswith("ENTER:-1"):
-            primary_sig = "SELL"
-            badge = "ENTER SHORT"
-            actionable = True
-        elif act == "HOLD":
-            primary_sig = "BUY" if pos > 0 else "SELL"
-            badge = f"HOLD {'LONG' if pos > 0 else 'SHORT'}"
-            actionable = True
-        elif act == "EXIT":
-            primary_sig = "WAIT"
-            badge = "EXIT"
-            actionable = False
-        else:
-            if day_call:
-                primary_sig = day_call.get("side", "WAIT")
-                badge = primary_sig
-                actionable = bool(day_call.get("strong"))
-            else:
-                primary_sig = "WAIT"
-                badge = "FLAT"
-                actionable = False
-
-        s["signal"] = primary_sig
-        s["action_badge"] = badge
-        s["actionable"] = actionable
-        if day_call and day_call.get("conf") is not None:
-            s["probability"] = float(day_call["conf"])
-        elif act in ("ENTER:+1", "HOLD") and pos > 0:
-            s["probability"] = 0.65
-        elif act in ("ENTER:-1", "HOLD") and pos < 0:
-            s["probability"] = 0.35
+        s["signal"] = res["primary_sig"]
+        s["action_badge"] = res["badge"]
+        s["actionable"] = res["actionable"]
+        if res["prob"] is not None:
+            s["probability"] = res["prob"]
 
         closes = [p["close"] for p in spark_series.get(asset, [])]
         s["spark"] = _spark(closes)
@@ -1140,65 +1173,82 @@ def asset_page(request: Request, name: str):
           "ret": t["actual_next_ret"]}
          for t in reversed(track)])
     markers = pos["markers"]
-    tail = dashboard.tail_for_asset(name)
+    tail = dashboard.tail_index(track_record.DB_PATH).get(name) if hasattr(dashboard, "tail_index") else dashboard.tail_for_asset(name)
     soft_cap, hard_cap = RISK_CONFIG["tail_soft_rank"], RISK_CONFIG["tail_hard_rank"]
 
-    # asset_track doesn't carry the live-gate columns; pull the gated display
-    # value + reason from latest_gated() so the chip matches the radar page.
+    try:
+        sessions_data = dashboard.session_split(track_record.DB_PATH) or {}
+    except Exception:
+        sessions_data = {}
+    session_timing_map = (sessions_data.get("timing") or {}).get("assets") or {}
+    session_assets_map = sessions_data.get("assets") or {}
+
     current = dict(track[0]) if track else None
+    sess_sig = _resolve_session_signal(
+        name, session_timing_map, session_assets_map,
+        fallback_signal=current.get("signal") if current else None,
+        fallback_prob=current.get("probability") if current else None
+    )
+
     if current:
         current["for_date"] = track_record.next_session(current["date"], name)
         gated = track_record.latest_gated(name)
-        if gated:
-            current["signal"] = gated["signal"]
-            current["signal_raw"] = gated["signal_raw"]
-            current["gate_reason"] = gated["gate_reason"]
-        else:
-            current["signal_raw"] = current.get("signal")
-            current["gate_reason"] = None
+        current["legacy_signal"] = gated["signal"] if gated else current.get("signal")
+        current["legacy_signal_raw"] = gated["signal_raw"] if gated else current.get("signal")
+        current["legacy_prob"] = current.get("probability")
+        current["gate_reason"] = gated.get("gate_reason") if gated else None
 
-        current["timing_label"] = current["watched_label"] = None
-        if timing_policy.timing_on() and timing_policy.load_policy() is not None:
+        # Resolve primary signal & badge from session layer
+        current["signal"] = sess_sig["primary_sig"]
+        current["action_badge"] = sess_sig["badge"]
+        if sess_sig["prob"] is not None:
+            current["probability"] = sess_sig["prob"]
+        current["session_action"] = sess_sig["session_action"]
+        current["session_pos"] = sess_sig["session_pos"]
+        current["session_held"] = sess_sig["session_held"]
+        current["session_net_bp"] = sess_sig["session_net_bp"]
+        current["session_acc"] = sess_sig["session_acc"]
+        current["timing_label"] = sess_sig["session_label"] or None
+        current["watched_label"] = None
+
+        if not current["timing_label"] and timing_policy.timing_on() and timing_policy.load_policy() is not None:
             act = current.get("timing_action") or (gated or {}).get("timing_action")
             if act:
                 text, _div = timing_policy.display_label(
                     act, current.get("timing_reason")
                     or (gated or {}).get("timing_reason"))
                 current["timing_label"] = text
-            # The challenger, when it is only being watched. Shown ONLY where it
-            # disagrees with what actually served: agreement is the common case
-            # and carries nothing, and a chip on every card would be read as a
-            # second instruction rather than as a comparison.
             from core import timing_fqi as _fq
             watched = (current.get("shadow_action")
                        or (gated or {}).get("shadow_action"))
             if _fq.stage_b_shadow_on() and watched and watched != act:
                 current["watched_label"] = timing_policy.watched_label(watched)
 
-    # Concrete prices beside the signal: where to enter, where to bail. The same
-    # core.levels call the trade-levels sheet makes, on the same open segment, so
-    # the card and the sheet can never quote different numbers for one asset on
-    # one day. Sizing stays on the sheet: it needs an equity figure, and the card
-    # answers "where", not "how much".
+    # Determine acting side from session signal
+    if sess_sig["session_action"].startswith("ENTER:+1"):
+        acting_side = 1
+    elif sess_sig["session_action"].startswith("ENTER:-1"):
+        acting_side = -1
+    elif sess_sig["session_action"] == "HOLD":
+        acting_side = 1 if sess_sig["session_pos"] > 0 else -1
+    elif sess_sig["primary_sig"] == "BUY":
+        acting_side = 1
+    elif sess_sig["primary_sig"] == "SELL":
+        acting_side = -1
+    else:
+        acting_side = 0
+
     segments = pos.get("segments") or []
     open_segment = segments[-1] if segments and segments[-1].get("open") else None
-    # Still the kurtosis flag: the levels policy was fitted on it, and moving it
-    # to the tail rank needs a refit, not a relabel.
     taleb_hi, risky = dashboard.regime_flags(name)
-    # The side the timing layer is actually on, the same one the journal
-    # records and the fit is measured against. Showing the raw call here while
-    # the badge below reports a policy that disagrees is two instructions on one
-    # card; the badge is what says they differ, and that is its whole job.
     history = track_record.ohlc_series(name, days=500)
     bars60 = history[-60:]
+    acting_signal = "BUY" if acting_side > 0 else ("SELL" if acting_side < 0 else "WAIT")
     asset_levels = levels_mod.levels(
         bars60,
-        levels_mod.acting_side((current or {}).get("signal"), name,
-                               (current or {}).get("timing_action")),
+        acting_signal,
         segment=open_segment, taleb_hi=taleb_hi, risky=risky)
     moex = name in MOEX_ASSETS
-    # How far the close usually travels over each horizon on the card: the
-    # yardstick a 20-day call is read against.
     analyst_all = _analyst_judgments(name)
     horizons = {1, 5, 20} | {j.get("horizon") or 1 for j in analyst_all}
     moves = {h: levels_mod.move_band(history, h, weekdays_only=moex)
@@ -1209,19 +1259,46 @@ def asset_page(request: Request, name: str):
         asset_levels["fill"] = levels_mod.fill_chance(history, side, best,
                                                       weekdays_only=moex)
 
-    # The recommendation, with this card's own fresh levels: the cached ticket
-    # can be up to half an hour old, and the card must not quote two entries.
+    # The recommendation aligned with sessions
     ticket = dict((dashboard.recommendations() or {}).get(name) or {}) or None
+    if not ticket:
+        ticket = {"asset": name, "raw": {}, "position": {}}
+    from core import recommendation as _rec
+    if sess_sig["session_action"].startswith("ENTER:+1"):
+        ticket["headline"] = "ENTER LONG"
+        ticket["reason"] = sess_sig["session_label"] or "session timing policy triggers long entry"
+        ticket["side"] = 1
+    elif sess_sig["session_action"].startswith("ENTER:-1"):
+        ticket["headline"] = "ENTER SHORT"
+        ticket["reason"] = sess_sig["session_label"] or "session timing policy triggers short entry"
+        ticket["side"] = -1
+    elif sess_sig["session_action"] == "HOLD":
+        h_dir = "LONG" if sess_sig["session_pos"] > 0 else "SHORT"
+        ticket["headline"] = f"HOLD {h_dir}"
+        ticket["reason"] = f"{h_dir} open; session timing policy keeps it"
+        ticket["side"] = 1 if sess_sig["session_pos"] > 0 else -1
+    elif sess_sig["session_action"] == "EXIT":
+        ticket["headline"] = "EXIT"
+        ticket["reason"] = sess_sig["session_label"] or "session timing policy closes position"
+        ticket["side"] = 0
+    else:
+        ticket["headline"] = "FLAT"
+        ticket["side"] = 0
+        if sess_sig["day_call"]:
+            conf_str = f" ({sess_sig['prob']:.2f})" if sess_sig['prob'] is not None else ""
+            ticket["reason"] = f"{sess_sig['session_label'] or 'session timing stays out'} (model lean: {sess_sig['primary_sig']}{conf_str})"
+        else:
+            ticket["reason"] = sess_sig["session_label"] or "session timing policy stays out"
+
+    _rec.merge_card_levels(ticket, asset_levels)
+
     rec_now = None
-    if ticket:
-        from core import recommendation as _rec
-        _rec.merge_card_levels(ticket, asset_levels)
-        try:
-            import intraday_fetch
-            from core import recommendation
-            rec_now = recommendation.intraday_state(ticket, intraday_fetch.load(name)[-1:])
-        except Exception:
-            rec_now = None
+    try:
+        import intraday_fetch
+        from core import recommendation
+        rec_now = recommendation.intraday_state(ticket, intraday_fetch.load(name)[-1:])
+    except Exception:
+        rec_now = None
     try:
         import performance_tracker
         rec_journal = performance_tracker.recommendation_rows(name, limit=30)
@@ -1233,6 +1310,25 @@ def asset_page(request: Request, name: str):
         ta = ta_live.asset_panel(name)
     except Exception:
         ta = None
+
+    if sess_sig["session_pos"] > 0:
+        pos_display = {
+            "state": "LONG",
+            "since": f"{sess_sig['session_held']} sessions" if sess_sig["session_held"] else None,
+            "bars": sess_sig["session_held"],
+            "ret": (sess_sig["session_net_bp"] / 10000.0) if sess_sig.get("session_net_bp") is not None else None,
+        }
+    elif sess_sig["session_pos"] < 0:
+        pos_display = {
+            "state": "SHORT",
+            "since": f"{sess_sig['session_held']} sessions" if sess_sig["session_held"] else None,
+            "bars": sess_sig["session_held"],
+            "ret": (sess_sig["session_net_bp"] / 10000.0) if sess_sig.get("session_net_bp") is not None else None,
+        }
+    elif sess_sig["session_action"]:
+        pos_display = {"state": "FLAT", "since": None, "bars": 0, "ret": None}
+    else:
+        pos_display = pos["current"]
 
     return templates.TemplateResponse(request, "asset.html", {
         "ta": ta,
@@ -1261,7 +1357,7 @@ def asset_page(request: Request, name: str):
         "stats": stats,
         "current": current,
         "conf_ev": conf_ev,
-        "position": pos["current"],
+        "position": pos_display,
         "trades": pos["trades"],
         "segments": pos["segments"],
         "reg": reg,
@@ -1273,7 +1369,7 @@ def asset_page(request: Request, name: str):
         "clean_acc": ((dashboard.signal_noise() or {}).get("per_asset") or {}).get(name),
         "strength": dashboard.rel_strength()["rows"].get(name),
         "model_rank": dashboard.rel_model()["rows"].get(name),
-        "session": (dashboard.session_split().get("assets") or {}).get(name),
+        "session": (sessions_data.get("assets") or {}).get(name),
         "rank_rows": _rank_rows(name, moex),
         "rank_timing": dashboard.rel_model().get("synergy", {}).get("current", {}).get(name),
         "payoff": _payoff_context(name, asset_levels.get("atr"),

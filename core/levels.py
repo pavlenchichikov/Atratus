@@ -73,6 +73,8 @@ def effective_multipliers(params, taleb_hi=False, risky=False):
 
 def _side(signal):
     """+1 for a long (BUY), -1 for a short (SELL), 0 for flat (WAIT/other)."""
+    if isinstance(signal, (int, float)):
+        return 1 if signal > 0 else (-1 if signal < 0 else 0)
     s = (signal or "").upper()
     if s == "BUY":
         return 1

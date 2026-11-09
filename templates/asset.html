@@ -15,10 +15,13 @@
   </div>
   {% if current %}
   <div class="asset-signal">
-    <span class="chip chip-{{ current.signal }} chip-lg">{{ current.signal }}</span>{% if current.gate_reason %} <span class="chip taleb-elevated" title="{{ current.gate_reason }}">{{ 'low-q' if current.gate_reason.startswith('low-q') else 'gated' }}</span>{% endif %}
+    <span class="chip chip-{{ current.signal }} chip-lg">{{ current.action_badge or current.signal }}</span>{% if current.gate_reason %} <span class="chip taleb-elevated" title="{{ current.gate_reason }}">{{ 'low-q' if current.gate_reason.startswith('low-q') else 'gated' }}</span>{% endif %}
     {% if current.timing_label %}<span class="chip timing-badge" title="{{ current.timing_label }}">{{ current.timing_label }}</span>{% endif %}
     {% if current.watched_label %}<span class="chip watched-badge" title="Recorded for comparison only. This policy did not decide anything.">{{ current.watched_label }}</span>{% endif %}
-    <span class="mono asset-prob">p = {{ "%.2f"|format(current.probability) }}</span>
+    {% if current.probability is not none %}<span class="mono asset-prob">p = {{ "%.2f"|format(current.probability) }}</span>{% endif %}
+    {% if current.legacy_signal %}
+      <span class="chip chip-sm mono dim" style="opacity:0.75" title="Legacy champion model shadow">{{ current.legacy_signal }}{% if current.legacy_prob is not none %} {{ "%.2f"|format(current.legacy_prob) }}{% endif %}</span>
+    {% endif %}
     <span class="mono forecast-for">forecast for {{ current.for_date or '?' }}</span>
     <span class="dim mono">from the {{ current.date }} close</span>
   </div>
