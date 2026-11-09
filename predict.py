@@ -333,8 +333,8 @@ def run_sessions_radar(names=None):
     print(f"  REAL-TIME RADAR (SESSIONS & TIMING)  |  {now}")
     print("=" * W)
 
+    from core import dashboard, session_timing
     from core import session_split as ss
-    from core import session_timing, dashboard
 
     print("  Scoring cross-sectional session models across all markets...")
     today_df = ss.score_today()

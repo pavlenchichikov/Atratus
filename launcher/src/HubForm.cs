@@ -45,6 +45,11 @@ namespace Atratus.Launcher
         private string activeCategory = "daily";
         private List<Button> categoryButtons = new List<Button>();
 
+        private int currentLineStart = 0;
+        private Color currentColor = Color.FromArgb(205, 215, 228);
+        private static readonly System.Text.RegularExpressions.Regex AnsiRegex =
+            new System.Text.RegularExpressions.Regex(@"\x1B\[([0-9;]*)([A-Za-z])", System.Text.RegularExpressions.RegexOptions.Compiled);
+
         public HubForm()
         {
             this.rootDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -566,7 +571,12 @@ namespace Atratus.Launcher
                 btnClear.FlatAppearance.BorderColor = Color.FromArgb(34, 46, 68);
                 btnClear.ForeColor = Color.FromArgb(200, 215, 235);
             };
-            btnClear.Click += delegate { txtLog.Clear(); };
+            btnClear.Click += delegate
+            {
+                txtLog.Clear();
+                currentLineStart = 0;
+                currentColor = Color.FromArgb(205, 215, 228);
+            };
 
             termBtnContainer.Controls.Add(btnStop);
             termBtnContainer.Controls.Add(btnCopy);
@@ -1027,6 +1037,9 @@ namespace Atratus.Launcher
 
             try
             {
+                currentLineStart = txtLog.TextLength;
+                currentColor = Color.FromArgb(205, 215, 228);
+
                 ProcessStartInfo psi = new ProcessStartInfo
                 {
                     FileName = pyPath,
@@ -1046,27 +1059,12 @@ namespace Atratus.Launcher
                 currentProc = new Process { StartInfo = psi };
                 currentProc.EnableRaisingEvents = true;
 
-                currentProc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
-                {
-                    if (e.Data != null)
-                    {
-                        this.BeginInvoke(new Action(delegate { AppendLog(e.Data + "\n", Color.FromArgb(205, 215, 228)); }));
-                    }
-                };
-
-                currentProc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
-                {
-                    if (e.Data != null)
-                    {
-                        this.BeginInvoke(new Action(delegate { AppendLog(e.Data + "\n", Color.FromArgb(227, 162, 58)); }));
-                    }
-                };
-
                 currentProc.Exited += delegate
                 {
                     this.BeginInvoke(new Action(delegate
                     {
-                        AppendLog(Loc.StatusFinished(item.Name, currentProc != null ? currentProc.ExitCode : 0), Color.FromArgb(0, 212, 255));
+                        currentLineStart = txtLog.TextLength;
+                        AppendLog("\n" + Loc.StatusFinished(item.Name, currentProc != null ? currentProc.ExitCode : 0), Color.FromArgb(0, 212, 255));
                         lblProcStatus.Text = Loc.StatusIdle;
                         lblProcStatus.ForeColor = Color.FromArgb(122, 138, 160);
                         btnStop.Enabled = false;
@@ -1077,8 +1075,54 @@ namespace Atratus.Launcher
                 };
 
                 currentProc.Start();
-                currentProc.BeginOutputReadLine();
-                currentProc.BeginErrorReadLine();
+
+                Thread outThread = new Thread(new ThreadStart(delegate
+                {
+                    try
+                    {
+                        using (StreamReader reader = currentProc.StandardOutput)
+                        {
+                            char[] buf = new char[512];
+                            int n;
+                            while ((n = reader.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                string text = new string(buf, 0, n);
+                                if (!this.IsDisposed && this.IsHandleCreated)
+                                {
+                                    this.BeginInvoke(new Action(delegate { AppendStreamingChunk(text, false); }));
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }));
+                outThread.IsBackground = true;
+                outThread.Name = "AtratusStdOutStream";
+                outThread.Start();
+
+                Thread errThread = new Thread(new ThreadStart(delegate
+                {
+                    try
+                    {
+                        using (StreamReader reader = currentProc.StandardError)
+                        {
+                            char[] buf = new char[512];
+                            int n;
+                            while ((n = reader.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                string text = new string(buf, 0, n);
+                                if (!this.IsDisposed && this.IsHandleCreated)
+                                {
+                                    this.BeginInvoke(new Action(delegate { AppendStreamingChunk(text, true); }));
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }));
+                errThread.IsBackground = true;
+                errThread.Name = "AtratusStdErrStream";
+                errThread.Start();
             }
             catch (Exception ex)
             {
@@ -1124,7 +1168,189 @@ namespace Atratus.Launcher
             txtLog.SelectionLength = 0;
             txtLog.SelectionColor = col;
             txtLog.AppendText(text);
+            currentLineStart = txtLog.TextLength;
             txtLog.ScrollToCaret();
+        }
+
+        private void AppendStreamingChunk(string text, bool isStderr)
+        {
+            if (string.IsNullOrEmpty(text) || this.IsDisposed || !this.IsHandleCreated) return;
+
+            int i = 0;
+            while (i < text.Length)
+            {
+                if (text[i] == '\r')
+                {
+                    if (i + 1 < text.Length && text[i + 1] == '\n')
+                    {
+                        AppendTextInternal("\n", currentColor);
+                        currentLineStart = txtLog.TextLength;
+                        i += 2;
+                        continue;
+                    }
+                    if (txtLog.TextLength > currentLineStart)
+                    {
+                        txtLog.Select(currentLineStart, txtLog.TextLength - currentLineStart);
+                        txtLog.SelectedText = "";
+                    }
+                    i++;
+                    continue;
+                }
+                if (text[i] == '\n')
+                {
+                    AppendTextInternal("\n", currentColor);
+                    currentLineStart = txtLog.TextLength;
+                    i++;
+                    continue;
+                }
+
+                int nextCr = text.IndexOfAny(new char[] { '\r', '\n' }, i);
+                int segLen = (nextCr >= 0) ? (nextCr - i) : (text.Length - i);
+                string segment = text.Substring(i, segLen);
+                i += segLen;
+
+                RenderSegmentWithAnsi(segment, isStderr);
+            }
+
+            if (txtLog.TextLength > 300000)
+            {
+                txtLog.Select(0, 100000);
+                txtLog.SelectedText = "";
+                currentLineStart = Math.Max(0, currentLineStart - 100000);
+            }
+
+            txtLog.SelectionStart = txtLog.TextLength;
+            txtLog.SelectionLength = 0;
+            txtLog.ScrollToCaret();
+        }
+
+        private void RenderSegmentWithAnsi(string segment, bool isStderr)
+        {
+            System.Text.RegularExpressions.MatchCollection matches = AnsiRegex.Matches(segment);
+            if (matches.Count == 0)
+            {
+                Color col = PickColorForLog(segment, isStderr);
+                AppendTextInternal(segment, col);
+                return;
+            }
+
+            int lastIdx = 0;
+            foreach (System.Text.RegularExpressions.Match m in matches)
+            {
+                if (m.Index > lastIdx)
+                {
+                    string plain = segment.Substring(lastIdx, m.Index - lastIdx);
+                    AppendTextInternal(plain, currentColor);
+                }
+
+                string code = m.Groups[1].Value;
+                string command = m.Groups[2].Value;
+
+                if (command == "m")
+                {
+                    ApplyAnsiColor(code, isStderr);
+                }
+                else if (command == "K")
+                {
+                    if (txtLog.TextLength > currentLineStart)
+                    {
+                        txtLog.Select(currentLineStart, txtLog.TextLength - currentLineStart);
+                        txtLog.SelectedText = "";
+                    }
+                }
+
+                lastIdx = m.Index + m.Length;
+            }
+
+            if (lastIdx < segment.Length)
+            {
+                string remaining = segment.Substring(lastIdx);
+                AppendTextInternal(remaining, currentColor);
+            }
+        }
+
+        private void ApplyAnsiColor(string code, bool isStderr)
+        {
+            if (string.IsNullOrEmpty(code) || code == "0")
+            {
+                currentColor = Color.FromArgb(205, 215, 228);
+                return;
+            }
+
+            string[] parts = code.Split(';');
+            foreach (string p in parts)
+            {
+                int val;
+                if (int.TryParse(p, out val))
+                {
+                    switch (val)
+                    {
+                        case 0:
+                            currentColor = Color.FromArgb(205, 215, 228);
+                            break;
+                        case 31:
+                        case 91:
+                            currentColor = Color.FromArgb(255, 75, 101);
+                            break;
+                        case 32:
+                        case 92:
+                            currentColor = Color.FromArgb(0, 255, 163);
+                            break;
+                        case 33:
+                        case 93:
+                            currentColor = Color.FromArgb(227, 162, 58);
+                            break;
+                        case 34:
+                        case 94:
+                            currentColor = Color.FromArgb(56, 139, 253);
+                            break;
+                        case 35:
+                        case 95:
+                            currentColor = Color.FromArgb(218, 112, 214);
+                            break;
+                        case 36:
+                        case 96:
+                            currentColor = Color.FromArgb(0, 212, 255);
+                            break;
+                        case 37:
+                        case 97:
+                            currentColor = Color.FromArgb(240, 246, 252);
+                            break;
+                        case 90:
+                            currentColor = Color.FromArgb(122, 138, 160);
+                            break;
+                    }
+                }
+            }
+        }
+
+        private Color PickColorForLog(string segment, bool isStderr)
+        {
+            string trimmed = segment.TrimStart();
+            if (trimmed.StartsWith("INFO:", StringComparison.OrdinalIgnoreCase))
+                return Color.FromArgb(0, 255, 163);
+            if (trimmed.StartsWith("WARNING:", StringComparison.OrdinalIgnoreCase))
+                return Color.FromArgb(227, 162, 58);
+            if (trimmed.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("CRITICAL:", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("Traceback", StringComparison.OrdinalIgnoreCase))
+                return Color.FromArgb(255, 75, 101);
+            if (segment.Contains(" 200 OK") || segment.Contains(" 304 Not Modified"))
+                return Color.FromArgb(0, 255, 163);
+            if (segment.Contains(" 404 Not Found") || segment.Contains(" 400 Bad Request"))
+                return Color.FromArgb(227, 162, 58);
+            if (segment.Contains(" 500 Internal Server Error"))
+                return Color.FromArgb(255, 75, 101);
+            if (segment.Contains("http://") || segment.Contains("https://"))
+                return Color.FromArgb(0, 212, 255);
+
+            return Color.FromArgb(205, 215, 228);
+        }
+
+        private void AppendTextInternal(string text, Color col)
+        {
+            txtLog.SelectionStart = txtLog.TextLength;
+            txtLog.SelectionLength = 0;
+            txtLog.SelectionColor = col;
+            txtLog.AppendText(text);
         }
 
         private void AppendWelcomeLog()

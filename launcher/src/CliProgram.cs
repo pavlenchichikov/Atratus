@@ -186,11 +186,10 @@ namespace Atratus.Launcher
                     Arguments = selected.Command,
                     WorkingDirectory = rootDir,
                     UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = false,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8
+                    RedirectStandardOutput = false,
+                    RedirectStandardError = false,
+                    RedirectStandardInput = false,
+                    CreateNoWindow = false
                 };
 
                 psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
@@ -199,23 +198,7 @@ namespace Atratus.Launcher
                 using (Process proc = new Process { StartInfo = psi })
                 {
                     currentProcess = proc;
-                    proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
-                    {
-                        if (e.Data != null) Console.WriteLine(e.Data);
-                    };
-                    proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
-                    {
-                        if (e.Data != null)
-                        {
-                            Console.ForegroundColor = ConsoleColor.DarkYellow;
-                            Console.WriteLine(e.Data);
-                            Console.ResetColor();
-                        }
-                    };
-
                     proc.Start();
-                    proc.BeginOutputReadLine();
-                    proc.BeginErrorReadLine();
                     proc.WaitForExit();
 
                     Console.ForegroundColor = proc.ExitCode == 0 ? ConsoleColor.Green : ConsoleColor.Red;
