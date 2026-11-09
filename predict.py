@@ -304,9 +304,11 @@ def _scan(names, jobs=1):
         yield from pool.map(_scan_one, names)
 
 
-def run_radar(names=None, jobs=1):
+def run_radar(names=None, jobs=None):
     """Scan `names` (default: every asset in the map) and journal the signals. The
     journal is written here, in one process, whatever `jobs` is."""
+    if jobs is None:
+        jobs = int(os.environ.get("GTRADE_PREDICT_JOBS", "6"))
     t0 = time.time()
     registry = _load_json(REGISTRY_PATH)
     thresholds = _load_json(THRESHOLDS_PATH)
@@ -466,8 +468,8 @@ if __name__ == "__main__":
     ap.add_argument("--assets", help="comma-separated names; default is every asset")
     ap.add_argument("--fetch", action="store_true",
                     help="fetch these assets' bars first (needs --assets)")
-    ap.add_argument("--jobs", type=int, default=int(os.environ.get("GTRADE_PREDICT_JOBS", "4")),
-                    help="processes scoring assets (default GTRADE_PREDICT_JOBS or 4; "
+    ap.add_argument("--jobs", type=int, default=int(os.environ.get("GTRADE_PREDICT_JOBS", "6")),
+                    help="processes scoring assets (default GTRADE_PREDICT_JOBS or 6; "
                          "each holds about 1.5 GB)")
     args = ap.parse_args()
     names = [a.strip().upper() for a in (args.assets or "").split(",") if a.strip()]

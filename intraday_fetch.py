@@ -7,11 +7,20 @@ retries and the SOCKS5 fallback are inherited rather than rewritten.
 """
 import os
 import sqlite3
+import threading
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "intraday.db")
+_db_lock = threading.Lock()
+
+
+def _connect(path):
+    con = sqlite3.connect(path, timeout=60.0)
+    con.execute("PRAGMA journal_mode = WAL")
+    con.execute("PRAGMA synchronous = NORMAL")
+    return con
 
 YAHOO_URL = ("https://query1.finance.yahoo.com/v8/finance/chart/"
              "{sym}?interval=1h&range={range}")
@@ -114,22 +123,23 @@ def store(asset, bars, db_path=None):
     One table for every asset, not one table each: this store is deleted
     wholesale when the gate closes, and its queries are cross-sectional.
     """
-    con = sqlite3.connect(db_path or DB_PATH)
-    try:
-        con.execute(SCHEMA)
-        before = con.execute("SELECT count(*) FROM bars_1h WHERE asset = ?",
-                             (asset,)).fetchone()[0]
-        con.executemany(
-            "INSERT OR REPLACE INTO bars_1h "
-            "(asset, ts, open, high, low, close, volume) VALUES (?,?,?,?,?,?,?)",
-            [(asset, b["ts"], b.get("open"), b.get("high"), b.get("low"),
-              b.get("close"), b.get("volume")) for b in bars])
-        con.commit()
-        after = con.execute("SELECT count(*) FROM bars_1h WHERE asset = ?",
-                            (asset,)).fetchone()[0]
-        return after - before
-    finally:
-        con.close()
+    with _db_lock:
+        con = _connect(db_path or DB_PATH)
+        try:
+            con.execute(SCHEMA)
+            before = con.execute("SELECT count(*) FROM bars_1h WHERE asset = ?",
+                                 (asset,)).fetchone()[0]
+            con.executemany(
+                "INSERT OR REPLACE INTO bars_1h "
+                "(asset, ts, open, high, low, close, volume) VALUES (?,?,?,?,?,?,?)",
+                [(asset, b["ts"], b.get("open"), b.get("high"), b.get("low"),
+                  b.get("close"), b.get("volume")) for b in bars])
+            con.commit()
+            after = con.execute("SELECT count(*) FROM bars_1h WHERE asset = ?",
+                                (asset,)).fetchone()[0]
+            return after - before
+        finally:
+            con.close()
 
 
 def last_ts(asset, db_path=None):
@@ -273,7 +283,7 @@ def fetch_asset(asset, http=None, since=None, db_path=None):
     return store(asset, bars, db_path=db_path), tz
 
 
-def fetch_all(assets, http=None, refetch=False, db_path=None, log=print, mode=None):
+def fetch_all(assets, http=None, refetch=False, db_path=None, log=print, mode=None, workers=None):
     """Fetch every asset. Returns {asset: "skip" | "<rows> rows" | "error: ..."}.
 
     Three modes, and `mode` wins when given; otherwise it is derived from the
@@ -294,33 +304,47 @@ def fetch_all(assets, http=None, refetch=False, db_path=None, log=print, mode=No
     if mode not in ("new", "refetch", "top_up"):
         raise ValueError("unknown mode %r" % (mode,))
 
+    if workers is None:
+        workers = int(os.getenv("GTRADE_INTRADAY_WORKERS", "12"))
+
     out = {}
-    for i, asset in enumerate(assets, 1):
+    total = len(assets)
+    done_count = [0]
+    done_lock = threading.Lock()
+
+    def _fetch_one(asset):
         newest = last_ts(asset, db_path=db_path)
         if mode == "new" and newest:
-            out[asset] = "skip"
-            continue
-        # Only an asset that HAS history can be topped up from a date; one that
-        # has none falls through to a full fetch rather than being skipped.
+            return asset, "skip"
         since = newest[:10] if (mode == "top_up" and newest) else None
         try:
             rows, _tz = fetch_asset(asset, http=http, since=since, db_path=db_path)
             if rows:
-                out[asset] = "%d rows" % rows
+                res = "%d rows" % rows
             elif since:
-                # store() counts rows ADDED, and a top-up that finds nothing new
-                # is the steady state, not a failure: the window overlaps bars
-                # already held, which INSERT OR REPLACE refreshes in place. The
-                # old "no rows means no bars" rule was right for a first fetch
-                # and became a lie here - it labelled 240 healthy assets as
-                # errors on 2026-09-13, AAPL and BTC among them, while only
-                # DXYZ, GEV and IBIT had genuinely never returned a bar.
-                out[asset] = "current"
+                res = "current"
             else:
-                out[asset] = "error: no bars"
+                res = "error: no bars"
         except Exception as exc:
-            out[asset] = "error: %s" % str(exc)[:80]
-        log("[%d/%d] %-12s %s" % (i, len(assets), asset, out[asset]))
+            res = "error: %s" % str(exc)[:80]
+        return asset, res
+
+    if workers <= 1 or total <= 2:
+        for i, asset in enumerate(assets, 1):
+            a, res = _fetch_one(asset)
+            out[a] = res
+            log("[%d/%d] %-12s %s" % (i, total, a, res))
+    else:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        with ThreadPoolExecutor(max_workers=min(workers, total)) as executor:
+            futs = {executor.submit(_fetch_one, a): a for a in assets}
+            for fut in as_completed(futs):
+                a, res = fut.result()
+                out[a] = res
+                with done_lock:
+                    done_count[0] += 1
+                    cur = done_count[0]
+                log("[%d/%d] %-12s %s" % (cur, total, a, res))
     return out
 
 
@@ -342,14 +366,15 @@ def store_tz(asset, tz, db_path=None):
     """
     if not tz:
         return
-    con = sqlite3.connect(db_path or DB_PATH)
-    try:
-        con.execute(TZ_SCHEMA)
-        con.execute("INSERT OR REPLACE INTO asset_tz (asset, tz) VALUES (?,?)",
-                    (asset, tz))
-        con.commit()
-    finally:
-        con.close()
+    with _db_lock:
+        con = _connect(db_path or DB_PATH)
+        try:
+            con.execute(TZ_SCHEMA)
+            con.execute("INSERT OR REPLACE INTO asset_tz (asset, tz) VALUES (?,?)",
+                        (asset, tz))
+            con.commit()
+        finally:
+            con.close()
 
 
 def load_tz(asset, db_path=None):

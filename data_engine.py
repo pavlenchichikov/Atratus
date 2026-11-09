@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 import urllib3
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -29,8 +29,20 @@ try:
 except ImportError:
     sys.exit(f"[ERR] config.py not found in {BASE_DIR}")
 
-engine = create_engine(f'sqlite:///{os.path.join(BASE_DIR, "market.db")}')
-_db_lock = threading.Lock()  # serialize SQLite writes
+engine = create_engine(f'sqlite:///{os.path.join(BASE_DIR, "market.db")}', connect_args={'timeout': 30.0})
+_db_lock = threading.Lock()
+
+
+@event.listens_for(engine, "connect")
+def _set_sqlite_pragma(dbapi_con, con_record):
+    cursor = dbapi_con.cursor()
+    try:
+        cursor.execute("PRAGMA journal_mode = WAL")
+        cursor.execute("PRAGMA synchronous = NORMAL")
+        cursor.execute("PRAGMA cache_size = -64000")
+        cursor.execute("PRAGMA temp_store = MEMORY")
+    finally:
+        cursor.close()  # serialize SQLite writes
 
 
 def _env_int(name, default):
@@ -42,8 +54,8 @@ def _env_int(name, default):
 
 
 # Everything is configurable via the environment, no hardcoded constants.
-DAILY_WORKERS = _env_int("GTRADE_DAILY_WORKERS", 12)
-WEEKLY_WORKERS = _env_int("GTRADE_WEEKLY_WORKERS", 10)
+DAILY_WORKERS = _env_int("GTRADE_DAILY_WORKERS", 16)
+WEEKLY_WORKERS = _env_int("GTRADE_WEEKLY_WORKERS", 14)
 RETRY_SWEEPS = _env_int("GTRADE_RETRY_SWEEPS", 2)   # extra passes over assets with ERROR
 MOEX_RETRIES = _env_int("GTRADE_MOEX_RETRIES", 5)   # attempts per request within a single pass
 

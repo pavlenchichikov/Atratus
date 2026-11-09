@@ -98,6 +98,12 @@ namespace Atratus.Launcher
                     "Дозагрузка 1-часовых свечей в intraday.db для расчета внутридневных вероятностей достижения целевых уровней",
                     "intraday_fetch.py --top-up", "DATA", false, "base"),
 
+                new CommandItem("daily", "Daily Operations", "Главные операции", "HREC",
+                    "Hourly Reconcile & Accuracy", "Сверка почасовых рекомендаций",
+                    "Reconcile past 1H recommendations against realized market bars and compute hit rates",
+                    "Сверка прошлых 1-часовых прогнозов с реальными рыночными свечами и расчет винрейта",
+                    "intraday_fetch.py --reconcile-only", "EVAL", false, "base"),
+
                 // RL & TRAINING
                 new CommandItem("rl", "RL & Training", "RL и Обучение", "RL",
                     "Universal RL Suite (Train RL)", "Universal RL Suite (Обучение RL)",
@@ -207,6 +213,12 @@ namespace Atratus.Launcher
                     "Set signal firing threshold scale: raw model probability vs calibrated probability scale",
                     "Переключение порога срабатывания сигналов: чистая вероятность модели или калиброванная",
                     "analyst.py brains", "CONFIG", false, "base"),
+
+                new CommandItem("signals", "Signals & Backtest", "Сигналы и Бэктест", "CONF",
+                    "High-Conviction Confluence", "Фильтр слияния (Confluence 65-75%+)",
+                    "Scan 4-way multi-model confluence: session edges, hybrid rank momentum, storm veto & 1H Snell RL",
+                    "Фильтр максимальной уверенности: сессии, гибридный ранг, вето волатильности и 1H Snell RL",
+                    "-m core.confluence_engine", "ALPHA", false, "base"),
 
                 // ANALYTICS & MACRO
                 new CommandItem("analytics", "Market Analytics", "Аналитика и Рынки", "N",
@@ -371,6 +383,12 @@ namespace Atratus.Launcher
                     "Train both experiment arms on GPU to evaluate statistically significant edge",
                     "Обучение обеих ветвей эксперимента на GPU для объективного доказательства преимущества",
                     "ab_build.py --run", "GPU", false, "torch_gpu"),
+
+                new CommandItem("research", "Research & Lab", "Исследования (Lab)", "ABI",
+                    "AB Input Feature Audit", "Аудит признаков AB Inputs",
+                    "Inspect cross-asset inputs, missing peer features and feature coverage",
+                    "Диагностика доступности кросс-рыночных признаков и покрытия фичей",
+                    "ab_inputs.py", "AUDIT", false, "base"),
 
                 new CommandItem("research", "Research & Lab", "Исследования (Lab)", "AG",
                     "Adopt Validated Genome", "Внедрение генома (Adopt Genome)",

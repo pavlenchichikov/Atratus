@@ -1526,20 +1526,32 @@ body { padding-bottom: 30px; }
 .ta-glossary dd { margin: 0; }
 @media (max-width: 600px) { .ta-glossary dl { grid-template-columns: 1fr; } .ta-glossary dd { margin-bottom: .4em; } }
 
-/* the secondary pages, behind "More" */
-.topbar nav { align-items: center; }
+/* Navigation groups and dropdowns */
+.topbar nav { align-items: center; display: flex; gap: 4px; }
 .nav-more { position: relative; }
 .nav-more > summary {
-  list-style: none; cursor: pointer; font-family: var(--cond); font-size: 15px; font-weight: 600;
-  letter-spacing: 1.5px; text-transform: uppercase; color: var(--dim); padding: 4px 12px; border-radius: 3px;
+  list-style: none; cursor: pointer; font-family: var(--cond); font-size: 14px; font-weight: 600;
+  letter-spacing: 1.2px; text-transform: uppercase; color: var(--dim); padding: 5px 11px; border-radius: 4px;
+  user-select: none; transition: all 0.15s ease;
 }
 .nav-more > summary::-webkit-details-marker { display: none; }
-.nav-more > summary::after { content: " \25BE"; opacity: .6; }
-.nav-more > summary:hover { color: var(--text); }
-.nav-more > summary.active { color: var(--amber); background: rgba(227, 162, 58, 0.08); }
+.nav-more > summary::after { content: " \25BE"; opacity: .5; font-size: 11px; margin-left: 2px; }
+.nav-more > summary:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+.nav-more > summary.active { color: var(--amber); background: rgba(227, 162, 58, 0.12); border-bottom: 2px solid var(--amber); }
 .nav-menu {
-  position: absolute; top: 100%; left: 0; z-index: 50; display: flex; flex-direction: column;
-  min-width: 170px; padding: 6px; background: var(--panel, #111); border: 1px solid var(--line, #333); border-radius: 4px;
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 100; display: flex; flex-direction: column;
+  min-width: 195px; padding: 6px; background: #0f1115; border: 1px solid var(--line, #282c34);
+  border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6); backdrop-filter: blur(8px);
+}
+.nav-menu a {
+  padding: 6px 12px; font-size: 13px; font-weight: 500; letter-spacing: 0.5px;
+  color: var(--dim, #888); border-radius: 4px; white-space: nowrap; transition: all 0.12s ease;
+}
+.nav-menu a:hover {
+  color: #fff; background: rgba(255, 255, 255, 0.06); text-decoration: none;
+}
+.nav-menu a.active {
+  color: var(--amber, #e3a23a); background: rgba(227, 162, 58, 0.12); font-weight: 600;
 }
 
 details.fold { margin: .6em 0; }
