@@ -736,6 +736,7 @@ def _resolve_session_signal(asset, session_timing_map, session_assets_map,
     }
 
 
+@app.get("/radar", response_class=HTMLResponse)
 @app.get("/", response_class=HTMLResponse)
 def radar(request: Request):
     signals = [dict(s) for s in dashboard.latest_signals(track_record.DB_PATH)]
@@ -1193,7 +1194,7 @@ def asset_page(request: Request, name: str):
           "ret": t["actual_next_ret"]}
          for t in reversed(track)])
     markers = pos["markers"]
-    tail = dashboard.tail_index(track_record.DB_PATH).get(name) if hasattr(dashboard, "tail_index") else dashboard.tail_for_asset(name)
+    tail = dashboard.tail_for_asset(name)
     soft_cap, hard_cap = RISK_CONFIG["tail_soft_rank"], RISK_CONFIG["tail_hard_rank"]
 
     if current:
@@ -1267,36 +1268,41 @@ def asset_page(request: Request, name: str):
 
     # The recommendation aligned with sessions
     ticket = dict((dashboard.recommendations() or {}).get(name) or {}) or None
-    if not ticket:
-        ticket = {"asset": name, "raw": {}, "position": {}}
     from core import recommendation as _rec
-    if sess_sig["session_action"].startswith("ENTER:+1"):
-        ticket["headline"] = "ENTER LONG"
-        ticket["reason"] = sess_sig["session_label"] or "session timing policy triggers long entry"
-        ticket["side"] = 1
-    elif sess_sig["session_action"].startswith("ENTER:-1"):
-        ticket["headline"] = "ENTER SHORT"
-        ticket["reason"] = sess_sig["session_label"] or "session timing policy triggers short entry"
-        ticket["side"] = -1
-    elif sess_sig["session_action"] == "HOLD":
-        h_dir = "LONG" if sess_sig["session_pos"] > 0 else "SHORT"
-        ticket["headline"] = f"HOLD {h_dir}"
-        ticket["reason"] = f"{h_dir} open; session timing policy keeps it"
-        ticket["side"] = 1 if sess_sig["session_pos"] > 0 else -1
-    elif sess_sig["session_action"] == "EXIT":
-        ticket["headline"] = "EXIT"
-        ticket["reason"] = sess_sig["session_label"] or "session timing policy closes position"
-        ticket["side"] = 0
-    else:
-        ticket["headline"] = "FLAT"
-        ticket["side"] = 0
-        if sess_sig["day_call"]:
-            conf_str = f" ({sess_sig['prob']:.2f})" if sess_sig['prob'] is not None else ""
-            ticket["reason"] = f"{sess_sig['session_label'] or 'session timing stays out'} (model lean: {sess_sig['primary_sig']}{conf_str})"
-        else:
-            ticket["reason"] = sess_sig["session_label"] or "session timing policy stays out"
+    if ticket:
+        if sess_sig["session_action"].startswith("ENTER:+1"):
+            ticket["headline"] = "ENTER LONG"
+            ticket["reason"] = sess_sig["session_label"] or "session timing policy triggers long entry"
+            ticket["side"] = 1
+        elif sess_sig["session_action"].startswith("ENTER:-1"):
+            ticket["headline"] = "ENTER SHORT"
+            ticket["reason"] = sess_sig["session_label"] or "session timing policy triggers short entry"
+            ticket["side"] = -1
+        elif sess_sig["session_action"] == "HOLD":
+            h_dir = "LONG" if sess_sig["session_pos"] > 0 else "SHORT"
+            ticket["headline"] = f"HOLD {h_dir}"
+            ticket["reason"] = f"{h_dir} open; session timing policy keeps it"
+            ticket["side"] = 1 if sess_sig["session_pos"] > 0 else -1
+        elif sess_sig["session_action"] == "EXIT":
+            ticket["headline"] = "EXIT"
+            ticket["reason"] = sess_sig["session_label"] or "session timing policy closes position"
+            ticket["side"] = 0
+        elif not ticket.get("headline") or (ticket.get("headline") == "FLAT" and not ticket.get("reason")):
+            ticket["headline"] = "FLAT"
+            ticket["side"] = 0
+            if sess_sig["day_call"]:
+                conf_str = f" ({sess_sig['prob']:.2f})" if sess_sig['prob'] is not None else ""
+                ticket["reason"] = f"{sess_sig['session_label'] or 'session timing stays out'} (model lean: {sess_sig['primary_sig']}{conf_str})"
+            else:
+                ticket["reason"] = sess_sig["session_label"] or "session timing policy stays out"
 
-    _rec.merge_card_levels(ticket, asset_levels)
+        if "raw" in ticket and isinstance(ticket["raw"], dict):
+            if sess_sig["primary_sig"]:
+                ticket["raw"]["signal"] = sess_sig["primary_sig"]
+            if sess_sig["prob"] is not None:
+                ticket["raw"]["probability"] = sess_sig["prob"]
+
+        _rec.merge_card_levels(ticket, asset_levels)
 
     rec_now = None
     try:
@@ -1336,13 +1342,14 @@ def asset_page(request: Request, name: str):
     else:
         pos_display = pos["current"]
 
-    if "raw" in ticket and isinstance(ticket["raw"], dict):
-        ticket["raw"]["signal"] = sess_sig["primary_sig"]
-        if sess_sig["prob"] is not None:
-            ticket["raw"]["probability"] = sess_sig["prob"]
-        ticket["raw"]["timing_action"] = sess_sig["session_action"]
-        ticket["raw"]["timing_reason"] = sess_sig["session_label"]
-    ticket["position"] = pos_display
+    if ticket:
+        if "raw" in ticket and isinstance(ticket["raw"], dict):
+            ticket["raw"]["signal"] = sess_sig["primary_sig"]
+            if sess_sig["prob"] is not None:
+                ticket["raw"]["probability"] = sess_sig["prob"]
+            ticket["raw"]["timing_action"] = sess_sig["session_action"]
+            ticket["raw"]["timing_reason"] = sess_sig["session_label"]
+        ticket["position"] = pos_display
 
     rel_synergy = dashboard.rel_model().get("synergy", {}).get("current", {}).get(name)
     if rel_synergy and isinstance(rel_synergy, dict):

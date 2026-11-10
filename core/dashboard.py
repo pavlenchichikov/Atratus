@@ -430,17 +430,35 @@ def session_split(db_path=None):
         return cached
 
     try:
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(path)) as con:
+            has_table = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_split_log'").fetchone()
+        if not has_table:
+            return {"calls": [], "record": {}, "recent": [], "meta": None, "assets": {}, "timing": {}, "split": {},
+                    "vs_old": [], "confluence": {"signals": [], "high_conviction": [], "market_storm": False, "total": 0}}
+    except Exception:
+        return {"calls": [], "record": {}, "recent": [], "meta": None, "assets": {}, "timing": {}, "split": {},
+                "vs_old": [], "confluence": {"signals": [], "high_conviction": [], "market_storm": False, "total": 0}}
+
+    try:
         from core import confluence_engine, session_timing
         from core import hybrid_rank as hr
         from core import session_split as ss
         with hr.bars_memo():
-            s = ss.scored()
+            s = ss.scored(path)
             recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
-            every = ss.scored(table=ss.TABLE_ALL)
-            res = {"calls": ss.latest(), "record": ss.record_summary(), "recent": recent, "meta": ss._meta(),
-                   "assets": ss.by_asset(scored_df=every), "timing": session_timing.summary(),
-                   "split": session_timing.split(), "vs_old": ss.vs_old(scored_df=every)}
-            res["confluence"] = confluence_engine.get_high_conviction_confluence(path, sessions_data=res)
+            every = ss.scored(path, table=ss.TABLE_ALL)
+            res = {"calls": ss.latest(path), "record": ss.record_summary(path), "recent": recent, "meta": ss._meta(),
+                   "assets": ss.by_asset(path, scored_df=every), "timing": session_timing.summary(path),
+                   "split": session_timing.split(path), "vs_old": ss.vs_old(path, scored_df=every),
+                   "confluence": {"signals": [], "high_conviction": [], "market_storm": False, "total": 0}}
+            _save_disk_cache(cache_file, path, res)
+            try:
+                res["confluence"] = confluence_engine.get_high_conviction_confluence(path, sessions_data=res)
+                _save_disk_cache(cache_file, path, res)
+            except Exception:
+                pass
     except Exception:
         res = {"calls": [], "record": {}, "recent": [], "meta": None, "assets": {}, "timing": {}, "split": {},
                "vs_old": [], "confluence": {"signals": [], "high_conviction": [], "market_storm": False, "total": 0}}

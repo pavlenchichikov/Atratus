@@ -74,15 +74,15 @@
   <div class="rec-head"><b class="rec rec-{{ ticket.headline|replace(' ', '-')|lower }}">{{ ticket.headline }}</b>
     <span class="dim">{{ ticket.reason }}</span></div>
   <div class="stats">
-    <div class="stat"><span class="stat-label">Entry zone</span><span class="stat-value mono">{% if ticket.entry_low is not none and ticket.entry_high is not none %}{{ "%.4g"|format(ticket.entry_low) }} - {{ "%.4g"|format(ticket.entry_high) }}{% else %}-{% endif %}</span></div>
-    <div class="stat"><span class="stat-label">Stop</span><span class="stat-value mono">{% if ticket.stop is not none %}{{ "%.4g"|format(ticket.stop) }}{% else %}-{% endif %}</span></div>
+    <div class="stat"><span class="stat-label">Entry zone</span><span class="stat-value mono">{% if ticket.entry_low is defined and ticket.entry_low is not none and ticket.entry_high is defined and ticket.entry_high is not none %}{{ "%.4g"|format(ticket.entry_low) }} - {{ "%.4g"|format(ticket.entry_high) }}{% else %}-{% endif %}</span></div>
+    <div class="stat"><span class="stat-label">Stop</span><span class="stat-value mono">{% if ticket.stop is defined and ticket.stop is not none %}{{ "%.4g"|format(ticket.stop) }}{% else %}-{% endif %}</span></div>
 {% if ta and (ta.nearest.support or ta.nearest.resistance) %}<div class="stat"><span class="stat-label">TA levels</span><span class="stat-value mono">
 {% if ta.nearest.support %}support {{ "%.4g"|format(ta.nearest.support[0]) }} (holds {{ "%.0f"|format((ta.nearest.support[2] or 0) * 100) }}% vs {{ "%.0f"|format((ta.nearest.support[3] or 0) * 100) }}% placebo){% endif %}
 {% if ta.nearest.resistance %} resistance {{ "%.4g"|format(ta.nearest.resistance[0]) }} (holds {{ "%.0f"|format((ta.nearest.resistance[2] or 0) * 100) }}% vs {{ "%.0f"|format((ta.nearest.resistance[3] or 0) * 100) }}% placebo){% endif %}
 </span></div>{% endif %}
-    <div class="stat"><span class="stat-label">Target</span><span class="stat-value mono">{% if ticket.target %}{{ "%.4g"|format(ticket.target) }}{% else %}-{% endif %}</span></div>
-    <div class="stat"><span class="stat-label">Typical move / hold</span><span class="stat-value mono">{% if ticket.move %}{{ "%.1f"|format(ticket.move * 100) }}%{% else %}-{% endif %} / {{ ticket.hold }}d</span></div>
-    <div class="stat"><span class="stat-label">Entry record</span><span class="stat-value mono">{% if ticket.record.hit is not none %}{{ "%.0f"|format(ticket.record.hit * 100) }}% (n={{ ticket.record.n }}{% if ticket.record.pooled %}, all assets{% endif %}, {{ ticket.record.source }}){% else %}-{% endif %}{% if ticket.acc_needed %}, needs {{ "%.0f"|format(ticket.acc_needed * 100) }}%{% endif %}</span></div>
+    <div class="stat"><span class="stat-label">Target</span><span class="stat-value mono">{% if ticket.target is defined and ticket.target %}{{ "%.4g"|format(ticket.target) }}{% else %}-{% endif %}</span></div>
+    <div class="stat"><span class="stat-label">Typical move / hold</span><span class="stat-value mono">{% if ticket.move is defined and ticket.move %}{{ "%.1f"|format(ticket.move * 100) }}%{% else %}-{% endif %} / {{ ticket.hold if ticket.hold is defined else '-' }}d</span></div>
+    <div class="stat"><span class="stat-label">Entry record</span><span class="stat-value mono">{% if ticket.record is defined and ticket.record and ticket.record.hit is defined and ticket.record.hit is not none %}{{ "%.0f"|format(ticket.record.hit * 100) }}% (n={{ ticket.record.n }}{% if ticket.record.pooled %}, all assets{% endif %}, {{ ticket.record.source }}){% else %}-{% endif %}{% if ticket.acc_needed is defined and ticket.acc_needed %}, needs {{ "%.0f"|format(ticket.acc_needed * 100) }}%{% endif %}</span></div>
     {% if rec_now %}<div class="stat"><span class="stat-label">Now (hourly)</span><span class="stat-value mono">{{ rec_now.state|replace('_', ' ') }}{% if rec_now.price is not none %} at {{ "%.4g"|format(rec_now.price) }}{% endif %}{% if rec_now.stale %} (stale{% if rec_now.ts %}, {{ rec_now.ts }}{% endif %}, refresh the hourly bars){% endif %}</span></div>{% endif %}
   </div>
   <details><summary>All model outputs</summary>
