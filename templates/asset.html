@@ -711,105 +711,140 @@ fetch("/api/ohlc/{{ asset }}?days=120")
   .then(function (d) { gtCandles("asset-candles", d.series || []); });
 </script>
 
-{% if reg or quality %}
 <div class="duo">
   <section class="panel fade">
     <div class="panel-head" data-fold="panel"><h2>Model recommendation</h2></div>
-    {% if current %}
+    {% if session and session.today %}
     <div class="consensus">
-      {% if current.cb_prob is not none %}
+      {% set part_order = ['overnight', 'intraday', 'day'] %}
+      {% for c in (session.today|selectattr('target', 'in', part_order)|sort(attribute='target', reverse=True)|list) + (session.today|rejectattr('target', 'in', part_order)|list) %}
       <div class="cons-row">
-        <span class="cons-name">CatBoost</span>
-        <span class="probbar cons-bar"><i class="probbar-fill {{ 'pb-buy' if current.cb_prob >= 0.5 else 'pb-sell' }}" style="--w: {{ ((current.cb_prob - 0.5) * 2) | abs | round(3) }}"></i></span>
-        <span class="mono">{{ "%.2f"|format(current.cb_prob) }}</span>
-      </div>
-      {% endif %}
-      {% if current.lstm_prob is not none %}
-      <div class="cons-row">
-        <span class="cons-name">LSTM</span>
-        <span class="probbar cons-bar"><i class="probbar-fill {{ 'pb-buy' if current.lstm_prob >= 0.5 else 'pb-sell' }}" style="--w: {{ ((current.lstm_prob - 0.5) * 2) | abs | round(3) }}"></i></span>
-        <span class="mono">{{ "%.2f"|format(current.lstm_prob) }}</span>
-      </div>
-      {% endif %}
-      {% if current.tf_prob is not none %}
-      <div class="cons-row">
-        <span class="cons-name">Transformer</span>
-        <span class="probbar cons-bar"><i class="probbar-fill {{ 'pb-buy' if current.tf_prob >= 0.5 else 'pb-sell' }}" style="--w: {{ ((current.tf_prob - 0.5) * 2) | abs | round(3) }}"></i></span>
-        <span class="mono">{{ "%.2f"|format(current.tf_prob) }}</span>
-      </div>
-      {% endif %}
-      {% if current.tcn_prob is not none %}
-      <div class="cons-row">
-        <span class="cons-name">TCN</span>
-        <span class="probbar cons-bar"><i class="probbar-fill {{ 'pb-buy' if current.tcn_prob >= 0.5 else 'pb-sell' }}" style="--w: {{ ((current.tcn_prob - 0.5) * 2) | abs | round(3) }}"></i></span>
-        <span class="mono">{{ "%.2f"|format(current.tcn_prob) }}</span>
-      </div>
-      {% endif %}
-      <div class="cons-row cons-total">
-        <span class="cons-name">Ensemble</span>
-        <span class="probbar cons-bar"><i class="probbar-fill {{ 'pb-buy' if current.probability >= 0.5 else 'pb-sell' }}" style="--w: {{ ((current.probability - 0.5) * 2) | abs | round(3) }}"></i></span>
-        <span class="mono"><b>{{ "%.2f"|format(current.probability) }}</b></span>
-      </div>
-    </div>
-      {% if conf_ev and conf_ev.hit is not none %}
-      <div class="cons-row" style="margin-top:.6em">
-        <span class="cons-name dim">This confidence, historically</span>
+        <span class="cons-name">{{ c.target|capitalize }} session{% if c.strong %} &#9733;{% endif %}</span>
+        <span class="probbar cons-bar"><i class="probbar-fill {{ 'pb-buy' if c.side == 'BUY' else 'pb-sell' }}" style="--w: {{ (c.conf if c.conf is not none else 0.5) | round(3) }}"></i></span>
         <span class="mono">
-          hit {{ "%.0f"|format(conf_ev.hit * 100) }}%
-          {% if conf_ev.payoff is not none %}, payoff {{ "%+.2f"|format(conf_ev.payoff * 100) }}%{% endif %}
+          <b class="{{ 't-buy' if c.side == 'BUY' else 't-sell' }}">{{ c.side }}</b>
+          <small class="dim">{{ "%.1f"|format(c.conf * 100) if c.conf is not none else '-' }}%</small>
         </span>
       </div>
-      <p class="dim" style="margin:.2em 0 0">
-        Band {{ "%.2f"|format(conf_ev.band[0]) }} to {{ "%.2f"|format(conf_ev.band[1]) }} of |p - 0.5|:
-        {{ conf_ev.n }} past signal(s) on this asset
-        {%- if conf_ev.n < 50 %}, so the number leans on the {{ conf_ev.n_all }}
-        across every asset ({{ "%.0f"|format(conf_ev.hit_all * 100) }}%){% endif %}.
-        Measured 2026-09-01, confidence itself orders nothing on this log
-        (rho +0.013, p=0.25), so this is the record, not a claim.
-      </p>
-      {% endif %}
-    {% else %}
-    <p class="empty">No predictions in the journal.</p>
+      {% endfor %}
+      <div class="cons-row cons-total">
+        <span class="cons-name">Active Session Consensus</span>
+        <span class="probbar cons-bar"><i class="probbar-fill {{ 'pb-buy' if sess_sig.primary_sig == 'BUY' else 'pb-sell' }}" style="--w: {{ sess_sig.prob | round(3) if sess_sig.prob is not none else 0.5 }}"></i></span>
+        <span class="mono">
+          <b class="{{ 't-buy' if sess_sig.primary_sig == 'BUY' else 't-sell' }}">{{ sess_sig.primary_sig }}</b>
+          {% if sess_sig.prob is not none %}<small class="dim">{{ "%.1f"|format(sess_sig.prob * 100) }}%</small>{% endif %}
+        </span>
+      </div>
+    </div>
+    {% if session.calls %}
+    <div class="cons-row" style="margin-top:.6em">
+      <span class="cons-name dim">Session historical accuracy</span>
+      <span class="mono">
+        <b class="t-buy">{{ session.correct }}</b> correct / <b class="t-sell">{{ session.missed }}</b> missed
+        ({{ "%.0f"|format(session.acc * 100) }}% on {{ session.calls }} calls)
+      </span>
+    </div>
     {% endif %}
-    <p class="help">Each bar is one model's probability that the next session closes
-      higher: right of the middle (green) leans up, left (red) leans down, longer is
-      further from 0.5. The ensemble combines the four. The BUY and SELL thresholds
-      below are the p values beyond which the ensemble calls a side; between them it
-      says WAIT.</p>
-    {% if thr %}
-    <table class="kv">
-      <tr><td>BUY threshold</td><td class="mono t-buy">>= {{ "%.3f"|format(thr.buy) }}</td></tr>
-      <tr><td>SELL threshold</td><td class="mono t-sell"><= {{ "%.3f"|format(thr.sell) }}</td></tr>
-      {% if thr.no_trade_band %}<tr><td>Neutral band</td><td class="mono">+/-{{ thr.no_trade_band }}</td></tr>{% endif %}
-    </table>
+    {% if session_timing and session_timing.action %}
+    <div class="cons-row" style="margin-top:.3em">
+      <span class="cons-name dim">Session timing policy</span>
+      <span class="mono">
+        <b class="{{ 't-buy' if session_timing.action.startswith('ENTER:+1') else 't-sell' if session_timing.action.startswith('ENTER:-1') else 'dim' }}">{{ session_timing.action }}</b>
+        {% if session_timing.label %}<span class="dim">({{ session_timing.label }})</span>{% endif %}
+      </span>
+    </div>
+    {% endif %}
+    <p class="help">Active production architecture: Cross-sectional session assembly predicting Overnight (close-to-open), Intraday (open-to-close), and Day (close-to-close) components. Direction and execution thresholds are governed by the session timing policy.</p>
+    {% elif current %}
+    <div class="consensus">
+      <div class="cons-row cons-total">
+        <span class="cons-name">Active Signal</span>
+        <span class="probbar cons-bar"><i class="probbar-fill {{ 'pb-buy' if current.signal == 'BUY' else 'pb-sell' }}" style="--w: {{ current.probability | round(3) if current.probability is not none else 0.5 }}"></i></span>
+        <span class="mono"><b>{{ current.signal }}</b></span>
+      </div>
+    </div>
+    {% else %}
+    <p class="empty">No predictions available for this asset.</p>
+    {% endif %}
+
+    {% if current and (current.cb_prob is not none or current.lstm_prob is not none or current.tf_prob is not none or current.tcn_prob is not none) %}
+    <details style="margin-top:14px; padding-top:10px; border-top:1px solid var(--border);">
+      <summary class="dim mono" style="cursor:pointer; font-size:0.85em;">Legacy Daily Models (Historical CatBoost / LSTM / Transformer / TCN)</summary>
+      <div class="consensus" style="margin-top:8px;">
+        {% if current.cb_prob is not none %}
+        <div class="cons-row">
+          <span class="cons-name dim">CatBoost (Daily)</span>
+          <span class="probbar cons-bar"><i class="probbar-fill {{ 'pb-buy' if current.cb_prob >= 0.5 else 'pb-sell' }}" style="--w: {{ ((current.cb_prob - 0.5) * 2) | abs | round(3) }}"></i></span>
+          <span class="mono dim">{{ "%.2f"|format(current.cb_prob) }}</span>
+        </div>
+        {% endif %}
+        {% if current.lstm_prob is not none %}
+        <div class="cons-row">
+          <span class="cons-name dim">LSTM (Daily)</span>
+          <span class="probbar cons-bar"><i class="probbar-fill {{ 'pb-buy' if current.lstm_prob >= 0.5 else 'pb-sell' }}" style="--w: {{ ((current.lstm_prob - 0.5) * 2) | abs | round(3) }}"></i></span>
+          <span class="mono dim">{{ "%.2f"|format(current.lstm_prob) }}</span>
+        </div>
+        {% endif %}
+        {% if current.tf_prob is not none %}
+        <div class="cons-row">
+          <span class="cons-name dim">Transformer (Daily)</span>
+          <span class="probbar cons-bar"><i class="probbar-fill {{ 'pb-buy' if current.tf_prob >= 0.5 else 'pb-sell' }}" style="--w: {{ ((current.tf_prob - 0.5) * 2) | abs | round(3) }}"></i></span>
+          <span class="mono dim">{{ "%.2f"|format(current.tf_prob) }}</span>
+        </div>
+        {% endif %}
+        {% if current.tcn_prob is not none %}
+        <div class="cons-row">
+          <span class="cons-name dim">TCN (Daily)</span>
+          <span class="probbar cons-bar"><i class="probbar-fill {{ 'pb-buy' if current.tcn_prob >= 0.5 else 'pb-sell' }}" style="--w: {{ ((current.tcn_prob - 0.5) * 2) | abs | round(3) }}"></i></span>
+          <span class="mono dim">{{ "%.2f"|format(current.tcn_prob) }}</span>
+        </div>
+        {% endif %}
+      </div>
+      <p class="dim" style="font-size:0.8em; margin-top:6px;">Archived legacy daily ensemble. Production execution has transitioned to cross-sectional sessions and universal RL.</p>
+    </details>
     {% endif %}
   </section>
 
   <section class="panel fade">
-    <div class="panel-head" data-fold="panel"><h2>Champion</h2></div>
+    <div class="panel-head" data-fold="panel"><h2>Production Engine & Governance</h2></div>
     <table class="kv">
-      {% if reg %}
-      <tr><td>Ensemble mode</td><td class="mono">{{ reg.ensemble_mode }}</td></tr>
-      <tr><td>Lookback</td><td class="mono">{{ reg.lookback }}</td></tr>
-      <tr><td>Features</td><td class="mono">{{ reg.features | length }}</td></tr>
-      <tr><td>Trained</td><td class="mono">{{ reg.updated_at[:10] }}</td></tr>
-      <tr><td>Training score</td><td class="mono">{{ "%.2f"|format(reg.score) }}</td></tr>
+      <tr><td>Active architecture</td><td class="mono">Cross-Sectional Sessions</td></tr>
+      {% if session and session.market %}<tr><td>Market cluster</td><td class="mono">{{ session.market }}</td></tr>{% endif %}
+      {% if session_timing %}
+      <tr><td>Timing action</td><td class="mono"><b class="{{ 't-buy' if session_timing.action.startswith('ENTER:+1') else 't-sell' if session_timing.action.startswith('ENTER:-1') else 'dim' }}">{{ session_timing.action }}</b></td></tr>
+      <tr><td>Policy state</td><td class="mono">{{ session_timing.label or '-' }}</td></tr>
+      <tr><td>Session held</td><td class="mono">{{ session_timing.held }} session(s)</td></tr>
+      {% if session_timing.net_bp is not none %}<tr><td>Net PnL edge</td><td class="mono">{{ "%+.1f"|format(session_timing.net_bp) }} bp</td></tr>{% endif %}
       {% endif %}
-      {% if quality %}
-      <tr><td>Status</td><td><span class="chip chip-{{ 'BUY' if quality.Status == 'STABLE' else 'SELL' }}">{{ quality.Status }}</span></td></tr>
-      <tr><td>CatBoost acc (train)</td><td class="mono">{{ "%.1f"|format(quality.CB_Acc * 100) }}%</td></tr>
-      <tr><td>LSTM acc (train)</td><td class="mono">{{ "%.1f"|format(quality.LSTM_Acc * 100) }}%</td></tr>
-      <tr><td>Trades in eval</td><td class="mono">{{ quality.Trades }}</td></tr>
+      {% if rl and rl.consensus %}
+      <tr><td>Universal RL consensus</td><td class="mono"><b class="{{ 't-buy' if rl.side > 0 else 't-sell' if rl.side < 0 else 'dim' }}">{{ rl.consensus }}</b></td></tr>
+      {% endif %}
+      {% if session and session.calls %}
+      <tr><td>Live accuracy</td><td class="mono">{{ "%.1f"|format(session.acc * 100) }}% ({{ session.correct }}/{{ session.calls }})</td></tr>
       {% endif %}
     </table>
-    <p class="help">The model currently serving this asset. Lookback: how many past
-      bars it reads. Features: how many inputs. Training score and the train
-      accuracies are measured on historical data and have not predicted live
-      accuracy on this project, so trust the journal's record over them. Trades in
-      eval: how many trades the backtest made.</p>
+    <p class="help">Production models operate under unified cross-sectional session splitting and universal reinforcement learning governance.</p>
+    {% if reg or quality %}
+    <details style="margin-top:10px;">
+      <summary class="dim mono" style="cursor:pointer; font-size:0.85em;">Legacy Single-Asset Champion Meta</summary>
+      <table class="kv" style="margin-top:6px;">
+        {% if reg %}
+        <tr><td>Legacy mode</td><td class="mono">{{ reg.ensemble_mode }}</td></tr>
+        <tr><td>Lookback</td><td class="mono">{{ reg.lookback }}</td></tr>
+        <tr><td>Features</td><td class="mono">{{ reg.features | length }}</td></tr>
+        <tr><td>Trained</td><td class="mono">{{ reg.updated_at[:10] }}</td></tr>
+        <tr><td>Training score</td><td class="mono">{{ "%.2f"|format(reg.score) }}</td></tr>
+        {% endif %}
+        {% if quality %}
+        <tr><td>Legacy status</td><td><span class="chip chip-{{ 'BUY' if quality.Status == 'STABLE' else 'SELL' }}">{{ quality.Status }}</span></td></tr>
+        <tr><td>CatBoost acc (train)</td><td class="mono">{{ "%.1f"|format(quality.CB_Acc * 100) }}%</td></tr>
+        <tr><td>LSTM acc (train)</td><td class="mono">{{ "%.1f"|format(quality.LSTM_Acc * 100) }}%</td></tr>
+        {% endif %}
+      </table>
+    </details>
+    {% endif %}
   </section>
 </div>
-{% endif %}
 
 <section class="panel fade">
   <div class="panel-head" data-fold="panel">

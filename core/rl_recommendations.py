@@ -606,11 +606,19 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
                 exec_src = "rl_exit"
             else:
                 exec_src = "session_exit"
+            dpg_act = "EXIT"
+            s_dpg = 0
+            iql_act = "EXIT"
+            s_iql = 0
         elif st_act == "STAY_OUT" or (session_q == 0 and st_pos == 0 and st_act):
             # Session timing explicitly stays out: market edge is too weak to enter
             cons, cons_side, rank = "FLAT", 0, 4
             exec_q = 0
             exec_src = "session_timing"
+            dpg_act = "EXIT" if s_dpg != 0 else "FLAT"
+            s_dpg = 0
+            iql_act = "EXIT" if s_iql != 0 else "FLAT"
+            s_iql = 0
         elif session_q == 1:
             if s_dpg == 1 and s_iql == 1:
                 cons, cons_side, rank = "STRONG LONG", 1, 0

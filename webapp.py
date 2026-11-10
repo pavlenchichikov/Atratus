@@ -1370,6 +1370,8 @@ def asset_page(request: Request, name: str):
         "strength": dashboard.rel_strength()["rows"].get(name),
         "model_rank": dashboard.rel_model()["rows"].get(name),
         "session": (sessions_data.get("assets") or {}).get(name),
+        "session_timing": session_timing_map.get(name),
+        "sess_sig": sess_sig,
         "rank_rows": _rank_rows(name, moex),
         "rank_timing": dashboard.rel_model().get("synergy", {}).get("current", {}).get(name),
         "payoff": _payoff_context(name, asset_levels.get("atr"),
