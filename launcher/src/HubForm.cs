@@ -387,6 +387,14 @@ namespace Atratus.Launcher
                 Font = new Font("Segoe UI", 10.5f, FontStyle.Regular),
                 BorderStyle = BorderStyle.None
             };
+            txtSearch.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Escape)
+                {
+                    e.SuppressKeyPress = true;
+                    e.Handled = true;
+                }
+            };
             txtSearch.TextChanged += delegate
             {
                 string query = txtSearch.Text.Trim();
@@ -542,7 +550,7 @@ namespace Atratus.Launcher
                 {
                     Clipboard.SetText(txtLog.Text);
                     string msg = Loc.CurrentLanguage == AppLanguage.RU ? "Лог скопирован в буфер обмена!" : "Terminal log copied to clipboard!";
-                    MessageBox.Show(msg, "ATRATUS", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(msg, "ATRATUS", MessageBoxButtons.OK, MessageBoxIcon.None);
                 }
             };
 
@@ -600,9 +608,39 @@ namespace Atratus.Launcher
                 ForeColor = Color.FromArgb(205, 215, 228),
                 Font = new Font("Consolas", 10f, FontStyle.Regular),
                 BorderStyle = BorderStyle.None,
-                ReadOnly = true,
+                ReadOnly = false,
                 DetectUrls = true
             };
+
+            txtLog.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Control && (e.KeyCode == Keys.C || e.KeyCode == Keys.A)) return;
+                if (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down ||
+                    e.KeyCode == Keys.Left || e.KeyCode == Keys.Right ||
+                    e.KeyCode == Keys.PageUp || e.KeyCode == Keys.PageDown ||
+                    e.KeyCode == Keys.Home || e.KeyCode == Keys.End) return;
+
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+            };
+
+            txtLog.KeyPress += delegate(object sender, KeyPressEventArgs e)
+            {
+                e.Handled = true;
+            };
+
+            ContextMenuStrip logMenu = new ContextMenuStrip();
+            ToolStripMenuItem menuCopy = new ToolStripMenuItem(Loc.CurrentLanguage == AppLanguage.RU ? "Копировать" : "Copy");
+            menuCopy.Click += delegate { if (!string.IsNullOrEmpty(txtLog.SelectedText)) Clipboard.SetText(txtLog.SelectedText); };
+            ToolStripMenuItem menuSelectAll = new ToolStripMenuItem(Loc.CurrentLanguage == AppLanguage.RU ? "Выделить всё" : "Select All");
+            menuSelectAll.Click += delegate { txtLog.SelectAll(); };
+            ToolStripMenuItem menuClear = new ToolStripMenuItem(Loc.CurrentLanguage == AppLanguage.RU ? "Очистить" : "Clear");
+            menuClear.Click += delegate { txtLog.Clear(); currentLineStart = 0; };
+            logMenu.Items.Add(menuCopy);
+            logMenu.Items.Add(menuSelectAll);
+            logMenu.Items.Add(new ToolStripSeparator());
+            logMenu.Items.Add(menuClear);
+            txtLog.ContextMenuStrip = logMenu;
 
             rightTerminalPanel.Controls.Add(txtLog);
             rightTerminalPanel.Controls.Add(terminalToolbar);
@@ -1171,6 +1209,8 @@ namespace Atratus.Launcher
 
         private void AppendLog(string text, Color col)
         {
+            if (string.IsNullOrEmpty(text)) return;
+            text = text.Replace("\a", "").Replace("\x07", "");
             txtLog.SelectionStart = txtLog.TextLength;
             txtLog.SelectionLength = 0;
             txtLog.SelectionColor = col;
@@ -1182,6 +1222,9 @@ namespace Atratus.Launcher
         private void AppendStreamingChunk(string text, bool isStderr)
         {
             if (string.IsNullOrEmpty(text) || this.IsDisposed || !this.IsHandleCreated) return;
+
+            text = text.Replace("\a", "").Replace("\x07", "");
+            if (text.Length == 0) return;
 
             int i = 0;
             while (i < text.Length)
@@ -1354,6 +1397,8 @@ namespace Atratus.Launcher
 
         private void AppendTextInternal(string text, Color col)
         {
+            if (string.IsNullOrEmpty(text)) return;
+            text = text.Replace("\a", "").Replace("\x07", "");
             txtLog.SelectionStart = txtLog.TextLength;
             txtLog.SelectionLength = 0;
             txtLog.SelectionColor = col;
