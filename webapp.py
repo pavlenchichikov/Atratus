@@ -1166,16 +1166,6 @@ def asset_page(request: Request, name: str):
                     if q.get("Asset") == name), None)
     group = next((g for g, m in RADAR_GROUPS.items() if name in m), None)
 
-    # Collapse the per-bar signals into positions: enter/exit markers for the
-    # chart, a state ribbon, a trade log and the current-position card.
-    pos = positions_mod.build_positions(
-        [{"date": t["date"], "signal": t["signal"], "sig_shown": t["sig_shown"],
-          "ret": t["actual_next_ret"]}
-         for t in reversed(track)])
-    markers = pos["markers"]
-    tail = dashboard.tail_index(track_record.DB_PATH).get(name) if hasattr(dashboard, "tail_index") else dashboard.tail_for_asset(name)
-    soft_cap, hard_cap = RISK_CONFIG["tail_soft_rank"], RISK_CONFIG["tail_hard_rank"]
-
     try:
         sessions_data = dashboard.session_split(track_record.DB_PATH) or {}
     except Exception:
@@ -1189,6 +1179,22 @@ def asset_page(request: Request, name: str):
         fallback_signal=current.get("signal") if current else None,
         fallback_prob=current.get("probability") if current else None
     )
+
+    if track and sess_sig["primary_sig"]:
+        track[0]["signal"] = sess_sig["primary_sig"]
+        track[0]["sig_shown"] = sess_sig["badge"]
+        if sess_sig["prob"] is not None:
+            track[0]["probability"] = sess_sig["prob"]
+
+    # Collapse the per-bar signals into positions: enter/exit markers for the
+    # chart, a state ribbon, a trade log and the current-position card.
+    pos = positions_mod.build_positions(
+        [{"date": t["date"], "signal": t["signal"], "sig_shown": t["sig_shown"],
+          "ret": t["actual_next_ret"]}
+         for t in reversed(track)])
+    markers = pos["markers"]
+    tail = dashboard.tail_index(track_record.DB_PATH).get(name) if hasattr(dashboard, "tail_index") else dashboard.tail_for_asset(name)
+    soft_cap, hard_cap = RISK_CONFIG["tail_soft_rank"], RISK_CONFIG["tail_hard_rank"]
 
     if current:
         current["for_date"] = track_record.next_session(current["date"], name)
@@ -1330,6 +1336,27 @@ def asset_page(request: Request, name: str):
     else:
         pos_display = pos["current"]
 
+    if "raw" in ticket and isinstance(ticket["raw"], dict):
+        ticket["raw"]["signal"] = sess_sig["primary_sig"]
+        if sess_sig["prob"] is not None:
+            ticket["raw"]["probability"] = sess_sig["prob"]
+        ticket["raw"]["timing_action"] = sess_sig["session_action"]
+        ticket["raw"]["timing_reason"] = sess_sig["session_label"]
+    ticket["position"] = pos_display
+
+    rel_synergy = dashboard.rel_model().get("synergy", {}).get("current", {}).get(name)
+    if rel_synergy and isinstance(rel_synergy, dict):
+        rel_synergy = dict(rel_synergy)
+        rel_synergy["side"] = acting_side
+        if acting_side == 1:
+            rel_synergy["tag"] = "with" if rel_synergy.get("third") == "top" else "against" if rel_synergy.get("third") == "bottom" else "neutral"
+        elif acting_side == -1:
+            rel_synergy["tag"] = "with" if rel_synergy.get("third") == "bottom" else "against" if rel_synergy.get("third") == "top" else "neutral"
+        else:
+            rel_synergy["tag"] = "neutral"
+    else:
+        rel_synergy = None
+
     return templates.TemplateResponse(request, "asset.html", {
         "ta": ta,
         "ticket": ticket,
@@ -1373,7 +1400,7 @@ def asset_page(request: Request, name: str):
         "session_timing": session_timing_map.get(name),
         "sess_sig": sess_sig,
         "rank_rows": _rank_rows(name, moex),
-        "rank_timing": dashboard.rel_model().get("synergy", {}).get("current", {}).get(name),
+        "rank_timing": rel_synergy,
         "payoff": _payoff_context(name, asset_levels.get("atr"),
                                   asset_levels.get("close")),
         "analyst": _analyst_for_asset(name),
