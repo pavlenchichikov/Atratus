@@ -6,6 +6,7 @@ careful. The transport is the existing net.http_get, so route selection,
 retries and the SOCKS5 fallback are inherited rather than rewritten.
 """
 import os
+import sys
 import sqlite3
 import threading
 from datetime import UTC, datetime
@@ -458,8 +459,11 @@ def main(argv=None):
     except Exception as exc:
         print(f"Hourly RL tracker hook notice: {exc}")
 
+    sys.stdout.flush()
+    sys.stderr.flush()
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    rc = main()
+    os._exit(rc if isinstance(rc, int) else 0)
