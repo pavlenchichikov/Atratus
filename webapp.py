@@ -86,6 +86,8 @@ def _warm_heavy_pages():
 
     # Tier 1: Radar essentials (instant warm from disk cache)
     run(lambda: dashboard.latest_signals(track_record.DB_PATH),
+        lambda: dashboard.session_split(track_record.DB_PATH),
+        lambda: dashboard.resolved_signals(track_record.DB_PATH),
         lambda: dashboard.range_index(track_record.DB_PATH),
         lambda: dashboard.tail_index(track_record.DB_PATH),
         dashboard.global_regime,
@@ -116,6 +118,7 @@ def _warm_heavy_pages():
             lambda: dashboard.sector_heatmap(db_path=track_record.DB_PATH),
             dashboard.correlation_stress, dashboard.correlation_heatmap,
             dashboard.signal_noise, dashboard.ta_live_summary, dashboard.ta_summary,
+            lambda: dashboard.portfolio_manager(track_record.DB_PATH),
             _warm_ta_found)
 
     def _warm_news():
@@ -670,82 +673,17 @@ def _grouped_signals(signals):
     return groups
 
 
-def _resolve_session_signal(asset, session_timing_map, session_assets_map,
-                            fallback_signal=None, fallback_prob=None):
-    """Resolve primary signal, badge, actionable status and probability from
-    the cross-sectional session models and session timing policy."""
-    st = session_timing_map.get(asset) or {}
-    sa = session_assets_map.get(asset) or {}
-    today_calls = sa.get("today", [])
-    day_call = next((c for c in today_calls if c.get("target") == "day"), None) or (today_calls[0] if today_calls else None)
-
-    act = st.get("action") or ""
-    pos = st.get("pos", 0)
-
-    if act.startswith("ENTER:+1"):
-        primary_sig = "BUY"
-        badge = "ENTER LONG"
-        actionable = True
-        prob = 0.65
-    elif act.startswith("ENTER:-1"):
-        primary_sig = "SELL"
-        badge = "ENTER SHORT"
-        actionable = True
-        prob = 0.35
-    elif act == "HOLD":
-        primary_sig = "BUY" if pos > 0 else "SELL"
-        badge = f"HOLD {'LONG' if pos > 0 else 'SHORT'}"
-        actionable = True
-        prob = 0.65 if pos > 0 else 0.35
-    elif act == "EXIT":
-        primary_sig = "WAIT"
-        badge = "EXIT"
-        actionable = False
-        prob = 0.50
-    else:
-        if day_call:
-            primary_sig = day_call.get("side", "WAIT")
-            badge = primary_sig
-            actionable = bool(day_call.get("strong"))
-            prob = float(day_call["conf"]) if day_call.get("conf") is not None else None
-        else:
-            primary_sig = fallback_signal or "WAIT"
-            badge = fallback_signal or "FLAT"
-            actionable = False
-            prob = fallback_prob
-
-    if day_call and day_call.get("conf") is not None:
-        prob = float(day_call["conf"])
-
-    return {
-        "primary_sig": primary_sig,
-        "badge": badge,
-        "actionable": actionable,
-        "prob": prob,
-        "session_action": act,
-        "session_label": st.get("label", ""),
-        "session_pos": pos,
-        "session_held": st.get("held", 0),
-        "session_net_bp": st.get("net_bp"),
-        "session_hits": st.get("hits", 0),
-        "session_calls": sa.get("calls", 0),
-        "session_correct": sa.get("correct", 0),
-        "session_acc": sa.get("acc"),
-        "day_call": day_call,
-        "today_calls": today_calls,
-    }
+_resolve_session_signal = dashboard.resolve_session_signal
 
 
 @app.get("/radar", response_class=HTMLResponse)
 @app.get("/", response_class=HTMLResponse)
 def radar(request: Request):
-    signals = [dict(s) for s in dashboard.latest_signals(track_record.DB_PATH)]
+    signals = [dict(s) for s in dashboard.resolved_signals(track_record.DB_PATH)]
     try:
         sessions_data = dashboard.session_split(track_record.DB_PATH) or {}
     except Exception:
         sessions_data = {}
-    session_timing_map = (sessions_data.get("timing") or {}).get("assets") or {}
-    session_assets_map = sessions_data.get("assets") or {}
     session_split_info = sessions_data.get("split") or {}
     session_record = sessions_data.get("record") or {}
 
@@ -756,29 +694,6 @@ def radar(request: Request):
     spark_series = dashboard.price_sparks(assets_tuple, days=30, db_path=track_record.DB_PATH)
     for s in signals:
         asset = s["asset"]
-        s["legacy_signal"] = s.get("signal")
-        s["legacy_prob"] = s.get("probability")
-
-        res = _resolve_session_signal(
-            asset, session_timing_map, session_assets_map,
-            fallback_signal=s.get("signal"), fallback_prob=s.get("probability")
-        )
-        s["session_action"] = res["session_action"]
-        s["session_label"] = res["session_label"]
-        s["session_pos"] = res["session_pos"]
-        s["session_held"] = res["session_held"]
-        s["session_net_bp"] = res["session_net_bp"]
-        s["session_hits"] = res["session_hits"]
-        s["session_calls"] = res["session_calls"]
-        s["session_correct"] = res["session_correct"]
-        s["session_acc"] = res["session_acc"]
-
-        s["signal"] = res["primary_sig"]
-        s["action_badge"] = res["badge"]
-        s["actionable"] = res["actionable"]
-        if res["prob"] is not None:
-            s["probability"] = res["prob"]
-
         closes = [p["close"] for p in spark_series.get(asset, [])]
         s["spark"] = _spark(closes)
         s["tail"] = tail.get(asset)
@@ -1318,8 +1233,7 @@ def asset_page(request: Request, name: str):
         rec_journal = []
 
     try:
-        from core.ta import live as ta_live
-        ta = ta_live.asset_panel(name)
+        ta = dashboard.ta_asset_panel(name)
     except Exception:
         ta = None
 
@@ -2261,7 +2175,7 @@ def api_news(lang: str = "all", category: str = "all"):
 
 @app.get("/api/signals")
 def api_signals():
-    return dashboard.latest_signals()
+    return dashboard.resolved_signals()
 
 
 @app.get("/api/prices/{name}")

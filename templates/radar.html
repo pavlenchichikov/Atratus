@@ -324,17 +324,44 @@ async function refresh() {
     if (!tr) continue;
     const changed = tr.dataset.signal !== s.signal;
     tr.dataset.signal = s.signal;
-    const chip = tr.querySelector('.c-sig .chip');
-    chip.textContent = s.signal;
-    chip.className = 'chip chip-' + s.signal;
-    tr.querySelector('.c-prob').textContent = s.probability.toFixed(2);
-    const fill = tr.querySelector('.probbar-fill');
-    if (fill) {
-      fill.style.setProperty('--w', Math.abs((s.probability - 0.5) * 2).toFixed(3));
-      fill.className = 'probbar-fill ' + (s.signal === 'BUY' ? 'pb-buy' : (s.signal === 'SELL' ? 'pb-sell' : 'pb-wait'));
+    if (s.actionable !== undefined) {
+      tr.dataset.actionable = s.actionable ? '1' : '0';
     }
-    tr.querySelector('.c-acc').innerHTML = fmtAcc(s.acc);
-    tr.querySelector('.c-date').textContent = s.for_date || s.date;
+    const chip = tr.querySelector('.c-sig .chip');
+    if (chip) {
+      const badge = s.action_badge || s.signal;
+      chip.textContent = badge;
+      chip.style.borderColor = '';
+      chip.style.color = '';
+      if (badge.includes('ENTER') || badge.includes('HOLD')) {
+        chip.className = 'chip chip-' + s.signal;
+      } else if (badge === 'EXIT') {
+        chip.className = 'chip chip-WAIT';
+        chip.style.borderColor = '#e67e22';
+        chip.style.color = '#e67e22';
+      } else {
+        chip.className = 'chip chip-' + s.signal + ' chip-subtle';
+      }
+    }
+    if (s.probability !== undefined && s.probability !== null) {
+      const probEl = tr.querySelector('.c-prob');
+      if (probEl) probEl.textContent = s.probability.toFixed(2);
+      const fill = tr.querySelector('.probbar-fill');
+      if (fill) {
+        fill.style.setProperty('--w', Math.abs((s.probability - 0.5) * 2).toFixed(3));
+        fill.className = 'probbar-fill ' + (s.signal === 'BUY' ? 'pb-buy' : (s.signal === 'SELL' ? 'pb-sell' : 'pb-wait'));
+      }
+    }
+    const accEl = tr.querySelector('.c-acc');
+    if (accEl) {
+      if (s.session_calls) {
+        accEl.innerHTML = fmtAcc({acc: s.session_acc, correct: s.session_correct, n: s.session_calls});
+      } else if (s.acc) {
+        accEl.innerHTML = fmtAcc(s.acc);
+      }
+    }
+    const dateEl = tr.querySelector('.c-date');
+    if (dateEl) dateEl.textContent = s.for_date || s.date;
     if (changed) { tr.classList.remove('flash'); void tr.offsetWidth; tr.classList.add('flash'); }
   }
   updateBreadth(sigs);

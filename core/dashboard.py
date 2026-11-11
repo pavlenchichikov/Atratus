@@ -177,6 +177,114 @@ def latest_signals(db_path=None):
     return res
 
 
+def resolve_session_signal(asset, session_timing_map, session_assets_map,
+                           fallback_signal=None, fallback_prob=None):
+    """Resolve primary signal, badge, actionable status and probability from
+    the cross-sectional session models and session timing policy."""
+    st = session_timing_map.get(asset) or {}
+    sa = session_assets_map.get(asset) or {}
+    today_calls = sa.get("today", [])
+    day_call = next((c for c in today_calls if c.get("target") == "day"), None) or (today_calls[0] if today_calls else None)
+
+    act = st.get("action") or ""
+    pos = st.get("pos", 0)
+
+    if act.startswith("ENTER:+1"):
+        primary_sig = "BUY"
+        badge = "ENTER LONG"
+        actionable = True
+        prob = 0.65
+    elif act.startswith("ENTER:-1"):
+        primary_sig = "SELL"
+        badge = "ENTER SHORT"
+        actionable = True
+        prob = 0.35
+    elif act == "HOLD":
+        primary_sig = "BUY" if pos > 0 else "SELL"
+        badge = f"HOLD {'LONG' if pos > 0 else 'SHORT'}"
+        actionable = True
+        prob = 0.65 if pos > 0 else 0.35
+    elif act == "EXIT":
+        primary_sig = "WAIT"
+        badge = "EXIT"
+        actionable = False
+        prob = 0.50
+    else:
+        if day_call:
+            primary_sig = day_call.get("side", "WAIT")
+            badge = primary_sig
+            actionable = bool(day_call.get("strong"))
+            prob = float(day_call["conf"]) if day_call.get("conf") is not None else None
+        else:
+            primary_sig = fallback_signal or "WAIT"
+            badge = fallback_signal or "FLAT"
+            actionable = False
+            prob = fallback_prob
+
+    if day_call and day_call.get("conf") is not None:
+        prob = float(day_call["conf"])
+
+    return {
+        "primary_sig": primary_sig,
+        "badge": badge,
+        "actionable": actionable,
+        "prob": prob,
+        "session_action": act,
+        "session_label": st.get("label", ""),
+        "session_pos": pos,
+        "session_held": st.get("held", 0),
+        "session_net_bp": st.get("net_bp"),
+        "session_hits": st.get("hits", 0),
+        "session_calls": sa.get("calls", 0),
+        "session_correct": sa.get("correct", 0),
+        "session_acc": sa.get("acc"),
+        "day_call": day_call,
+        "today_calls": today_calls,
+    }
+
+
+@ttl_cache(60, stale_ok=True)
+def resolved_signals(db_path=None):
+    """Latest signals with cross-sectional session timing and consensus resolved.
+    Unified canonical signals for radar, /api/signals and asset cards."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    raw = [dict(s) for s in latest_signals(path)]
+    try:
+        sess = session_split(path) or {}
+    except Exception:
+        sess = {}
+    st_map = (sess.get("timing") or {}).get("assets") or {}
+    sa_map = sess.get("assets") or {}
+
+    for s in raw:
+        asset = s["asset"]
+        s["legacy_signal"] = s.get("signal")
+        s["legacy_prob"] = s.get("probability")
+
+        res = resolve_session_signal(
+            asset, st_map, sa_map,
+            fallback_signal=s.get("signal"), fallback_prob=s.get("probability")
+        )
+        s["session_action"] = res["session_action"]
+        s["session_label"] = res["session_label"]
+        s["session_pos"] = res["session_pos"]
+        s["session_held"] = res["session_held"]
+        s["session_net_bp"] = res["session_net_bp"]
+        s["session_hits"] = res["session_hits"]
+        s["session_calls"] = res["session_calls"]
+        s["session_correct"] = res["session_correct"]
+        s["session_acc"] = res["session_acc"]
+
+        s["signal"] = res["primary_sig"]
+        s["action_badge"] = res["badge"]
+        s["actionable"] = res["actionable"]
+        if res["prob"] is not None:
+            s["probability"] = res["prob"]
+
+    return raw
+
+
 @ttl_cache(1800, stale_ok=True)
 def price_sparks(assets_tuple, days=30, db_path=None):
     """Cached price series for sparklines.
@@ -930,20 +1038,30 @@ def tail_index(db_path=None):
     return out
 
 
-@ttl_cache(300)
-def portfolio_manager():
+@ttl_cache(1800, stale_ok=True)
+def portfolio_manager(db_path=None):
     """Cached PortfolioManager with its correlation matrix pre-warmed.
 
     Building the correlation matrix reads every asset's recent returns from
     market.db (read-only - safe while training runs, which never writes there),
-    so it is cached 5 min instead of recomputed per request. Returns None if the
-    manager cannot be built.
+    so it is cached 30 min and persisted to disk keyed on market.db mtime.
+    Returns None if the manager cannot be built.
     """
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_portfolio_corr_cache.json")
     try:
         from config import FULL_ASSET_MAP
         from portfolio import PortfolioManager
+        import pandas as pd
         pm = PortfolioManager(FULL_ASSET_MAP)
-        pm.get_correlation_matrix()  # warm the cache once
+        cached = _load_disk_cache(cache_file, path)
+        if cached is not None and isinstance(cached, dict):
+            pm._corr_cache = pd.DataFrame(cached)
+            return pm
+        corr = pm.get_correlation_matrix()
+        if corr is not None and not corr.empty:
+            _save_disk_cache(cache_file, path, corr.to_dict())
         return pm
     except Exception:
         return None
@@ -1021,12 +1139,22 @@ def _tradeable(asset):
 
 
 @ttl_cache(1800, stale_ok=True)
-def signal_noise():
+def signal_noise(db_path=None):
     """core.signal_noise.noise_report over the whole journal; None on failure.
-    Reads every journal asset's closes for its noise band, about 18 s."""
+    Reads every journal asset's closes for its noise band, about 18 s.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_signal_noise_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     try:
         from core import signal_noise as sn
-        return sn.noise_report()
+        res = sn.noise_report(db_path=path)
+        _save_disk_cache(cache_file, path, res)
+        return res
     except Exception:
         return None
 
@@ -1220,11 +1348,34 @@ def levels_sheet(equity=0.0, db_path=None):
 
 
 @ttl_cache(1800, stale_ok=True)
-def ta_live_summary():
+def ta_live_summary(db_path=None):
     """The Performance page's live TA hit by family (a join over the whole journal, ~1.5 s);
-    the journal only grows once a day."""
-    import performance_tracker
-    return performance_tracker.ta_live_summary()
+    the journal only grows once a day.
+    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_ta_live_summary_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
+    try:
+        import performance_tracker
+        res = performance_tracker.ta_live_summary()
+        _save_disk_cache(cache_file, path, res)
+        return res
+    except Exception:
+        return []
+
+
+@ttl_cache(600, stale_ok=True)
+def ta_asset_panel(asset, db_path=None):
+    """Cached TA panel for a single asset's card (/asset/{asset})."""
+    try:
+        from core.ta import live as ta_live
+        return ta_live.asset_panel(asset, db_path=db_path)
+    except Exception:
+        return None
 
 
 @ttl_cache(1800, stale_ok=True)
