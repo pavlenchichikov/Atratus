@@ -1039,15 +1039,6 @@ def asset_page(request: Request, name: str):
             name, track[0]["probability"]) if track else None
     except Exception:
         conf_ev = None
-    # The watched challenger checked against what the bar then did, the same
-    # correct/missed a signal's row gets. Its own definition of "right": in a
-    # position, the bar went its way; flat while the signal wanted in, the trade
-    # it skipped would not have paid. Oldest first, because a position is
-    # rebuilt forward from the entries.
-    from core.policy_report import live_timing_hits
-    watched_hits = live_timing_hits(list(reversed(track)), "shadow_action")
-    for row, verdict in zip(reversed(track), watched_hits["verdicts"]):
-        row["watched_correct"] = verdict
 
     # Signal or noise, per journal row: a move smaller than the asset's noise
     # band (0.5 x its median daily move over 60 bars) is scored as neither a
@@ -1131,7 +1122,6 @@ def asset_page(request: Request, name: str):
         current["session_net_bp"] = sess_sig["session_net_bp"]
         current["session_acc"] = sess_sig["session_acc"]
         current["timing_label"] = sess_sig["session_label"] or None
-        current["watched_label"] = None
 
         if not current["timing_label"] and timing_policy.timing_on() and timing_policy.load_policy() is not None:
             act = current.get("timing_action") or (gated or {}).get("timing_action")
@@ -1140,11 +1130,6 @@ def asset_page(request: Request, name: str):
                     act, current.get("timing_reason")
                     or (gated or {}).get("timing_reason"))
                 current["timing_label"] = text
-            from core import timing_fqi as _fq
-            watched = (current.get("shadow_action")
-                       or (gated or {}).get("shadow_action"))
-            if _fq.stage_b_shadow_on() and watched and watched != act:
-                current["watched_label"] = timing_policy.watched_label(watched)
 
     # Determine acting side from session signal
     if sess_sig["session_action"].startswith("ENTER:+1"):
@@ -1297,10 +1282,6 @@ def asset_page(request: Request, name: str):
         "group": group,
         "cat": radar_category(name),
         "track": track,
-        "watched_acc": ({"n": watched_hits["decided"],
-                         "correct": watched_hits["hits"],
-                         "accuracy": watched_hits["accuracy"]}
-                        if watched_hits["decided"] else None),
         "acc": acc,
         "stats": stats,
         "current": current,
