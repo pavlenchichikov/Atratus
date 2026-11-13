@@ -395,15 +395,44 @@ def extra_frames(p, db_path=None):
     return {k: E[k] for k in need}
 
 
+def _research_config():
+    p = os.path.join(MODEL_DIR, "research_config.json")
+    if not os.path.exists(p):
+        return {}
+    try:
+        with open(p, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def _effective_extra(market, target):
+    cfg = _research_config()
+    groups = (cfg.get("extra_groups") or {}).get(f"{market}:{target}")
+    if groups is None:
+        return EXTRA.get((market, target), [])
+    gmap = {"RANGE": RANGE, "PERSIST": PERSIST, "VOLUME": VOLUME, "MOMENTS": MOMENTS,
+            "LAGS": LAGS, "MICRO": MICRO, "IDIO": IDIO, "HOURLY": HOURLY, "COT": COT}
+    cols, seen = [], set()
+    for g in groups:
+        for c in gmap.get(g, ()):
+            if c not in seen:
+                seen.add(c)
+                cols.append(c)
+    return cols
+
+
 def columns(market):
     """Tree input columns of a market: the 18 v1 ranks, the market's v2/v3 inputs, market state + weekday."""
-    extra = list(dict.fromkeys(c for (m_, _), v in EXTRA.items() if m_ == market for c in v))
+    extra = list(dict.fromkeys(
+        c for (m_, t_), _ in EXTRA.items() if m_ == market for c in _effective_extra(m_, t_)
+    ))
     return FEATS[:18] + sorted(extra) + FEATS[18:]
 
 
 def target_cols(market, target):
     """Indices into columns(market) the trees of this target read."""
-    keep = set(FEATS) | set(EXTRA.get((market, target), []))
+    keep = set(FEATS) | set(_effective_extra(market, target))
     return [k for k, c in enumerate(columns(market)) if c in keep]
 
 
@@ -625,9 +654,16 @@ def train(db_path=None, log=print):
 
         def trees(t, y, yz, ok):
             X_lgb, X_et = _tree_inputs(F[:, target_cols(market, t)], market)
-            _save_booster(lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=31, min_child_samples=2000,
-                                             subsample=0.7, subsample_freq=1, colsample_bytree=0.7, verbose=-1,
-                                             n_jobs=tjobs).fit(X_lgb[ok], y[ok]), "%s_%s_lgb.txt" % (base, t))
+            lgb_ov = ((_research_config().get("lgb_params") or {}).get(f"{market}:{t}")) or {}
+            _save_booster(lgb.LGBMClassifier(
+                n_estimators=int(lgb_ov.get("n_estimators", 400)),
+                learning_rate=float(lgb_ov.get("learning_rate", 0.03)),
+                num_leaves=int(lgb_ov.get("num_leaves", 31)),
+                min_child_samples=int(lgb_ov.get("min_child_samples", 2000)),
+                subsample=float(lgb_ov.get("subsample", 0.7)),
+                subsample_freq=1,
+                colsample_bytree=float(lgb_ov.get("colsample_bytree", 0.7)),
+                verbose=-1, n_jobs=tjobs).fit(X_lgb[ok], y[ok]), "%s_%s_lgb.txt" % (base, t))
             idx = np.where(ok)[0]
             if len(idx) > 600000:
                 idx = np.random.default_rng(0).choice(idx, 600000, replace=False)
@@ -922,7 +958,8 @@ def score_today(db_path=None):
                     net = hr._make(kind, S.shape[1])
                     net.load_state_dict(torch.load("%s_%s_%s%d.pt" % (base, t, kind, s), map_location="cpu"))
                     nets.append(hr._pred_net(net.eval(), X, S))
-            prob = W_TREE * ptree + (1.0 - W_TREE) * np.mean(nets, 0)
+            w_tree = float(_research_config().get("w_tree", W_TREE))
+            prob = w_tree * ptree + (1.0 - w_tree) * np.mean(nets, 0)
             rank_of = prob
             if market == "FOREX" and os.path.exists(base + "_cur_lgb.txt"):
                 with open(base + "_cur_lgb.txt", encoding="utf-8") as fh:

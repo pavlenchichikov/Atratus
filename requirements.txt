@@ -3,10 +3,11 @@
 # Regenerate exact versions any time with: pip freeze > requirements.lock
 
 # Core ML
+--extra-index-url https://download.pytorch.org/whl/cu132
 tensorflow>=2.20,<3
 catboost>=1.2.8,<2
 lightgbm>=4.5,<5  # session_split / hybrid_rank cross-sectional rankers
-torch>=2.5,<3  # session_split, hybrid_rank, timing_dpg networks
+torch>=2.5,<3  # session_split, hybrid_rank, timing_dpg networks (CUDA 13.2)
 scikit-learn>=1.8,<2
 optuna>=3.5,<6
 scipy>=1.10,<2  # auto_research adoption gate (Wilcoxon signed-rank)

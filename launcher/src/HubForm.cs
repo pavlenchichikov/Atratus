@@ -713,7 +713,7 @@ namespace Atratus.Launcher
                 new { Id = "analyst",   En = "Analyst (LLM)",     Ru = "Аналитик (LLM)" },
                 new { Id = "rl",        En = "Universal RL",      Ru = "Universal RL" },
                 new { Id = "policies",  En = "Trading Policies",  Ru = "Политики торговли" },
-                new { Id = "research",  En = "TA & Scans",        Ru = "Теханализ и Сканы" },
+                new { Id = "research",  En = "Research & TA",     Ru = "Research и Теханализ" },
                 new { Id = "services",  En = "Services & DB",     Ru = "Базы и Службы" },
                 new { Id = "all",       En = "All Operations",    Ru = "Все операции" }
             };

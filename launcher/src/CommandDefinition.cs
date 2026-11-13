@@ -348,8 +348,44 @@ namespace Atratus.Launcher
                     "Просмотр и настройка моделей и провайдеров LLM для каждой роли аналитика",
                     "analyst.py brains", "CONFIG", false, "base"),
 
-                // TA & SCANS
-                new CommandItem("research", "TA & Scans", "Теханализ и Сканы", "TA",
+                // RESEARCH & TA SCANS
+                new CommandItem("research", "Research & TA", "Research и Теханализ", "SR",
+                    "Session Research Status", "Статус Session Research",
+                    "Show active session_split research config and latest cross-sectional A/B results",
+                    "Текущая конфигурация session_split и результаты последнего кросс-секционного A/B теста",
+                    "session_research.py status", "LAB", false, "base"),
+
+                new CommandItem("research", "Research & TA", "Research и Теханализ", "SRS",
+                    "Session Research Search (GPU)", "Поиск фичей и параметров (GPU)",
+                    "Multi-fold walk-forward A/B search with BH-FDR, ICIR, Sharpe & net blend on GPU",
+                    "Мульти-фолд walk-forward A/B поиск с BH-FDR, ICIR, Sharpe и тюнингом нейросетей на GPU",
+                    "session_research.py search --market ALL --gpu --with-nets", "GPU", false, "torch_gpu"),
+
+                new CommandItem("research", "Research & TA", "Research и Теханализ", "SRSL",
+                    "Session Research LLM (GPU)", "LLM-поиск гипотез (GPU)",
+                    "LLM-guided hypothesis search (Anthropic/OpenAI/Ollama) with GPU walk-forward A/B",
+                    "Генерация гипотез через LLM (Anthropic/OpenAI/Ollama) с проверкой walk-forward A/B на GPU",
+                    "session_research.py search --market ALL --proposer llm --gpu --with-nets", "LLM", false, "torch_gpu"),
+
+                new CommandItem("research", "Research & TA", "Research и Теханализ", "SRAB",
+                    "Session Research A/B Check", "A/B проверка кандидата",
+                    "Head-to-head out-of-sample A/B verification of saved candidate vs active config",
+                    "Прямая out-of-sample A/B проверка сохранённого кандидата против активного конфига",
+                    "session_research.py ab --gpu", "EVAL", false, "torch_gpu"),
+
+                new CommandItem("research", "Research & TA", "Research и Теханализ", "SRA",
+                    "Adopt Session Research Config", "Принять конфиг Session Research",
+                    "Promote statistically verified candidate config into session_split production",
+                    "Внедрение подтверждённого A/B-тестом конфига в продакшн session_split",
+                    "session_research.py adopt", "PROD", false, "base"),
+
+                new CommandItem("research", "Research & TA", "Research и Теханализ", "SRR",
+                    "Revert Session Research Config", "Откатить конфиг Session Research",
+                    "Roll back session_split research config to previous snapshot or defaults",
+                    "Откат конфигурации session_split к предыдущему снимку или базовым настройкам",
+                    "session_research.py revert", "ROLLBACK", false, "base"),
+
+                new CommandItem("research", "Research & TA", "Research и Теханализ", "TA",
                     "TA Daily Scan Runner", "Теханализ: дневной скан (TA Daily)",
                     "Scan price patterns, candle formations, and support/resistance levels with FDR control",
                     "Проверка паттернов, свечей и уровней с математическим контролем ложных открытий (FDR BH)",
