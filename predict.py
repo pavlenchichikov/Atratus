@@ -378,7 +378,7 @@ def run_sessions_radar(names=None):
             display_sig = "EXIT"
         else:
             if row:
-                sig = "BUY" if row.q > 0.5 else "SELL"
+                sig = ss.call_side(row.market, row.target, row.q)
                 display_sig = sig
             else:
                 sig = "WAIT"
