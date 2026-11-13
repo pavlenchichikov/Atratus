@@ -708,10 +708,12 @@ namespace Atratus.Launcher
             var categories = new[]
             {
                 new { Id = "daily",     En = "Daily Operations",  Ru = "Главные операции" },
-                new { Id = "rl",        En = "RL & Training",     Ru = "RL Обучение" },
                 new { Id = "signals",   En = "Signals & Radar",   Ru = "Сигналы и Радар" },
                 new { Id = "analytics", En = "Analytics & News",  Ru = "Аналитика и Рынок" },
-                new { Id = "research",  En = "Research & Tests",  Ru = "Ресерч и Тесты" },
+                new { Id = "analyst",   En = "Analyst (LLM)",     Ru = "Аналитик (LLM)" },
+                new { Id = "rl",        En = "Universal RL",      Ru = "Universal RL" },
+                new { Id = "policies",  En = "Trading Policies",  Ru = "Политики торговли" },
+                new { Id = "research",  En = "TA & Scans",        Ru = "Теханализ и Сканы" },
                 new { Id = "services",  En = "Services & DB",     Ru = "Базы и Службы" },
                 new { Id = "all",       En = "All Operations",    Ru = "Все операции" }
             };
@@ -883,6 +885,18 @@ namespace Atratus.Launcher
                 badgeBg = Color.FromArgb(38, 24, 5);
                 badgeFg = Color.FromArgb(255, 170, 0);
                 badgeBorder = Color.FromArgb(82, 54, 14);
+            }
+            else if (item.Category == "analyst")
+            {
+                badgeBg = Color.FromArgb(14, 34, 48);
+                badgeFg = Color.FromArgb(100, 220, 255);
+                badgeBorder = Color.FromArgb(28, 72, 102);
+            }
+            else if (item.Category == "policies")
+            {
+                badgeBg = Color.FromArgb(40, 20, 32);
+                badgeFg = Color.FromArgb(255, 130, 190);
+                badgeBorder = Color.FromArgb(88, 40, 68);
             }
             else if (item.Category == "research")
             {

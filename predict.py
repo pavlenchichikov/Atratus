@@ -626,11 +626,14 @@ def run_radar(names=None, jobs=None, legacy=False):
 
 if __name__ == "__main__":
     import argparse
+    import subprocess
 
     ap = argparse.ArgumentParser(description="radar: score assets and journal the signals")
     ap.add_argument("--assets", help="comma-separated names; default is every asset")
     ap.add_argument("--fetch", action="store_true",
                     help="fetch these assets' bars first (needs --assets)")
+    ap.add_argument("--update", action="store_true",
+                    help="run data_engine.py first to refresh all bars before scoring")
     ap.add_argument("--jobs", type=int, default=int(os.environ.get("GTRADE_PREDICT_JOBS", "6")),
                     help="processes scoring assets (default GTRADE_PREDICT_JOBS or 6; "
                          "each holds about 1.5 GB)")
@@ -643,6 +646,9 @@ if __name__ == "__main__":
         sys.exit(f"Unknown asset(s): {', '.join(unknown)}")
     if args.fetch and not names:
         sys.exit("--fetch refreshes named assets only; the full refresh is data_engine.py")
-    if args.fetch:
+    if args.update:
+        subprocess.run([sys.executable, os.path.join(BASE_DIR, "data_engine.py")],
+                       cwd=BASE_DIR, check=True)
+    elif args.fetch:
         _refresh_bars(names)
     run_radar(names, jobs=args.jobs, legacy=args.legacy)
