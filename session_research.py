@@ -340,7 +340,7 @@ def _llm_variants(market, target, base_groups, base_params, base_m, avail, trial
         "Use ONLY valid group names from Available feature groups. Return JSON only, no prose."
     )
     raw = _call_llm_proposer(prompt)
-    m = re.search(r"\[.*\]", raw, re.S)
+    m = re.search(r"\[.*\]", raw, re.DOTALL)
     if not m:
         return []
     parsed = json.loads(m.group(0))
