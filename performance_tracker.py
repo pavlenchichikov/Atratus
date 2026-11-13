@@ -177,7 +177,7 @@ def log_prediction(asset, signal, probability, cb_prob=None, lstm_prob=None,
     # a neighbouring bar here; update_actuals() reconciles only exact trading-bar dates
     # and purges the rest, so a closed-market row never double-counts a real move.
     # `date` may be passed to override for backfills/tests; default is today (UTC).
-    today = date or datetime.utcnow().strftime("%Y-%m-%d")
+    today = str(date)[:10] if date is not None else datetime.utcnow().strftime("%Y-%m-%d")
     if model_version is None:
         model_version = feature_version()
     with _conn() as con:
@@ -709,7 +709,7 @@ def log_levels(asset, signal, date=None, row=None):
     side, so it has no entry zone and no stop, and a row of nulls would only
     dilute the outcome table.
     """
-    today = date or datetime.utcnow().strftime("%Y-%m-%d")
+    today = str(date)[:10] if date is not None else datetime.utcnow().strftime("%Y-%m-%d")
     lv = row if row is not None else _issued_levels(asset, signal)
     if not lv or lv.get("status") != "ok":
         return False

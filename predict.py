@@ -386,14 +386,14 @@ def run_sessions_radar(names=None):
 
         prob = float(row.prob) if row else 0.5
         q = float(row.q) if row and hasattr(row, "q") else 0.5
-        bar_date = str(row.date) if row else datetime.now().strftime("%Y-%m-%d")
+        bar_date = pd.Timestamp(row.date).strftime("%Y-%m-%d") if row else datetime.now().strftime("%Y-%m-%d")
 
         price = 0.0
         try:
             table = name.lower().replace("^", "").replace(".", "").replace("-", "")
-            pr_row = pd.read_sql(f"SELECT Close FROM {table} ORDER BY Date DESC LIMIT 1", engine)
+            pr_row = pd.read_sql(f'SELECT close FROM "{table}" ORDER BY date DESC LIMIT 1', engine)
             if not pr_row.empty:
-                price = float(pr_row["Close"].iloc[0])
+                price = float(pr_row.iloc[0, 0])
         except Exception:
             pass
 

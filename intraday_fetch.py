@@ -6,8 +6,8 @@ careful. The transport is the existing net.http_get, so route selection,
 retries and the SOCKS5 fallback are inherited rather than rewritten.
 """
 import os
-import sys
 import sqlite3
+import sys
 import threading
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo

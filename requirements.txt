@@ -5,8 +5,10 @@
 # Core ML
 tensorflow>=2.20,<3
 catboost>=1.2.8,<2
+lightgbm>=4.5,<5  # session_split / hybrid_rank cross-sectional rankers
+torch>=2.5,<3  # session_split, hybrid_rank, timing_dpg networks
 scikit-learn>=1.8,<2
-optuna>=3.5,<5
+optuna>=3.5,<6
 scipy>=1.10,<2  # auto_research adoption gate (Wilcoxon signed-rank)
 
 # Data
@@ -17,13 +19,15 @@ sqlalchemy>=2.0,<3
 # Market data APIs
 yfinance>=1.1,<2
 requests>=2.32,<3
-lxml>=5.3,<6  # parser backend for pd.read_html() (guru_report.py smart-lab scrape)
+lxml>=5.3,<7  # parser backend for pd.read_html() (guru_report.py smart-lab scrape)
 
 # Visualization & UI
 fastapi>=0.115,<1
 uvicorn>=0.30,<1
 jinja2>=3.1,<4
 httpx>=0.27,<1  # TestClient used in webapp tests
+matplotlib>=3.10,<4  # equity_curve.py chart export
+pillow>=12.0,<13  # launcher/generate_icon.py icon generation
 
 # Telegram bot
 pyTelegramBotAPI>=4.31,<5
@@ -50,8 +54,11 @@ psutil>=5.9,<8
 # reported it as a REFUSED judgment. `openai` also serves the OLLAMA path,
 # which talks to a local model over its OpenAI-compatible API - so a fully
 # local, keyless setup still needs this package and no other.
-anthropic>=0.40,<1
-openai>=1.50,<3
+anthropic>=0.40,<3
+openai>=1.50,<4
 
 # Mobile app push notifications
 firebase-admin>=6.2,<8  # send_each_for_multicast needs 6.2+; 7.x verified too
+
+# Testing
+pytest>=9.0,<10

@@ -1051,9 +1051,10 @@ def portfolio_manager(db_path=None):
     path = db_path or track_record.DB_PATH
     cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_portfolio_corr_cache.json")
     try:
+        import pandas as pd
+
         from config import FULL_ASSET_MAP
         from portfolio import PortfolioManager
-        import pandas as pd
         pm = PortfolioManager(FULL_ASSET_MAP)
         cached = _load_disk_cache(cache_file, path)
         if cached is not None and isinstance(cached, dict):
