@@ -234,3 +234,27 @@ def test_vs_old_compares_both_on_the_same_names_and_days(tmp_path):
     assert abs(rus["old"]["base"] - 0.5) < 1e-9                           # 2 of 3 up: BUY 2/3, SELL 1/3
     assert rus["new"]["calls"] == 2 and rus["new"]["acc"] == 0            # C dropped: the old one waited
     assert rus["strong"]["calls"] == 1
+
+
+def test_blend_trees_weights_boosted_heads_higher_than_extratrees():
+    p_l = np.array([0.8, 0.2])
+    p_e = np.array([0.2, 0.8])
+    p_h = np.array([0.7, 0.3])
+    p_cbh = np.array([0.75, 0.25])
+    p_cbc = np.array([0.85, 0.15])
+    b5 = ss._blend_trees(p_l, p_e, p_h, p_cbh, p_cbc)
+    expected5 = 0.30 * p_l + 0.05 * p_e + 0.25 * p_h + 0.20 * p_cbh + 0.20 * p_cbc
+    assert np.allclose(b5, expected5)
+    assert np.allclose(ss._blend_trees(p_l, p_e, p_h), 0.45 * p_l + 0.10 * p_e + 0.45 * p_h)
+    assert np.allclose(ss._blend_trees(p_l, p_e), 0.80 * p_l + 0.20 * p_e)
+
+
+def test_high_conviction_side_gates_noisy_middle_and_flips_rus_top_tail():
+    assert ss.high_conviction_side("RUS", "day", 0.95) == "BUY"
+    assert ss.high_conviction_side("RUS", "day", 0.05) == "SELL"
+    assert ss.high_conviction_side("RUS", "day", 0.50) == "WAIT"
+    assert ss.high_conviction_side("EU", "day", 0.91) == "BUY"
+    assert ss.high_conviction_side("EU", "day", 0.50) == "WAIT"
+    assert ss.high_conviction_side("CRYPTO", "day", 0.08) == "SELL"
+    assert ss.high_conviction_side("US", "day", 0.60) == "WAIT"
+    assert ss.high_conviction_side("US", "day", 0.60, strong=1, side="BUY") == "BUY"

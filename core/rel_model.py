@@ -80,12 +80,21 @@ def _features(d):
     c = d.close
     f["mom12"] = (c.shift(21) / c.shift(252) - 1).reindex(f.index)
     f["mom6"] = (c.shift(21) / c.shift(126) - 1).reindex(f.index)
-    # Mathematical factors: realized vol, vol-adjusted momentum, 1M reversal, and 52w high proximity
+    # Mathematical factors: realized vol, vol-adjusted momentum, short-term returns, 1M reversal, and 52w range
     vol20 = c.pct_change().rolling(20, min_periods=10).std().reindex(f.index)
+    vol60 = c.pct_change().rolling(60, min_periods=20).std().reindex(f.index)
     f["vol20"] = vol20
+    f["vol60"] = vol60
+    f["vol_ratio"] = (vol20 / (vol60 + 1e-6)).clip(0.0, 5.0)
+    f["ret_5d"] = c.pct_change(5).reindex(f.index)
+    f["ret_10d"] = c.pct_change(10).reindex(f.index)
     f["sharpe12"] = (f["mom12"] / (vol20 * np.sqrt(252) + 1e-4)).clip(-10.0, 10.0)
+    f["sharpe6"] = (f["mom6"] / (vol60 * np.sqrt(126) + 1e-4)).clip(-10.0, 10.0)
     f["reversal_1m"] = (c / c.shift(21) - 1.0).reindex(f.index)
     f["near52"] = (c / c.rolling(252, min_periods=60).max()).reindex(f.index)
+    f["from_lo52"] = (c / c.rolling(252, min_periods=60).min() - 1.0).reindex(f.index)
+    hl_span = (d["high"] - d["low"]).where(d["high"] > d["low"])
+    f["clv5"] = (((2 * c - d["high"] - d["low"]) / hl_span).rolling(5, min_periods=1).mean().fillna(0.0)).reindex(f.index)
     for h in HORIZONS:
         f["fwd%d" % h] = (c.shift(-h - 1) / c.shift(-1) - 1).reindex(f.index)
     return f
@@ -130,7 +139,8 @@ def _frame(con, members, grid):
 
 def _fit(x, feats, y):
     from catboost import CatBoostClassifier
-    m = CatBoostClassifier(iterations=350, depth=6, learning_rate=0.04, l2_leaf_reg=5.0,
+    m = CatBoostClassifier(iterations=500, depth=6, learning_rate=0.035, l2_leaf_reg=8.0,
+                           random_strength=1.5, subsample=0.8, bootstrap_type="Bernoulli",
                            verbose=0, thread_count=8, random_seed=7, allow_writing_files=False)
     m.fit(x[feats], y)
     return m
@@ -142,7 +152,7 @@ def train(db_path=None, log=print):
     grid = pd.bdate_range("2001-01-01", dt.date.today())[::STEP]
     with closing(sqlite3.connect(db_path or rel_strength.DB_PATH)) as con:
         df, base = _frame(con, members, grid)
-    feats = base + ["r_" + c for c in base]
+    feats = ["r_" + c for c in base]
     os.makedirs(MODEL_DIR, exist_ok=True)
     for h in HORIZONS:
         x = df.dropna(subset=["ex%d" % h])
@@ -164,7 +174,7 @@ def history(db_path=None, log=print, every=2, first=2006, horizons=None):
     path = db_path or rel_strength.DB_PATH
     with closing(sqlite3.connect(path)) as con:
         df, base = _frame(con, members, grid)
-    feats = base + ["r_" + c for c in base]
+    feats = ["r_" + c for c in base]
     out = []
     for h in horizons:
         for y0 in range(first, dt.date.today().year + 1, every):

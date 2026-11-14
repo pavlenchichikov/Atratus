@@ -334,8 +334,9 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
             last_r = tail_rows[-1]
             latest_prob = float(probs[-1])
             latest_sig = last_r.get("sig_shown") or last_r.get("signal") or "WAIT"
-            if day_call and day_call.get("conf") is not None:
-                latest_prob = float(day_call["conf"])
+            if day_call and (day_call.get("q") is not None or day_call.get("conf") is not None):
+                q_val = day_call.get("q")
+                latest_prob = float(q_val) if q_val is not None else float(day_call["conf"])
                 latest_sig = day_call.get("side", "WAIT")
                 if len(probs):
                     probs[-1] = latest_prob

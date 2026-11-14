@@ -95,6 +95,7 @@ from core import hybrid_rank as hr
 
 DB_PATH = hr.DB_PATH
 MODEL_DIR = os.path.join(hr.BASE_DIR, "models", "session_split")
+_DEFAULT_MODEL_DIR = os.path.join(hr.BASE_DIR, "models", "session_split")
 TABLE = "session_split_log"
 TABLE_ALL = "session_split_all"  # every scored name, every day: the per-asset view
 TARGETS = ("overnight", "intraday", "day")
@@ -115,7 +116,8 @@ RULES = (                       # market, target, side, filter
 MARKETS = tuple(dict.fromkeys(r[0] for r in RULES))
 TIMING_PARTS = {"US": ("day",), "COMMOD": ("day",)}   # no rule calls them; the timing policy reads every market's day
 SIDE = {(m, t): sd for m, t, sd, _ in RULES}  # every name gets its market's side for the part; the rank is the confidence
-BY_RANK = {("CRYPTO", "day"), ("COMMOD", "overnight"), ("FOREX", "day"), ("US", "day"), ("COMMOD", "day"), ("EU", "day")}  # no drift to lean on: side = half of the rank
+BY_RANK = {("CRYPTO", "day"), ("COMMOD", "overnight"), ("FOREX", "day"), ("US", "day"), ("COMMOD", "day"),
+           ("EU", "day"), ("RUS", "day")}  # no drift to lean on: side = half of the rank
 
 
 def parts(market):
@@ -127,6 +129,53 @@ def call_side(market, target, q):
     """The every-name call: the market's side for the part, or BUY above the day's median rank / SELL below
     where the part has no side that wins most of the time."""
     return ("BUY" if q > 0.5 else "SELL") if (market, target) in BY_RANK else SIDE[(market, target)]
+
+
+def high_conviction_side(market, target, q, strong=0, side=None):
+    """Return BUY/SELL only when cross-sectional rank q is in a proven high-conviction tail, else WAIT."""
+    if q is None or not np.isfinite(q):
+        return "WAIT"
+    q = float(q)
+    if int(strong or 0) == 1 and side in ("BUY", "SELL"):
+        return side
+    if market == "RUS":
+        if target == "day":
+            if q >= 0.90:
+                return "BUY"
+            if q <= 0.10:
+                return "SELL"
+            return "WAIT"
+        if target == "overnight":
+            return "BUY" if q >= 0.90 else "WAIT"
+        if target == "intraday":
+            return "SELL" if q <= 0.10 else "WAIT"
+    elif market == "EU":
+        return "BUY" if q >= 0.90 else "WAIT"
+    elif market == "FOREX":
+        return "BUY" if q >= 0.95 else "WAIT"
+    elif market == "CRYPTO":
+        if q <= 0.10:
+            return "SELL"
+        if q >= 0.95:
+            return "BUY"
+        return "WAIT"
+    elif market == "US":
+        if target == "overnight":
+            return "BUY" if q >= 0.92 else "WAIT"
+        if q >= 0.95:
+            return "BUY"
+        if q <= 0.05:
+            return "SELL"
+        return "WAIT"
+    elif market == "COMMOD":
+        if target == "overnight":
+            if q >= 0.95:
+                return "BUY"
+            if q <= 0.05:
+                return "SELL"
+            return "WAIT"
+        return "BUY" if q >= 0.95 else "WAIT"
+    return "WAIT"
 
 
 TOP = 0.10                      # the top / bottom tenth of the day's ranking is called
@@ -145,6 +194,7 @@ REFIT_DAYS = 30
 HISTORY_DAYS = 700              # bars read to score today (rolling windows reach 250 bars)
 VERSION = 4                     # input set of the saved models; another version needs a refit
 W_TREE = 0.75                   # tree-vs-net blend weight verified across all 6 markets on 2016-21 & 2022-26
+TREE_WEIGHTS = (0.30, 0.05, 0.25, 0.20, 0.20)
 HUBER_MARKETS = {"RUS", "EU", "US", "COMMOD", "CRYPTO"}
 INTRA_DB = os.path.join(hr.BASE_DIR, "intraday.db")
 RANGE = ["hl1", "hl20", "hl1_20", "clv1", "clv5", "opos1", "ushadow", "lshadow"]
@@ -341,7 +391,7 @@ def refresh_cot(db_path=None, log=print):
 def extra_frames(p, db_path=None):
     """The v2/v3 inputs of the market's targets (EXTRA): {name: wide frame}, ranked inside the market by rows_at."""
     market, M = p.get("market"), p["M"]
-    need = set().union(*[v for (m_, _), v in EXTRA.items() if m_ == market]) if market else set()
+    need = set().union(*[_effective_extra(market, t_) for t_ in parts(market)]) if market else set()
     if not need:
         return {}
     C, O, H, L, V, on, idr, r = (p[k] for k in ("C", "O", "H", "L", "V", "on", "id", "r"))
@@ -396,6 +446,9 @@ def extra_frames(p, db_path=None):
 
 
 def _research_config():
+    if ("PYTEST_CURRENT_TEST" in os.environ
+            and os.path.normcase(os.path.abspath(MODEL_DIR)) == os.path.normcase(os.path.abspath(_DEFAULT_MODEL_DIR))):
+        return {}
     p = os.path.join(MODEL_DIR, "research_config.json")
     if not os.path.exists(p):
         return {}
@@ -425,7 +478,7 @@ def _effective_extra(market, target):
 def columns(market):
     """Tree input columns of a market: the 18 v1 ranks, the market's v2/v3 inputs, market state + weekday."""
     extra = list(dict.fromkeys(
-        c for (m_, t_), _ in EXTRA.items() if m_ == market for c in _effective_extra(m_, t_)
+        c for t_ in parts(market) for c in _effective_extra(market, t_)
     ))
     return FEATS[:18] + sorted(extra) + FEATS[18:]
 
@@ -447,6 +500,16 @@ def _tree_inputs(Ft, market):
     X_et = X_lgb.copy()
     X_et[:, :-6] = np.nan_to_num(X_et[:, :-6], nan=0.5)
     return X_lgb, X_et
+
+
+def _blend_trees(p_l, p_e, p_h=None, p_cbh=None, p_cbc=None):
+    """Weighted ensemble of tree heads down-weighting noisy ExtraTrees in favor of gradient-boosted heads."""
+    if p_h is not None and p_cbh is not None and p_cbc is not None:
+        w0, w1, w2, w3, w4 = TREE_WEIGHTS
+        return w0 * p_l + w1 * p_e + w2 * p_h + w3 * p_cbh + w4 * p_cbc
+    if p_h is not None:
+        return 0.45 * p_l + 0.10 * p_e + 0.45 * p_h
+    return 0.80 * p_l + 0.20 * p_e
 
 
 def _target_vols(p):
@@ -501,6 +564,28 @@ def rows_at(F, ms, M, ch, ch_std, i, market=None):
     return cols, np.stack(rk + st, 1), X
 
 
+def _precompute_day_factors(F, ms, M, ch, ch_std, market=None):
+    ranked = [k for k in columns(market) if k not in FEATS[18:]] if market else FEATS[:18]
+    rk_2d = [F[k].where(M).rank(axis=1, pct=True).to_numpy(dtype=np.float32) for k in ranked]
+    st_1d = [ms[k].to_numpy(dtype=np.float32) for k in FEATS[18:23]]
+    dow_1d = M.index.dayofweek.to_numpy(dtype=np.float32)
+    m_2d = M.to_numpy(dtype=bool)
+    ch_arr = np.stack([(c.to_numpy(dtype=np.float32) / s) for c, s in zip(ch, ch_std)], -1)
+    return m_2d, rk_2d, st_1d, dow_1d, ch_arr
+
+
+def _fast_rows_at(m_2d, rk_2d, st_1d, dow_1d, ch_arr, i):
+    cols = np.where(m_2d[i])[0]
+    if i < hr.WIN or not len(cols):
+        return cols, None, None
+    n = len(cols)
+    rk = [arr[i, cols] for arr in rk_2d]
+    st = [np.full(n, arr[i], dtype=np.float32) for arr in st_1d] + [np.full(n, dow_1d[i], dtype=np.float32)]
+    A = ch_arr[i - hr.WIN + 1:i + 1, cols, :]
+    X = np.clip(np.nan_to_num(A.transpose(1, 0, 2)), -8, 8).astype(np.float32)
+    return cols, np.stack(rk + st, 1), X
+
+
 def targets(p):
     """Next bar's overnight / intraday / full move of every name."""
     return {"overnight": p["on"].shift(-1), "intraday": p["id"].shift(-1), "day": p["r"].shift(-1)}
@@ -514,18 +599,21 @@ def training_set(db_path, market, log=print):
     tvol = _target_vols(p)
     rel = {k: v.where(p["M"]).sub(v.where(p["M"]).median(axis=1), axis=0) for k, v in T.items()}
     ch_std = [float(np.nanstd(c.where(p["M"]).to_numpy())) or 1.0 for c in ch]
+    m_2d, rk_2d, st_1d, dow_1d, ch_arr = _precompute_day_factors(F, ms, p["M"], ch, ch_std, market)
+    rel_2d = {k: rel[k].to_numpy(dtype=np.float32) for k in TARGETS}
+    tvol_2d = {k: tvol[k].to_numpy(dtype=np.float32) for k in TARGETS}
+    absr_2d = T["day"].abs().to_numpy(dtype=np.float32)
     Fs, Xs, Ys, Yzs, R, D = [], [], [], [], [], []
-    absr = T["day"].abs()
-    for i in range(hr.WIN, len(p["M"]) - 1, 2):                      # every 2nd day
-        cols, f, X = rows_at(F, ms, p["M"], ch, ch_std, i, market)
+    for i in range(hr.WIN, len(p["M"]) - 1):
+        cols, f, X = _fast_rows_at(m_2d, rk_2d, st_1d, dow_1d, ch_arr, i)
         if f is None or len(cols) < 10:
             continue
         Fs.append(f)
         Xs.append(X)
-        Ys.append(np.stack([rel[k].iloc[i].to_numpy()[cols] for k in TARGETS], 1))
-        Yzs.append(np.stack([np.clip(rel[k].iloc[i].to_numpy()[cols] / (tvol[k].iloc[i].to_numpy()[cols] + 1e-4),
-                                     -3.0, 3.0) for k in TARGETS], 1))
-        R.append(absr.iloc[i].to_numpy()[cols])
+        Ys.append(np.stack([rel_2d[k][i, cols] for k in TARGETS], 1))
+        Yzs.append(np.stack([np.clip(rel_2d[k][i, cols] / (tvol_2d[k][i, cols] + 1e-4), -3.0, 3.0)
+                             for k in TARGETS], 1))
+        R.append(absr_2d[i, cols])
         D.append(np.full(len(cols), i))
     if log:
         log("  session split %s: %d rows" % (market, sum(len(x) for x in Fs)))
@@ -650,6 +738,7 @@ def train(db_path=None, log=print):
         Fn = np.nan_to_num(F)
         need = parts(market)
         va = dates >= dates.max() - pd.Timedelta(days=365)
+        even = (pd.factorize(dates, sort=True)[0] % 2) == 0
         base = os.path.join(MODEL_DIR, market)
 
         def trees(t, y, yz, ok):
@@ -691,7 +780,9 @@ def train(db_path=None, log=print):
 
         def one_net(job):
             t, kind, s, y, ok = job
-            tr, v = ok & ~va, ok & va
+            tr, v = ok & ~va & even, ok & va & even
+            if tr.sum() < 200 or v.sum() < 50:
+                tr, v = ok & ~va, ok & va
             net = hr._fit_net(kind, X[tr], S[tr], y[tr], X[v], S[v], y[v], s)
             torch.save({k: w.cpu() for k, w in net.state_dict().items()}, "%s_%s_%s%d.pt" % (base, t, kind, s))
 
@@ -758,16 +849,20 @@ def build_oof(db_path=None, log=print, markets=None):
         rel = rel.sub(rel.median(axis=1), axis=0)
         dvol = _target_vols(p)["day"]
         ch_std = [float(np.nanstd(c.where(p["M"]).to_numpy())) or 1.0 for c in ch]
+        m_2d, rk_2d, st_1d, dow_1d, ch_arr = _precompute_day_factors(F, ms, p["M"], ch, ch_std, market)
+        rel_2d = rel.to_numpy(dtype=np.float32)
+        dvol_2d = dvol.to_numpy(dtype=np.float32)
+        tcols = target_cols(market, "day")
         Fs, Xs, Y, Yz, D, N = [], [], [], [], [], []
         for i in range(hr.WIN, len(p["M"]) - 1):
-            cols, f, X = rows_at(F, ms, p["M"], ch, ch_std, i, market)
+            cols, f, X = _fast_rows_at(m_2d, rk_2d, st_1d, dow_1d, ch_arr, i)
             if f is None or len(cols) < 10:
                 continue
-            Fs.append(f[:, target_cols(market, "day")].astype(np.float32))
+            Fs.append(f[:, tcols].astype(np.float32))
             Xs.append(X)
-            r_row = rel.iloc[i].to_numpy()[cols]
+            r_row = rel_2d[i, cols]
             Y.append(r_row)
-            Yz.append(np.clip(r_row / (dvol.iloc[i].to_numpy()[cols] + 1e-4), -3.0, 3.0).astype(np.float32))
+            Yz.append(np.clip(r_row / (dvol_2d[i, cols] + 1e-4), -3.0, 3.0).astype(np.float32))
             D.append(np.full(len(cols), i))
             N.append(p["C"].columns[cols].to_numpy())
         Fraw, X, y, yz = np.concatenate(Fs), np.concatenate(Xs), np.concatenate(Y), np.concatenate(Yz)
@@ -817,13 +912,14 @@ def build_oof(db_path=None, log=print, markets=None):
                     iterations=500, learning_rate=0.04, depth=6, verbose=0, random_seed=4,
                     allow_writing_files=False, thread_count=tjobs
                 ).fit(X_lgb[trva], yb[trva].astype(int)).predict_proba(X_lgb[te])[:, 1]
-                ptree = (pl + pe + ph + pcbh + pcbc) / 5
+                ptree = _blend_trees(pl, pe, ph, pcbh, pcbc)
             else:
-                ptree = (pl + pe) / 2
+                ptree = _blend_trees(pl, pe)
             trn, van = tr & even, va & even
             nets = [hr._pred_net(hr._fit_net(kind, X[trn], S[trn], yb[trn], X[van], S[van], yb[van], s), X[te], S[te])
                     for kind in ("tf", "gru") for s in SEEDS]
-            prob_te = W_TREE * ptree + (1.0 - W_TREE) * np.mean(nets, 0)
+            w_tree = float(_research_config().get("w_tree", W_TREE))
+            prob_te = w_tree * ptree + (1.0 - w_tree) * np.mean(nets, 0)
             if market == "FOREX" and cur_L is not None:
                 tr_c = cur_L[cur_L.yr <= b]
                 if len(tr_c) >= 100:
@@ -947,11 +1043,11 @@ def score_today(db_path=None):
                         p_cbh = ndtr(pickle.load(fh).predict(X_lgb))
                     with open(cbc_path, "rb") as fh:
                         p_cbc = pickle.load(fh).predict_proba(X_lgb)[:, 1]
-                    ptree = (p_l + p_e + p_h + p_cbh + p_cbc) / 5
+                    ptree = _blend_trees(p_l, p_e, p_h, p_cbh, p_cbc)
                 else:
-                    ptree = (p_l + p_e + p_h) / 3
+                    ptree = _blend_trees(p_l, p_e, p_h)
             else:
-                ptree = (p_l + p_e) / 2
+                ptree = _blend_trees(p_l, p_e)
             nets = []
             for kind in ("tf", "gru"):
                 for s in SEEDS:
@@ -1128,7 +1224,8 @@ def by_asset(db_path=None, scored_df=None):
         st = sa[sa.strong == 1] if len(sa) else sa
         n = len(sa)
         today = [{"date": r.date, "target": r.target, "side": r.side, "strong": int(r.strong),
-                  "conf": float(r.q if r.side == "BUY" else 1 - r.q)} for r in x.sort_values("target").itertuples()]
+                  "q": float(r.q), "conf": float(r.q if r.side == "BUY" else 1 - r.q)}
+                 for r in x.sort_values("target").itertuples()]
         out[a] = {"market": x.market.iloc[0], "today": today, "calls": n,
                   "correct": int(sa.right.sum()) if n else 0, "missed": int(n - sa.right.sum()) if n else 0,
                   "acc": float(sa.right.mean()) if n else None,

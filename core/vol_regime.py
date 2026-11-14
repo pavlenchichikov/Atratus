@@ -29,6 +29,7 @@ from contextlib import closing
 
 import numpy as np
 import pandas as pd
+from scipy.special import ndtr
 
 from core import hybrid_rank as hr
 
@@ -38,7 +39,7 @@ TABLE = "vol_regime_log"
 VERSION = 2
 H = 5
 REFIT_DAYS = 30
-STEP = 3                       # every 3rd day in training
+STEP = 2                       # every 2nd day in training
 ROUGH, CALM = 0.65, 0.35       # probability bands shown as rough / calm
 GROUPS = ("US", "EU", "RUS", "ETFS", "INDICES", "FOREX", "COMMOD", "CRYPTO")
 GROUP_FEATS = ["grp_d1", "grp_d5", "grp_d22", "grp_dpk", "grp_hot", "rel_d5"]
@@ -102,6 +103,8 @@ def features(d, grp, vix=None):
     f["dow"] = d.index.dayofweek
     nxt = sum(r2.shift(-k) for k in range(1, H + 1)) / H
     f["y"] = (lg(nxt) > med).astype(float).where(nxt.notna() & med.notna())
+    z = ((lg(nxt) - med) / (f.lrv5.rolling(66, min_periods=22).std() + 1e-4)).clip(-3.0, 3.0)
+    f["z"] = z.where(nxt.notna() & med.notna())
     return f.replace([np.inf, -np.inf], np.nan)
 
 
@@ -149,22 +152,31 @@ def train(db_path=None, log=print):
     X = _attach_group_vol(pd.concat(parts, ignore_index=True))
     y = X.y.astype(int)
     m_lgb = lgb.LGBMClassifier(
-        n_estimators=450, learning_rate=0.04, num_leaves=63, min_child_samples=400,
-        subsample=0.75, subsample_freq=1, colsample_bytree=0.75, verbose=-1,
-        n_jobs=hr.READERS, random_state=0,
+        n_estimators=500, learning_rate=0.03, num_leaves=31, min_child_samples=60,
+        subsample=0.8, subsample_freq=1, colsample_bytree=0.7, reg_lambda=3.0,
+        class_weight="balanced", verbose=-1, n_jobs=hr.READERS, random_state=0,
     ).fit(X[FEATS], y)
     m_cb = CatBoostClassifier(
-        iterations=600, learning_rate=0.05, depth=6, verbose=0,
+        iterations=600, learning_rate=0.04, depth=6, l2_leaf_reg=5.0,
+        auto_class_weights="Balanced", verbose=0,
         random_seed=1, allow_writing_files=False, thread_count=hr.READERS,
     ).fit(X[FEATS], y)
+    ok_z = X["z"].notna().to_numpy()
+    m_hub = lgb.LGBMRegressor(
+        objective="huber", alpha=1.0, n_estimators=500, learning_rate=0.03, num_leaves=31,
+        min_child_samples=60, subsample=0.8, subsample_freq=1, colsample_bytree=0.7,
+        reg_lambda=3.0, verbose=-1, n_jobs=hr.READERS, random_state=2,
+    ).fit(X.loc[ok_z, FEATS], X.loc[ok_z, "z"])
     os.makedirs(MODEL_DIR, exist_ok=True)
     with open(os.path.join(MODEL_DIR, "lgb.txt"), "w", encoding="utf-8") as fh:   # non-ASCII repo path
         fh.write(m_lgb.booster_.model_to_string())
+    with open(os.path.join(MODEL_DIR, "hub.txt"), "w", encoding="utf-8") as fh:
+        fh.write(m_hub.booster_.model_to_string())
     with open(os.path.join(MODEL_DIR, "cb.pkl"), "wb") as fh:
         pickle.dump(m_cb, fh)
     with open(os.path.join(MODEL_DIR, "meta.json"), "w", encoding="utf-8") as fh:
         json.dump({"version": VERSION, "trained": dt.date.today().isoformat(), "rows": len(X),
-                   "base_rate": float(X.y.mean()), "features": FEATS, "has_cb": True}, fh)
+                   "base_rate": float(X.y.mean()), "features": FEATS, "has_cb": True, "has_hub": True}, fh)
     if log:
         log("  vol regime v%d trained on %d rows, rough-week base rate %.1f%%" % (VERSION, len(X), X.y.mean() * 100))
 
@@ -182,6 +194,8 @@ def stale(meta=None):
     if meta is None or meta.get("version", 1) < VERSION:
         return True
     if meta.get("has_cb") and not os.path.exists(os.path.join(MODEL_DIR, "cb.pkl")):
+        return True
+    if meta.get("has_hub") and not os.path.exists(os.path.join(MODEL_DIR, "hub.txt")):
         return True
     return (dt.date.today() - dt.date.fromisoformat(meta["trained"])).days > REFIT_DAYS
 
@@ -201,9 +215,14 @@ def _predict_probs(X_feat, meta):
     with open(os.path.join(MODEL_DIR, "lgb.txt"), encoding="utf-8") as fh:
         p_lgb = lgb.Booster(model_str=fh.read()).predict(X_feat[cols].to_numpy())
     cb_path = os.path.join(MODEL_DIR, "cb.pkl")
+    hub_path = os.path.join(MODEL_DIR, "hub.txt")
     if meta.get("has_cb") and os.path.exists(cb_path):
         with open(cb_path, "rb") as fh:
             p_cb = pickle.load(fh).predict_proba(X_feat[cols])[:, 1]
+        if meta.get("has_hub") and os.path.exists(hub_path):
+            with open(hub_path, encoding="utf-8") as fh:
+                p_hub = ndtr(lgb.Booster(model_str=fh.read()).predict(X_feat[cols].to_numpy()))
+            return 0.40 * p_lgb + 0.40 * p_cb + 0.20 * p_hub
         return 0.5 * (p_lgb + p_cb)
     return p_lgb
 

@@ -353,10 +353,15 @@ def run_sessions_radar(names=None):
     target_names = set(all_names)
     day_df = today_df[today_df.target == "day"]
     day_map = {r.asset: r for r in day_df.itertuples()}
+    picked = ss.apply_rules(today_df)
+    strong_map = {(c[3], c[2]): c[4] for c in picked}
+    on_map = {r.asset: r for r in today_df[today_df.target == "overnight"].itertuples()}
+    intra_map = {r.asset: r for r in today_df[today_df.target == "intraday"].itertuples()}
 
     results = {}
     logged = 0
     bar_dates = {}
+    pending_updates = []
 
     for name in target_names:
         row = day_map.get(name)
@@ -378,7 +383,31 @@ def run_sessions_radar(names=None):
             display_sig = "EXIT"
         else:
             if row:
-                sig = ss.call_side(row.market, row.target, row.q)
+                sig = ss.high_conviction_side(
+                    row.market,
+                    row.target,
+                    row.q,
+                    strong=int((name, "day") in strong_map),
+                    side=strong_map.get((name, "day")),
+                )
+                if sig == "WAIT" and name in on_map:
+                    on_r = on_map[name]
+                    sig = ss.high_conviction_side(
+                        on_r.market,
+                        "overnight",
+                        on_r.q,
+                        strong=int((name, "overnight") in strong_map),
+                        side=strong_map.get((name, "overnight")),
+                    )
+                if sig == "WAIT" and name in intra_map:
+                    in_r = intra_map[name]
+                    sig = ss.high_conviction_side(
+                        in_r.market,
+                        "intraday",
+                        in_r.q,
+                        strong=int((name, "intraday") in strong_map),
+                        side=strong_map.get((name, "intraday")),
+                    )
                 display_sig = sig
             else:
                 sig = "WAIT"
@@ -407,6 +436,7 @@ def run_sessions_radar(names=None):
                                timing_reason=st.get("label"),
                                model_version="session_v4",
                                date=bar_date)
+                pending_updates.append((sig, prob, sig, act or None, st.get("label"), bar_date, name))
                 logged += 1
                 bar_dates[name] = bar_date
                 if issues_levels(act):
@@ -414,6 +444,19 @@ def run_sessions_radar(names=None):
                 log_intraday_reach(name)
             except Exception as e:
                 logger.debug("Log prediction failed for %s: %s", name, e)
+
+    if _do_log and pending_updates:
+        try:
+            with engine.begin() as conn:
+                for row_args in pending_updates:
+                    conn.exec_driver_sql(
+                        "UPDATE prediction_log SET signal=?, probability=?, sig_shown=?, timing_action=?, "
+                        "timing_reason=? WHERE date=? AND asset=? AND actual_next_ret IS NULL "
+                        "AND model_version='session_v4'",
+                        row_args,
+                    )
+        except Exception as e:
+            logger.debug("Pending session_v4 update failed: %s", e)
 
     if _do_log and bar_dates:
         _journal_recommendations(bar_dates)

@@ -237,7 +237,7 @@ def combine(frame, p_lgb, p_et, p_net, p_hub=None, p_cb=None):
         r5 = frame.r5.fillna(frame.groupby(key).r5.transform("median"))
         r5_term = w_r5 * r(r5.to_numpy())
     if p_hub is not None and p_cb is not None:
-        trees = 0.25 * (r(p_lgb) + r(p_et) + r(p_hub) + r(p_cb))
+        trees = 0.35 * r(p_lgb) + 0.05 * r(p_et) + 0.30 * r(p_hub) + 0.30 * r(p_cb)
         return 1.25 * trees + 0.75 * r(p_net) + w_near * r(near.to_numpy()) + r5_term
     trees = 0.5 * (r(p_lgb) + r(p_et))
     return trees + r(p_net) + w_near * r(near.to_numpy()) + r5_term
@@ -337,7 +337,7 @@ def _asset_windows(args):
     ft = _factor_table(d)
     f_arr = ft.to_numpy(float)
     Xs, rows = [], []
-    for i in np.where(d.index.dayofweek == 4)[0]:
+    for i in np.where(d.index.dayofweek.isin([1, 4]))[0]:
         if not np.isfinite(fwd[i]) or abs(fwd[i]) > 1:
             continue
         w = window(d, i)
@@ -401,7 +401,7 @@ def train(db_path=None, log=print):
 
     def trees():
         import lightgbm as lgb
-        from catboost import CatBoostRegressor
+        from catboost import CatBoostClassifier, CatBoostRegressor
         from sklearn.ensemble import ExtraTreesClassifier
         booster = lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=31, min_child_samples=400,
                                      subsample=0.8, subsample_freq=1, colsample_bytree=0.5, verbose=-1,
@@ -424,6 +424,11 @@ def train(db_path=None, log=print):
                                    F, z_rel)
         with open(os.path.join(MODEL_DIR, "cb.pkl"), "wb") as fh:
             pickle.dump(cb, fh)
+        cbc = CatBoostClassifier(iterations=500, learning_rate=0.04, depth=6, l2_leaf_reg=5.0,
+                                 verbose=0, random_seed=4, allow_writing_files=False, thread_count=tree_jobs).fit(
+                                     F, y.astype(int))
+        with open(os.path.join(MODEL_DIR, "cbc.pkl"), "wb") as fh:
+            pickle.dump(cbc, fh)
         return "trees"
 
     va = (dates >= dates.max() - pd.Timedelta(days=365))
@@ -508,11 +513,17 @@ def score_today(db_path=None):
     p_h = p_c = None
     hub_path = os.path.join(MODEL_DIR, "hub.txt")
     cb_path = os.path.join(MODEL_DIR, "cb.pkl")
+    cbc_path = os.path.join(MODEL_DIR, "cbc.pkl")
     if os.path.exists(hub_path) and os.path.exists(cb_path):
         with open(hub_path, encoding="utf-8") as fh:
             p_h = ndtr(lgb.Booster(model_str=fh.read()).predict(F))
         with open(cb_path, "rb") as fh:
             p_c = ndtr(pickle.load(fh).predict(F))
+        if os.path.exists(cbc_path):
+            with open(cbc_path, "rb") as fh:
+                p_cc = pickle.load(fh).predict_proba(F)[:, 1]
+            rk_cb = lambda v: pd.Series(v, index=df.index).groupby([df["date"], df["grp"]]).rank(pct=True).to_numpy()
+            p_c = 0.5 * rk_cb(p_c) + 0.5 * rk_cb(p_cc)
     probs = []
     for kind, seeds in (("tf", TF_SEEDS), ("gru", GRU_SEEDS)):
         ps = []

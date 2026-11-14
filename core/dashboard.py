@@ -211,17 +211,54 @@ def resolve_session_signal(asset, session_timing_map, session_assets_map,
         prob = 0.50
     else:
         if day_call:
-            primary_sig = day_call.get("side", "WAIT")
-            badge = primary_sig
-            actionable = bool(day_call.get("strong"))
-            prob = float(day_call["conf"]) if day_call.get("conf") is not None else None
+            mkt = sa.get("market")
+            if mkt and "q" in day_call:
+                from core import session_split as ss
+
+                hc_sig = ss.high_conviction_side(
+                    mkt,
+                    day_call.get("target", "day"),
+                    day_call["q"],
+                    strong=day_call.get("strong", 0),
+                    side=day_call.get("side"),
+                )
+                used_q = float(day_call["q"])
+                if hc_sig == "WAIT":
+                    for alt_c in today_calls:
+                        if alt_c is day_call or "q" not in alt_c:
+                            continue
+                        alt_sig = ss.high_conviction_side(
+                            mkt,
+                            alt_c.get("target", "day"),
+                            alt_c["q"],
+                            strong=alt_c.get("strong", 0),
+                            side=alt_c.get("side"),
+                        )
+                        if alt_sig in ("BUY", "SELL"):
+                            hc_sig = alt_sig
+                            used_q = float(alt_c["q"])
+                            break
+                primary_sig = hc_sig
+                badge = hc_sig
+                actionable = hc_sig in ("BUY", "SELL")
+                if hc_sig == "BUY":
+                    prob = used_q
+                elif hc_sig == "SELL":
+                    prob = 1.0 - used_q
+                else:
+                    prob = float(day_call["conf"]) if day_call.get("conf") is not None else 0.50
+            else:
+                primary_sig = day_call.get("side", "WAIT")
+                badge = primary_sig
+                actionable = bool(day_call.get("strong"))
+                prob = float(day_call["conf"]) if day_call.get("conf") is not None else None
         else:
             primary_sig = fallback_signal or "WAIT"
             badge = fallback_signal or "FLAT"
             actionable = False
             prob = fallback_prob
 
-    if day_call and day_call.get("conf") is not None:
+    if act in ("ENTER:+1", "ENTER:-1", "HOLD", "EXIT") and day_call and day_call.get("conf") is not None:
         prob = float(day_call["conf"])
 
     return {
