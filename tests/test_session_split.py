@@ -258,3 +258,33 @@ def test_high_conviction_side_gates_noisy_middle_and_flips_rus_top_tail():
     assert ss.high_conviction_side("CRYPTO", "day", 0.08) == "SELL"
     assert ss.high_conviction_side("US", "day", 0.60) == "WAIT"
     assert ss.high_conviction_side("US", "day", 0.60, strong=1, side="BUY") == "BUY"
+
+
+def test_research_config_overrides_cutoffs_rules_and_blend(tmp_path, monkeypatch):
+    import json
+
+    cfg = {
+        "w_tree_by_target": {"EU:day": 0.90},
+        "tree_weights_by_target": {"EU:day": [0.40, 0.00, 0.20, 0.20, 0.20]},
+        "rank_cutoffs": {"EU:day": 0.25},
+        "rule_overrides": {
+            "EU:overnight:BUY": {"top": 0.05, "filter": "not_calm", "min_z": 1.3},
+            "US:overnight:BUY": {"top": 0.10, "filter": "calm_small"},
+        },
+    }
+    monkeypatch.setattr(ss, "MODEL_DIR", str(tmp_path))
+    (tmp_path / "research_config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    assert ss._effective_w_tree("EU", "day") == 0.90
+    assert ss._effective_w_tree("RUS", "day") == ss.W_TREE
+    assert ss.call_side("EU", "day", 0.30) == "BUY"
+    assert ss.call_side("EU", "day", 0.20) == "SELL"
+    p_l, p_e, p_h, p_cbh, p_cbc = (np.array([v]) for v in (0.8, 0.1, 0.6, 0.7, 0.9))
+    b = ss._blend_trees(p_l, p_e, p_h, p_cbh, p_cbc, market="EU", target="day")
+    assert abs(float(b[0]) - (0.4 * 0.8 + 0.2 * 0.6 + 0.2 * 0.7 + 0.2 * 0.9)) < 1e-12
+
+    eu = _today("EU", "overnight", calm=False)
+    eu["z"] = np.linspace(-1.5, 1.5, len(eu))
+    us = _today("US", "overnight", calm=True)
+    us["size_q"] = np.r_[np.full(len(us) - 1, 0.8), 0.2]
+    calls = ss.apply_rules(pd.concat([eu, us]))
+    assert [(c[1], c[3]) for c in calls] == [("EU", "S19"), ("US", "S19")]

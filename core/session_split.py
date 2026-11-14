@@ -126,9 +126,12 @@ def parts(market):
 
 
 def call_side(market, target, q):
-    """The every-name call: the market's side for the part, or BUY above the day's median rank / SELL below
+    """The every-name call: the market's side for the part, or BUY above the rank cutoff / SELL below
     where the part has no side that wins most of the time."""
-    return ("BUY" if q > 0.5 else "SELL") if (market, target) in BY_RANK else SIDE[(market, target)]
+    if (market, target) in BY_RANK:
+        cut = float((_research_config().get("rank_cutoffs") or {}).get(f"{market}:{target}", 0.5))
+        return "BUY" if q > cut else "SELL"
+    return SIDE[(market, target)]
 
 
 def high_conviction_side(market, target, q, strong=0, side=None):
@@ -195,7 +198,7 @@ HISTORY_DAYS = 700              # bars read to score today (rolling windows reac
 VERSION = 4                     # input set of the saved models; another version needs a refit
 W_TREE = 0.75                   # tree-vs-net blend weight verified across all 6 markets on 2016-21 & 2022-26
 TREE_WEIGHTS = (0.30, 0.05, 0.25, 0.20, 0.20)
-HUBER_MARKETS = {"RUS", "EU", "US", "COMMOD", "CRYPTO"}
+HUBER_MARKETS = {"RUS", "EU", "US", "COMMOD", "CRYPTO", "FOREX"}
 INTRA_DB = os.path.join(hr.BASE_DIR, "intraday.db")
 RANGE = ["hl1", "hl20", "hl1_20", "clv1", "clv5", "opos1", "ushadow", "lshadow"]
 PERSIST = ["on120", "id120", "on250", "id250", "onup250"]
@@ -491,8 +494,8 @@ def target_cols(market, target):
 
 def _tree_inputs(Ft, market):
     """(X_lgb, X_et) for a target's feature slice Ft = F[:, target_cols(market, t)]: keeps native NaN in ranked
-    columns for LightGBM and neutral 0.5 median rank for ExtraTrees on HUBER_MARKETS (0.0 on state cols and FOREX)."""
-    if market not in HUBER_MARKETS:
+    columns for LightGBM and neutral 0.5 median rank for ExtraTrees on non-FOREX markets (0.0 on state cols and FOREX)."""
+    if market == "FOREX" or market not in HUBER_MARKETS:
         Fn = np.nan_to_num(Ft)
         return Fn, Fn
     X_lgb = Ft.copy()
@@ -502,10 +505,25 @@ def _tree_inputs(Ft, market):
     return X_lgb, X_et
 
 
-def _blend_trees(p_l, p_e, p_h=None, p_cbh=None, p_cbc=None):
+def _effective_w_tree(market=None, target=None):
+    """Tree-vs-net blend weight, optionally tuned per (market, target) in research_config.json."""
+    cfg = _research_config()
+    if market and target:
+        by_t = cfg.get("w_tree_by_target") or {}
+        if f"{market}:{target}" in by_t:
+            return float(by_t[f"{market}:{target}"])
+    return float(cfg.get("w_tree", W_TREE))
+
+
+def _blend_trees(p_l, p_e, p_h=None, p_cbh=None, p_cbc=None, market=None, target=None):
     """Weighted ensemble of tree heads down-weighting noisy ExtraTrees in favor of gradient-boosted heads."""
     if p_h is not None and p_cbh is not None and p_cbc is not None:
-        w0, w1, w2, w3, w4 = TREE_WEIGHTS
+        tw = TREE_WEIGHTS
+        if market and target:
+            ov = (_research_config().get("tree_weights_by_target") or {}).get(f"{market}:{target}")
+            if ov and len(ov) == 5:
+                tw = tuple(float(x) for x in ov)
+        w0, w1, w2, w3, w4 = tw
         return w0 * p_l + w1 * p_e + w2 * p_h + w3 * p_cbh + w4 * p_cbc
     if p_h is not None:
         return 0.45 * p_l + 0.10 * p_e + 0.45 * p_h
@@ -795,12 +813,11 @@ def train(db_path=None, log=print):
                 y = (Y[:, k] > 0).astype(np.float32)
                 futs.append(tree_pool.submit(trees, t, y, Yz[:, k], ok))
                 jobs += [(t, kind, s, y, ok) for kind in ("tf", "gru") for s in SEEDS]
-            if any(f_ in ("small_move", "big_move") for m_, _, _, f_ in RULES if m_ == market):
-                ok = ~np.isnan(R)
-                futs.append(tree_pool.submit(lambda: _save_booster(lgb.LGBMRegressor(
-                    n_estimators=250, learning_rate=0.05, num_leaves=31, min_child_samples=1000, subsample=0.7,
-                    subsample_freq=1, verbose=-1, n_jobs=max(1, hr.CORES - 1)).fit(Fn[ok], np.log(R[ok] + 1e-4)),
-                    base + "_size.txt")))
+            ok_r = ~np.isnan(R)
+            futs.append(tree_pool.submit(lambda: _save_booster(lgb.LGBMRegressor(
+                n_estimators=250, learning_rate=0.05, num_leaves=31, min_child_samples=1000, subsample=0.7,
+                subsample_freq=1, verbose=-1, n_jobs=max(1, hr.CORES - 1)).fit(Fn[ok_r], np.log(R[ok_r] + 1e-4)),
+                base + "_size.txt")))
             with ThreadPoolExecutor(hr.NET_SLOTS) as net_pool:
                 list(net_pool.map(one_net, jobs))
             for f_ in futs:
@@ -912,13 +929,13 @@ def build_oof(db_path=None, log=print, markets=None):
                     iterations=500, learning_rate=0.04, depth=6, verbose=0, random_seed=4,
                     allow_writing_files=False, thread_count=tjobs
                 ).fit(X_lgb[trva], yb[trva].astype(int)).predict_proba(X_lgb[te])[:, 1]
-                ptree = _blend_trees(pl, pe, ph, pcbh, pcbc)
+                ptree = _blend_trees(pl, pe, ph, pcbh, pcbc, market=market, target="day")
             else:
-                ptree = _blend_trees(pl, pe)
+                ptree = _blend_trees(pl, pe, market=market, target="day")
             trn, van = tr & even, va & even
             nets = [hr._pred_net(hr._fit_net(kind, X[trn], S[trn], yb[trn], X[van], S[van], yb[van], s), X[te], S[te])
                     for kind in ("tf", "gru") for s in SEEDS]
-            w_tree = float(_research_config().get("w_tree", W_TREE))
+            w_tree = _effective_w_tree(market, "day")
             prob_te = w_tree * ptree + (1.0 - w_tree) * np.mean(nets, 0)
             if market == "FOREX" and cur_L is not None:
                 tr_c = cur_L[cur_L.yr <= b]
@@ -1043,18 +1060,18 @@ def score_today(db_path=None):
                         p_cbh = ndtr(pickle.load(fh).predict(X_lgb))
                     with open(cbc_path, "rb") as fh:
                         p_cbc = pickle.load(fh).predict_proba(X_lgb)[:, 1]
-                    ptree = _blend_trees(p_l, p_e, p_h, p_cbh, p_cbc)
+                    ptree = _blend_trees(p_l, p_e, p_h, p_cbh, p_cbc, market=market, target=t)
                 else:
-                    ptree = _blend_trees(p_l, p_e, p_h)
+                    ptree = _blend_trees(p_l, p_e, p_h, market=market, target=t)
             else:
-                ptree = _blend_trees(p_l, p_e)
+                ptree = _blend_trees(p_l, p_e, market=market, target=t)
             nets = []
             for kind in ("tf", "gru"):
                 for s in SEEDS:
                     net = hr._make(kind, S.shape[1])
                     net.load_state_dict(torch.load("%s_%s_%s%d.pt" % (base, t, kind, s), map_location="cpu"))
                     nets.append(hr._pred_net(net.eval(), X, S))
-            w_tree = float(_research_config().get("w_tree", W_TREE))
+            w_tree = _effective_w_tree(market, t)
             prob = w_tree * ptree + (1.0 - w_tree) * np.mean(nets, 0)
             rank_of = prob
             if market == "FOREX" and os.path.exists(base + "_cur_lgb.txt"):
@@ -1074,18 +1091,27 @@ def score_today(db_path=None):
 def apply_rules(today):
     """The calls of RULES on a score_today frame: list of (date, market, target, asset, side, prob, q)."""
     calls = []
+    overrides = _research_config().get("rule_overrides") or {}
     for market, t, side, flt in RULES:
         d = today[(today.market == market) & (today.target == t)]
         if d.empty:
             continue
-        top = RULE_TOP.get((market, t, side), TOP)
+        ov = overrides.get(f"{market}:{t}:{side}") or {}
+        top = float(ov.get("top", RULE_TOP.get((market, t, side), TOP)))
+        eflt = ov.get("filter", flt)
         pick = d.q > 1 - top if side == "BUY" else d.q <= top
-        if flt == "small_move":
+        if eflt == "small_move":
             pick &= d.size_q < 1 / 3
-        elif flt == "big_move":
+        elif eflt == "big_move":
             pick &= d.size_q > 2 / 3
-        elif flt == "calm_market":
+        elif eflt == "calm_market":
             pick &= d.calm.astype(bool)
+        elif eflt == "not_calm":
+            pick &= ~d.calm.astype(bool)
+        elif eflt == "calm_small":
+            pick &= d.calm.astype(bool) & (d.size_q < 0.5)
+        if ov.get("min_z") is not None and "z" in d.columns:
+            pick &= d.z.abs() >= float(ov["min_z"])
         calls += [(str(pd.Timestamp(r.date).date()), market, t, r.asset, side, float(r.prob), float(r.q))
                   for r in d[pick].itertuples()]
     return calls
