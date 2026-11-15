@@ -280,7 +280,7 @@ def resolve_session_signal(asset, session_timing_map, session_assets_map,
     }
 
 
-@ttl_cache(60, stale_ok=True)
+@ttl_cache(1800, stale_ok=True)
 def resolved_signals(db_path=None):
     """Latest signals with cross-sectional session timing and consensus resolved.
     Unified canonical signals for radar, /api/signals and asset cards."""
@@ -401,7 +401,7 @@ def market_breadth():
     return counts
 
 
-@ttl_cache(300)
+@ttl_cache(300, stale_ok=True)
 def top_leaderboard(days=30, limit=8):
     """Top assets by live accuracy (records); empty list on no data."""
     try:
@@ -465,6 +465,7 @@ def sentiment_label(score):
     return "Extreme Greed"
 
 
+@ttl_cache(300, stale_ok=True)
 def market_sentiment():
     """Composite Fear/Greed reading plus the components that drove it."""
     regime = global_regime()
@@ -1504,10 +1505,18 @@ def hourly_for_asset(asset, limit=20):
 @ttl_cache(300, stale_ok=True)
 def confluence_signals(db_path=None):
     """High-conviction cross-model confluence signals combining session split, hybrid rank, vol regime, and 1H execution."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_confluence_signals_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
     try:
         from core import confluence_engine
-        return confluence_engine.get_high_conviction_confluence(db_path)
+        res = confluence_engine.get_high_conviction_confluence(path)
     except Exception:
-        return {"signals": [], "high_conviction": [], "market_storm": False, "total": 0}
+        res = {"signals": [], "high_conviction": [], "market_storm": False, "total": 0}
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 

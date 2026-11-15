@@ -121,16 +121,16 @@ def _warm_heavy_pages():
             lambda: dashboard.portfolio_manager(track_record.DB_PATH),
             _warm_ta_found)
 
-    def _warm_news():
-        run(lambda: dashboard.news_digest(lang="all", category="all"))
+    # Defer Tier 2 so the first browser request to / or /sessions has full GIL & SQLite bandwidth.
+    import time
+    time.sleep(3.0)
 
-    with ThreadPoolExecutor(max_workers=5, thread_name_prefix="warm-heavy") as pool:
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="warm-heavy") as pool:
         futures = [
             pool.submit(_warm_recommendations),
             pool.submit(_warm_sessions_hybrid),
             pool.submit(_warm_levels_strength),
             pool.submit(_warm_sectors_correlations),
-            pool.submit(_warm_news),
         ]
         for f in futures:
             try:
