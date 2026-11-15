@@ -51,22 +51,8 @@ THRESHOLDS_PATH = os.path.join(MODEL_DIR, "tuned_thresholds.json")
 # MODEL_DIR like the two paths above.
 PAYOFF_STATS_PATH = os.path.join(BASE_DIR, "payoff_stats.json")
 
-def _warm_ta_found():
-    from core.ta import found
-    found.ISOLATE = True            # its passes run in a child process, not on the server's GIL
-    found.found_universe()          # starts the background pass and returns at once
-
-
 def _warm_heavy_pages():
-    """Compute the slow accessors once at startup, off the request path, so the
-    first visitor to /levels or /news does not wait tens of seconds for them.
-    From then on dashboard.ttl_cache(stale_ok=True) keeps them fresh behind the
-    page. Failures are left to the request that needs the value.
-    Tier 1 warms Radar accessors synchronously (~20 ms from disk cache);
-    Tier 2 warms remaining tabs concurrently across worker threads."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    from core import breadth, hybrid_rank
+    """Warm disk-cached accessors once at startup off the request path."""
 
     def run(*accessors):
         for warm in accessors:
@@ -96,47 +82,20 @@ def _warm_heavy_pages():
         dashboard.top_movers, dashboard.market_sentiment, dashboard.market_breadth,
         dashboard.top_leaderboard, dashboard.leaderboard_chance)
 
-    # Tier 2: Heavy tabs warmed in parallel
-    def _warm_recommendations():
+    # Tier 2: Only warm disk-cached tabs so background threads do not starve the GIL / SQLite.
+    # Uncached heavy analytics (/levels, /correlations, /ta) compute lazily on first visit.
+    def _warm_cached_tabs():
         run(lambda: dashboard.recommendations(track_record.DB_PATH),
-            lambda: dashboard.rl_recommendations(track_record.DB_PATH))
+            lambda: dashboard.rl_recommendations(track_record.DB_PATH),
+            lambda: dashboard.confluence_signals(track_record.DB_PATH),
+            lambda: dashboard.hybrid_rank(track_record.DB_PATH),
+            dashboard.vol_regime,
+            lambda: dashboard.rel_strength(track_record.DB_PATH),
+            lambda: dashboard.sector_momentum(db_path=track_record.DB_PATH))
 
-    def _warm_sessions_hybrid():
-        with hybrid_rank.bars_memo():
-            run(lambda: dashboard.session_split(track_record.DB_PATH),
-                lambda: dashboard.rel_model(track_record.DB_PATH),
-                lambda: dashboard.hybrid_rank(track_record.DB_PATH),
-                dashboard.vol_regime,
-                lambda: breadth.breadth(track_record.DB_PATH))
-
-    def _warm_levels_strength():
-        run(lambda: dashboard.rel_strength(track_record.DB_PATH),
-            lambda: dashboard.levels_sheet(_levels_equity(), db_path=track_record.DB_PATH))
-
-    def _warm_sectors_correlations():
-        run(lambda: dashboard.sector_momentum(db_path=track_record.DB_PATH),
-            lambda: dashboard.sector_heatmap(db_path=track_record.DB_PATH),
-            dashboard.correlation_stress, dashboard.correlation_heatmap,
-            dashboard.signal_noise, dashboard.ta_live_summary, dashboard.ta_summary,
-            lambda: dashboard.portfolio_manager(track_record.DB_PATH),
-            _warm_ta_found)
-
-    # Defer Tier 2 so the first browser request to / or /sessions has full GIL & SQLite bandwidth.
     import time
-    time.sleep(3.0)
-
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="warm-heavy") as pool:
-        futures = [
-            pool.submit(_warm_recommendations),
-            pool.submit(_warm_sessions_hybrid),
-            pool.submit(_warm_levels_strength),
-            pool.submit(_warm_sectors_correlations),
-        ]
-        for f in futures:
-            try:
-                f.result()
-            except Exception:
-                pass
+    time.sleep(2.0)
+    _warm_cached_tabs()
 
 
 @asynccontextmanager
