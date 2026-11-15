@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
@@ -96,6 +97,33 @@ def _warm_heavy_pages():
     import time
     time.sleep(2.0)
     _warm_cached_tabs()
+
+    # Tier 3: Pre-warm top actionable asset cards in the background so clicks open immediately.
+    try:
+        recs = dashboard.recommendations(track_record.DB_PATH) or {}
+        top_assets = [
+            a for a, r in sorted(recs.items(), key=lambda kv: (kv[1].get("rank", 9), kv[0]))[:12]
+        ]
+        for a in top_assets:
+            try:
+                dashboard.ta_asset_panel(a, db_path=track_record.DB_PATH)
+                dashboard.intraday_for_asset(a)
+            except Exception:
+                pass
+            time.sleep(0.05)
+    except Exception:
+        pass
+
+
+_ASSET_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="asset-panel")
+
+
+def _safe_future(fut, default=None):
+    """Return a future's value, falling back to `default` on any exception."""
+    try:
+        return fut.result()
+    except Exception:
+        return default
 
 
 @asynccontextmanager
@@ -987,6 +1015,8 @@ def asset_page(request: Request, name: str):
     name = name.upper()
     if name not in FULL_ASSET_MAP:
         raise HTTPException(404, f"Unknown asset: {name}")
+    fut_ta = _ASSET_POOL.submit(dashboard.ta_asset_panel, name)
+    fut_intra = _ASSET_POOL.submit(dashboard.intraday_for_asset, name)
     track = track_record.asset_track(name, limit=60)
     acc = track_record.asset_accuracy(name)
     # What this confidence has been worth here, rather than the confidence
@@ -1167,7 +1197,7 @@ def asset_page(request: Request, name: str):
     try:
         import intraday_fetch
         from core import recommendation
-        rec_now = recommendation.intraday_state(ticket, intraday_fetch.load(name)[-1:])
+        rec_now = recommendation.intraday_state(ticket, intraday_fetch.load_latest(name))
     except Exception:
         rec_now = None
     try:
@@ -1177,7 +1207,7 @@ def asset_page(request: Request, name: str):
         rec_journal = []
 
     try:
-        ta = dashboard.ta_asset_panel(name)
+        ta = fut_ta.result()
     except Exception:
         ta = None
 
@@ -1253,7 +1283,8 @@ def asset_page(request: Request, name: str):
         "quality": quality,
         "markers_json": json.dumps(markers),
         "guru": dashboard.guru_for_asset(name),
-        "intraday": dashboard.intraday_for_asset(name),
+        "intraday": _safe_future(fut_intra, {"status": "unavailable", "session": None,
+                                             "upper": None, "lower": None, "cutoff": None}),
         "clean_acc": ((dashboard.signal_noise() or {}).get("per_asset") or {}).get(name),
         "strength": dashboard.rel_strength()["rows"].get(name),
         "model_rank": dashboard.rel_model()["rows"].get(name),

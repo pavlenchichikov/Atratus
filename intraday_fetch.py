@@ -215,6 +215,24 @@ def load(asset, db_path=None):
         con.close()
 
 
+def load_latest(asset, db_path=None):
+    """Newest stored 1h bar for one asset as a 1-element list, or [] when absent."""
+    path = db_path or DB_PATH
+    if not os.path.exists(path):
+        return []
+    con = sqlite3.connect(path)
+    try:
+        if not con.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                           "AND name='bars_1h'").fetchone():
+            return []
+        con.row_factory = sqlite3.Row
+        row = con.execute("SELECT ts, open, high, low, close, volume FROM bars_1h "
+                          "WHERE asset = ? ORDER BY ts DESC LIMIT 1", (asset,)).fetchone()
+        return [dict(row)] if row is not None else []
+    finally:
+        con.close()
+
+
 MOEX_INDEX_URL = ("https://iss.moex.com/iss/engines/stock/markets/index/boards/SNDX/"
                   "securities/{sym}/candles.json?interval=60&from={start}&start={offset}")
 MOEX_START = "2015-01-01"

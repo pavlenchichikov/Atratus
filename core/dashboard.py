@@ -921,7 +921,7 @@ def intraday_quotes(asset):
         return []
 
 
-@ttl_cache(300)
+@ttl_cache(1800, stale_ok=True)
 def intraday_for_asset(asset):
     """Today's intraday levels and the odds of reaching them, or a status.
 

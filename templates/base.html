@@ -117,6 +117,15 @@
   <script src="/static/js/i18n.js"></script>
   <script>document.addEventListener("click", function (e) {
     document.querySelectorAll(".nav-more[open]").forEach(function (d) { if (!d.contains(e.target)) d.open = false; });
-  });</script>
+  });
+  (function () {
+    const prefetched = new Set();
+    document.addEventListener("mouseenter", function (e) {
+      const a = e.target && e.target.closest && e.target.closest('a[href^="/asset/"]');
+      if (!a || prefetched.has(a.pathname)) return;
+      prefetched.add(a.pathname);
+      fetch(a.pathname, { credentials: "same-origin" }).catch(function () {});
+    }, true);
+  })();</script>
 </body>
 </html>

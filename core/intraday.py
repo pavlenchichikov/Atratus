@@ -32,22 +32,28 @@ def sessionize(bars, tz_name):
     if df.empty:
         return df.assign(session=pd.Series(dtype=str), bar_idx=pd.Series(dtype=int),
                          is_last=pd.Series(dtype=bool))
-    df["ts"] = pd.to_datetime(df["ts"], utc=True)
+    try:
+        df["ts"] = pd.to_datetime(df["ts"], format="ISO8601", utc=True)
+    except (ValueError, TypeError):
+        df["ts"] = pd.to_datetime(df["ts"], utc=True)
     for c in _COLS[1:]:
         df[c] = pd.to_numeric(df[c], errors="coerce")
     df["volume"] = df["volume"].fillna(0.0)
     df = (df.dropna(subset=["open", "high", "low", "close"])
             .sort_values("ts").drop_duplicates("ts"))
-    df["session"] = df["ts"].dt.tz_convert(tz_name).dt.strftime("%Y-%m-%d")
+    local_ts = df["ts"].dt.tz_convert(tz_name)
+    df["session"] = local_ts.dt.strftime("%Y-%m-%d")
     if tz_name == MOEX_TZ:
         # MOEX weekend sessions run at about a third of the weekday range. Mixed
         # in, fit_k set k so the level is hit half the time ACROSS both, which
         # made it 0.58 on weekdays and 0.21 on weekends (181 names, 2026-09-19).
-        df = df[pd.to_datetime(df["session"]).dt.dayofweek < 5]
+        df = df[local_ts.dt.dayofweek < 5]
     size = df.groupby("session")["close"].transform("size")
-    df = df[size >= MIN_SESSION_BARS].reset_index(drop=True)
+    keep = size >= MIN_SESSION_BARS
+    df = df[keep].reset_index(drop=True)
+    size_kept = size[keep].reset_index(drop=True)
     df["bar_idx"] = df.groupby("session").cumcount()
-    df["is_last"] = df["bar_idx"] == df.groupby("session")["close"].transform("size") - 1
+    df["is_last"] = df["bar_idx"] == size_kept - 1
     return df
 
 

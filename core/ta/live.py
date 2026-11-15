@@ -60,14 +60,15 @@ def proven_events(db_path=None):
     return out
 
 
-def trend_panel(asset, db_path=None):
+def trend_panel(asset, db_path=None, df=None):
     """Every trend system and filter on this asset: today's state (side, since, the close
     that ends it) and the pooled verdict of its class (ALL when the class is too small)."""
     import ta_scan
     from core.ta import trend
     from core.ta.data_check import clean_parts
     with closing(sqlite3.connect(_db(db_path))) as con:
-        df = ta_scan._load(con, asset)
+        if df is None:
+            df = ta_scan._load(con, asset)
         try:
             stats = {(sc, sy): (k, sh, b, md, bmd, low, pr) for sc, sy, k, sh, b, md, bmd, low, pr in con.execute(
                 "SELECT scope, system, kind, sharpe, bench, maxdd, bench_maxdd, sharpe_low_cost, "
@@ -212,22 +213,25 @@ def asset_panel(asset, db_path=None):
                         out["nearest"][side] = (price, kind, held / n if n else None, plc)
     out["levels"].sort(key=lambda x: abs(x["price"] - close))
     # the card's own levels (with their proof flag by kind), not a second computation
-    ov = overlay_for(df, vol, {sig for (sig, _h) in proven}, with_levels=False, table=sig_table)
+    ov = overlay_for(df, vol, {sig for (sig, _h) in proven}, with_levels=False, table=sig_table, prepared=d)
     ov["levels"] = [{"price": lv_["price"], "label": lv_["label"], "proven": lv_["proven"]}
                     for lv_ in out["levels"]]
     out["overlay"] = ov
-    out["trend"] = trend_panel(asset, db_path)
+    if "df" in getattr(getattr(trend_panel, "__code__", None), "co_varnames", ()):
+        out["trend"] = trend_panel(asset, db_path, df=df)
+    else:
+        out["trend"] = trend_panel(asset, db_path)
     return out
 
 
 OVERLAY_BARS = 120
 
 
-def overlay_for(df, has_volume, proven, with_levels=True, table=None):
+def overlay_for(df, has_volume, proven, with_levels=True, table=None, prepared=None):
     """Levels within 3 ATR of the last close and recent events of proven signals."""
     from core.ta import levels as levels_mod
     from core.ta.indicators import atr
-    d = signals_mod.prepare(df).tail(TAIL)
+    d = (signals_mod.prepare(df) if prepared is None else prepared).tail(TAIL)
     out = {"levels": [], "events": []}
     if d.empty:
         return out
