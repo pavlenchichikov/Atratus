@@ -78,9 +78,32 @@ SESSION_DEFAULT_PARAMS = {
 }
 
 SESSION_ANCHORS = (
+    # Primary balanced long+short high-precision anchor (RUS)
+    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.40, "entry_margin_short": 0.44, "entry_margin_hi_taleb": 0.04,
+     "exit_hysteresis": -0.06, "flip_margin": 0.42, "short_mkt_max": -0.01, "long_mkt_min": -0.065,
+     "min_hold_days": 1, "max_hold_days": 2, "min_z_edge": 1.35},
+    # CRYPTO anchor
     {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.46, "entry_margin_short": 0.46, "exit_hysteresis": -0.05,
      "flip_margin": 0.44, "short_mkt_max": -0.005, "long_mkt_min": -0.08, "min_hold_days": 1, "max_hold_days": 6,
      "min_z_edge": 0.0},
+    # COMMOD anchor
+    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.4538, "entry_margin_short": 0.52, "entry_margin_hi_taleb": 0.0571,
+     "entry_margin_risky": 0.0134, "confirm_days": 2, "exit_hysteresis": 0.0725, "flip_margin": 0.3561,
+     "short_mkt_max": -0.0238, "long_mkt_min": -0.059, "min_hold_days": 5, "max_hold_days": 12,
+     "trail_atr": 5.0436, "min_z_edge": 0.3763},
+    # FOREX high-precision anchor
+    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.48, "entry_margin_short": 0.47, "exit_hysteresis": -0.02,
+     "flip_margin": 0.44, "short_mkt_max": -0.005, "long_mkt_min": -0.08, "min_hold_days": 1, "max_hold_days": 3,
+     "min_z_edge": 2.15},
+    # EU selective hold anchor
+    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.46, "entry_margin_short": 0.52, "exit_hysteresis": 0.06,
+     "flip_margin": 0.46, "short_mkt_max": -0.02, "long_mkt_min": -0.02, "min_hold_days": 12, "max_hold_days": 24,
+     "min_z_edge": 1.60},
+    # US selective hold anchor
+    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.45, "entry_margin_short": 0.52, "exit_hysteresis": 0.10,
+     "flip_margin": 0.48, "short_mkt_max": 0.0, "long_mkt_min": -0.08, "min_hold_days": 8, "max_hold_days": 22,
+     "min_z_edge": 1.20},
+    # Secondary candidates across regimes
     {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.42, "entry_margin_short": 0.42, "exit_hysteresis": 0.0,
      "flip_margin": 0.42, "short_mkt_max": 0.08, "long_mkt_min": -0.08, "min_hold_days": 3, "max_hold_days": 12,
      "min_z_edge": 0.0},
@@ -93,9 +116,6 @@ SESSION_ANCHORS = (
     {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.46, "entry_margin_short": 0.46, "exit_hysteresis": -0.05,
      "flip_margin": 0.44, "short_mkt_max": -0.005, "long_mkt_min": -0.08, "min_hold_days": 1, "max_hold_days": 3,
      "min_z_edge": 1.85},
-    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.48, "entry_margin_short": 0.47, "exit_hysteresis": -0.02,
-     "flip_margin": 0.44, "short_mkt_max": -0.005, "long_mkt_min": -0.08, "min_hold_days": 1, "max_hold_days": 3,
-     "min_z_edge": 2.15},
     {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.44, "entry_margin_short": 0.46, "exit_hysteresis": 0.0,
      "flip_margin": 0.44, "short_mkt_max": 0.02, "long_mkt_min": -0.08, "min_hold_days": 2, "max_hold_days": 7,
      "min_z_edge": 1.35},

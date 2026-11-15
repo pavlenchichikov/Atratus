@@ -907,7 +907,9 @@ def main():
                     help="model = the champion's probability (every fit before 2026-10-27); session = the "
                          "session-split day probability's walk-forward history (python -m core.session_split --oof)")
     ap.add_argument("--by-market", dest="by_market", action="store_true",
-                    help="stage a, --signal session: also fit and gate one parameter set per market")
+                    help="stage a, --signal session: fit and gate one parameter set per market (default)")
+    ap.add_argument("--no-by-market", dest="no_by_market", action="store_true",
+                    help="stage a, --signal session: fit a single pooled policy instead of per-market fits")
     ap.add_argument("--fitness", choices=FITNESSES, default=None,
                     help="what the search maximises over assets; default GTRADE_TIMING_FITNESS, else robust")
     ap.add_argument("--single-q", action="store_true",
@@ -992,7 +994,8 @@ def main():
         series = {a: series[a] for a in tr}
         ses_budget = min(args.budget, 95) if args.budget == 300 else args.budget
         ses_patience = min(args.patience, 20) if args.patience == RESTART_PATIENCE else args.patience
-        if args.by_market:
+        use_by_market = bool(args.by_market or (not args.no_by_market and not args.assets))
+        if use_by_market:
             params = None
             gate = {"verdict": "HOLD", "p": 1.0, "p_date": None, "mean_d": 0.0,
                     "n": len(te), "cand_trades": 0, "base_trades": 0, "n_unscorable": 0}
@@ -1001,7 +1004,7 @@ def main():
                                         val_by_asset=va, patience=ses_patience)
             gate = gate_session_policy(te, params)
         by_market, gates = {}, {}
-        markets = sorted({s["market"] for s in series.values()}) if args.by_market else []
+        markets = sorted({s["market"] for s in series.values()}) if use_by_market else []
         for m in markets:
             keys = [a for a, s in series.items() if s["market"] == m]
             if len(keys) < GATE_MIN_ASSETS:

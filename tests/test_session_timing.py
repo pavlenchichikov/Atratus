@@ -141,3 +141,75 @@ def test_retired_market_closes_open_positions_and_hides_from_active_strip(tmp_pa
     ).fetchone()
     assert row == ("EXIT", "retired", 0)
     assert st.summary(db) == {}
+
+
+def test_overnight_synergy_and_conflict_filter(tmp_path, monkeypatch):
+    pol = tmp_path / "timing_policy_session.json"
+    pol.write_text(json.dumps({
+        "version": 2, "signal": "session", "input": "q", "params": None,
+        "by_market": {"RUS": {"entry_margin": 0.40, "entry_margin_short": 0.44, "min_z_edge": 1.35}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(tp, "SESSION_POLICY_PATH", str(pol))
+    idx = pd.date_range("2026-01-01", periods=40, freq="D")
+    C = pd.DataFrame({k: 100 * 1.005 ** np.arange(40) for k in ("A", "B", "C")}, index=idx)
+    monkeypatch.setattr(ss, "frames", lambda db, m, start=None: {"C": C.copy()})
+    db = str(tmp_path / "market.db")
+    day = str(idx[30].date())
+    day_df = pd.DataFrame({
+        "date": pd.Timestamp(day), "market": "RUS", "target": "day",
+        "asset": ["A", "B", "C"], "prob": [0.58, 0.61, 0.50],
+        "q": [0.86, 0.92, 0.50], "z": [1.25, 2.00, 0.00],
+        "size_q": np.nan, "calm": False,
+    })
+    ov_df = pd.DataFrame({
+        "date": pd.Timestamp(day), "market": "RUS", "target": "overnight",
+        "asset": ["A", "B", "C"], "prob": [0.59, 0.42, 0.50],
+        "prob_rank_pct": [0.90, 0.10, 0.50],
+        "size_q": np.nan, "calm": False,
+    })
+    frame = pd.concat([day_df, ov_df], ignore_index=True)
+    assert st.step(frame, db, log=None) == 3
+    rows = dict(sqlite3.connect(db).execute(f"SELECT asset, pos FROM {st.TABLE}").fetchall())
+    # Concordant overnight boosts borderline A (q=0.86, z=1.25 -> 0.92, 1.425) to ENTER:+1;
+    # Conflicting overnight (q_ov=0.10) blocks B (q=0.92, z=2.0) to STAY_OUT (0).
+    assert rows["A"] == 1 and rows["B"] == 0 and rows["C"] == 0
+
+
+def test_rebuild_log_replays_chronologically(tmp_path, monkeypatch):
+    pol = tmp_path / "timing_policy_session.json"
+    pol.write_text(json.dumps({
+        "version": 2, "signal": "session", "input": "q", "params": None,
+        "by_market": {"RUS": {"entry_margin": 0.40, "entry_margin_short": 0.44, "min_hold_days": 2}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(tp, "SESSION_POLICY_PATH", str(pol))
+    idx = pd.date_range("2026-01-01", periods=40, freq="D")
+    C = pd.DataFrame({"A": 100 * 1.01 ** np.arange(40), "B": np.full(40, 50.0)}, index=idx)
+    monkeypatch.setattr(ss, "frames", lambda db, m, start=None: {"C": C.copy()})
+    db = str(tmp_path / "market.db")
+    d1, d2 = str(idx[30].date()), str(idx[31].date())
+    with sqlite3.connect(db) as con:
+        con.execute(f"CREATE TABLE {ss.TABLE_ALL} (date TEXT, market TEXT, target TEXT, asset TEXT, side TEXT, "
+                    "prob REAL, q REAL, strong INTEGER, written_at TEXT)")
+        con.executemany(
+            f"INSERT INTO {ss.TABLE_ALL} VALUES (?,?,?,?,?,?,?,?,?)",
+            [
+                (d2, "RUS", "day", "A", "BUY", 0.56, 0.80, 0, ""),
+                (d2, "RUS", "day", "B", "SELL", 0.48, 0.40, 0, ""),
+                (d1, "RUS", "day", "A", "BUY", 0.62, 0.95, 1, ""),
+                (d1, "RUS", "day", "B", "SELL", 0.49, 0.40, 0, ""),
+                (d1, "RUS", "overnight", "A", "BUY", 0.60, 0.90, 0, ""),
+            ],
+        )
+        st._ensure(con)
+        con.execute(
+            f"INSERT INTO {st.TABLE} VALUES (?,?,?,?,?,?,?,?,?)",
+            ("2025-01-01", "RUS", "STALE", 0.5, "HOLD", "ok", 1, json.dumps(dict(tp.FRESH_STATE)), ""),
+        )
+        con.commit()
+    res = st.rebuild_log(db_path=db, log=None)
+    assert "STALE" not in set(res["asset"])
+    assert len(res) == 4
+    r_a1 = res[(res["date"] == d1) & (res["asset"] == "A")].iloc[0]
+    r_a2 = res[(res["date"] == d2) & (res["asset"] == "A")].iloc[0]
+    assert r_a1["action"] == "ENTER:+1" and r_a1["pos"] == 1
+    assert r_a2["action"] == "HOLD" and r_a2["pos"] == 1 and json.loads(r_a2["state"])["seg_ret"] > 0.009

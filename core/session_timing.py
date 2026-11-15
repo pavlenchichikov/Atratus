@@ -39,6 +39,30 @@ def _active_markets(markets):
     return {m for m in markets if tp.load_policy(tp.SESSION_POLICY_PATH, market=m) is not None}
 
 
+def _overnight_map(today):
+    """Build causal `(market, asset, YYYY-MM-DD) -> (q_ov, p_ov)` lookup from `target == 'overnight'` rows."""
+    if "target" not in today.columns:
+        return {}
+    ov_rows = today[today.target == "overnight"]
+    if ov_rows.empty:
+        return {}
+    ov_map = {}
+    for (m_ov, d_ov), grp in ov_rows.groupby(["market", "date"]):
+        day_ov = str(pd.Timestamp(d_ov).date())
+        probs = pd.to_numeric(grp.prob, errors="coerce")
+        q_vals = probs.rank(pct=True) if len(grp) > 1 else probs
+        if "prob_rank_pct" in grp.columns:
+            rp = pd.to_numeric(grp.prob_rank_pct, errors="coerce")
+            q_vals = rp.where(rp.notna(), q_vals)
+        if "q" in grp.columns:
+            qv = pd.to_numeric(grp.q, errors="coerce")
+            q_vals = qv.where(qv.notna(), q_vals)
+        for asset_ov, q_v, p_v in zip(grp.asset, q_vals, probs):
+            if np.isfinite(q_v) and np.isfinite(p_v):
+                ov_map[(str(m_ov), str(asset_ov), day_ov)] = (float(q_v), float(p_v))
+    return ov_map
+
+
 def step(today, db_path=None, log=print):
     """One decision per name with today's day probability (a session_split score_today frame). Returns the
     number of rows written; nothing when no session policy is fitted."""
@@ -47,6 +71,7 @@ def step(today, db_path=None, log=print):
     if tp.load_policy(tp.SESSION_POLICY_PATH) is None or today is None or today.empty:
         return 0
     day_rows = today[today.target == "day"]
+    ov_map = _overnight_map(today)
     stamp = dt.datetime.now().isoformat(timespec="seconds")
     out = []
     with closing(sqlite3.connect(db_path or ss.DB_PATH)) as con:
@@ -94,9 +119,21 @@ def step(today, db_path=None, log=print):
                 taleb = compute_taleb_risk(c)
                 taleb_hi = bool(len(taleb) and taleb.iloc[-1] > 0.7)
                 sig_in = float(q_map[r.asset]) if use_q else float(r.prob)
+                z_edge = float(z_map[r.asset])
+                ov = ov_map.get((str(market), str(r.asset), day))
+                if ov is not None:
+                    q_ov, _ = ov
+                    day_dir = sig_in - 0.5
+                    ov_dir = q_ov - 0.5
+                    if day_dir * ov_dir > 0.0 and abs(ov_dir) >= 0.25:
+                        sig_in = float(np.clip(sig_in + 0.15 * ov_dir, 0.0, 1.0))
+                        z_edge = float(z_edge * (1.0 + 0.35 * abs(ov_dir)))
+                    elif day_dir * ov_dir < 0.0 and abs(ov_dir) >= 0.30:
+                        sig_in = float(0.5 + 0.5 * day_dir)
+                        z_edge = float(z_edge * 0.5)
                 act, reason, st2 = tp.policy_step(pol, sig_in, 0.5, 0.5, atr, taleb_hi,
                                                   market in ("FOREX", "CRYPTO"), st, mkt_r21=mkt_now,
-                                                  z_edge=float(z_map[r.asset]))
+                                                  z_edge=z_edge)
                 label = ("ENTER:%+d" % st2["pos"]) if act == "ENTER" else act
                 out.append((day, market, r.asset, float(r.prob), label, reason, int(st2["pos"]), json.dumps(st2), stamp))
         con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?,?)", out)
@@ -104,6 +141,30 @@ def step(today, db_path=None, log=print):
     if log and out:
         log("  session timing: %d decisions logged" % len(out))
     return len(out)
+
+
+def rebuild_log(db_path=None, log=print):
+    """Causally replay `session_split_all` dates chronologically through `step()` to sync `session_timing_log`."""
+    from core import session_split as ss
+    path = db_path or ss.DB_PATH
+    with closing(sqlite3.connect(path)) as con:
+        try:
+            all_rows = pd.read_sql(f"SELECT * FROM {ss.TABLE_ALL} ORDER BY date, market, asset", con)
+        except Exception:
+            return pd.DataFrame()
+        if all_rows.empty:
+            return pd.DataFrame()
+        _ensure(con)
+        con.execute(f"DELETE FROM {TABLE}")
+        con.commit()
+    total = 0
+    for _day, df_day in all_rows.groupby("date", sort=True):
+        total += step(df_day, db_path=path, log=None)
+    with closing(sqlite3.connect(path)) as con:
+        res = pd.read_sql(f"SELECT * FROM {TABLE} ORDER BY date, market, asset", con)
+    if log:
+        log("  session timing: rebuilt %d decisions across %d days" % (total, int(all_rows["date"].nunique())))
+    return res
 
 
 def scored(log, closes):
