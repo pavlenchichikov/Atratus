@@ -596,31 +596,7 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
         prob_now = latest_meta[asset]["prob"]
 
         # Unified Consensus and Execution Direction across RL and Sessions
-        if st_act == "EXIT":
-            cons, cons_side, rank = "EXIT", 0, 2
-            exec_q = 0
-            if dd["prev_side"] != 0:
-                exec_q = -int(dd["prev_side"])
-                exec_src = "rl_exit"
-            elif iq_prev != 0:
-                exec_q = -int(iq_prev)
-                exec_src = "rl_exit"
-            else:
-                exec_src = "session_exit"
-            dpg_act = "EXIT"
-            s_dpg = 0
-            iql_act = "EXIT"
-            s_iql = 0
-        elif st_act == "STAY_OUT" or (session_q == 0 and st_pos == 0 and st_act):
-            # Session timing explicitly stays out: market edge is too weak to enter
-            cons, cons_side, rank = "FLAT", 0, 4
-            exec_q = 0
-            exec_src = "session_timing"
-            dpg_act = "EXIT" if s_dpg != 0 else "FLAT"
-            s_dpg = 0
-            iql_act = "EXIT" if s_iql != 0 else "FLAT"
-            s_iql = 0
-        elif session_q == 1:
+        if session_q == 1:
             if s_dpg == 1 and s_iql == 1:
                 cons, cons_side, rank = "STRONG LONG", 1, 0
                 exec_src = "confluence"
@@ -645,7 +621,7 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
                 exec_src = "session_timing"
             exec_q = -1
         else:
-            # Fallback when session timing is unmapped or has no policy entry
+            # Session timing has no active leg (STAY_OUT, EXIT, or unmapped): preserve genuine RL signals
             if s_dpg == 1 and s_iql == 1:
                 cons, cons_side, rank = "STRONG LONG", 1, 0
             elif s_dpg == -1 and s_iql == -1:
@@ -658,12 +634,26 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
             elif s_dpg == -1 or s_iql == -1:
                 src_tag = "DPG" if s_dpg == -1 else "IQL"
                 cons, cons_side, rank = f"RL SHORT ({src_tag})", -1, 1
-            elif dpg_act == "EXIT" or iql_act == "EXIT":
+            elif st_act == "EXIT" or dpg_act == "EXIT" or iql_act == "EXIT":
                 cons, cons_side, rank = "EXIT", 0, 2
             else:
                 cons, cons_side, rank = "FLAT", 0, 4
-            exec_q = cons_side
-            exec_src = "rl_order" if exec_q != 0 else "flat"
+            if cons_side != 0:
+                exec_q = cons_side
+                exec_src = "rl_order"
+            elif cons == "EXIT":
+                if dd["prev_side"] != 0:
+                    exec_q = -int(dd["prev_side"])
+                    exec_src = "rl_exit"
+                elif iq_prev != 0:
+                    exec_q = -int(iq_prev)
+                    exec_src = "rl_exit"
+                else:
+                    exec_q = 0
+                    exec_src = "session_exit" if st_act == "EXIT" else "flat"
+            else:
+                exec_q = 0
+                exec_src = "flat"
 
         asset_orders[asset] = {
             "q": exec_q,
