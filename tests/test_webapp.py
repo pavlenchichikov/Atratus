@@ -2328,3 +2328,54 @@ def test_hybrid_page_empty_and_with_a_record(client, monkeypatch):
         "meta": {"trained": "2026-10-24"}})
     r = client.get("/hybrid")
     assert r.status_code == 200 and "SBER" in r.text and "66.7%" in r.text and "ALL" in r.text
+
+
+def test_asset_signal_journal_shows_session_ranks_and_timing(client, monkeypatch, tmp_path):
+    import sqlite3
+
+    from core import dashboard
+    from core import track_record as tr
+
+    db = str(tmp_path / "journal.db")
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE prediction_log (date TEXT, asset TEXT, signal TEXT, probability REAL, "
+        "actual_next_ret REAL, correct INTEGER, cb_prob REAL, lstm_prob REAL, "
+        "tf_prob REAL, tcn_prob REAL, timing_action TEXT, shadow_action TEXT, sig_shown TEXT)"
+    )
+    con.execute(
+        "INSERT INTO prediction_log VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("2026-11-13", "SBER", "BUY", 0.68, 0.012, 1, None, None, None, None, "HOLD", "HOLD", "BUY"),
+    )
+    con.execute(
+        "CREATE TABLE session_split_all (date TEXT, market TEXT, target TEXT, asset TEXT, "
+        "side TEXT, prob REAL, q REAL, strong INTEGER, written_at TEXT)"
+    )
+    con.executemany(
+        "INSERT INTO session_split_all VALUES (?,?,?,?,?,?,?,?,?)",
+        [
+            ("2026-11-13", "RUS", "day", "SBER", "BUY", 0.61, 0.91, 1, "2026-11-13T18:50:00"),
+            ("2026-11-13", "RUS", "overnight", "SBER", "BUY", 0.59, 0.77, 0, "2026-11-13T18:50:00"),
+            ("2026-11-13", "RUS", "intraday", "SBER", "SELL", 0.42, 0.14, 1, "2026-11-13T18:50:00"),
+        ],
+    )
+    con.execute(
+        "CREATE TABLE session_timing_log (date TEXT, market TEXT, asset TEXT, prob REAL, "
+        "action TEXT, reason TEXT, pos INTEGER, state TEXT, written_at TEXT)"
+    )
+    con.execute(
+        "INSERT INTO session_timing_log VALUES (?,?,?,?,?,?,?,?,?)",
+        ("2026-11-13", "RUS", "SBER", 0.64, "ENTER:+1", "entry", 1, "LONG", "2026-11-13T18:50:00"),
+    )
+    con.commit()
+    con.close()
+
+    monkeypatch.setattr(tr, "DB_PATH", db)
+    monkeypatch.setattr(dashboard, "session_split", lambda *a, **kw: {})
+    r = client.get("/asset/SBER")
+    assert r.status_code == 200
+    journal = r.text.split("<h2>Signal journal</h2>", 1)[1].split("</section>", 1)[0]
+    for expected in ("Day q", "Night q", "Intra q", "Timing", "0.91", "0.77", "0.14", "ENTER:+1"):
+        assert expected in journal, f"missing {expected} in signal journal"
+    for obsolete in ("<th>CB</th>", "<th>LSTM</th>", "<th>TF</th>", "<th>TCN</th>"):
+        assert obsolete not in journal, f"obsolete {obsolete} still in signal journal"

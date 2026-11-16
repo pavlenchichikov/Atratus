@@ -916,7 +916,7 @@ fetch("/api/ohlc/{{ asset }}?days=120")
   {% if track %}
   <table class="grid">
     <thead>
-      <tr><th>From close</th><th>For</th><th>Signal</th><th class="num">p</th><th class="num">CB</th><th class="num">LSTM</th><th class="num">TF</th><th class="num">TCN</th><th class="num">Actual (next bar)</th><th>Signal or noise</th><th>Result</th></tr>
+      <tr><th>From close</th><th>For</th><th>Signal</th><th class="num">p</th><th class="num">Day q</th><th class="num">Night q</th><th class="num">Intra q</th><th>Timing</th><th class="num">Actual (next bar)</th><th>Signal or noise</th><th>Result</th></tr>
     </thead>
     <tbody>
       {% for t in track %}
@@ -926,10 +926,10 @@ fetch("/api/ohlc/{{ asset }}?days=120")
         <td>{% set shown = t.sig_shown or t.signal %}<span class="chip chip-{{ shown }}">{{ shown }}</span>
           {% if shown != t.signal %}<span class="dim" title="the model said {{ t.signal }}, the live gate showed {{ shown }}">gated {{ t.signal }}</span>{% endif %}</td>
         <td class="num mono">{{ "%.2f"|format(t.probability) }}</td>
-        <td class="num mono dim">{% if t.cb_prob is not none %}{{ "%.2f"|format(t.cb_prob) }}{% else %}-{% endif %}</td>
-        <td class="num mono dim">{% if t.lstm_prob is not none %}{{ "%.2f"|format(t.lstm_prob) }}{% else %}-{% endif %}</td>
-        <td class="num mono dim">{% if t.tf_prob is not none %}{{ "%.2f"|format(t.tf_prob) }}{% else %}-{% endif %}</td>
-        <td class="num mono dim">{% if t.tcn_prob is not none %}{{ "%.2f"|format(t.tcn_prob) }}{% else %}-{% endif %}</td>
+        <td class="num mono {% if t.day_q is not none and t.day_q >= 0.85 %}t-buy{% elif t.day_q is not none and t.day_q <= 0.15 %}t-sell{% else %}dim{% endif %}">{% if t.day_q is not none %}{{ "%.2f"|format(t.day_q) }}{% else %}-{% endif %}</td>
+        <td class="num mono {% if t.overnight_q is not none and t.overnight_q >= 0.85 %}t-buy{% elif t.overnight_q is not none and t.overnight_q <= 0.15 %}t-sell{% else %}dim{% endif %}">{% if t.overnight_q is not none %}{{ "%.2f"|format(t.overnight_q) }}{% else %}-{% endif %}</td>
+        <td class="num mono {% if t.intraday_q is not none and t.intraday_q >= 0.85 %}t-buy{% elif t.intraday_q is not none and t.intraday_q <= 0.15 %}t-sell{% else %}dim{% endif %}">{% if t.intraday_q is not none %}{{ "%.2f"|format(t.intraday_q) }}{% else %}-{% endif %}</td>
+        <td class="mono {% if t.timing_display in ('ENTER:+1', 'HOLD') %}t-buy{% elif t.timing_display in ('ENTER:-1', 'EXIT') %}t-sell{% else %}dim{% endif %}">{{ t.timing_display or '-' }}</td>
         <td class="num mono {% if t.actual_next_ret is not none %}{{ 't-buy' if t.actual_next_ret > 0 else 't-sell' }}{% endif %}">
           {% if t.actual_next_ret is not none %}{{ "%+.2f"|format(t.actual_next_ret * 100) }}%{% else %}-{% endif %}
         </td>
@@ -949,8 +949,10 @@ fetch("/api/ohlc/{{ asset }}?days=120")
     </tbody>
   </table>
   <p class="help">One row per daily call. From close: the bar it was computed from.
-    For: the session it forecasts. p and the CB / LSTM / TF / TCN columns: the
-    ensemble's and each model's probability of an up session. Actual: what that
+    For: the session it forecasts. p: probability of an up session. Day q /
+    Night q / Intra q: cross-sectional session ranks (0..1) across the market
+    for the day, overnight, and intraday targets. Timing: session timing policy
+    action for that date. Actual: what that
     session then did. Signal or noise: whether the move was bigger than this
     asset's noise band (shown beside it). On a noise day the Result says little:
     the move was too small to tell a right call from a lucky one.</p>

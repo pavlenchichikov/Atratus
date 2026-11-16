@@ -572,3 +572,44 @@ def stale_assets(max_age_days: int = 7, assets=None, db_path=None, today=None) -
             if age > max_age_days:
                 out.append({"asset": asset, "last_date": str(last)[:10], "age_days": age})
     return out
+
+
+def asset_session_journal(asset: str, min_date: str | None = None,
+                          db_path=None, con=None) -> dict:
+    """Per-date session ranks (day/overnight/intraday q) and timing action."""
+    own = con is None
+    if own:
+        con = _connect(db_path)
+    out: dict = {}
+    date_filter = " AND date >= ?" if min_date else ""
+    params = (asset, min_date) if min_date else (asset,)
+    try:
+        try:
+            rows = con.execute(
+                "SELECT date, target, q FROM session_split_all "
+                f"WHERE asset=? AND target IN ('day', 'overnight', 'intraday'){date_filter}",
+                params,
+            ).fetchall()
+            for dt, target, q in rows:
+                if q is None:
+                    continue
+                rec = out.setdefault(dt, {})
+                rec[f"{target}_q"] = float(q)
+        except sqlite3.Error:
+            pass
+
+        try:
+            rows = con.execute(
+                "SELECT date, action FROM session_timing_log "
+                f"WHERE asset=?{date_filter}",
+                params,
+            ).fetchall()
+            for dt, action in rows:
+                if action is not None:
+                    out.setdefault(dt, {})["timing_action"] = str(action)
+        except sqlite3.Error:
+            pass
+    finally:
+        if own:
+            con.close()
+    return out

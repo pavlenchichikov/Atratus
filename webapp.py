@@ -1037,12 +1037,20 @@ def asset_page(request: Request, name: str):
         _bands = _sn.band_series(name)
     except Exception:
         _bands = None
+    _min_track_date = min((t["date"] for t in track if t.get("date")), default=None)
+    _sess_journal = (track_record.asset_session_journal(name, min_date=_min_track_date)
+                     if track else {})
     for t in track:
         t["for_date"] = track_record.next_session(t["date"], name)
         t["noise_band"] = _sn.band_on(_bands, t["date"])
         t["outcome_kind"] = (None if t["actual_next_ret"] is None or t["noise_band"] is None
                              else "signal" if abs(t["actual_next_ret"]) >= t["noise_band"]
                              else "noise")
+        sj = _sess_journal.get(t["date"], {})
+        t["day_q"] = sj.get("day_q")
+        t["overnight_q"] = sj.get("overnight_q")
+        t["intraday_q"] = sj.get("intraday_q")
+        t["timing_display"] = sj.get("timing_action") or t.get("timing_action")
 
     rets = [t["actual_next_ret"] for t in track if t["actual_next_ret"] is not None]
     wins = [t for t in track if t["correct"] == 1]
