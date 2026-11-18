@@ -128,8 +128,17 @@ body.page-radar .asset-link:hover {
   </div>
   <div class="stat fade">
     <span class="stat-label">Session Accuracy</span>
-    <span class="stat-value"><b class="t-buy">56.4</b><small>%</small></span>
-    <span class="stat-sub">61.7% on strong (|z| &ge; 1.5) &middot; live forward</span>
+    {% set _sr_tot = session_record.total if session_record and session_record.total else none %}
+    {% set _all_acc = session_record.all_acc if session_record and session_record.all_acc is not none else none %}
+    <span class="stat-value">
+      {% if _all_acc is not none %}<b class="t-buy">{{ "%.1f"|format(_all_acc * 100) }}</b><small>%</small>
+      {% elif _sr_tot and _sr_tot.acc is not none %}<b class="t-buy">{{ "%.1f"|format(_sr_tot.acc * 100) }}</b><small>%</small>
+      {% else %}<b class="dim">-</b>{% endif %}
+    </span>
+    <span class="stat-sub">
+      {% if _sr_tot and _sr_tot.acc is not none %}{{ "%.1f"|format(_sr_tot.acc * 100) }}% on strong ({{ _sr_tot.correct }}/{{ _sr_tot.calls }}) &middot; live forward
+      {% else %}live forward{% endif %}
+    </span>
   </div>
 </div>
 

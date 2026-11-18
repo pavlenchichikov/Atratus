@@ -617,7 +617,12 @@ def session_split(db_path=None):
             s = ss.scored(path)
             recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
             every = ss.scored(path, table=ss.TABLE_ALL)
-            res = {"calls": ss.latest(path), "record": ss.record_summary(path), "recent": recent, "meta": ss._meta(),
+            rec = ss.record_summary(path) or {}
+            if not every.empty and "right" in every.columns:
+                rec = dict(rec)
+                rec["all_acc"] = float(every["right"].mean())
+                rec["all_calls"] = len(every)
+            res = {"calls": ss.latest(path), "record": rec, "recent": recent, "meta": ss._meta(),
                    "assets": ss.by_asset(path, scored_df=every), "timing": session_timing.summary(path),
                    "split": session_timing.split(path), "vs_old": ss.vs_old(path, scored_df=every),
                    "confluence": {"signals": [], "high_conviction": [], "market_storm": False, "total": 0}}
