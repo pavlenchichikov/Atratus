@@ -80,12 +80,6 @@ namespace Atratus.Launcher
                     "Обновление всех котировок через Data Engine и мгновенный расчёт прогнозов радара в один клик",
                     "predict.py --update", "DAILY", false, "base"),
 
-                new CommandItem("daily", "Daily Operations", "Главные операции", "1",
-                    "Full Daily Cycle", "Полный дневной цикл (Full Cycle)",
-                    "Sequential full loop execution: data update, model prediction, reconciliation & reports",
-                    "Последовательный запуск всего пайплайна: загрузка свежих данных, прогноз радара, сверка и генерация отчетов",
-                    "loop_cycle.py", "DAILY", false, "base"),
-
                 new CommandItem("daily", "Daily Operations", "Главные операции", "3",
                     "Predict (Radar)", "Радар прогнозов (Predict)",
                     "Score all assets against champion models on disk, journal live signals & score prior day calls",

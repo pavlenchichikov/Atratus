@@ -77,18 +77,6 @@ def test_the_run_label_reaches_the_log(tmp_path, monkeypatch):
         "auto-solo",)
 
 
-def test_the_loop_runs_auto_only_when_switched_on(monkeypatch):
-    import loop_cycle
-    monkeypatch.delenv("GTRADE_ANALYST_AUTO", raising=False)
-    assert loop_cycle.analyst_auto_step() is None
-    monkeypatch.setenv("GTRADE_ANALYST_AUTO", "1")
-    ran = []
-    monkeypatch.setattr(loop_cycle.subprocess, "run", lambda cmd, **k: ran.append(cmd))
-    step = loop_cycle.analyst_auto_step()
-    assert step["step"] == "analyst_auto" and step["status"] == "ok"
-    assert ran and ran[0][1:3] == ["analyst.py", "auto"]
-
-
 def test_auto_never_overwrites_a_judgment_already_made_for_that_bar(tmp_path, monkeypatch):
     from core.analyst import store
     path = str(tmp_path / "m.db")
@@ -106,16 +94,6 @@ def test_auto_respects_the_kill_switch_before_spending_anything(monkeypatch):
     args = type("A", (), {"max_assets": 1, "mode": "solo", "depth": None,
                           "horizons": "1", "report_dir": "x"})()
     assert analyst.cmd_auto(args) == 1
-
-
-def test_the_loop_step_is_brief_and_bounded(monkeypatch):
-    import loop_cycle
-    monkeypatch.setenv("GTRADE_ANALYST_AUTO", "1")
-    seen = {}
-    monkeypatch.setattr(loop_cycle.subprocess, "run",
-                        lambda cmd, **k: seen.update(cmd=cmd, **k))
-    loop_cycle.analyst_auto_step()
-    assert seen["cmd"][-2:] == ["--depth", "brief"] and seen["timeout"] > 0
 
 
 def test_the_report_shows_each_pick_at_its_own_bar_date(tmp_path):

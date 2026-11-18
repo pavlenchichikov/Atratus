@@ -129,10 +129,11 @@ body.page-radar .asset-link:hover {
   <div class="stat fade">
     <span class="stat-label">Session Accuracy</span>
     {% set _sr_tot = session_record.total if session_record and session_record.total else none %}
+    {% set _new_acc = session_vs_old.new.acc if session_vs_old and session_vs_old.new and session_vs_old.new.acc is not none else none %}
     {% set _all_acc = session_record.all_acc if session_record and session_record.all_acc is not none else none %}
+    {% set _main_acc = _new_acc if _new_acc is not none else (_all_acc if _all_acc is not none else (_sr_tot.acc if _sr_tot and _sr_tot.acc is not none else none)) %}
     <span class="stat-value">
-      {% if _all_acc is not none %}<b class="t-buy">{{ "%.1f"|format(_all_acc * 100) }}</b><small>%</small>
-      {% elif _sr_tot and _sr_tot.acc is not none %}<b class="t-buy">{{ "%.1f"|format(_sr_tot.acc * 100) }}</b><small>%</small>
+      {% if _main_acc is not none %}<b class="t-buy">{{ "%.1f"|format(_main_acc * 100) }}</b><small>%</small>
       {% else %}<b class="dim">-</b>{% endif %}
     </span>
     <span class="stat-sub">

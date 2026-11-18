@@ -121,7 +121,6 @@ if /i "%choice%"=="TA" goto ta_menu
 if /i "%choice%"=="MORE" goto more_menu
 if /i "%choice%"=="ALS" goto auto_loop_status
 if /i "%choice%"=="AL" goto auto_loop
-if /i "%choice%"=="LC" goto loop_cycle
 if /i "%choice%"=="RC" goto recalibrate
 if /i "%choice%"=="TP" goto timing_policy
 if /i "%choice%"=="TL" goto levels_policy
@@ -255,8 +254,6 @@ echo                        STOPS before the retrain and hands you the report.
 echo   [ALS] Its stage      where that cycle stands, and how to stop it.
 echo   [TA]  Technical analysis  scores TA signals and levels per asset; proven
 echo                        ones may drive the recommendation.
-echo   [LC]  Daily loop     data, predict, reconcile, plus a drift scan.
-echo                        Proposals land on the /loop page for approval.
 echo.
 echo  POLICIES          layers on TOP of the model's direction
 echo   [TP] Timing rules    when to act on a signal rather than every bar.
@@ -1624,15 +1621,6 @@ echo   [1] back (default)   [2] ask a running loop to stop after its phase
 set "ALS=1"
 set /p "ALS=    choice [1]: "
 if "%ALS%"=="2" python auto_loop.py --stop
-pause
-goto menu
-
-:loop_cycle
-cls
-echo Daily pipeline (data, predict, reconcile) plus a drift scan. Proposals
-echo appear on the /loop page; nothing retrains without your approval.
-echo.
-python loop_cycle.py
 pause
 goto menu
 

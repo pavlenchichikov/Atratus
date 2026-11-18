@@ -69,14 +69,13 @@
         </details>
 
         <details class="nav-more">
-          <summary {% if request.url.path in ['/models', '/news', '/guru', '/whatif', '/analyst', '/loop'] %}class="active"{% endif %}>Research</summary>
+          <summary {% if request.url.path in ['/models', '/news', '/guru', '/whatif', '/analyst'] %}class="active"{% endif %}>Research</summary>
           <div class="nav-menu">
             <a href="/models" {% if request.url.path == '/models' %}class="active"{% endif %}>Models & Drift</a>
             <a href="/news" {% if request.url.path == '/news' %}class="active"{% endif %}>News & Sentiment</a>
             <a href="/guru" {% if request.url.path == '/guru' %}class="active"{% endif %}>Guru Analysis</a>
             <a href="/whatif" {% if request.url.path == '/whatif' %}class="active"{% endif %}>What-If Simulator</a>
             <a href="/analyst" {% if request.url.path == '/analyst' %}class="active"{% endif %}>Analyst Dossier</a>
-            <a href="/loop" {% if request.url.path == '/loop' %}class="active"{% endif %}>Auto Loop</a>
           </div>
         </details>
       </nav>

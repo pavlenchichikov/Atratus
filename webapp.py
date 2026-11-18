@@ -167,8 +167,6 @@ class CachedStaticFiles(StaticFiles):
 templates.env.filters["hms"] = _hms
 app.mount("/static", CachedStaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
 
-LOOP_STATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loop_state.json")
-
 
 def _load_json(path, default):
     if os.path.exists(path):
@@ -673,6 +671,8 @@ def radar(request: Request):
         sessions_data = {}
     session_split_info = sessions_data.get("split") or {}
     session_record = sessions_data.get("record") or {}
+    vs_old_list = sessions_data.get("vs_old") or []
+    session_vs_old = vs_old_list[0] if vs_old_list else None
 
     tail = dashboard.tail_index(track_record.DB_PATH)
     ranges = dashboard.range_index(track_record.DB_PATH)
@@ -730,6 +730,7 @@ def radar(request: Request):
         "leaderboard": dashboard.top_leaderboard(limit=5),
         "lb_chance": dashboard.leaderboard_chance(),
         "session_record": session_record,
+        "session_vs_old": session_vs_old,
         "config": RISK_CONFIG,
     })
 
@@ -1647,39 +1648,6 @@ def api_palette():
         ["Experience", "/experience"],
     ]
     return {"pages": pages, "assets": sorted(FULL_ASSET_MAP)}
-
-
-@app.get("/loop", response_class=HTMLResponse)
-def loop_page(request: Request):
-    from core import loop_state
-    return templates.TemplateResponse(request, "loop.html", loop_state.load_state(LOOP_STATE_PATH))
-
-
-@app.get("/api/loop")
-def api_loop():
-    from core import loop_state
-    return loop_state.load_state(LOOP_STATE_PATH)
-
-
-@app.post("/api/loop/approve")
-async def api_loop_approve(request: Request):
-    from core import loop_state
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    assets = [str(a).upper() for a in (body.get("assets") or [])]
-    return loop_state.approve(LOOP_STATE_PATH, assets)
-
-
-@app.post("/api/loop/dismiss")
-async def api_loop_dismiss(request: Request):
-    from core import loop_state
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    return loop_state.dismiss(LOOP_STATE_PATH, str(body.get("asset", "")).upper())
 
 
 @app.get("/research", response_class=HTMLResponse)
