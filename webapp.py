@@ -1392,11 +1392,27 @@ def models_page(request: Request):
     registry = _load_json(REGISTRY_PATH, {})
     sigs = {s["asset"]: s for s in track_record.latest_signals()}
 
+    try:
+        sessions_data = dashboard.session_split(track_record.DB_PATH) or {}
+    except Exception:
+        sessions_data = {}
+    vs_old_list = sessions_data.get("vs_old") or []
+    session_vs_old = vs_old_list[0] if vs_old_list else None
+    session_record = sessions_data.get("record") or {}
+    session_assets = sessions_data.get("assets") or {}
+    try:
+        rl_st = dashboard.rl_status()
+    except Exception:
+        rl_st = {}
+
     rows = []
     for q in quality:
         asset = q.get("Asset")
         reg = registry.get(asset, {})
         sig = sigs.get(asset)
+        sa = session_assets.get(asset) or {}
+        live_acc = ({"acc": sa["acc"], "n": sa["calls"]}
+                    if sa.get("calls") else (sig["acc"] if sig else None))
         rows.append({
             "asset": asset,
             "score": q.get("Score"),
@@ -1410,7 +1426,7 @@ def models_page(request: Request):
             "lookback": reg.get("lookback"),
             "updated": str(reg.get("updated_at", ""))[:10],
             "signal": sig["signal"] if sig else None,
-            "live_acc": sig["acc"] if sig else None,
+            "live_acc": live_acc,
         })
     rows.sort(key=lambda r: r["score"] or 0, reverse=True)
 
@@ -1428,6 +1444,9 @@ def models_page(request: Request):
         "rows": rows, "summary": summary,
         "health": dashboard.models_health(),
         "stale": dashboard.models_stale(),
+        "session_vs_old": session_vs_old,
+        "session_record": session_record,
+        "rl_status": rl_st,
     })
 
 
@@ -1931,6 +1950,11 @@ def performance_page(request: Request):
         ta_live = dashboard.ta_live_summary()
     except Exception:
         ta_live = {"rows": [], "n": 0}
+    try:
+        sessions_data = dashboard.session_split(track_record.DB_PATH) or {}
+    except Exception:
+        sessions_data = {}
+    vs_old_list = sessions_data.get("vs_old") or []
     context = {
         "ta_live": ta_live,
         "recs": recs,
@@ -1942,6 +1966,8 @@ def performance_page(request: Request):
         "meta_shadow": meta_shadow,
         "levels": levels,
         "noise": dashboard.signal_noise(),
+        "session_vs_old": vs_old_list[0] if vs_old_list else None,
+        "session_record": sessions_data.get("record") or {},
     }
     context.update(_accuracy_panels())
     return templates.TemplateResponse(request, "performance.html", context)

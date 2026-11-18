@@ -2,6 +2,39 @@
 {% block title %}Models - Atratus{% endblock %}
 {% block content %}
 
+{% set _sr_tot = session_record.total if session_record and session_record.total else none %}
+{% set _new = session_vs_old.new if session_vs_old and session_vs_old.new else none %}
+{% set _m_dpg = (rl_status.meta or {}).get('dpg') or {} if rl_status else {} %}
+{% set _m_iql = (rl_status.meta or {}).get('iql') or {} if rl_status else {} %}
+<section class="panel fade">
+  <div class="panel-head">
+    <h2>Active Production Models</h2>
+    <span class="dim mono"><a href="/sessions">Session Split</a> &middot; <a href="/rl">Universal RL</a></span>
+  </div>
+  <div class="statgrid" style="padding: 12px 16px;">
+    <div class="stat">
+      <span class="stat-label">Session Split (primary)</span>
+      <span class="stat-value">{% if _new and _new.acc is not none %}<b class="t-buy">{{ "%.1f"|format(_new.acc * 100) }}</b><small>%</small>{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if _new %}{{ _new.calls }} calls &middot; edge {{ "%+.1f"|format(_new.edge * 100) }} pp{% else %}cross-sectional ranker{% endif %}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Strong signals</span>
+      <span class="stat-value">{% if _sr_tot and _sr_tot.acc is not none %}<b class="t-buy">{{ "%.1f"|format(_sr_tot.acc * 100) }}</b><small>%</small>{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if _sr_tot %}{{ _sr_tot.correct }}/{{ _sr_tot.calls }} over {{ _sr_tot.days }}d{% else %}no scored calls{% endif %}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">All session targets</span>
+      <span class="stat-value">{% if session_record and session_record.all_acc is not none %}{{ "%.1f"|format(session_record.all_acc * 100) }}<small>%</small>{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if session_record and session_record.all_calls %}{{ session_record.all_calls }} day / overnight / intraday{% else %}no scored calls{% endif %}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Universal RL Suite</span>
+      <span class="stat-value mono">{% if rl_status and rl_status.ready %}<b class="t-buy">READY</b>{% else %}OFFLINE{% endif %}</span>
+      <span class="stat-sub">{% if _m_dpg %}DPG {{ "%+.2f"|format(_m_dpg.net_bp_per_bar or 0) }} bp/bar{% if _m_iql %} &middot; IQL {{ "%+.2f"|format(_m_iql.net_bp_per_bar or 0) }} bp/bar{% endif %}{% else %}DPG &middot; DoubleIQL &middot; 1H Stopping{% endif %}</span>
+    </div>
+  </div>
+</section>
+
 <div class="statgrid">
   <div class="stat fade">
     <span class="stat-label">Champions</span>

@@ -14,6 +14,29 @@
   (<span class="mono">{{ version }}</span>) is kept separate from all generations so an
   old track record does not blend with the new model. Accuracy leaders below.</p>
 
+{% set _sr_tot = session_record.total if session_record and session_record.total else none %}
+{% set _new = session_vs_old.new if session_vs_old and session_vs_old.new else none %}
+{% set _old = session_vs_old.old if session_vs_old and session_vs_old.old else none %}
+{% if _new or _sr_tot or (session_record and session_record.all_acc is not none) %}
+<section class="panel fade">
+  <div class="panel-head">
+    <h2>Active Session Models (live forward)</h2>
+    <a class="dim mono" href="/sessions">full breakdown &rarr;</a>
+  </div>
+  <div class="statgrid">
+    <div class="stat"><span class="stat-label">Session Split (primary)</span>
+      <span class="stat-value">{% if _new and _new.acc is not none %}<b class="t-buy">{{ "%.1f"|format(_new.acc * 100) }}</b><small>%</small>{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if _new %}{{ _new.calls }} calls &middot; edge {{ "%+.1f"|format(_new.edge * 100) }} pp{% if _old and _old.acc is not none %} vs {{ "%.1f"|format(_old.acc * 100) }}% legacy{% endif %}{% else %}no data{% endif %}</span></div>
+    <div class="stat"><span class="stat-label">Strong signals</span>
+      <span class="stat-value">{% if _sr_tot and _sr_tot.acc is not none %}<b class="t-buy">{{ "%.1f"|format(_sr_tot.acc * 100) }}</b><small>%</small>{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if _sr_tot %}{{ _sr_tot.correct }}/{{ _sr_tot.calls }} over {{ _sr_tot.days }}d{% else %}no data{% endif %}</span></div>
+    <div class="stat"><span class="stat-label">All session targets</span>
+      <span class="stat-value">{% if session_record and session_record.all_acc is not none %}{{ "%.1f"|format(session_record.all_acc * 100) }}<small>%</small>{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if session_record and session_record.all_calls %}{{ session_record.all_calls }} day / overnight / intraday calls{% else %}no data{% endif %}</span></div>
+  </div>
+</section>
+{% endif %}
+
 <section class="panel fade">
   <div class="panel-head"><h2>Accuracy over time</h2></div>
   <div id="perf-chart" style="width:100%;height:320px"></div>
