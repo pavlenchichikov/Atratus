@@ -33,18 +33,37 @@ _REGIME_FALLBACK = {
 }
 
 
-def ttl_cache(ttl_seconds, stale_ok=False):
+def _db_mtime(args, kwargs):
+    from core import track_record
+    db_path = kwargs.get("db_path")
+    if db_path is None and args and isinstance(args[0], (str, os.PathLike)):
+        db_path = args[0]
+    path = str(db_path or track_record.DB_PATH)
+    mtimes = []
+    for p in (path, f"{path}-wal"):
+        try:
+            if os.path.exists(p):
+                mtimes.append(os.path.getmtime(p))
+        except OSError:
+            pass
+    return tuple(mtimes) if mtimes else None
+
+
+def ttl_cache(ttl_seconds, stale_ok=False, db_keyed=False):
     """Memoize an accessor for ttl_seconds, keyed on (name, args). No deps.
 
     stale_ok: once a value exists, an expired hit is returned at once and ONE
     background thread recomputes it. For the pages whose assembly takes tens of
     seconds (the levels sheet opens a sqlite connection per asset, and each
     first query parses a 3300-object schema): only the very first call waits.
+    db_keyed: include the target SQLite DB mtime in the key so any DB write
+    invalidates the in-memory entry immediately instead of serving stale data.
     """
     def deco(fn):
         @wraps(fn)
         def wrapper(*args, **kwargs):
-            key = (fn.__name__, args, tuple(sorted(kwargs.items())))
+            base = (fn.__name__, args, tuple(sorted(kwargs.items())))
+            key = base + (_db_mtime(args, kwargs),) if db_keyed else base
             now = time.time()
             hit = _CACHE.get(key)
             if hit is not None and now - hit[0] < ttl_seconds:
@@ -71,6 +90,9 @@ def ttl_cache(ttl_seconds, stale_ok=False):
                 if hit is not None and (stale_ok or time.time() - hit[0] < ttl_seconds):
                     return hit[1]
                 value = fn(*args, **kwargs)
+                if db_keyed:
+                    for old_k in [k for k in _CACHE if k[:3] == base and k != key]:
+                        _CACHE.pop(old_k, None)
                 _CACHE[key] = (time.time(), value)
             return value
         return wrapper
@@ -161,7 +183,7 @@ def global_regime(db_path=None):
     return res
 
 
-@ttl_cache(30, stale_ok=True)
+@ttl_cache(30, stale_ok=True, db_keyed=True)
 def latest_signals(db_path=None):
     """Cached latest signals for web pages, updated in background.
     Persisted to disk cache keyed on market.db modification time for instant startup."""
@@ -280,7 +302,7 @@ def resolve_session_signal(asset, session_timing_map, session_assets_map,
     }
 
 
-@ttl_cache(1800, stale_ok=True)
+@ttl_cache(1800, stale_ok=True, db_keyed=True)
 def resolved_signals(db_path=None):
     """Latest signals with cross-sectional session timing and consensus resolved.
     Unified canonical signals for radar, /api/signals and asset cards."""
@@ -563,7 +585,7 @@ def hybrid_rank(db_path=None):
     return res
 
 
-@ttl_cache(1800, stale_ok=True)
+@ttl_cache(1800, stale_ok=True, db_keyed=True)
 def session_split(db_path=None):
     """{"calls": newest calls per rule, "record": forward record, "recent": last scored calls,
     "assets": {asset: per-asset calls and correct / missed}}; empty on failure.

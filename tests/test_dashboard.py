@@ -444,3 +444,28 @@ def test_disk_cache_save_and_load(tmp_path, monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     loaded = dash._load_disk_cache(str(cache_file), str(db_file))
     assert loaded == payload
+
+
+def test_ttl_cache_db_keyed_invalidates_on_db_mtime_change(tmp_path):
+    import os
+
+    db_file = tmp_path / "live.db"
+    db_file.write_text("v1")
+    os.utime(db_file, (1000.0, 1000.0))
+
+    calls = []
+
+    @dash.ttl_cache(1800, stale_ok=True, db_keyed=True)
+    def read_sig(db_path=None):
+        calls.append(db_path)
+        return len(calls)
+
+    dash.cache_clear()
+    assert read_sig(str(db_file)) == 1
+    assert read_sig(str(db_file)) == 1
+    assert len(calls) == 1
+
+    db_file.write_text("v2")
+    os.utime(db_file, (2000.0, 2000.0))
+    assert read_sig(str(db_file)) == 2
+    assert len(calls) == 2
