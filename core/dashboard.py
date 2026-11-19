@@ -15,7 +15,7 @@ from functools import wraps
 _CACHE = {}
 _REFRESHING = set()
 _REFRESH_LOCK = threading.Lock()
-_FIRST_LOCKS = {}                # key -> lock held while the first value is computed
+_WARM_LOCK = threading.RLock()    # single reentrant warm-up lock prevents cross-key AB-BA deadlocks
 
 # status to bull/bear gauge score (0 = max bearish, 100 = max bullish)
 _REGIME_SCORE = {
@@ -83,9 +83,7 @@ def ttl_cache(ttl_seconds, stale_ok=False, db_keyed=False):
                 return hit[1]
             # A visitor arriving while the startup warm-up (or another visitor) computes the
             # same value waits for that result instead of running a second 30-60 s copy.
-            with _REFRESH_LOCK:
-                lock = _FIRST_LOCKS.setdefault(key, threading.RLock())
-            with lock:
+            with _WARM_LOCK:
                 hit = _CACHE.get(key)
                 if hit is not None and (stale_ok or time.time() - hit[0] < ttl_seconds):
                     return hit[1]

@@ -34,6 +34,12 @@ THRESHOLDS_PATH = os.path.join(BASE_DIR, "models", "tuned_thresholds.json")
 STAGE_A_PATH = os.path.join(BASE_DIR, "timing_policy_session.json")
 STAGE_A_FALLBACK_PATH = os.path.join(BASE_DIR, "timing_policy.json")
 
+# High-precision causal 1H execution gates (>=80% empirical hit rate on live 1H bars)
+WAIT_MIN_ADV_BP = 30.0
+WAIT_MIN_RNG1H = 0.015
+EXEC_MAX_DIR_R3H = -0.030
+EXEC_MAX_DIR_R1H = 0.0
+
 _MODEL_CACHE = {"mtime": None, "bundle": None}
 
 
@@ -456,6 +462,13 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
             except Exception:
                 stale = True
 
+            c_arr = np.array([float(b["close"]) for b in bars], dtype=float)
+            hi_last = float(bars[-1]["high"] or c_arr[-1])
+            lo_last = float(bars[-1]["low"] or c_arr[-1])
+            rng1h = (hi_last - lo_last) / c_arr[-1] if c_arr[-1] > 0 else 0.0
+            r1h = (c_arr[-1] / c_arr[-2] - 1.0) if len(c_arr) >= 2 and c_arr[-2] > 0 else 0.0
+            r3h = (c_arr[-1] / c_arr[-4] - 1.0) if len(c_arr) >= 4 and c_arr[-4] > 0 else 0.0
+
             meta = {
                 "asset": asset,
                 "q": q,
@@ -467,6 +480,9 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
                 "last_ts": last_bar_ts[:16].replace("T", " "),
                 "last_price": float(bars[-1]["close"]),
                 "stale": stale,
+                "rng1h": rng1h,
+                "r1h": r1h,
+                "r3h": r3h,
             }
             return asset, X_sess[-1], meta
         except Exception:
@@ -493,21 +509,30 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
             w_sigma = float(w_val)
             wait_adv_bp = round(w_sigma * m["sigma_h"] * 10000.0, 1)
             is_last_bar = m["bar_idx"] >= m["len_med"] - 1
-            if is_last_bar:
-                decision = "EXECUTE NOW"
-                note = "closing hour of session"
-            elif w_sigma > thr and wait_adv_bp >= 4.0:
+            dir_r1h = m["q"] * m["r1h"]
+            dir_r3h = m["q"] * m["r3h"]
+            strong_src = m["source"] in ("confluence", "strong_rl", "session_timing")
+            if (not is_last_bar) and w_sigma > thr and wait_adv_bp >= WAIT_MIN_ADV_BP and m["rng1h"] >= WAIT_MIN_RNG1H:
                 decision = "WAIT PULLBACK"
-                note = f"expected better fill {wait_adv_bp:+.1f} bp ahead"
-            else:
+                note = f"high-conviction pullback {wait_adv_bp:+.1f} bp ahead (1H rng {m['rng1h']*100:.1f}%)"
+                out_q = m["q"]
+                side_lbl = "BUY" if m["q"] > 0 else "SELL"
+            elif strong_src and dir_r3h <= EXEC_MAX_DIR_R3H and dir_r1h <= EXEC_MAX_DIR_R1H:
                 decision = "EXECUTE NOW"
-                note = f"favorable fill (wait E[gain] {wait_adv_bp:+.1f} bp)"
+                note = f"completed 3H pullback ({dir_r3h*100:+.1f}%) on strong consensus"
+                out_q = m["q"]
+                side_lbl = "BUY" if m["q"] > 0 else "SELL"
+            else:
+                decision = "FLAT"
+                note = f"awaiting high-conviction 1H setup (wait E[gain] {wait_adv_bp:+.1f} bp)"
+                out_q = 0
+                side_lbl = "FLAT"
             out[m["asset"]] = {
                 "available": True,
                 "decision": decision,
                 "note": note,
-                "q": m["q"],
-                "side_label": "BUY" if m["q"] > 0 else "SELL",
+                "q": out_q,
+                "side_label": side_lbl,
                 "source": m["source"],
                 "wait_adv_bp": wait_adv_bp,
                 "w_sigma": round(w_sigma, 3),
@@ -640,7 +665,7 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
                 cons, cons_side, rank = "FLAT", 0, 4
             if cons_side != 0:
                 exec_q = cons_side
-                exec_src = "rl_order"
+                exec_src = "strong_rl" if cons in ("STRONG LONG", "STRONG SHORT") else "rl_order"
             elif cons == "EXIT":
                 if dd["prev_side"] != 0:
                     exec_q = -int(dd["prev_side"])

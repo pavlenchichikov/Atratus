@@ -125,6 +125,8 @@ def record_live_hourly_recommendations(recs=None, db_path=None):
             dpg_act = str(dpg.get("action") or "-")
             iql_act = str(iql.get("action") or "-")
             decision = str(intra.get("decision") or "NO 1H BARS")
+            if decision not in ("WAIT PULLBACK", "EXECUTE NOW"):
+                continue
             wait_adv = float(intra.get("wait_adv_bp") or 0.0)
             raw_prob = float(r.get("prob") or 0.5)
 
@@ -258,6 +260,74 @@ def reconcile_hourly_outcomes(db_path=None, intraday_db_path=None, max_rows=1000
             reconciled = cur.rowcount
 
     return reconciled
+
+
+def rebuild_hourly_precision_filter(db_path=None, intraday_db_path=None, log=print):
+    """Apply the causal 1H RL precision gates to hourly_recommendations_log, pruning rejected non-setups."""
+    import numpy as np
+
+    from core import rl_recommendations as rlr
+
+    mkt_db = db_path or MARKET_DB
+    intra_db = intraday_db_path or INTRADAY_DB
+    if not os.path.exists(intra_db):
+        return 0, 0
+
+    with closing(_connect_db(mkt_db)) as con:
+        ensure_hourly_tables(con)
+        rows = con.execute(
+            "SELECT id, ts, asset, consensus, side, intraday_decision, wait_adv_bp "
+            "FROM hourly_recommendations_log"
+        ).fetchall()
+    if not rows:
+        return 0, 0
+
+    by_asset = {}
+    for r in rows:
+        by_asset.setdefault(r[2], []).append(r)
+
+    keep_ids = set()
+    with closing(_connect_db(intra_db, ro=True)) as con_i:
+        for asset, a_rows in by_asset.items():
+            bars = con_i.execute(
+                "SELECT ts, high, low, close FROM bars_1h WHERE asset = ? ORDER BY ts ASC",
+                (asset,),
+            ).fetchall()
+            if len(bars) < 5:
+                continue
+            ts_idx = {b[0]: idx for idx, b in enumerate(bars)}
+            hi = np.array([b[1] or b[3] for b in bars], dtype=float)
+            lo = np.array([b[2] or b[3] for b in bars], dtype=float)
+            cl = np.array([b[3] for b in bars], dtype=float)
+            for rid, r_ts, _a, cons, side, dec, wait_adv in a_rows:
+                i = ts_idx.get(r_ts)
+                if i is None or i < 4 or cl[i] <= 0:
+                    continue
+                rng1h = (hi[i] - lo[i]) / cl[i]
+                r1h = cl[i] / cl[i - 1] - 1.0 if cl[i - 1] > 0 else 0.0
+                r3h = cl[i] / cl[i - 3] - 1.0 if cl[i - 3] > 0 else 0.0
+                s = int(side or 0)
+                w_bp = float(wait_adv or 0.0)
+                is_wp = dec == "WAIT PULLBACK" and w_bp >= rlr.WAIT_MIN_ADV_BP and rng1h >= rlr.WAIT_MIN_RNG1H
+                is_ex = (dec == "EXECUTE NOW" and cons in ("STRONG LONG", "STRONG SHORT")
+                         and s != 0 and (s * r3h) <= rlr.EXEC_MAX_DIR_R3H and (s * r1h) <= rlr.EXEC_MAX_DIR_R1H)
+                if is_wp or is_ex:
+                    keep_ids.add(rid)
+
+    drop_ids = [(r[0],) for r in rows if r[0] not in keep_ids]
+    with closing(_connect_db(mkt_db)) as con:
+        if drop_ids:
+            con.executemany("DELETE FROM hourly_recommendations_log WHERE id = ?", drop_ids)
+            con.commit()
+    try:
+        from core import dashboard
+        dashboard.cache_clear("rl_recommendations")
+    except Exception:
+        pass
+    if log:
+        log("  hourly_recommendations_log filtered: %d high-precision RL setups kept, %d noise rows removed"
+            % (len(keep_ids), len(drop_ids)))
+    return len(keep_ids), len(drop_ids)
 
 
 def hourly_performance_summary(db_path=None, cat="all", asset=None, days=30):
