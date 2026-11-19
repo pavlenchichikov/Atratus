@@ -106,7 +106,8 @@ def snapshot(month=None, con=None, members=None):
             p0, p1, p12 = (m.get(month - k) for k in (0, SKIP, LOOKBACK))
             if p0 is None or p1 is None or p12 is None:
                 continue
-            rows.append({"asset": a, "grp": g, "score": p1 / p12 - 1, "close": float(p0)})
+            rows.append({"asset": a, "grp": g, "score": p1 / p12 - 1,
+                         "r1m": p0 / p1 - 1 if p1 > 0 else np.nan, "close": float(p0)})
         from core import ru_value
         cheap = ru_value.scores(con, month, {r["asset"]: closes[r["asset"]] for r in rows if r["grp"] == "RUS"})
     finally:
@@ -117,7 +118,7 @@ def snapshot(month=None, con=None, members=None):
         if len(part) < MIN_GROUP:
             continue
         part = part.assign(value=[cheap.get(a) if g == "RUS" else None for a in part.asset])
-        key = part.score.rank(pct=True)
+        key = 0.70 * part.score.rank(pct=True) + 0.30 * (1.0 - part.r1m.rank(pct=True).fillna(0.5))
         if g == "RUS" and cheap:
             key = (key + part.value.astype(float).fillna(0.5)) / 2
         part = part.assign(key=key).sort_values(["key", "score"], ascending=False).reset_index(drop=True)
@@ -198,6 +199,49 @@ def record(db_path=None, today=None, fetch=None):
                         [(str(month), g, s["scale"], s["har_now"], s["har_median"]) for g, s in found.items()])
         con.commit()
     return str(month), len(rows)
+
+
+def rebuild_log(db_path=None, log=print):
+    """Recompute stored rel_strength ranks/thirds using 12-1m momentum + 1m pullback (and ru_value for RUS)."""
+    db = db_path or DB_PATH
+    with closing(sqlite3.connect(db)) as con:
+        _ensure(con)
+        snap = pd.read_sql_query(f"SELECT month, asset, grp, score, close, value FROM {TABLE}", con)
+        if snap.empty:
+            return 0
+        since = str((pd.Period(snap.month.min(), "M") - 2).start_time.date())
+        closes = {a: _month_closes(con, a, since) for a in snap.asset.unique()}
+    r1m = []
+    for row in snap.itertuples():
+        m = pd.Period(row.month, "M")
+        c = closes.get(row.asset)
+        p0 = c.get(m) if c is not None else None
+        p1 = c.get(m - 1) if c is not None else None
+        r1m.append((p0 / p1 - 1) if (p0 and p1 and p1 > 0) else np.nan)
+    snap["r1m"] = r1m
+    updates = []
+    for (m, g), part in snap.groupby(["month", "grp"]):
+        if len(part) < MIN_GROUP:
+            continue
+        key = 0.70 * part.score.rank(pct=True) + 0.30 * (1.0 - part.r1m.rank(pct=True).fillna(0.5))
+        if g == "RUS" and part.value.notna().any():
+            key = (key + part.value.astype(float).fillna(0.5)) / 2
+        part = part.assign(key=key).sort_values(["key", "score"], ascending=False).reset_index(drop=True)
+        n, k = len(part), max(2, len(part) // 3)
+        for i, r in part.iterrows():
+            third = "top" if i < k else "bottom" if i >= n - k else "mid"
+            updates.append((i + 1, n, third, m, r.asset))
+    with closing(sqlite3.connect(db)) as con:
+        con.executemany(f"UPDATE {TABLE} SET rank=?, n=?, third=? WHERE month=? AND asset=?", updates)
+        con.commit()
+    try:
+        from core import dashboard
+        dashboard.cache_clear("rel_strength")
+    except Exception:
+        pass
+    if log:
+        log("  rel_strength log rebuilt: %d rows across %d months" % (len(updates), int(snap.month.nunique())))
+    return len(updates)
 
 
 def sizes(db_path=None):

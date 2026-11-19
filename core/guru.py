@@ -99,24 +99,28 @@ def lynch_analysis(fund: dict | None, tech: dict | None) -> tuple[str, str, int]
     if fund:
         pe = fund.get('pe', 0)
         growth = fund.get('growth', 0)
+        div_yield = fund.get('dividend_yield', 0) or 0
 
         peg = fund.get('peg_ratio') or None
         if not peg or peg <= 0:
-            peg = calc_peg(pe, growth)
+            # Authentic Lynch PEGY: add dividend yield to earnings growth rate
+            eff_growth = growth + (div_yield / 100.0 if div_yield > 0 else 0.0)
+            peg = calc_peg(pe, eff_growth)
 
         rev_bonus = ""
-        rev_qoq = fund.get('revenue_qoq', 0)
+        rev_qoq = fund.get('revenue_qoq', 0) or 0
         if rev_qoq > 0.10:
             rev_bonus = f" | Rev QoQ: +{rev_qoq:.0%} (accelerating)"
         elif rev_qoq > 0:
             rev_bonus = f" | Rev QoQ: +{rev_qoq:.0%}"
 
-        earnings_flag = ""
-        if fund.get('earnings_stable') is False:
-            earnings_flag = " | WARN: unstable earnings"
+        earnings_unstable = fund.get('earnings_stable') is False
+        earnings_flag = " | WARN: unstable earnings" if earnings_unstable else ""
 
         if peg is not None and peg > 0:
             if peg < 1.0:
+                if earnings_unstable or rev_qoq < -0.05:
+                    return "[--] FAIR", f"PEG: {peg:.2f} (capped: shrinking/unstable){rev_bonus}{earnings_flag}", 1
                 return "[OK] BUY", f"PEG: {peg:.2f} (growth underpriced) | P/E: {pe:.1f} | Growth: {growth:.0%}{rev_bonus}{earnings_flag}", 2
             if peg < 2.0:
                 return "[--] FAIR", f"PEG: {peg:.2f} (fair) | P/E: {pe:.1f} | Growth: {growth:.0%}{rev_bonus}{earnings_flag}", 1
@@ -125,8 +129,8 @@ def lynch_analysis(fund: dict | None, tech: dict | None) -> tuple[str, str, int]
             adj = ""
             if rev_qoq > 0.15:
                 adj = " (but revenue is growing!)"
-            if pe < 12:
-                return "[OK] CHEAP", f"P/E: {pe:.1f} (no growth data){adj}{rev_bonus}", 2
+            if pe < 12 and rev_qoq > 0.05 and not earnings_unstable:
+                return "[OK] CHEAP", f"P/E: {pe:.1f} (growing){adj}{rev_bonus}", 2
             if pe < 25:
                 return "[--] FAIR", f"P/E: {pe:.1f} (no growth data){rev_bonus}", 1
             return "[OFF] EXP", f"P/E: {pe:.1f} (expensive){rev_bonus}", 0
@@ -206,7 +210,8 @@ def buffett_analysis(fund: dict | None, tech: dict | None,
             details.append(f"Cash covers {cash/total_debt:.0%} of debt")
 
         desc = " | ".join(details[:4])
-        if score >= 6:
+        pe_val = fund.get('pe', 0) or 0
+        if score >= 6 and (pe_val <= 0 or pe_val <= 60):
             return "[TOP] GEM", desc, 2
         if score >= 3:
             return "[OK] QUALITY", desc, 1
@@ -291,7 +296,11 @@ def graham_analysis(fund: dict | None, tech: dict | None,
                 details.append("WC > Total Debt (safe)")
 
         desc = " | ".join(details[:4]) if details else "No fundamental data"
-        if score >= 5:
+        # Authentic Graham earnings-stability check: require positive ROE/margin if present
+        roe_val = fund.get('roe')
+        margin_val = fund.get('profit_margin')
+        profitable = (roe_val is None or roe_val > 0) and (margin_val is None or margin_val > 0)
+        if score >= 4 and profitable:
             return "[OK] BUY", desc, 2
         if score >= 2:
             return "[--] FAIR", desc, 1
@@ -446,6 +455,43 @@ def council_weights_from_log(db_path: str | None = None, *,
         return dict(_EQUAL_WEIGHTS)
 
 
+def decide_council_verdict(
+    lynch_score: int,
+    buffett_score: int,
+    graham_score: int,
+    munger_score: int,
+    consensus_pct: float,
+    *,
+    has_data: bool = True,
+) -> tuple[str, str, str, bool]:
+    """Authentic council verdict (verdict, color, label, vetoed).
+
+    - BUY requires strong consensus with Buffett quality and clean Munger risk.
+    - Munger DANGER vetoes a BUY down to HOLD, or triggers AVOID otherwise.
+    - AVOID is reserved for real business/financial risk (Munger DANGER, or low
+      consensus combined with weak Buffett quality and Munger risk) — never
+      merely because a wonderful business is expensive for Graham/Lynch.
+    """
+    if not has_data:
+        return "AVOID", "red", "AVOID", False
+
+    vetoed = (munger_score == 0)
+    if consensus_pct >= 75:
+        if vetoed:
+            return "HOLD", "orange", "HOLD (Munger veto: DANGER)", True
+        if buffett_score >= 1 and munger_score == 2:
+            return "BUY", "green", "STRONG BUY", False
+        return "HOLD", "orange", "HOLD", False
+
+    if buffett_score == 2 and munger_score == 2 and consensus_pct >= 62.5:
+        return "BUY", "green", "STRONG BUY", False
+
+    if vetoed or (consensus_pct < 50 and buffett_score == 0 and munger_score <= 1):
+        return "AVOID", "red", "AVOID", vetoed
+
+    return "HOLD", "orange", "HOLD", False
+
+
 def get_guru_analysis(
     fund: dict | None,
     tech: dict | None,
@@ -487,18 +533,13 @@ def get_guru_analysis(
     if is_technical:
         consensus_pct *= TECH_CONFIDENCE_DISCOUNT
 
-    if consensus_pct >= 75:
-        verdict, color, label = "BUY", "green", "STRONG BUY"
-    elif consensus_pct >= 50:
-        verdict, color, label = "HOLD", "orange", "HOLD"
-    else:
-        verdict, color, label = "AVOID", "red", "AVOID"
-
-    # Munger veto: the inversion (risk) guru must not be outvoted by the three
-    # bullish value screens. A DANGER call blocks a BUY (caps it at HOLD).
-    vetoed = munger_status.startswith("[!!]")
-    if vetoed and verdict == "BUY":
-        verdict, color, label = "HOLD", "orange", "HOLD (Munger veto: DANGER)"
+    has_data = bool(fund or tech)
+    verdict, color, label, vetoed = decide_council_verdict(
+        lynch_score, buffett_score, graham_score, munger_score,
+        consensus_pct, has_data=has_data,
+    )
+    if munger_status.startswith("[!!]"):
+        vetoed = True
 
     note = " | tech-only" if is_technical else ""
     council = {"verdict": verdict, "pct": consensus_pct, "color": color,

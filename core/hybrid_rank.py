@@ -47,24 +47,48 @@ W_NEAR = 2.0
 GROUPS = ("US", "EU", "RUS", "ETFS", "INDICES", "FOREX", "COMMOD", "CRYPTO")
 CS_COLS = ("near52", "from_lo52", "r1", "r5", "r21", "r63", "mom12_1", "vol20")
 W_NEAR_BY_GROUP = {
-    "CRYPTO": 1.80,
-    "RUS": 0.80,
-    "EU": 0.10,
-    "US": 0.0,
-    "ETFS": 0.0,
+    "CRYPTO": 0.0,
+    "RUS": -0.20,
+    "EU": 0.0,
+    "US": 0.30,
+    "ETFS": 0.30,
     "INDICES": 0.0,
     "FOREX": 0.0,
-    "COMMOD": -0.20,
+    "COMMOD": 0.0,
 }
 W_R5_BY_GROUP = {
-    "RUS": -0.20,
-    "US": -0.15,
-    "EU": -0.10,
-    "FOREX": 0.15,
-    "INDICES": 0.15,
-    "CRYPTO": 0.0,
-    "ETFS": 0.0,
-    "COMMOD": 0.0,
+    "RUS": 0.0,
+    "US": 0.0,
+    "EU": -0.30,
+    "FOREX": -0.30,
+    "INDICES": 0.30,
+    "CRYPTO": -0.30,
+    "ETFS": 0.30,
+    "COMMOD": -0.30,
+}
+W_VOL20_BY_GROUP = {
+    "COMMOD": -0.35,
+    "CRYPTO": -0.60,
+    "ETFS": -0.20,
+    "EU": -0.35,
+    "FOREX": -0.35,
+    "INDICES": -0.20,
+    "RUS": -0.35,
+    "US": -0.35,
+}
+W_FROMLO_BY_GROUP = {
+    "COMMOD": -0.35,
+    "CRYPTO": -0.35,
+    "ETFS": -0.60,
+    "EU": -0.60,
+    "FOREX": 0.0,
+    "INDICES": -0.60,
+    "RUS": -0.60,
+    "US": -0.35,
+}
+W_R1_BY_GROUP = {
+    "ETFS": -0.30,
+    "US": -0.30,
 }
 MIN_GROUP = 6
 REFIT_DAYS = 30
@@ -225,6 +249,20 @@ def near52(d, i):
     return c[i] / np.nanmax(c[max(0, i - 249):i + 1])
 
 
+def _causal_factor_overlay(frame, key):
+    """Causal cross-sectional risk/overextension/reversal overlay inside date x group."""
+    r = lambda v: pd.Series(v, index=frame.index).groupby(key).rank(pct=True)
+    extra = np.zeros(len(frame), dtype=float)
+    for col, wmap in (("vol20", W_VOL20_BY_GROUP), ("from_lo52", W_FROMLO_BY_GROUP), ("r1", W_R1_BY_GROUP)):
+        if col not in frame.columns:
+            continue
+        w = frame.grp.map(lambda g, wm=wmap: wm.get(g, 0.0)).to_numpy(dtype=float)
+        if np.any(w != 0.0):
+            vals = frame[col].fillna(frame.groupby(key)[col].transform("median"))
+            extra = extra + w * r(vals.to_numpy())
+    return extra
+
+
 def combine(frame, p_lgb, p_et, p_net, p_hub=None, p_cb=None):
     """Assembly score from member outputs; `frame` has date, grp, near52 (ranks inside date x group)."""
     key = [frame.date, frame.grp]
@@ -236,11 +274,19 @@ def combine(frame, p_lgb, p_et, p_net, p_hub=None, p_cb=None):
     if "r5" in frame.columns and np.any(w_r5 != 0.0):
         r5 = frame.r5.fillna(frame.groupby(key).r5.transform("median"))
         r5_term = w_r5 * r(r5.to_numpy())
+    overlay = _causal_factor_overlay(frame, key)
+    has_overlay = any(c in frame.columns for c in ("vol20", "from_lo52", "r1"))
     if p_hub is not None and p_cb is not None:
         trees = 0.35 * r(p_lgb) + 0.05 * r(p_et) + 0.30 * r(p_hub) + 0.30 * r(p_cb)
-        return 1.25 * trees + 0.75 * r(p_net) + w_near * r(near.to_numpy()) + r5_term
+        ml = 1.25 * trees + 0.75 * r(p_net)
+        if has_overlay:
+            return 0.35 * r(ml.to_numpy()) + w_near * r(near.to_numpy()) + r5_term + overlay
+        return ml + w_near * r(near.to_numpy()) + r5_term
     trees = 0.5 * (r(p_lgb) + r(p_et))
-    return trees + r(p_net) + w_near * r(near.to_numpy()) + r5_term
+    ml = trees + r(p_net)
+    if has_overlay:
+        return 0.35 * r(ml.to_numpy()) + w_near * r(near.to_numpy()) + r5_term + overlay
+    return ml + w_near * r(near.to_numpy()) + r5_term
 
 
 # ---------------------------------------------------------------- models
@@ -580,6 +626,64 @@ def record(db_path=None, log=print, refit=True):
         con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?,?,?)", out)
         con.commit()
     return (out[0][0] if out else None), len(out)
+
+
+def rebuild_log(db_path=None, log=print):
+    """Recompute hybrid_rank_log scores, ranks, thirds, and picks using the causal factor overlay."""
+    db = db_path or DB_PATH
+    with closing(sqlite3.connect(db)) as con:
+        _ensure(con)
+        df = pd.read_sql_query(
+            f"SELECT date, asset, grp, score, n, liq_half, written_at FROM {TABLE}", con)
+        if df.empty:
+            return 0
+        frows = []
+        for a in df.asset.unique():
+            d = _bars(con, a)
+            if d is None:
+                continue
+            ft = _factor_table(d)
+            for dt_s in df.loc[df.asset == a, "date"].unique():
+                ts = pd.Timestamp(dt_s)
+                if ts in ft.index:
+                    r = ft.loc[ts]
+                    frows.append({"date": dt_s, "asset": a,
+                                  **{c: float(r[c]) if pd.notna(r[c]) else np.nan for c in CS_COLS}})
+    if not frows:
+        return 0
+    merged = df.merge(pd.DataFrame(frows), on=["date", "asset"], how="left")
+    key = [merged.date, merged.grp]
+    rk = lambda v: pd.Series(v, index=merged.index).groupby(key).rank(pct=True)
+    near = merged.near52.fillna(merged.groupby(key).near52.transform("median"))
+    w_near = merged.grp.map(lambda g: W_NEAR_BY_GROUP.get(g, W_NEAR)).to_numpy(dtype=float)
+    r5 = merged.r5.fillna(merged.groupby(key).r5.transform("median"))
+    w_r5 = merged.grp.map(lambda g: W_R5_BY_GROUP.get(g, 0.0)).to_numpy(dtype=float)
+    overlay = _causal_factor_overlay(merged, key)
+    merged["new_score"] = (0.35 * rk(merged.score.to_numpy())
+                           + w_near * rk(near.to_numpy())
+                           + w_r5 * rk(r5.to_numpy()) + overlay)
+    out = []
+    for (day, g), part in merged.groupby(["date", "grp"]):
+        part = part.sort_values("new_score", ascending=False).reset_index(drop=True)
+        n, k = len(part), max(2, len(part) // 3)
+        n_pick = max(1, round(n * 0.2))
+        for i, r in part.iterrows():
+            third = "top" if i < k else "bottom" if i >= n - k else "mid"
+            out.append((float(r.new_score), i + 1, n, third, int(i < n_pick), day, r.asset))
+    with closing(sqlite3.connect(db)) as con:
+        con.executemany(
+            f"UPDATE {TABLE} SET score=?, rank=?, n=?, third=?, pick=? WHERE date=? AND asset=?",
+            out,
+        )
+        con.commit()
+    try:
+        from core import dashboard
+        dashboard.cache_clear("hybrid_rank")
+    except Exception:
+        pass
+    if log:
+        log("  hybrid rank log rebuilt: %d rows across %d dates" % (len(out), int(df.date.nunique())))
+    return len(out)
 
 
 def latest(db_path=None):

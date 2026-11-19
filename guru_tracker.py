@@ -10,6 +10,7 @@ import os
 import sqlite3
 from datetime import datetime, timedelta
 
+import numpy as np
 import pandas as pd
 from sqlalchemy import create_engine
 
@@ -17,6 +18,23 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "market.db")
 
 _ENGINE = None
+_NON_EQUITY_CACHE = None
+
+
+def _non_equity_assets():
+    """Assets without company fundamentals (crypto, forex, commodities, indices, ETFs)."""
+    global _NON_EQUITY_CACHE
+    if _NON_EQUITY_CACHE is None:
+        non_eq = set()
+        try:
+            import config
+            for cls, assets in config.ASSET_TYPES.items():
+                if any(k in cls for k in ("CRYPTO", "FOREX", "COMMOD", "INDICES", "ETFS", "RATES", "VOLATILITY")):
+                    non_eq.update(assets)
+        except Exception:
+            pass
+        _NON_EQUITY_CACHE = non_eq
+    return _NON_EQUITY_CACHE
 
 
 def _engine():
@@ -105,77 +123,97 @@ def update_actuals():
                   OR ret_60d IS NULL"""
         ).fetchall()
 
+        from core.track_record import _table_name
+        price_cache = {}
         for rowid, date_str, asset, verdict in rows:
-            table = asset.lower().replace("^", "").replace(".", "").replace("-", "")
-            try:
-                df = pd.read_sql(
-                    f'SELECT Date, close FROM "{table}" ORDER BY Date',
-                    _engine(), index_col="Date",
-                )
-                df = df[~df.index.duplicated(keep="last")].sort_index()
-                if date_str not in df.index:
-                    continue
-                idx = df.index.get_loc(date_str)
-                price_0 = df["close"].iloc[idx]
-                if price_0 == 0:
-                    continue
-
-                updates = {}
-                # 1-day return
-                if idx + 1 < len(df):
-                    ret_1 = (df["close"].iloc[idx + 1] - price_0) / price_0
-                    updates["ret_1d"] = ret_1
-                    if verdict == "BUY":
-                        updates["correct_1d"] = 1 if ret_1 > 0 else 0
-                    elif verdict == "AVOID":
-                        updates["correct_1d"] = 1 if ret_1 < 0 else 0
-                    else:
-                        updates["correct_1d"] = None
-
-                # 5-day return
-                if idx + 5 < len(df):
-                    ret_5 = (df["close"].iloc[idx + 5] - price_0) / price_0
-                    updates["ret_5d"] = ret_5
-                    if verdict == "BUY":
-                        updates["correct_5d"] = 1 if ret_5 > 0 else 0
-                    elif verdict == "AVOID":
-                        updates["correct_5d"] = 1 if ret_5 < 0 else 0
-                    else:
-                        updates["correct_5d"] = None
-
-                # 20-day return
-                if idx + 20 < len(df):
-                    ret_20 = (df["close"].iloc[idx + 20] - price_0) / price_0
-                    updates["ret_20d"] = ret_20
-                    if verdict == "BUY":
-                        updates["correct_20d"] = 1 if ret_20 > 0 else 0
-                    elif verdict == "AVOID":
-                        updates["correct_20d"] = 1 if ret_20 < 0 else 0
-                    else:
-                        updates["correct_20d"] = None
-
-                # 60-day return - the value horizon (the headline accuracy metric;
-                # PEG/Graham#/ROE predict fair value over months, not days).
-                if idx + 60 < len(df):
-                    ret_60 = (df["close"].iloc[idx + 60] - price_0) / price_0
-                    updates["ret_60d"] = ret_60
-                    if verdict == "BUY":
-                        updates["correct_60d"] = 1 if ret_60 > 0 else 0
-                    elif verdict == "AVOID":
-                        updates["correct_60d"] = 1 if ret_60 < 0 else 0
-                    else:
-                        updates["correct_60d"] = None
-
-                if updates:
-                    set_clause = ", ".join(f"{k}=?" for k in updates)
-                    cur.execute(
-                        f"UPDATE guru_log SET {set_clause} WHERE rowid=?",
-                        list(updates.values()) + [rowid]
+            if asset not in price_cache:
+                table = _table_name(asset)
+                try:
+                    df = pd.read_sql(
+                        f'SELECT substr(Date, 1, 10) AS d, close FROM "{table}" ORDER BY Date',
+                        _engine(),
                     )
-            except Exception:
+                    df = df.drop_duplicates("d", keep="last").dropna()
+                    price_cache[asset] = (df["d"].to_numpy(), df["close"].to_numpy(float))
+                except Exception:
+                    price_cache[asset] = None
+            cached = price_cache[asset]
+            if cached is None:
+                continue
+            dates_arr, closes_arr = cached
+            idx = int(np.searchsorted(dates_arr, str(date_str)[:10]))
+            if idx >= len(dates_arr):
+                continue
+            price_0 = closes_arr[idx]
+            if price_0 <= 0:
                 continue
 
+            updates = {}
+            for h_days, col_r, col_c in (
+                (1, "ret_1d", "correct_1d"),
+                (5, "ret_5d", "correct_5d"),
+                (20, "ret_20d", "correct_20d"),
+                (60, "ret_60d", "correct_60d"),
+            ):
+                if idx + h_days < len(closes_arr):
+                    ret_h = float((closes_arr[idx + h_days] - price_0) / price_0)
+                    updates[col_r] = ret_h
+                    if verdict == "BUY":
+                        updates[col_c] = 1 if ret_h > 0 else 0
+                    elif verdict == "AVOID":
+                        updates[col_c] = 1 if ret_h < 0 else 0
+                    else:
+                        updates[col_c] = None
+
+            if updates:
+                set_clause = ", ".join(f"{k}=?" for k in updates)
+                cur.execute(
+                    f"UPDATE guru_log SET {set_clause} WHERE rowid=?",
+                    list(updates.values()) + [rowid]
+                )
+
         con.commit()
+
+
+def reclassify_log(log=print):
+    """Clean legacy non-equity rows, reapply authentic council verdicts, and refresh actuals."""
+    from core.guru import decide_council_verdict
+    non_eq = _non_equity_assets()
+    with _conn() as con:
+        cur = con.cursor()
+        _ensure_table(cur)
+        removed = 0
+        if non_eq:
+            placeholders = ",".join("?" for _ in non_eq)
+            cur.execute(f"DELETE FROM guru_log WHERE asset IN ({placeholders})", tuple(non_eq))
+            removed += cur.rowcount
+        cur.execute("DELETE FROM guru_log WHERE data_source = 'backup'")
+        removed += cur.rowcount
+        rows = cur.execute(
+            "SELECT rowid, lynch_score, buffett_score, graham_score, munger_score, council_pct FROM guru_log"
+        ).fetchall()
+        updates = []
+        for rowid, ls, bs, gs, ms, pct in rows:
+            verdict, _, _, _ = decide_council_verdict(
+                int(ls or 0), int(bs or 0), int(gs or 0), int(ms or 0), float(pct or 0.0), has_data=True
+            )
+            updates.append((verdict, rowid))
+        cur.executemany(
+            "UPDATE guru_log SET council_verdict=?, ret_1d=NULL, ret_5d=NULL, ret_20d=NULL, ret_60d=NULL, "
+            "correct_1d=NULL, correct_5d=NULL, correct_20d=NULL, correct_60d=NULL WHERE rowid=?",
+            updates,
+        )
+        con.commit()
+    update_actuals()
+    try:
+        from core import dashboard
+        dashboard.cache_clear("guru_accuracy", "guru_verdicts")
+    except Exception:
+        pass
+    if log:
+        log("  guru_log reclassified: %d equity rows updated, %d non-equity/backup rows removed"
+            % (len(updates), removed))
+    return len(updates), removed
 
 
 def get_guru_accuracy(days=30, horizon="5d"):
@@ -193,6 +231,9 @@ def get_guru_accuracy(days=30, horizon="5d"):
             WHERE date >= ? AND council_verdict != 'HOLD' AND {col_correct} IS NOT NULL""",
         _engine(), params=(cutoff,),
     )
+    non_eq = _non_equity_assets()
+    if not df.empty and non_eq:
+        df = df[~df["asset"].isin(non_eq)]
 
     if df.empty:
         return {"accuracy": None, "total": 0, "correct": 0, "avg_return": None,
@@ -228,10 +269,13 @@ def get_guru_individual_accuracy(days=30, horizon="5d"):
     col_ret = f"ret_{horizon}"
 
     df = pd.read_sql(
-        f"""SELECT lynch_score, buffett_score, graham_score, munger_score, {col_ret}
+        f"""SELECT asset, lynch_score, buffett_score, graham_score, munger_score, {col_ret}
             FROM guru_log WHERE date >= ? AND {col_ret} IS NOT NULL""",
         _engine(), params=(cutoff,),
     )
+    non_eq = _non_equity_assets()
+    if not df.empty and non_eq:
+        df = df[~df["asset"].isin(non_eq)]
 
     if df.empty:
         return {}

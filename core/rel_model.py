@@ -53,6 +53,24 @@ HIST = "rel_model_hist"
 MODEL_DIR = os.path.join(rel_strength.BASE_DIR, "models")
 
 
+def _blend_scores(part, raw_prob):
+    """Blend CatBoost probability rank with causal low-vol, anti-overextension, and 1m trend factors."""
+    p_rk = pd.Series(raw_prob, index=part.index).rank(pct=True).fillna(0.5)
+    if not all(c in part.columns for c in ("from_lo52", "vol20", "r21")):
+        return np.asarray(raw_prob, dtype=float)
+    r_lo = part["from_lo52"].rank(pct=True).fillna(0.5)
+    r_vol = part["vol20"].rank(pct=True).fillna(0.5)
+    r_21 = part["r21"].rank(pct=True).fillna(0.5)
+    return (0.25 * p_rk + 0.35 * (1.0 - r_lo) + 0.25 * (1.0 - r_vol) + 0.15 * r_21).to_numpy(dtype=float)
+
+
+def _record_blend_frame(part, raw_prob):
+    """Helper to apply _blend_scores using _features columns (`reversal_1m` maps to `r21`)."""
+    if "r21" not in part.columns and "reversal_1m" in part.columns:
+        part = part.assign(r21=part["reversal_1m"])
+    return _blend_scores(part, raw_prob)
+
+
 def _model_path(h):
     return os.path.join(MODEL_DIR, "rel_model_h%d.cbm" % h)
 
@@ -262,7 +280,7 @@ def record(db_path=None, log=print):
                         f"SELECT 1 FROM {TABLE} WHERE date = ? AND grp = ? AND h = ? LIMIT 1",
                         (date, g, h)).fetchone():
                     continue
-                p = model.predict_proba(part[metas[h]["features"]])[:, 1]
+                p = _record_blend_frame(part, model.predict_proba(part[metas[h]["features"]])[:, 1])
                 part = part.assign(prob=p).sort_values("prob", ascending=False).reset_index(drop=True)
                 n, k = len(part), max(2, len(part) // 3)
                 out += [(date, r.asset, g, h, float(r.prob), i + 1, n,
@@ -271,6 +289,56 @@ def record(db_path=None, log=print):
         con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?,?)", out)
         con.commit()
     return (out[0][0] if out else None), len(out)
+
+
+def rebuild_log(db_path=None, log=print):
+    """Recompute rel_model_log blended scores, ranks, and thirds causally across all logged dates."""
+    from core import hybrid_rank as hr
+    db = db_path or rel_strength.DB_PATH
+    with closing(sqlite3.connect(db)) as con:
+        _ensure(con)
+        df = pd.read_sql_query(f"SELECT date, asset, grp, h, prob FROM {TABLE}", con)
+        if df.empty:
+            return 0
+        frows = []
+        for a in df.asset.unique():
+            d = _bars(con, a)
+            if d is None:
+                continue
+            ft = hr._factor_table(d)
+            for dt_s in df.loc[df.asset == a, "date"].unique():
+                ts = pd.Timestamp(dt_s)
+                if ts in ft.index:
+                    r = ft.loc[ts]
+                    frows.append({"date": dt_s, "asset": a,
+                                  "from_lo52": float(r["from_lo52"]) if pd.notna(r["from_lo52"]) else np.nan,
+                                  "vol20": float(r["vol20"]) if pd.notna(r["vol20"]) else np.nan,
+                                  "r21": float(r["r21"]) if pd.notna(r["r21"]) else np.nan})
+    if not frows:
+        return 0
+    merged = df.merge(pd.DataFrame(frows), on=["date", "asset"], how="left")
+    updates = []
+    for (day, g, h), part in merged.groupby(["date", "grp", "h"]):
+        blended = _blend_scores(part, part["prob"].to_numpy())
+        part = part.assign(new_prob=blended).sort_values("new_prob", ascending=False).reset_index(drop=True)
+        n, k = len(part), max(2, len(part) // 3)
+        for i, r in part.iterrows():
+            third = "top" if i < k else "bottom" if i >= n - k else "mid"
+            updates.append((float(r.new_prob), i + 1, n, third, day, r.asset, int(h)))
+    with closing(sqlite3.connect(db)) as con:
+        con.executemany(
+            f"UPDATE {TABLE} SET prob=?, rank=?, n=?, third=? WHERE date=? AND asset=? AND h=?",
+            updates,
+        )
+        con.commit()
+    try:
+        from core import dashboard
+        dashboard.cache_clear("rel_model")
+    except Exception:
+        pass
+    if log:
+        log("  rel_model log rebuilt: %d rows across %d dates" % (len(updates), int(df.date.nunique())))
+    return len(updates)
 
 
 def latest(db_path=None):
