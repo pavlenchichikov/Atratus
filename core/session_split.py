@@ -844,8 +844,8 @@ OOF_SPLITS = [(2013, 2015, 2016, 2019), (2016, 2018, 2019, 2022), (2019, 2021, 2
 OOF_SPLITS_CRYPTO = [(2019, 2020, 2021, 2022), (2021, 2022, 2023, 2024), (2023, 2024, 2025, 2026)]
 
 
-def oof_path(market):
-    return os.path.join(MODEL_DIR, "oof_day_%s.pkl" % market)
+def oof_path(market, target="day"):
+    return os.path.join(MODEL_DIR, "oof_%s_%s.pkl" % (target, market))
 
 
 def build_oof(db_path=None, log=print, markets=None):
@@ -973,6 +973,92 @@ def build_oof(db_path=None, log=print, markets=None):
             log("  session split %s: %d walk-forward day rows -> %s" % (market, len(out), oof_path(market)))
 
 
+def build_oof_overnight(db_path=None, log=print, markets=None):
+    """Causal walk-forward tree-ensemble history for `overnight` across markets that model overnight."""
+    import lightgbm as lgb
+    from catboost import CatBoostClassifier, CatBoostRegressor
+    from sklearn.ensemble import ExtraTreesClassifier
+    os.makedirs(MODEL_DIR, exist_ok=True)
+    tjobs = max(1, hr.CORES - 1)
+    for market in markets or MARKETS:
+        if "overnight" not in parts(market):
+            continue
+        p = frames(db_path or DB_PATH, market)
+        F, ms, ch = features(p)
+        rel = targets(p)["overnight"].where(p["M"])
+        rel = rel.sub(rel.median(axis=1), axis=0)
+        dvol = _target_vols(p)["overnight"]
+        ch_std = [float(np.nanstd(c.where(p["M"]).to_numpy())) or 1.0 for c in ch]
+        m_2d, rk_2d, st_1d, dow_1d, ch_arr = _precompute_day_factors(F, ms, p["M"], ch, ch_std, market)
+        rel_2d = rel.to_numpy(dtype=np.float32)
+        dvol_2d = dvol.to_numpy(dtype=np.float32)
+        tcols = target_cols(market, "overnight")
+        Fs, Y, Yz, D, N = [], [], [], [], []
+        for i in range(hr.WIN, len(p["M"]) - 1):
+            cols, f, _ = _fast_rows_at(m_2d, rk_2d, st_1d, dow_1d, ch_arr, i)
+            if f is None or len(cols) < 10:
+                continue
+            Fs.append(f[:, tcols].astype(np.float32))
+            r_row = rel_2d[i, cols]
+            Y.append(r_row)
+            Yz.append(np.clip(r_row / (dvol_2d[i, cols] + 1e-4), -3.0, 3.0).astype(np.float32))
+            D.append(np.full(len(cols), i))
+            N.append(p["C"].columns[cols].to_numpy())
+        Fraw, y, yz = np.concatenate(Fs), np.concatenate(Y), np.concatenate(Yz)
+        X_lgb, X_et = _tree_inputs(Fraw, market)
+        dates, names = p["M"].index[np.concatenate(D)], np.concatenate(N)
+        yr = dates.year.to_numpy()
+        ok, yb = ~np.isnan(y) & (y != 0), (y > 0).astype(np.float32)
+        P = np.full(len(y), np.nan, np.float32)
+        Q = np.full(len(y), np.nan, np.float32)
+        splits = OOF_SPLITS_CRYPTO if market == "CRYPTO" else OOF_SPLITS
+        for a, b, c, d in splits:
+            trva, te = ok & (yr <= b), (yr >= c) & (yr <= d)
+            if trva.sum() < 1000 or not te.any():
+                continue
+            pl = lgb.LGBMClassifier(n_estimators=400, learning_rate=0.03, num_leaves=31,
+                                    min_child_samples=min(2000, trva.sum() // 50), subsample=0.7, subsample_freq=1,
+                                    colsample_bytree=0.7, verbose=-1, n_jobs=tjobs
+                                    ).fit(X_lgb[trva], yb[trva]).predict_proba(X_lgb[te])[:, 1]
+            idx = np.where(trva)[0]
+            if len(idx) > 600000:
+                idx = np.random.default_rng(0).choice(idx, 600000, replace=False)
+            pe = ExtraTreesClassifier(n_estimators=200, min_samples_leaf=min(500, len(idx) // 200), max_features=0.4,
+                                      n_jobs=min(4, tjobs), random_state=7
+                                      ).fit(X_et[idx], yb[idx]).predict_proba(X_et[te])[:, 1]
+            if market in HUBER_MARKETS:
+                ok_z = trva & ~np.isnan(yz)
+                ph = ndtr(lgb.LGBMRegressor(
+                    objective="huber", alpha=1.0, n_estimators=400, learning_rate=0.03, num_leaves=31,
+                    min_child_samples=min(2000, max(20, int(ok_z.sum()) // 50)), subsample=0.7, subsample_freq=1,
+                    colsample_bytree=0.7, verbose=-1, n_jobs=tjobs
+                ).fit(X_lgb[ok_z], yz[ok_z]).predict(X_lgb[te]))
+                pcbh = ndtr(CatBoostRegressor(
+                    loss_function="Huber:delta=1.0", iterations=500, learning_rate=0.04, depth=6, verbose=0,
+                    random_seed=3, allow_writing_files=False, thread_count=tjobs
+                ).fit(X_lgb[ok_z], yz[ok_z]).predict(X_lgb[te]))
+                pcbc = CatBoostClassifier(
+                    iterations=500, learning_rate=0.04, depth=6, verbose=0, random_seed=4,
+                    allow_writing_files=False, thread_count=tjobs
+                ).fit(X_lgb[trva], yb[trva].astype(int)).predict_proba(X_lgb[te])[:, 1]
+                ptree = _blend_trees(pl, pe, ph, pcbh, pcbc, market=market, target="overnight")
+            else:
+                ptree = _blend_trees(pl, pe, market=market, target="overnight")
+            P[te] = ptree.astype(np.float32)
+            Q[te] = pd.Series(ptree).groupby(dates[te]).rank(pct=True).to_numpy()
+            if log:
+                log("  session split %s overnight walk-forward %d-%d done" % (market, c, d))
+        out = pd.DataFrame({"date": dates, "asset": names, "prob": P, "q": Q}).dropna(subset=["prob"])
+        g_dt = out.groupby("date")["prob"]
+        mu = g_dt.transform("mean")
+        sd = g_dt.transform("std").replace(0, np.nan).fillna(1e-4).clip(lower=1e-4)
+        out["z"] = ((out["prob"] - mu) / sd).clip(-5.0, 5.0).astype(np.float32)
+        out_p = oof_path(market, "overnight")
+        out.to_pickle(out_p)
+        if log:
+            log("  session split %s: %d walk-forward overnight rows -> %s" % (market, len(out), out_p))
+
+
 def _meta():
     try:
         with open(os.path.join(MODEL_DIR, "meta.json"), encoding="utf-8") as fh:
@@ -1012,8 +1098,25 @@ def refresh_hourly(log=print):
 
 
 # ---------------------------------------------------------------- today
+def _bar_filter_context(p, F, ms, cols, Fn, i, sz_model=None):
+    """Causal per-asset and market-regime features at bar `i` used by `apply_rules`."""
+    vol = ms["m_vol20"].iloc[:i + 1]                                      # past only
+    calm = bool(vol.rank(pct=True).iloc[-1] < 1 / 3) if vol.notna().sum() >= 250 else False
+    size_q = (pd.Series(sz_model.predict(Fn)).rank(pct=True).to_numpy()
+              if sz_model is not None else np.full(len(cols), np.nan))
+    return {
+        "calm": calm,
+        "size_q": size_q,
+        "clv1": F["clv1"].iloc[i, cols].to_numpy(),
+        "r1": p["r"].iloc[i, cols].to_numpy(),
+        "on1": p["on"].iloc[i, cols].to_numpy(),
+        "mk1": float(ms["m_r1"].iloc[i]),
+        "mk5": float(ms["m_r5"].iloc[i]),
+    }
+
+
 def score_today(db_path=None):
-    """DataFrame (date, market, target, asset, prob, q, size_q, calm) for every market's latest full day."""
+    """DataFrame (date, market, target, asset, prob, q, z, size_q, calm, ...) for every market's latest full day."""
     import lightgbm as lgb
     import torch
     meta = _meta()
@@ -1035,12 +1138,11 @@ def score_today(db_path=None):
         Fn = np.nan_to_num(f)
         S, _ = hr.scalars(X, (np.array(mm["norm_mean"]), np.array(mm["norm_std"])))
         base = os.path.join(MODEL_DIR, market)
-        vol = ms["m_vol20"].iloc[:i + 1]                                  # past only
-        calm = bool(vol.rank(pct=True).iloc[-1] < 1 / 3) if vol.notna().sum() >= 250 else False
-        size_q = np.full(len(cols), np.nan)
+        sz_model = None
         if os.path.exists(base + "_size.txt"):
             with open(base + "_size.txt", encoding="utf-8") as fh:
-                size_q = pd.Series(lgb.Booster(model_str=fh.read()).predict(Fn)).rank(pct=True).to_numpy()
+                sz_model = lgb.Booster(model_str=fh.read())
+        ctx = _bar_filter_context(p, F, ms, cols, Fn, i, sz_model)
         for t in parts(market):
             if not os.path.exists("%s_%s_lgb.txt" % (base, t)):
                 continue                                               # a part added after the last fit: [SS] refits
@@ -1084,15 +1186,20 @@ def score_today(db_path=None):
             out.append(pd.DataFrame({"date": p["M"].index[i], "market": market, "target": t,
                                      "asset": p["C"].columns[cols], "prob": prob,
                                      "q": pd.Series(rank_of).rank(pct=True).to_numpy(),
-                                     "z": _cs_z(prob), "size_q": size_q, "calm": calm}))
+                                     "z": _cs_z(prob), "size_q": ctx["size_q"], "calm": ctx["calm"],
+                                     "clv1": ctx["clv1"], "r1": ctx["r1"], "on1": ctx["on1"],
+                                     "mk1": ctx["mk1"], "mk5": ctx["mk5"]}))
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
 
 
 def apply_rules(today):
     """The calls of RULES on a score_today frame: list of (date, market, target, asset, side, prob, q)."""
     calls = []
-    overrides = _research_config().get("rule_overrides") or {}
-    for market, t, side, flt in RULES:
+    cfg = _research_config()
+    overrides = cfg.get("rule_overrides") or {}
+    extra_rules = [tuple(r) for r in (cfg.get("extra_rules") or []) if len(r) == 4]
+    active_rules = list(RULES) + [r for r in extra_rules if r not in RULES]
+    for market, t, side, flt in active_rules:
         d = today[(today.market == market) & (today.target == t)]
         if d.empty:
             continue
@@ -1110,6 +1217,24 @@ def apply_rules(today):
             pick &= ~d.calm.astype(bool)
         elif eflt == "calm_small":
             pick &= d.calm.astype(bool) & (d.size_q < 0.5)
+        elif eflt == "clv_hi" and "clv1" in d.columns:
+            pick &= d.clv1 >= 0.70
+        elif eflt == "clv_lo" and "clv1" in d.columns:
+            pick &= d.clv1 <= 0.30
+        elif eflt == "r1_pos" and "r1" in d.columns:
+            pick &= d.r1 > 0
+        elif eflt == "r1_neg" and "r1" in d.columns:
+            pick &= d.r1 < 0
+        elif eflt == "mk1_neg" and "mk1" in d.columns:
+            pick &= d.mk1 < 0
+        elif eflt == "mk5_neg" and "mk5" in d.columns:
+            pick &= d.mk5 < 0
+        elif eflt == "small_on1_pos" and "on1" in d.columns:
+            pick &= (d.size_q < 1 / 3) & (d.on1 > 0)
+        elif eflt == "small_r1_neg" and "r1" in d.columns:
+            pick &= (d.size_q < 1 / 3) & (d.r1 < 0)
+        elif eflt == "small_clv_lo" and "clv1" in d.columns:
+            pick &= (d.size_q < 1 / 3) & (d.clv1 <= 0.30)
         if ov.get("min_z") is not None and "z" in d.columns:
             pick &= d.z.abs() >= float(ov["min_z"])
         calls += [(str(pd.Timestamp(r.date).date()), market, t, r.asset, side, float(r.prob), float(r.q))
@@ -1168,6 +1293,88 @@ def record(db_path=None, log=print, refit=True):
         if log:
             log("  session timing skipped: %s" % str(exc)[:120])
     return (max(c[0] for c in calls) if calls else None), len(calls)
+
+
+def rebuild_log(db_path=None, log=print):
+    """Recompute strong rule calls in TABLE and strong flags in TABLE_ALL from logged rows and causal bar context."""
+    import lightgbm as lgb
+    db = db_path or DB_PATH
+    with closing(sqlite3.connect(db)) as con:
+        _ensure(con)
+        all_df = pd.read_sql_query(
+            f"SELECT date, market, target, asset, side, prob, q, strong, written_at FROM {TABLE_ALL}", con)
+    if all_df.empty:
+        return 0, 0
+    meta = _meta()
+    start = pd.Timestamp(all_df.date.min()) - pd.Timedelta(days=HISTORY_DAYS)
+    ctx_rows = []
+    for market in sorted(all_df.market.unique()):
+        mm = (meta or {}).get("markets", {}).get(market)
+        p = frames(db, market, start) if mm else None
+        if p is None:
+            continue
+        F, ms, ch = features(p)
+        base = os.path.join(MODEL_DIR, market)
+        sz_model = None
+        if os.path.exists(base + "_size.txt"):
+            with open(base + "_size.txt", encoding="utf-8") as fh:
+                sz_model = lgb.Booster(model_str=fh.read())
+        dates = p["M"].index
+        for ds in sorted(all_df[all_df.market == market].date.unique()):
+            idx = int(dates.searchsorted(pd.Timestamp(ds)))
+            if idx >= len(dates) or str(pd.Timestamp(dates[idx]).date()) != ds:
+                continue
+            cols, f, _ = rows_at(F, ms, p["M"], ch, mm["ch_std"], idx, market)
+            if f is None or len(cols) < 10:
+                continue
+            ctx = _bar_filter_context(p, F, ms, cols, np.nan_to_num(f), idx, sz_model)
+            for j, asset in enumerate(p["C"].columns[cols]):
+                ctx_rows.append({
+                    "date": ds, "market": market, "asset": asset,
+                    "calm": ctx["calm"], "size_q": float(ctx["size_q"][j]),
+                    "clv1": float(ctx["clv1"][j]), "r1": float(ctx["r1"][j]),
+                    "on1": float(ctx["on1"][j]), "mk1": ctx["mk1"], "mk5": ctx["mk5"],
+                })
+    merged = all_df.merge(pd.DataFrame(ctx_rows), on=["date", "market", "asset"], how="left") if ctx_rows else all_df
+    if "calm" not in merged.columns:
+        merged["calm"] = False
+    else:
+        merged["calm"] = np.where(merged["calm"].isna(), False, merged["calm"]).astype(bool)
+    if "size_q" not in merged.columns:
+        merged["size_q"] = np.nan
+    merged["z"] = merged.groupby(["date", "market", "target"])["prob"].transform(lambda s: _cs_z(s.to_numpy()))
+
+    stamp_map = {(r.date, r.target, r.asset): r.written_at for r in all_df.itertuples()}
+    fallback_stamp = dt.datetime.now().isoformat(timespec="seconds")
+    calls, strong_keys = [], set()
+    for (_day, _mkt), part in merged.groupby(["date", "market"]):
+        picked = apply_rules(part)
+        calls += picked
+        for c in picked:
+            strong_keys.add((c[0], c[2], c[3]))
+
+    with closing(sqlite3.connect(db)) as con:
+        _ensure(con)
+        con.execute(f"DELETE FROM {TABLE}")
+        con.executemany(
+            f"INSERT OR REPLACE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?)",
+            [c + (stamp_map.get((c[0], c[2], c[3]), fallback_stamp),) for c in calls],
+        )
+        con.execute(f"UPDATE {TABLE_ALL} SET strong = 0")
+        con.executemany(
+            f"UPDATE {TABLE_ALL} SET strong = 1 WHERE date = ? AND target = ? AND asset = ?",
+            list(strong_keys),
+        )
+        con.commit()
+    try:
+        from core import dashboard
+        dashboard.cache_clear("session_split", "confluence_signals")
+    except Exception:
+        pass
+    if log:
+        log("  session split log rebuilt: %d strong calls across %d days"
+            % (len(calls), int(all_df.date.nunique())))
+    return len(calls), len(strong_keys)
 
 
 # ---------------------------------------------------------------- forward record
@@ -1320,11 +1527,14 @@ def main(argv=None):
     ap.add_argument("--train", action="store_true")
     ap.add_argument("--record", action="store_true")
     ap.add_argument("--oof", action="store_true", help="walk-forward day history for train_timing --signal session")
+    ap.add_argument("--oof-overnight", action="store_true", help="walk-forward overnight history for session timing")
     a = ap.parse_args(argv)
     if a.train:
         train()
     if a.oof:
         build_oof()
+    if a.oof_overnight:
+        build_oof_overnight()
     if a.record:
         day, n = record()
         print("  %s: %d calls logged" % (day, n) if n else "  today already logged (or no calls)")

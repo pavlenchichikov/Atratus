@@ -288,3 +288,46 @@ def test_research_config_overrides_cutoffs_rules_and_blend(tmp_path, monkeypatch
     us["size_q"] = np.r_[np.full(len(us) - 1, 0.8), 0.2]
     calls = ss.apply_rules(pd.concat([eu, us]))
     assert [(c[1], c[3]) for c in calls] == [("EU", "S19"), ("US", "S19")]
+
+
+def test_apply_rules_supports_causal_bar_filters_and_extra_rules(tmp_path, monkeypatch):
+    import json
+
+    cfg = {
+        "extra_rules": [["US", "day", "SELL", "small_r1_neg"]],
+        "rule_overrides": {
+            "EU:day:BUY": {"top": 0.10, "filter": "clv_hi"},
+            "EU:overnight:BUY": {"top": 0.10, "filter": "mk5_neg"},
+            "RUS:intraday:SELL": {"top": 0.10, "filter": "r1_neg"},
+            "US:overnight:BUY": {"top": 0.10, "filter": "small_on1_pos"},
+            "COMMOD:overnight:BUY": {"top": 0.10, "filter": "mk1_neg"},
+            "US:day:SELL": {"top": 0.10, "filter": "small_r1_neg"},
+        },
+    }
+    monkeypatch.setattr(ss, "MODEL_DIR", str(tmp_path))
+    (tmp_path / "research_config.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+    eu_day = _today("EU", "day")
+    eu_day["clv1"] = np.r_[np.full(18, 0.5), 0.2, 0.85]
+    eu_on = _today("EU", "overnight")
+    eu_on["mk5"] = -0.02
+    rus_id = _today("RUS", "intraday")
+    rus_id["r1"] = np.r_[-0.02, 0.01, np.zeros(18)]
+    us_on = _today("US", "overnight")
+    us_on["size_q"] = np.r_[np.full(18, 0.5), 0.1, 0.1]
+    us_on["on1"] = np.r_[np.zeros(18), -0.01, 0.02]
+    com_on = _today("COMMOD", "overnight")
+    com_on["mk1"] = -0.01
+    com_on["size_q"] = 0.5
+    us_day = _today("US", "day")
+    us_day["size_q"] = np.r_[0.2, 0.2, np.full(18, 0.5)]
+    us_day["r1"] = np.r_[-0.01, 0.02, np.zeros(18)]
+
+    calls = ss.apply_rules(pd.concat([eu_day, eu_on, rus_id, us_on, com_on, us_day]))
+    picked = {(c[1], c[2], c[3]) for c in calls}
+    assert ("EU", "day", "S19") in picked and ("EU", "day", "S18") not in picked
+    assert ("EU", "overnight", "S18") in picked and ("EU", "overnight", "S19") in picked
+    assert ("RUS", "intraday", "S0") in picked and ("RUS", "intraday", "S1") not in picked
+    assert ("US", "overnight", "S19") in picked and ("US", "overnight", "S18") not in picked
+    assert ("COMMOD", "overnight", "S18") in picked and ("COMMOD", "overnight", "S19") in picked
+    assert ("US", "day", "S0") in picked and ("US", "day", "S1") not in picked

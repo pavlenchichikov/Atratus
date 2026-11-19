@@ -84,7 +84,7 @@ def ttl_cache(ttl_seconds, stale_ok=False, db_keyed=False):
             # A visitor arriving while the startup warm-up (or another visitor) computes the
             # same value waits for that result instead of running a second 30-60 s copy.
             with _REFRESH_LOCK:
-                lock = _FIRST_LOCKS.setdefault(key, threading.Lock())
+                lock = _FIRST_LOCKS.setdefault(key, threading.RLock())
             with lock:
                 hit = _CACHE.get(key)
                 if hit is not None and (stale_ok or time.time() - hit[0] < ttl_seconds):
@@ -111,6 +111,9 @@ def cache_clear(*names, keep=()):
         for key in [k for k in _CACHE if k[0] in names]:
             _CACHE.pop(key, None)
 
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return
+
     # Invalidate matching disk cache files
     try:
         from core import track_record
@@ -136,13 +139,25 @@ def cache_clear(*names, keep=()):
         pass
 
 
+def _disk_cache_mtime(db_path):
+    """Return latest modification timestamp across SQLite DB and its WAL file."""
+    mtimes = []
+    for p in (str(db_path), f"{db_path}-wal"):
+        try:
+            if os.path.exists(p):
+                mtimes.append(os.path.getmtime(p))
+        except OSError:
+            pass
+    return max(mtimes) if mtimes else 0
+
+
 def _load_disk_cache(cache_file, db_path):
     if "PYTEST_CURRENT_TEST" in os.environ:
         return None
     try:
         if not os.path.exists(cache_file) or not os.path.exists(db_path):
             return None
-        mtime = os.path.getmtime(db_path)
+        mtime = _disk_cache_mtime(db_path)
         with open(cache_file, "r", encoding="utf-8") as f:
             data = json.load(f)
         if data.get("mtime") == mtime and "payload" in data:
@@ -154,7 +169,7 @@ def _load_disk_cache(cache_file, db_path):
 
 def _save_disk_cache(cache_file, db_path, payload):
     try:
-        mtime = os.path.getmtime(db_path) if os.path.exists(db_path) else 0
+        mtime = _disk_cache_mtime(db_path) if os.path.exists(db_path) else 0
         tmp_file = cache_file + ".tmp"
         with open(tmp_file, "w", encoding="utf-8") as f:
             json.dump({"mtime": mtime, "payload": payload}, f)

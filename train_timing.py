@@ -14,6 +14,7 @@ Usage:
 """
 import argparse
 import json
+import math
 import os
 import time
 
@@ -123,6 +124,37 @@ def eval_policy(series, policy):
     return _run_sides(series, sides)
 
 
+def _policy_kwargs(series):
+    """Optional auxiliary feature arrays passed identically to `apply()` and `apply_sides()`."""
+    return {
+        "next_ret": series["next_ret"],
+        "mkt_r21": series.get("mkt_r21"),
+        "z_edge": series.get("z_edge"),
+        "mkt_breadth": series.get("mkt_breadth"),
+        "above_ma50": series.get("above_ma50"),
+        "z_ov": series.get("z_ov"),
+        "ibs": series.get("ibs"),
+        "rsi2": series.get("rsi2"),
+        "above_ma200": series.get("above_ma200"),
+        "mkt_above_ma50": series.get("mkt_above_ma50"),
+        "mkt_above_ma200": series.get("mkt_above_ma200"),
+        "mkt_breadth50": series.get("mkt_breadth50"),
+    }
+
+
+def walk_policy_sides(series, policy):
+    """Fast `sides` walk using vectorized `apply_sides` when available."""
+    if hasattr(policy, "apply_series"):
+        return policy.apply_series(series)[0]
+    if hasattr(policy, "apply_sides"):
+        return policy.apply_sides(
+            series["probs"], series["buy_thr"], series["sell_thr"],
+            series["atr"], series["taleb_hi"], series["risky"],
+            **_policy_kwargs(series),
+        )
+    return walk_policy(series, policy)[0]
+
+
 def walk_policy(series, policy):
     """(sides, actions) per bar. The one place either stage's walk is started.
 
@@ -136,7 +168,8 @@ def walk_policy(series, policy):
         sides, actions, _reasons = policy.apply(
             series["probs"], series["buy_thr"], series["sell_thr"],
             series["atr"], series["taleb_hi"], series["risky"],
-            next_ret=series["next_ret"], mkt_r21=series.get("mkt_r21"), z_edge=series.get("z_edge"))
+            **_policy_kwargs(series),
+        )
     return sides, actions
 
 
@@ -365,8 +398,21 @@ def build_session_series(markets=None, db_path=None):
             mu = g_dt.transform("mean")
             sd = g_dt.transform("std").replace(0, np.nan).fillna(1e-4).clip(lower=1e-4)
             oof["z"] = ((oof["prob"] - mu) / sd).clip(-5.0, 5.0)
-        C = ss.frames(db_path or DB_PATH, m)["C"]
+        ov_path = ss.oof_path(m, "overnight")
+        if os.path.exists(ov_path):
+            ov_oof = pd.read_pickle(ov_path)[["date", "asset", "z"]].rename(columns={"z": "z_ov"})
+            oof = oof.merge(ov_oof, on=["date", "asset"], how="left")
+        else:
+            oof["z_ov"] = np.nan
+        fr = ss.frames(db_path or DB_PATH, m)
+        C = fr["C"]
+        H = fr.get("H")
+        L = fr.get("L")
         mkt_r21 = tp.session_mkt_r21(C)
+        mkt_breadth = tp.session_mkt_breadth20(C)
+        mkt_breadth50 = tp.session_mkt_breadth50(C)
+        mkt_a50 = tp.session_mkt_above_ma(C, 50)
+        mkt_a200 = tp.session_mkt_above_ma(C, 200)
         mkt_next = C.pct_change(fill_method=None).median(axis=1).shift(-1)
         for a, g in oof.groupby("asset"):
             if a not in C:
@@ -378,9 +424,23 @@ def build_session_series(markets=None, db_path=None):
                 continue
             idx = g.index
             move = c.pct_change()
+            if H is not None and L is not None and a in H and a in L:
+                ibs_s = tp.session_ibs(c, H[a].reindex(c.index), L[a].reindex(c.index))
+                ibs_arr = ibs_s.reindex(idx).to_numpy(dtype=float) if ibs_s is not None else np.full(len(idx), np.nan)
+            else:
+                ibs_arr = np.full(len(idx), np.nan)
             out[a] = {"probs": g["q"].to_numpy(dtype=float),
                       "z_edge": g["z"].to_numpy(dtype=float),
+                      "z_ov": g["z_ov"].to_numpy(dtype=float),
                       "mkt_r21": mkt_r21.reindex(idx).fillna(0.0).to_numpy(dtype=float),
+                      "mkt_breadth": mkt_breadth.reindex(idx).fillna(0.5).to_numpy(dtype=float),
+                      "mkt_breadth50": mkt_breadth50.reindex(idx).fillna(0.5).to_numpy(dtype=float),
+                      "above_ma50": tp.session_above_ma50(c).reindex(idx).fillna(True).to_numpy(dtype=bool),
+                      "above_ma200": tp.session_above_ma200(c).reindex(idx).fillna(True).to_numpy(dtype=bool),
+                      "mkt_above_ma50": mkt_a50.reindex(idx).fillna(True).to_numpy(dtype=bool),
+                      "mkt_above_ma200": mkt_a200.reindex(idx).fillna(True).to_numpy(dtype=bool),
+                      "ibs": ibs_arr,
+                      "rsi2": tp.session_rsi2(c).reindex(idx).fillna(50.0).to_numpy(dtype=float),
                       "mkt_next_ret": mkt_next.reindex(idx).fillna(0.0).to_numpy(dtype=float),
                       "next_ret": move.shift(-1).reindex(idx).to_numpy(dtype=float),
                       "atr": tp.session_atr(c).reindex(idx).to_numpy(dtype=float),
@@ -392,7 +452,9 @@ def build_session_series(markets=None, db_path=None):
 
 
 _SLICED = ("probs", "next_ret", "atr", "taleb_hi", "dates",
-           "high", "low", "close", "open", "mkt_r21", "mkt_next_ret", "z_edge")
+           "high", "low", "close", "open", "mkt_r21", "mkt_next_ret", "z_edge",
+           "mkt_breadth", "above_ma50", "z_ov",
+           "ibs", "rsi2", "above_ma200", "mkt_above_ma50", "mkt_above_ma200", "mkt_breadth50")
 
 
 def split_series(series, train_frac=0.6, val_frac=0.2):
@@ -647,8 +709,101 @@ def require_scorable(series, what):
     return False
 
 
-def eval_session_slice(by_asset, policy):
-    """Portfolio & held-bar diagnostics for a session Q-policy slice (net of both entry and exit legs)."""
+def _closed_trades(sides, next_ret, dates, cost):
+    """Extract closed round-trip trades `(entry_date, side, hold_bars, net_ret)` from position array."""
+    n = min(len(sides), len(next_ret))
+    if n == 0:
+        return []
+    s = np.asarray(sides[:n], dtype=int)
+    if not s.any():
+        return []
+    nr = np.asarray(next_ret[:n], dtype=float)
+    chg = np.flatnonzero(s[1:] != s[:-1]) + 1
+    starts = np.concatenate(([0], chg))
+    ends = np.concatenate((chg, [n]))
+    out = []
+    two_cost = 2.0 * float(cost)
+    for st_i, en_i in zip(starts.tolist(), ends.tolist()):
+        cur_side = int(s[st_i])
+        if cur_side == 0 or en_i >= n:
+            continue
+        seg = nr[st_i:en_i]
+        if not (np.isfinite(seg).all() and (np.abs(seg) <= 0.45).all()):
+            continue
+        net = float(np.prod(1.0 + cur_side * seg) - 1.0 - two_cost)
+        if np.isfinite(net) and abs(net) <= 1.0:
+            entry_date = dates[st_i] if dates is not None else st_i
+            out.append((entry_date, cur_side, int(en_i - st_i), net))
+    return out
+
+
+def eval_same_tp_baseline(by_asset, params):
+    """Unconditional always-enter-long baseline under the same take-profit/max-hold barrier."""
+    p = params.params if hasattr(params, "params") else (params or {})
+    tp_atr = float(p.get("take_profit_atr") or 0.0)
+    if tp_atr <= 0.0:
+        st = eval_session_slice(by_asset, tp.DEFAULT_PARAMS)
+        return {
+            "closed_trades": st["closed_trades"],
+            "trade_hit": st["trade_hit"],
+            "trade_bp": st["trade_bp"],
+            "profit_factor": st["profit_factor"],
+        }
+    base_params = {
+        **tp.SESSION_DEFAULT_PARAMS,
+        "entry_margin": 0.0,
+        "entry_margin_short": 0.52,
+        "entry_margin_hi_taleb": 0.0,
+        "entry_margin_risky": 0.0,
+        "confirm_days": 1,
+        "exit_hysteresis": 0.52,
+        "flip_margin": 0.52,
+        "exit_z_floor": -1.0,
+        "trail_atr": float(p.get("trail_atr") or 8.0),
+        "min_hold_days": int(p.get("min_hold_days") or 1),
+        "take_profit_atr": tp_atr,
+        "max_hold_days": int(p.get("max_hold_days") or 15),
+        "cooldown_days": int(p.get("cooldown_days") or 1),
+        "min_z_edge": 0.0,
+        "ov_min_z": -1.0,
+        "ibs_max": 1.0,
+        "rsi2_max": 100.0,
+        "trend_align": 0,
+        "trend_ma200": 0,
+        "mkt_trend_ma": 0,
+        "min_atr": 0.0,
+        "long_breadth_min": 0.0,
+        "long_br50_min": 0.0,
+        "long_mkt_min": -1.0,
+        "short_mkt_max": 1.0,
+    }
+    base_pol = tp.RulesPolicy(base_params)
+    all_tr = []
+    for s in by_asset.values():
+        ones = np.ones(len(s["probs"]), dtype=float)
+        sides = base_pol.apply_sides(
+            ones, float(s.get("buy_thr", 0.5)), float(s.get("sell_thr", 0.5)),
+            s["atr"], s["taleb_hi"], s["risky"], next_ret=s["next_ret"])
+        comm, slip = _costs(s)
+        all_tr.extend(_closed_trades(sides, np.asarray(s["next_ret"], dtype=float), s.get("dates"), comm + slip))
+    n = len(all_tr)
+    if n == 0:
+        return {"closed_trades": 0, "trade_hit": 0.0, "trade_bp": 0.0, "profit_factor": 0.0}
+    rets = np.array([r for _, _, _, r in all_tr], dtype=float)
+    wins = int((rets > 0).sum())
+    pos_sum = float(rets[rets > 0].sum())
+    neg_sum = float(-rets[rets < 0].sum())
+    pf = (pos_sum / neg_sum) if neg_sum > 0 else (99.0 if pos_sum > 0 else 0.0)
+    return {
+        "closed_trades": n,
+        "trade_hit": float(wins / n),
+        "trade_bp": float(rets.mean()),
+        "profit_factor": float(pf),
+    }
+
+
+def eval_session_slice(by_asset, policy, fast=False):
+    """Portfolio, held-bar, and closed-trade diagnostics for a session Q-policy slice."""
     pol = (policy if hasattr(policy, "apply_series") or hasattr(policy, "apply")
            else tp.RulesPolicy(policy))
     trades = held = hits = 0
@@ -658,30 +813,51 @@ def eval_session_slice(by_asset, policy):
     rates = []
     by_date_cash = {}
     by_date_excess = {}
+    all_tr = []
     for s in by_asset.values():
-        sides, _ = walk_policy(s, pol)
-        run = _run_sides(s, sides)
-        daily = run["daily"]
-        trades += int(run["n_trades"])
+        sides = walk_policy_sides(s, pol)
+        if fast and not sides.any():
+            rates.append(0.0)
+            continue
+        comm, slip = _costs(s)
+        ret_arr = np.asarray(s["next_ret"], dtype=float)
+        if fast:
+            cap = s.get("_vol_cap")
+            if cap is None or len(cap) != len(ret_arr):
+                cap = vol_cap(ret_arr)
+                s["_vol_cap"] = cap
+            prev_s = np.concatenate(([0], sides[:-1]))
+            legs = np.abs(sides - prev_s)
+            capped = np.where(np.isfinite(ret_arr), np.clip(ret_arr, -cap, cap), 0.0)
+            daily = sides * capped - legs * (comm + slip)
+            n_trades = int(((sides != 0) & (prev_s != sides)).sum())
+            rate = float(daily.mean()) if len(daily) else 0.0
+        else:
+            run = _run_sides(s, sides)
+            daily = run["daily"]
+            n_trades = run["n_trades"]
+            rate = run["rate"]
+        trades += int(n_trades)
         sum_daily += float(daily.sum())
-        rates.append(float(run["rate"]))
-        nr = np.asarray(s["next_ret"], dtype=float)
-        mn = np.asarray(s.get("mkt_next_ret", np.zeros_like(nr)), dtype=float)
-        valid = (sides != 0) & np.isfinite(nr)
+        rates.append(float(rate))
+        all_tr.extend(_closed_trades(sides, ret_arr, s.get("dates"), comm + slip))
+        valid = (sides != 0) & np.isfinite(ret_arr)
         held += int(valid.sum())
-        hits += int(((sides[valid] * nr[valid]) > 0).sum())
-        mkt_drag += float(np.nansum(sides[valid] * mn[valid]))
-        ex_sum += float(np.nansum(sides[valid] * (nr[valid] - mn[valid])))
-        if "dates" in s and len(s["dates"]) == len(daily):
-            for i, day in enumerate(s["dates"]):
-                by_date_cash.setdefault(day, []).append(float(daily[i]))
-                if valid[i] and np.isfinite(mn[i]):
-                    by_date_excess.setdefault(day, []).append(float(sides[i] * (nr[i] - mn[i])))
+        hits += int(((sides[valid] * ret_arr[valid]) > 0).sum())
+        if not fast:
+            mn = np.asarray(s.get("mkt_next_ret", np.zeros_like(ret_arr)), dtype=float)
+            mkt_drag += float(np.nansum(sides[valid] * mn[valid]))
+            ex_sum += float(np.nansum(sides[valid] * (ret_arr[valid] - mn[valid])))
+            if "dates" in s and len(s["dates"]) == len(daily):
+                for i, day in enumerate(s["dates"]):
+                    by_date_cash.setdefault(day, []).append(float(daily[i]))
+                    if valid[i] and np.isfinite(mn[i]):
+                        by_date_excess.setdefault(day, []).append(float(sides[i] * (ret_arr[i] - mn[i])))
     hit = hits / held if held else 0.0
     nb_held = sum_daily / held if held else 0.0
     net_ex_held = (sum_daily - mkt_drag) / held if held else 0.0
     ex_held = ex_sum / held if held else 0.0
-    if by_date_excess:
+    if not fast and by_date_excess:
         per_day_ex = np.array([np.mean(by_date_excess[d]) for d in sorted(by_date_excess)], dtype=float)
         ex_mean = float(per_day_ex.mean())
         blks = np.array([per_day_ex[i:i + 5].sum() for i in range(0, len(per_day_ex), 5)], dtype=float)
@@ -693,68 +869,308 @@ def eval_session_slice(by_asset, policy):
     win_frac = (sum(1 for r in nz_rates if r > 0) / len(nz_rates)) if nz_rates else 0.0
     mean_rate = float(np.mean(rates)) if rates else 0.0
     r_arr = np.asarray(rates, dtype=float)
-    t_cash = (float(r_arr.mean() / r_arr.std(ddof=1) * np.sqrt(len(r_arr)))
-              if len(r_arr) >= 4 and r_arr.std(ddof=1) > 0 else 0.0)
+    t_cash = (0.0 if fast else
+              (float(r_arr.mean() / r_arr.std(ddof=1) * np.sqrt(len(r_arr)))
+               if len(r_arr) >= 4 and r_arr.std(ddof=1) > 0 else 0.0))
+    closed_trades = len(all_tr)
+    by_date_trade = {}
+    if closed_trades:
+        tr_rets = np.array([r for _, _, _, r in all_tr], dtype=float)
+        trade_wins = int((tr_rets > 0).sum())
+        trade_hit = float(trade_wins / closed_trades)
+        trade_bp = float(tr_rets.mean())
+        pos_tr = float(tr_rets[tr_rets > 0].sum())
+        neg_tr = float(-tr_rets[tr_rets < 0].sum())
+        profit_factor = float(pos_tr / neg_tr) if neg_tr > 0 else (99.0 if pos_tr > 0 else 0.0)
+        for d, _, _, r in all_tr:
+            by_date_trade.setdefault(d, []).append(r)
+        if len(by_date_trade) >= 5:
+            per_day_tr = np.array([np.mean(by_date_trade[d]) for d in sorted(by_date_trade)], dtype=float)
+            sd_tr = float(per_day_tr.std(ddof=1))
+            trade_t = float(per_day_tr.mean() / sd_tr * np.sqrt(len(per_day_tr))) if sd_tr > 0 else 0.0
+        else:
+            trade_t = 0.0
+    else:
+        trade_wins, trade_hit, trade_bp, profit_factor, trade_t = 0, 0.0, 0.0, 0.0, 0.0
     return {"trades": trades, "held": held, "hit": hit, "nb_held": nb_held,
             "net_ex_held": net_ex_held, "ex_held": ex_held, "ex_mean": ex_mean, "t_ex": t_ex, "win_frac": win_frac,
             "mean_rate": mean_rate, "t_cash": t_cash, "rates": rates,
-            "by_date_cash": by_date_cash, "by_date_excess": by_date_excess}
+            "by_date_cash": by_date_cash, "by_date_excess": by_date_excess,
+            "closed_trades": closed_trades, "trade_wins": trade_wins, "trade_hit": trade_hit,
+            "trade_bp": trade_bp, "profit_factor": profit_factor, "trade_t": trade_t,
+            "by_date_trade": by_date_trade}
 
 
-def fit_session_policy(train_by_asset, budget=95, seed=42, val_by_asset=None, patience=20):
-    """Anchor-seeded CMA-ES fit over SESSION_PARAM_SPECS with cross-regime (TRAIN + VAL) consistency selection."""
+def _wilson_lb(wins, n, z=1.2816):
+    """Wilson score lower bound on binomial hit rate (default z=1.2816, 90% one-sided)."""
+    if n <= 0:
+        return 0.0
+    p = float(wins) / float(n)
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = p + z2 / (2.0 * n)
+    rad = z * math.sqrt(max(0.0, (p * (1.0 - p) + z2 / (4.0 * n)) / n))
+    return (center - rad) / denom
+
+
+def _split_train_halves(by_asset):
+    """Split `by_asset` chronologically into two calendar halves for regime stability checks."""
+    import pandas as pd
+    all_dates = [pd.DatetimeIndex(s["dates"]).values for s in by_asset.values() if len(s.get("dates", []))]
+    if not all_dates:
+        return {}, {}
+    days = np.unique(np.concatenate(all_dates))
+    if len(days) < 40:
+        return {}, {}
+    cut = days[len(days) // 2]
+    h1, h2 = {}, {}
+    for asset, s in by_asset.items():
+        d = pd.DatetimeIndex(s["dates"]).values
+        m1 = d < cut
+        m2 = d >= cut
+        if int(m1.sum()) >= 20:
+            p1 = dict(s)
+            p1.pop("_vol_cap", None)
+            for f in _SLICED:
+                if f in s and s[f] is not None:
+                    p1[f] = np.asarray(s[f])[m1]
+            h1[asset] = p1
+        if int(m2.sum()) >= 20:
+            p2 = dict(s)
+            p2.pop("_vol_cap", None)
+            for f in _SLICED:
+                if f in s and s[f] is not None:
+                    p2[f] = np.asarray(s[f])[m2]
+            h2[asset] = p2
+    return h1, h2
+
+
+def _active_filter_count(params):
+    """Count non-neutral active filters in a session timing parameter dict."""
+    p = params.params if hasattr(params, "params") else (params or {})
+    checks = (
+        float(p.get("entry_margin") or 0.0) > 0.02,
+        0.02 < float(p.get("entry_margin_short") or 0.0) < 0.50,
+        float(p.get("entry_margin_hi_taleb") or 0.0) > 0.005,
+        float(p.get("entry_margin_risky") or 0.0) > 0.005,
+        int(p.get("confirm_days") or 1) > 1,
+        float(p.get("min_z_edge") or 0.0) > 0.05,
+        float(p.get("ov_weight") or 0.0) > 0.05,
+        (p.get("ov_min_z") is not None and float(p["ov_min_z"]) > -0.5),
+        float(p.get("min_atr") or 0.0) > 0.0005,
+        float(p.get("long_breadth_min") or 0.0) > 0.05,
+        (p.get("short_breadth_max") is not None and float(p["short_breadth_max"]) < 0.95),
+        float(p.get("long_br50_min") or 0.0) > 0.05,
+        int(p.get("trend_align") or 0) == 1,
+        int(p.get("trend_ma200") or 0) == 1,
+        int(p.get("mkt_trend_ma") or 0) > 0,
+        (p.get("ibs_max") is not None and float(p["ibs_max"]) < 0.95),
+        (p.get("rsi2_max") is not None and float(p["rsi2_max"]) < 95.0),
+        (p.get("long_mkt_min") is not None and float(p["long_mkt_min"]) > -0.50),
+        (p.get("short_mkt_max") is not None and float(p["short_mkt_max"]) < 0.50),
+        (p.get("exit_hysteresis") is not None and float(p["exit_hysteresis"]) < 0.48),
+        (p.get("exit_z_floor") is not None and float(p["exit_z_floor"]) > -0.90),
+    )
+    return sum(1 for c in checks if c)
+
+
+def _active_refine_dims(anchor_params, tight=False, tp_floor=0.45):
+    """Return subset of `SESSION_PARAM_SPECS` restricted to parameters active in `anchor_params`."""
+    p = anchor_params.params if hasattr(anchor_params, "params") else (anchor_params or {})
+    active = set()
+    if float(p.get("take_profit_atr") or 0.0) > 0.0:
+        active.update(("take_profit_atr", "max_hold_days"))
+    if float(p.get("min_z_edge") or 0.0) > 0.05:
+        active.add("min_z_edge")
+    if p.get("ov_min_z") is not None and float(p["ov_min_z"]) > -0.5:
+        active.add("ov_min_z")
+    if float(p.get("ov_weight") or 0.0) > 0.05:
+        active.add("ov_weight")
+    if float(p.get("min_atr") or 0.0) > 0.0005:
+        active.add("min_atr")
+    if p.get("ibs_max") is not None and float(p["ibs_max"]) < 0.95:
+        active.add("ibs_max")
+    if p.get("rsi2_max") is not None and float(p["rsi2_max"]) < 95.0:
+        active.add("rsi2_max")
+    if float(p.get("entry_margin") or 0.0) > 0.02:
+        active.add("entry_margin")
+    ems = p.get("entry_margin_short")
+    if ems is not None and 0.02 < float(ems) < 0.50:
+        active.add("entry_margin_short")
+    if float(p.get("long_breadth_min") or 0.0) > 0.05:
+        active.add("long_breadth_min")
+    if p.get("short_breadth_max") is not None and float(p["short_breadth_max"]) < 0.95:
+        active.add("short_breadth_max")
+    if float(p.get("long_br50_min") or 0.0) > 0.05:
+        active.add("long_br50_min")
+    if not active:
+        active = {"min_z_edge", "take_profit_atr", "max_hold_days"}
+    dims = []
+    for spec in tp.SESSION_PARAM_SPECS:
+        name, _, _, is_int = spec
+        if name not in active:
+            continue
+        if not tight:
+            dims.append((name, float(tp_floor), 2.0, False) if name == "take_profit_atr" else spec)
+            continue
+        if name == "take_profit_atr":
+            v0 = float(p.get("take_profit_atr") or tp_floor)
+            lo = max(float(tp_floor), v0 - 0.03)
+            dims.append((name, lo, max(lo, min(2.0, v0 + 0.15)), False))
+        elif name == "max_hold_days":
+            v0 = round(float(p.get("max_hold_days") or 20))
+            dims.append((name, min(v0, max(8, v0 - 2)), max(1, v0), True))
+        elif name == "min_z_edge":
+            v0 = float(p.get("min_z_edge") or 0.0)
+            dims.append((name, v0, max(v0, min(2.6, v0 + 0.25)), False))
+        elif name == "ov_min_z":
+            v0 = float(p["ov_min_z"])
+            dims.append((name, v0, max(v0, min(2.2, v0 + 0.25)), False))
+        elif name == "min_atr":
+            v0 = float(p.get("min_atr") or 0.0)
+            lo = 0.95 * v0
+            dims.append((name, lo, max(lo, min(0.020, 1.15 * v0)), False))
+        elif name == "ibs_max":
+            v0 = float(p["ibs_max"])
+            dims.append((name, min(v0, max(0.12, v0 - 0.03)), v0, False))
+        elif name == "rsi2_max":
+            v0 = float(p["rsi2_max"])
+            dims.append((name, min(v0, max(3.0, v0 - 2.0)), v0, False))
+        else:
+            dims.append((name, spec[1], spec[2], is_int))
+    return tuple(dims)
+
+
+def fit_session_policy(train_by_asset, budget=90, seed=42, val_by_asset=None, patience=25):
+    """Anchor-seeded regularized CMA-ES fit over active low-DOF dims for >=78% closed-trade alpha."""
     import random as _random
     rng = _random.Random(seed)
-    es = CmaEmitter(rng=rng, dims=tp.SESSION_PARAM_SPECS)
-    es.seed_from(_P(dict(tp.SESSION_DEFAULT_PARAMS)))
     val_by_asset = val_by_asset or train_by_asset
     best_params = dict(tp.SESSION_DEFAULT_PARAMS)
+    anchor_best = dict(tp.SESSION_DEFAULT_PARAMS)
     best_sel = float("-inf")
-    min_tr = max(60, 2 * len(train_by_asset)) if len(train_by_asset) >= 20 else max(10, len(train_by_asset))
-    min_va = max(25, len(val_by_asset)) if len(val_by_asset) >= 20 else max(5, len(val_by_asset) // 2)
+    is_forex = bool(train_by_asset) and all(s.get("is_forex") for s in train_by_asset.values())
+    bp_floor = 0.0005 if is_forex else 0.0010
+    tp_floor = 0.28 if is_forex else 0.45
+    n_assets = len(train_by_asset)
+    if n_assets >= 20:
+        min_tr = max(45, int(1.2 * n_assets))
+        min_va = max(16, int(0.45 * n_assets))
+        min_sub = max(12, min_tr // 4)
+    else:
+        min_tr = max(8, n_assets)
+        min_va = max(4, n_assets // 2)
+        min_sub = max(4, min_tr // 3)
+    tr_h1, tr_h2 = _split_train_halves(train_by_asset)
+    min_half_assets = max(4, n_assets // 2)
+    has_halves = len(tr_h1) >= min_half_assets and len(tr_h2) >= min_half_assets
+    has_ov = any(np.isfinite(np.asarray(s.get("z_ov", []), dtype=float)).any() for s in train_by_asset.values())
+    ref_tr_cache, ref_va_cache = {}, {}
+    es = None
+    refine_dims = ()
     stale = restarts = 0
 
-    def _obj(st, min_t, hit_floor=0.505):
-        if (st["trades"] < min_t or st["hit"] < hit_floor or st["nb_held"] <= 0.0
-                or st["ex_mean"] <= 0.0 or st["win_frac"] <= 0.50):
-            pen = (-1.0 + 0.1 * min(1.0, st["trades"] / max(1, min_t))
-                    + 0.15 * (st["hit"] - 0.50) + 0.25 * (st["win_frac"] - 0.50)
-                    + 10.0 * float(np.clip(st["nb_held"], -0.05, 0.02))
-                    + 10.0 * float(np.clip(st["ex_mean"], -0.05, 0.02)))
-            return min(-0.20, pen)
-        return (st["mean_rate"] + 0.35 * st["nb_held"] + 0.00025 * min(st["t_ex"], 6.0)
-                + 0.00035 * min(st["t_cash"], 5.0)
-                + 0.012 * (st["hit"] - 0.51) + 0.0015 * (st["win_frac"] - 0.50))
+    def _get_tp_ref(cache, slice_assets, params):
+        key = (
+            round(float(params.get("take_profit_atr") or 0.0), 2),
+            int(params.get("max_hold_days") or 15),
+            int(params.get("cooldown_days") or 1),
+            int(params.get("min_hold_days") or 1),
+            round(float(params.get("trail_atr") or 8.0), 1),
+        )
+        if key not in cache:
+            cache[key] = eval_same_tp_baseline(slice_assets, params)
+        return cache[key]
 
+    def _obj(st, min_t, params, ref_cache, slice_assets):
+        if not has_ov and (
+            float(params.get("ov_weight") or 0.0) > 0.01
+            or (params.get("ov_min_z") is not None and float(params["ov_min_z"]) > -0.5)
+        ):
+            return -1.5
+        tp_atr = float(params.get("take_profit_atr") or 0.0)
+        if 0.0 < tp_atr < tp_floor:
+            return min(-0.10, -1.0 + 1.5 * tp_atr)
+        acc = st["trade_hit"] if st["closed_trades"] > 0 else st["hit"]
+        tbp = st["trade_bp"]
+        pf = st["profit_factor"]
+        if (st["closed_trades"] < min_t or acc < 0.780 or tbp <= bp_floor
+                or pf < 1.15 or st["nb_held"] <= 0.0002 or st["win_frac"] < 0.50):
+            pen = (-1.0
+                   + 0.25 * min(1.0, st["closed_trades"] / max(1, min_t))
+                   + 1.5 * (acc - 0.78)
+                   + 0.20 * (min(pf, 2.0) - 1.15)
+                   + 15.0 * float(np.clip(tbp, -0.05, 0.02))
+                   + 15.0 * float(np.clip(st["nb_held"], -0.02, 0.01)))
+            return min(-0.10, pen)
+        tp_ref = _get_tp_ref(ref_cache, slice_assets, params) if tp_atr > 0.0 else None
+        if tp_ref is not None and (tbp <= tp_ref["trade_bp"] + bp_floor or acc < tp_ref["trade_hit"]):
+            pen_ex = (-0.50
+                      + 10.0 * float(np.clip(tbp - tp_ref["trade_bp"], -0.04, 0.01))
+                      + 1.0 * (acc - tp_ref["trade_hit"]))
+            return min(-0.10, pen_ex)
+        wlb = _wilson_lb(st["trade_wins"], st["closed_trades"], z=1.2816)
+        ref_h = tp_ref["trade_hit"] if tp_ref is not None else 0.75
+        hit_margin = acc - max(0.780, ref_h)
+        wlb_margin = wlb - max(0.750, ref_h)
+        ex_bp = (tbp - tp_ref["trade_bp"]) if tp_ref is not None else tbp
+        n_flt = _active_filter_count(params)
+        return (2.20 * wlb_margin
+                + 1.60 * hit_margin
+                + 1.20 * float(np.clip(ex_bp, 0.0, 0.020))
+                + 0.08 * min(pf - 1.0, 2.5)
+                + 0.004 * min(max(st["trade_t"], 0.0), 8.0)
+                + 0.005 * math.log1p(st["closed_trades"] / max(1, min_t))
+                - 0.008 * max(0, n_flt - 4))
 
+    n_anchors = len(tp.SESSION_ANCHORS)
     for it in range(budget):
-        if it < len(tp.SESSION_ANCHORS):
+        if it < n_anchors:
             cand = _P(dict(tp.SESSION_ANCHORS[it]))
         else:
-            if it == len(tp.SESSION_ANCHORS):
-                es.seed_from(_P(dict(best_params)))
-                es.sigma = [0.20 * (hi - lo) for _, lo, hi, _ in es.dims]
+            if es is None:
+                refine_dims = _active_refine_dims(anchor_best, tight=True, tp_floor=tp_floor)
+                es = CmaEmitter(rng=rng, dims=refine_dims)
+                es.seed_from(_P(dict(anchor_best)))
+                es.mean = [min(hi, max(lo, v)) for v, (_, lo, hi, _) in zip(es.mean, refine_dims)]
+                es.sigma = [0.08 * (hi - lo) for _, lo, hi, _ in refine_dims]
                 es.evals = []
-            cand = es.ask(_P(dict(best_params)))
+            cand = es.ask(_P(dict(anchor_best)))
         params = {name: getattr(cand, name) for name, _, _, _ in tp.SESSION_PARAM_SPECS}
-        tr_st = eval_session_slice(train_by_asset, params)
-        tr_f = _obj(tr_st, min_tr, 0.505)
-        if it >= len(tp.SESSION_ANCHORS):
+        tr_st = eval_session_slice(train_by_asset, params, fast=True)
+        tr_f = _obj(tr_st, min_tr, params, ref_tr_cache, train_by_asset)
+        if es is not None:
             es.tell(es.vector_of(cand), tr_f)
-        va_st = eval_session_slice(val_by_asset, params)
-        va_f = _obj(va_st, min_va, 0.500)
+        va_st = eval_session_slice(val_by_asset, params, fast=True)
+        va_f = _obj(va_st, min_va, params, ref_va_cache, val_by_asset)
         sel = min(tr_f, va_f) + 0.25 * (tr_f + va_f)
+        if has_halves and tr_f > 0.0 and va_f > 0.0:
+            s1 = eval_session_slice(tr_h1, params, fast=True)
+            s2 = eval_session_slice(tr_h2, params, fast=True)
+            if (s1["closed_trades"] < min_sub or s2["closed_trades"] < min_sub
+                    or s1["trade_hit"] < 0.78 or s2["trade_hit"] < 0.78
+                    or s1["trade_bp"] <= 0.0 or s2["trade_bp"] <= 0.0
+                    or s1["profit_factor"] < 1.30 or s2["profit_factor"] < 1.30):
+                sel -= 0.25
+            else:
+                w1 = _wilson_lb(s1["trade_wins"], s1["closed_trades"], z=1.2816)
+                w2 = _wilson_lb(s2["trade_wins"], s2["closed_trades"], z=1.2816)
+                sel += 0.30 * (min(w1, w2) - 0.72)
         if it % 10 == 0 or it == budget - 1:
             print(f"[timing]   SES {it + 1}/{budget}  tr={tr_f:+.6f}  va={va_f:+.6f}  "
                   f"best_sel={max(best_sel, sel):+.6f}  restarts={restarts}", flush=True)
-        if sel > best_sel:
+        improve_thr = 0.0 if it < n_anchors else 0.015
+        if sel > best_sel + improve_thr:
             best_sel, best_params = sel, params
+            if it < n_anchors:
+                anchor_best = dict(params)
             stale = 0
-        elif it >= len(tp.SESSION_ANCHORS):
+        elif es is not None:
             stale += 1
             if patience and stale >= patience:
                 es.seed_from(_P(dict(best_params)))
-                es.sigma = [0.20 * (hi - lo) for _, lo, hi, _ in es.dims]
+                es.mean = [min(hi, max(lo, v)) for v, (_, lo, hi, _) in zip(es.mean, refine_dims)]
+                es.sigma = [0.08 * (hi - lo) for _, lo, hi, _ in refine_dims]
                 es.evals = []
                 restarts += 1
                 stale = 0
@@ -762,13 +1178,13 @@ def fit_session_policy(train_by_asset, budget=95, seed=42, val_by_asset=None, pa
 
 
 def gate_session_policy(test_by_asset, params):
-    """Strict held-out gate for `--signal session`: must beat BOTH the 0.5/0.5 flip baseline AND cash (0.0)
-    after full commission + slippage, with real trade activity, >51% directional accuracy, and significant
-    date-clustered cross-sectional excess return (blocking both 0-trade policies and passive market drift)."""
+    """Strict held-out gate for `--signal session`: requires >=78% accuracy, positive net expectancy
+    after full round-trip costs, profit factor >= 1.15, and real excess over the same-barrier baseline."""
     from scipy.stats import wilcoxon
     base = gate_policy(test_by_asset, params)
     ref_st = eval_session_slice(test_by_asset, tp.DEFAULT_PARAMS)
     st = eval_session_slice(test_by_asset, params)
+    tp_ref = eval_same_tp_baseline(test_by_asset, params)
     rates = st["rates"]
     if len(rates) >= GATE_MIN_ASSETS and any(abs(r) > 1e-12 for r in rates):
         try:
@@ -780,24 +1196,29 @@ def gate_session_policy(test_by_asset, params):
     days_c = sorted(st["by_date_cash"])
     mean_daily_cash = (float(np.mean([np.mean(st["by_date_cash"][d]) for d in days_c]))
                        if days_c else 0.0)
+    p_cash_date = date_clustered_p(st["by_date_cash"])
     p_excess_date = date_clustered_p(st["by_date_excess"])
-    min_trades = max(25, base["n"] // 2)
-    floor = 0.0001
-    beats_flip = (
-        base["verdict"] == "ADOPT"
-        or (st["nb_held"] > ref_st["nb_held"] + floor and st["hit"] > ref_st["hit"])
+    is_forex = bool(test_by_asset) and all(s.get("is_forex") for s in test_by_asset.values())
+    bp_floor = 0.0005 if is_forex else 0.0010
+    min_trades = min(25, max(12, base["n"] // 3))
+    p_map = params.params if hasattr(params, "params") else (params or {})
+    tp_mode = float(p_map.get("take_profit_atr") or 0.0) > 0.0
+    eff_hit = st["trade_hit"] if tp_mode else st["hit"]
+    beats_flip = (base["verdict"] == "ADOPT") or (st["nb_held"] > ref_st["nb_held"] + 0.0002)
+    beats_tp_base = (not tp_mode) or (
+        st["trade_bp"] > tp_ref["trade_bp"] + bp_floor
+        and st["trade_hit"] >= tp_ref["trade_hit"]
     )
     adopt = (
         beats_flip
-        and st["trades"] >= min_trades
-        and st["nb_held"] > floor
-        and st["hit"] > 0.510
+        and beats_tp_base
+        and base["n"] >= GATE_MIN_ASSETS
+        and st["closed_trades"] >= min_trades
+        and eff_hit >= 0.780
+        and st["trade_bp"] > bp_floor
+        and st["profit_factor"] >= 1.15
+        and st["nb_held"] > 0.0002
         and mean_daily_cash > 0.0
-        and (
-            (p_cash < 0.05 and (p_excess_date is None or p_excess_date < 0.05))
-            or (p_excess_date is not None and p_excess_date < 0.05 and p_cash < 0.70)
-            or (st["nb_held"] > 0.0001 and p_cash < 0.35)
-        )
     )
     out = dict(base)
     out.update(
@@ -808,7 +1229,15 @@ def gate_session_policy(test_by_asset, params):
         net_bp_held=round(st["nb_held"] * 1e4, 2),
         ref_hit=round(ref_st["hit"], 4),
         ref_bp_held=round(ref_st["nb_held"] * 1e4, 2),
+        closed_trades=st["closed_trades"],
+        trade_hit=round(st["trade_hit"], 4),
+        trade_bp=round(st["trade_bp"] * 1e4, 2),
+        profit_factor=round(st["profit_factor"], 3),
+        trade_t=round(st["trade_t"], 3),
+        tp_ref_hit=round(tp_ref["trade_hit"], 4),
+        tp_ref_bp=round(tp_ref["trade_bp"] * 1e4, 2),
         p_cash=p_cash,
+        p_cash_date=p_cash_date,
         p_excess_date=p_excess_date,
     )
     return out
@@ -827,7 +1256,9 @@ def save_session_policy(params, gate, by_market, gates, path=None, input_kind=No
         d = {"verdict": g["verdict"], "p": g["p"], "p_date": g.get("p_date"),
              "mean_d": g["mean_d"], "n": g["n"], "params": by_market.get(m)}
         for extra_k in ("cand_trades", "held_bars", "held_hit", "net_bp_held",
-                        "ref_hit", "ref_bp_held", "p_cash", "p_excess_date"):
+                        "ref_hit", "ref_bp_held", "closed_trades", "trade_hit",
+                        "trade_bp", "profit_factor", "trade_t", "tp_ref_hit",
+                        "tp_ref_bp", "p_cash", "p_cash_date", "p_excess_date"):
             if extra_k in g:
                 d[extra_k] = g[extra_k]
         return d
@@ -992,8 +1423,8 @@ def main():
     if args.signal == "session":
         tr, va, te = split_by_date(series)
         series = {a: series[a] for a in tr}
-        ses_budget = min(args.budget, 95) if args.budget == 300 else args.budget
-        ses_patience = min(args.patience, 20) if args.patience == RESTART_PATIENCE else args.patience
+        ses_budget = min(args.budget, 90) if args.budget == 300 else args.budget
+        ses_patience = min(args.patience, 25) if args.patience == RESTART_PATIENCE else args.patience
         use_by_market = bool(args.by_market or (not args.no_by_market and not args.assets))
         if use_by_market:
             params = None
@@ -1015,11 +1446,11 @@ def main():
                                               val_by_asset={a: va[a] for a in keys}, patience=ses_patience)
             gates[m] = gate_session_policy({a: te[a] for a in keys}, by_market[m])
             g = gates[m]
-            print("[timing] %-7s %s  hit=%.1f%%  nb/held=%+.2fbp  p_cash=%.4f  p_ex=%s  trades %d vs %d"
-                  % (m, g["verdict"], 100 * g.get("held_hit", 0.0), g.get("net_bp_held", 0.0),
-                     g.get("p_cash", 1.0),
-                     "n/a" if g.get("p_excess_date") is None else "%.4f" % g["p_excess_date"],
-                     g["cand_trades"], g["base_trades"]), flush=True)
+            print("[timing] %-7s %s  win=%.1f%%(%+.1fbp/tr,PF=%.2f,ref=%.1f%%/%+.1fbp)  bar=%.1f%%(%+.2fbp)  tr=%d  bars=%d"
+                  % (m, g["verdict"], 100 * g.get("trade_hit", 0.0), g.get("trade_bp", 0.0),
+                     g.get("profit_factor", 0.0), 100 * g.get("tp_ref_hit", 0.0), g.get("tp_ref_bp", 0.0),
+                     100 * g.get("held_hit", 0.0), g.get("net_bp_held", 0.0),
+                     g.get("closed_trades", 0), g.get("held_bars", 0)), flush=True)
         wrote = save_session_policy(params, gate, by_market, gates, input_kind="q")
     else:
         tr = {a: split_series(s)[0] for a, s in series.items()}

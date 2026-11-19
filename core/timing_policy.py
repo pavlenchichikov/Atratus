@@ -44,20 +44,33 @@ DEFAULT_PARAMS = {
 # 0.50 use hysteresis + min_hold rather than firing a 1-bar flip), and causal
 # 21-day market-trend bounds (`short_mkt_max`, `long_mkt_min`).
 SESSION_PARAM_SPECS = (
-    ("entry_margin", 0.30, 0.52, False),
-    ("entry_margin_short", 0.30, 0.52, False),
-    ("entry_margin_hi_taleb", 0.0, 0.12, False),
-    ("entry_margin_risky", 0.0, 0.08, False),
-    ("confirm_days", 1, 3, True),
-    ("exit_hysteresis", -0.25, 0.15, False),
-    ("flip_margin", 0.15, 0.48, False),
-    ("short_mkt_max", -0.05, 0.08, False),
-    ("long_mkt_min", -0.08, 0.03, False),
-    ("max_hold_days", 2, 28, True),
-    ("trail_atr", 1.5, 8.0, False),
-    ("cooldown_days", 0, 5, True),
-    ("min_hold_days", 1, 12, True),
+    ("entry_margin", 0.0, 0.52, False),
+    ("entry_margin_short", 0.0, 0.52, False),
+    ("entry_margin_hi_taleb", 0.0, 0.10, False),
+    ("entry_margin_risky", 0.0, 0.06, False),
+    ("confirm_days", 1, 2, True),
+    ("exit_hysteresis", -0.35, 0.52, False),
+    ("flip_margin", 0.20, 0.52, False),
+    ("short_mkt_max", -0.05, 1.0, False),
+    ("long_mkt_min", -1.0, 0.04, False),
+    ("max_hold_days", 1, 22, True),
+    ("trail_atr", 2.0, 8.0, False),
+    ("cooldown_days", 0, 3, True),
+    ("min_hold_days", 1, 4, True),
     ("min_z_edge", 0.0, 2.6, False),
+    ("ov_weight", 0.0, 0.55, False),
+    ("ov_min_z", -1.0, 2.2, False),
+    ("long_breadth_min", 0.0, 0.72, False),
+    ("short_breadth_max", 0.25, 1.0, False),
+    ("trend_align", 0, 1, True),
+    ("exit_z_floor", -1.0, 0.8, False),
+    ("take_profit_atr", 0.0, 2.0, False),
+    ("ibs_max", 0.12, 1.0, False),
+    ("rsi2_max", 3.0, 100.0, False),
+    ("trend_ma200", 0, 1, True),
+    ("mkt_trend_ma", 0, 2, True),
+    ("min_atr", 0.0, 0.020, False),
+    ("long_br50_min", 0.0, 0.70, False),
 )
 
 SESSION_DEFAULT_PARAMS = {
@@ -70,58 +83,90 @@ SESSION_DEFAULT_PARAMS = {
     "flip_margin": 0.42,
     "short_mkt_max": -0.005,
     "long_mkt_min": -0.03,
-    "max_hold_days": 10,
+    "max_hold_days": 5,
     "trail_atr": 5.0,
     "cooldown_days": 1,
-    "min_hold_days": 2,
-    "min_z_edge": 0.0,
+    "min_hold_days": 1,
+    "min_z_edge": 1.8,
+    "ov_weight": 0.0,
+    "ov_min_z": -1.0,
+    "long_breadth_min": 0.0,
+    "short_breadth_max": 1.0,
+    "trend_align": 0,
+    "exit_z_floor": -1.0,
+    "take_profit_atr": 0.0,
+    "ibs_max": 1.0,
+    "rsi2_max": 100.0,
+    "trend_ma200": 0,
+    "mkt_trend_ma": 0,
+    "min_atr": 0.0,
+    "long_br50_min": 0.0,
+}
+
+_SWING = {
+    **SESSION_DEFAULT_PARAMS,
+    "entry_margin": 0.0,
+    "entry_margin_short": 0.52,
+    "entry_margin_hi_taleb": 0.0,
+    "entry_margin_risky": 0.0,
+    "confirm_days": 1,
+    "exit_hysteresis": 0.52,
+    "flip_margin": 0.52,
+    "exit_z_floor": -1.0,
+    "trail_atr": 8.0,
+    "cooldown_days": 1,
+    "min_hold_days": 1,
+    "long_mkt_min": -1.0,
+    "short_mkt_max": 1.0,
+}
+
+_SWING_LS = {
+    **_SWING,
+    "entry_margin_short": 0.0,
 }
 
 SESSION_ANCHORS = (
-    # Primary balanced long+short high-precision anchor (RUS)
-    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.40, "entry_margin_short": 0.44, "entry_margin_hi_taleb": 0.04,
-     "exit_hysteresis": -0.06, "flip_margin": 0.42, "short_mkt_max": -0.01, "long_mkt_min": -0.065,
-     "min_hold_days": 1, "max_hold_days": 2, "min_z_edge": 1.35},
-    # CRYPTO anchor
-    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.46, "entry_margin_short": 0.46, "exit_hysteresis": -0.05,
-     "flip_margin": 0.44, "short_mkt_max": -0.005, "long_mkt_min": -0.08, "min_hold_days": 1, "max_hold_days": 6,
-     "min_z_edge": 0.0},
-    # COMMOD anchor
-    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.4538, "entry_margin_short": 0.52, "entry_margin_hi_taleb": 0.0571,
-     "entry_margin_risky": 0.0134, "confirm_days": 2, "exit_hysteresis": 0.0725, "flip_margin": 0.3561,
-     "short_mkt_max": -0.0238, "long_mkt_min": -0.059, "min_hold_days": 5, "max_hold_days": 12,
-     "trail_atr": 5.0436, "min_z_edge": 0.3763},
-    # FOREX high-precision anchor
-    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.48, "entry_margin_short": 0.47, "exit_hysteresis": -0.02,
-     "flip_margin": 0.44, "short_mkt_max": -0.005, "long_mkt_min": -0.08, "min_hold_days": 1, "max_hold_days": 3,
-     "min_z_edge": 2.15},
-    # EU selective hold anchor
-    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.46, "entry_margin_short": 0.52, "exit_hysteresis": 0.06,
-     "flip_margin": 0.46, "short_mkt_max": -0.02, "long_mkt_min": -0.02, "min_hold_days": 12, "max_hold_days": 24,
-     "min_z_edge": 1.60},
-    # US selective hold anchor
-    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.45, "entry_margin_short": 0.52, "exit_hysteresis": 0.10,
-     "flip_margin": 0.48, "short_mkt_max": 0.0, "long_mkt_min": -0.08, "min_hold_days": 8, "max_hold_days": 22,
-     "min_z_edge": 1.20},
-    # Secondary candidates across regimes
-    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.42, "entry_margin_short": 0.42, "exit_hysteresis": 0.0,
-     "flip_margin": 0.42, "short_mkt_max": 0.08, "long_mkt_min": -0.08, "min_hold_days": 3, "max_hold_days": 12,
-     "min_z_edge": 0.0},
-    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.42, "entry_margin_short": 0.47, "entry_margin_hi_taleb": 0.045,
-     "exit_hysteresis": 0.08, "flip_margin": 0.45, "short_mkt_max": -0.01, "long_mkt_min": -0.08,
-     "min_hold_days": 6, "max_hold_days": 20, "min_z_edge": 0.0},
-    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.45, "entry_margin_short": 0.52, "exit_hysteresis": 0.08,
-     "flip_margin": 0.48, "short_mkt_max": 0.0, "long_mkt_min": -0.08, "min_hold_days": 8, "max_hold_days": 22,
-     "min_z_edge": 0.0},
-    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.46, "entry_margin_short": 0.46, "exit_hysteresis": -0.05,
-     "flip_margin": 0.44, "short_mkt_max": -0.005, "long_mkt_min": -0.08, "min_hold_days": 1, "max_hold_days": 3,
-     "min_z_edge": 1.85},
-    {**SESSION_DEFAULT_PARAMS, "entry_margin": 0.44, "entry_margin_short": 0.46, "exit_hysteresis": 0.0,
-     "flip_margin": 0.44, "short_mkt_max": 0.02, "long_mkt_min": -0.08, "min_hold_days": 2, "max_hold_days": 7,
-     "min_z_edge": 1.35},
+    # RUS swing TP + 1d sniper
+    {**_SWING, "min_z_edge": 1.8, "min_atr": 0.009, "trend_ma200": 1, "mkt_trend_ma": 1, "take_profit_atr": 0.50, "max_hold_days": 20},
+    {**_SWING, "min_z_edge": 1.5, "min_atr": 0.008, "trend_ma200": 1, "mkt_trend_ma": 1, "take_profit_atr": 0.75, "max_hold_days": 20},
+    {**_SWING_LS, "min_z_edge": 2.0, "trend_align": 1, "take_profit_atr": 1.0, "max_hold_days": 15},
+    {**_SWING_LS, "ov_weight": 0.35, "min_z_edge": 2.5, "take_profit_atr": 0.75, "max_hold_days": 12},
+    {**SESSION_DEFAULT_PARAMS, "ov_weight": 0.30, "min_z_edge": 2.5, "entry_margin": 0.42, "entry_margin_short": 0.38,
+     "long_breadth_min": 0.65, "short_breadth_max": 0.45, "min_hold_days": 1, "max_hold_days": 1,
+     "exit_hysteresis": -0.05, "exit_z_floor": 0.7, "long_mkt_min": -0.08, "short_mkt_max": 0.05},
+    # US volatility-filtered dual-session pullback swing TP
+    {**_SWING, "min_atr": 0.014, "min_z_edge": 1.45, "ov_min_z": 1.7, "rsi2_max": 8.5, "take_profit_atr": 0.45, "max_hold_days": 20},
+    {**_SWING, "min_atr": 0.014, "min_z_edge": 1.5, "ov_min_z": 1.5, "ibs_max": 0.25, "take_profit_atr": 0.65, "max_hold_days": 20},
+    {**_SWING, "min_atr": 0.014, "min_z_edge": 1.5, "ov_min_z": 1.5, "ibs_max": 0.25, "take_profit_atr": 0.75, "max_hold_days": 20},
+    {**_SWING, "min_atr": 0.015, "ov_min_z": 2.0, "ibs_max": 0.25, "trend_ma200": 1, "min_z_edge": 0.0, "take_profit_atr": 0.75, "max_hold_days": 20},
+    {**_SWING, "min_atr": 0.014, "min_z_edge": 1.5, "ibs_max": 0.20, "trend_ma200": 1, "take_profit_atr": 0.75, "max_hold_days": 20},
+    # EU volatility + pullback / overnight swing TP
+    {**_SWING, "min_atr": 0.015, "ov_min_z": 2.0, "trend_ma200": 1, "min_z_edge": 0.0, "take_profit_atr": 0.75, "max_hold_days": 20},
+    {**_SWING, "min_atr": 0.014, "ibs_max": 0.16, "trend_ma200": 1, "min_z_edge": 1.5, "take_profit_atr": 1.0, "max_hold_days": 20},
+    {**_SWING, "min_atr": 0.013, "ibs_max": 0.15, "trend_ma200": 1, "min_z_edge": 1.5, "take_profit_atr": 1.5, "max_hold_days": 20},
+    {**_SWING, "min_atr": 0.015, "ov_min_z": 2.0, "trend_ma200": 1, "min_z_edge": 0.0, "take_profit_atr": 1.0, "max_hold_days": 15},
+    # COMMOD volatility-filtered dual-session oversold pullback swing TP
+    {**_SWING, "min_atr": 0.0135, "min_z_edge": 1.5, "ov_min_z": 1.5, "rsi2_max": 8.5, "long_mkt_min": -0.02, "take_profit_atr": 0.70, "max_hold_days": 15},
+    {**_SWING, "min_atr": 0.0135, "min_z_edge": 1.5, "ov_min_z": 1.5, "rsi2_max": 8.5, "long_mkt_min": -0.02, "take_profit_atr": 0.65, "max_hold_days": 15},
+    {**_SWING, "min_atr": 0.0135, "min_z_edge": 1.5, "ov_min_z": 1.5, "rsi2_max": 10.0, "long_mkt_min": -0.02, "take_profit_atr": 0.70, "max_hold_days": 15},
+    {**_SWING, "min_atr": 0.0135, "min_z_edge": 1.5, "ov_min_z": 1.5, "rsi2_max": 10.0, "long_mkt_min": -0.02, "take_profit_atr": 0.65, "max_hold_days": 15},
+    # FOREX volatility-regime + MA200 + market trend swing TP
+    {**_SWING, "min_z_edge": 1.5, "trend_ma200": 1, "mkt_trend_ma": 1, "min_atr": 0.008, "long_mkt_min": -0.03, "take_profit_atr": 0.30, "max_hold_days": 20},
+    {**_SWING_LS, "min_z_edge": 1.5, "trend_ma200": 1, "mkt_trend_ma": 1, "min_atr": 0.008, "long_mkt_min": -0.03, "take_profit_atr": 0.30, "max_hold_days": 20},
+    {**_SWING_LS, "min_z_edge": 1.5, "trend_ma200": 1, "mkt_trend_ma": 1, "min_atr": 0.008, "take_profit_atr": 0.75, "max_hold_days": 20},
+    {**_SWING_LS, "min_z_edge": 1.5, "trend_ma200": 1, "mkt_trend_ma": 1, "min_atr": 0.008, "take_profit_atr": 0.50, "max_hold_days": 20},
+    # CRYPTO RSI2 + IBS deep-pullback swing TP
+    {**_SWING, "rsi2_max": 10.0, "ibs_max": 0.20, "trend_ma200": 1, "min_z_edge": 0.5, "take_profit_atr": 0.50, "max_hold_days": 18},
+    {**_SWING, "rsi2_max": 10.0, "ibs_max": 0.20, "trend_ma200": 1, "min_z_edge": 0.5, "take_profit_atr": 0.65, "max_hold_days": 20},
+    {**_SWING, "rsi2_max": 10.0, "ibs_max": 0.20, "trend_ma200": 1, "min_z_edge": 0.0, "take_profit_atr": 0.60, "max_hold_days": 18},
+    {**_SWING, "rsi2_max": 5.0, "min_z_edge": 0.5, "take_profit_atr": 0.65, "max_hold_days": 20},
 )
 
-EXTRA_PARAM_KEYS = ("entry_margin_short", "flip_margin", "short_mkt_max", "long_mkt_min", "min_z_edge")
+EXTRA_PARAM_KEYS = (
+    "entry_margin_short", "flip_margin", "short_mkt_max", "long_mkt_min", "min_z_edge",
+    "ov_weight", "ov_min_z", "long_breadth_min", "short_breadth_max", "trend_align", "exit_z_floor",
+    "take_profit_atr", "ibs_max", "rsi2_max", "trend_ma200", "mkt_trend_ma", "min_atr", "long_br50_min",
+)
 
 FRESH_STATE = {"pos": 0, "days_held": 0, "seg_peak": 0.0, "seg_ret": 0.0,
                "cooldown_left": 0, "streak": 0, "last_raw": 0}
@@ -145,6 +190,61 @@ def session_mkt_r21(closes):
     """Causal 21-day compounded median market return from wide close DataFrame `closes`."""
     med = closes.pct_change(fill_method=None).median(axis=1)
     return (1.0 + med).rolling(21, min_periods=5).apply(np.prod, raw=True) - 1.0
+
+
+def session_mkt_breadth20(closes):
+    """Causal share of assets above their 20-day simple moving average."""
+    ma20 = closes.rolling(20, min_periods=10).mean()
+    valid = closes.notna() & ma20.notna()
+    above = (closes > ma20) & valid
+    denom = valid.sum(axis=1).replace(0, np.nan)
+    return (above.sum(axis=1) / denom).fillna(0.5)
+
+
+def session_above_ma50(close):
+    """Causal boolean series: close strictly above its 50-day SMA (True during warmup)."""
+    ma50 = close.rolling(50, min_periods=20).mean()
+    return (close > ma50).where(ma50.notna(), True)
+
+
+def session_ibs(close, high, low):
+    """Internal bar strength `(close - low) / (high - low)` in [0, 1], or None when H/L absent."""
+    if high is None or low is None:
+        return None
+    rng = (high - low).replace(0, np.nan)
+    return ((close - low) / rng).clip(0.0, 1.0)
+
+
+def session_rsi2(close):
+    """2-period Wilder EWM RSI in [0, 100], neutral 50.0 during warmup."""
+    d = close.diff()
+    up = d.clip(lower=0).ewm(alpha=0.5, adjust=False, min_periods=2).mean()
+    dn = (-d).clip(lower=0).ewm(alpha=0.5, adjust=False, min_periods=2).mean()
+    rs = up / dn.replace(0, np.nan)
+    return (100.0 - 100.0 / (1.0 + rs)).fillna(50.0)
+
+
+def session_above_ma200(close):
+    """Causal boolean series: close strictly above its 200-day SMA (True during warmup)."""
+    ma200 = close.rolling(200, min_periods=100).mean()
+    return (close > ma200).where(ma200.notna(), True)
+
+
+def session_mkt_above_ma(closes, window=200):
+    """Causal boolean series: equal-weight median market index strictly above its `window`-day SMA."""
+    med = closes.pct_change(fill_method=None).median(axis=1).fillna(0.0)
+    idx = (1.0 + med).cumprod()
+    ma = idx.rolling(window, min_periods=max(10, window // 2)).mean()
+    return (idx > ma).where(ma.notna(), True)
+
+
+def session_mkt_breadth50(closes):
+    """Causal share of assets above their 50-day simple moving average."""
+    ma50 = closes.rolling(50, min_periods=25).mean()
+    valid = closes.notna() & ma50.notna()
+    above = (closes > ma50) & valid
+    denom = valid.sum(axis=1).replace(0, np.nan)
+    return (above.sum(axis=1) / denom).fillna(0.5)
 
 
 def timing_on():
@@ -193,8 +293,13 @@ _TIMING_LABELS = {
     ("STAY_OUT", "cooldown"): ("policy: cooling down after exit", True),
     ("STAY_OUT", "selloff"): ("policy: no new short after a broad sell-off", True),
     ("STAY_OUT", "regime"): ("policy: market trend against trade", True),
+    ("STAY_OUT", "ov_confirm"): ("policy: overnight did not confirm", True),
+    ("STAY_OUT", "trend"): ("policy: against trend filter", True),
+    ("STAY_OUT", "pullback"): ("policy: waiting for pullback", True),
+    ("STAY_OUT", "volatility"): ("policy: volatility below target threshold", True),
     ("HOLD", "ok"): ("policy: holding", False),
     ("EXIT", "flip"): ("policy: exit - signal flipped", True),
+    ("EXIT", "take_profit"): ("policy: exit - take profit target hit", True),
     ("EXIT", "hysteresis"): ("policy: exit - momentum faded", True),
     ("EXIT", "max_hold"): ("policy: exit - max hold reached", True),
     ("EXIT", "trail_stop"): ("policy: exit - trailing stop", True),
@@ -240,7 +345,10 @@ def watched_label(action):
 
 
 def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
-                risky, state, mkt_r21=None, z_edge=None):
+                risky, state, mkt_r21=None, z_edge=None,
+                mkt_breadth=None, above_ma50=None, z_ov=None,
+                ibs=None, rsi2=None, above_ma200=None,
+                mkt_above_ma50=None, mkt_above_ma200=None, mkt_breadth50=None):
     """One-bar decision. Returns (action, reason, new_state).
 
     `state` keys: see FRESH_STATE. seg_peak/seg_ret are updated by the
@@ -250,6 +358,15 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
     p = policy.params
     st = dict(state)
     raw = _raw_side(prob, buy_thr, sell_thr)
+
+    z_eff = None
+    if z_edge is not None and not math.isnan(float(z_edge)):
+        ze_f = float(z_edge)
+        ov_w = float(p.get("ov_weight") or 0.0)
+        if ov_w > 0.0 and z_ov is not None and not math.isnan(float(z_ov)):
+            z_eff = (1.0 - ov_w) * ze_f + ov_w * float(z_ov)
+        else:
+            z_eff = ze_f
 
     last_raw = st.get("last_raw", 0)
     if raw != 0 and raw == last_raw:
@@ -279,16 +396,56 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
         if not strong:
             return "STAY_OUT", "entry_margin", st
         min_z = p.get("min_z_edge")
-        if (min_z is not None and float(min_z) > 0.0
-                and z_edge is not None and not math.isnan(float(z_edge))
-                and raw * float(z_edge) < float(min_z)):
+        if min_z is not None and float(min_z) > 0.0 and z_eff is not None and raw * z_eff < float(min_z):
             return "STAY_OUT", "entry_margin", st
+        ov_min = p.get("ov_min_z")
+        if (ov_min is not None and float(ov_min) > -0.5
+                and z_ov is not None and not math.isnan(float(z_ov))
+                and raw * float(z_ov) < float(ov_min)):
+            return "STAY_OUT", "ov_confirm", st
+        min_atr_v = p.get("min_atr")
+        if min_atr_v is not None and float(min_atr_v) > 0.0 and float(atr_now) < float(min_atr_v):
+            return "STAY_OUT", "volatility", st
         if mkt_r21 is not None and not math.isnan(float(mkt_r21)):
             mr = float(mkt_r21)
             if raw == 1 and p.get("long_mkt_min") is not None and mr < float(p["long_mkt_min"]):
                 return "STAY_OUT", "regime", st
             if raw == -1 and p.get("short_mkt_max") is not None and mr > float(p["short_mkt_max"]):
                 return "STAY_OUT", "regime", st
+        if mkt_breadth is not None and not math.isnan(float(mkt_breadth)):
+            br = float(mkt_breadth)
+            lbm = p.get("long_breadth_min")
+            sbm = p.get("short_breadth_max")
+            if raw == 1 and lbm is not None and float(lbm) > 0.0 and br < float(lbm):
+                return "STAY_OUT", "regime", st
+            if raw == -1 and sbm is not None and float(sbm) < 1.0 and br > float(sbm):
+                return "STAY_OUT", "regime", st
+        if (int(p.get("trend_align") or 0) == 1 and above_ma50 is not None
+                and ((raw == 1 and not bool(above_ma50)) or (raw == -1 and bool(above_ma50)))):
+            return "STAY_OUT", "trend", st
+        if (int(p.get("trend_ma200") or 0) == 1 and above_ma200 is not None
+                and ((raw == 1 and not bool(above_ma200)) or (raw == -1 and bool(above_ma200)))):
+            return "STAY_OUT", "trend", st
+        mtm = int(p.get("mkt_trend_ma") or 0)
+        if (mtm == 1 and mkt_above_ma50 is not None
+                and ((raw == 1 and not bool(mkt_above_ma50)) or (raw == -1 and bool(mkt_above_ma50)))):
+            return "STAY_OUT", "regime", st
+        if (mtm == 2 and mkt_above_ma200 is not None
+                and ((raw == 1 and not bool(mkt_above_ma200)) or (raw == -1 and bool(mkt_above_ma200)))):
+            return "STAY_OUT", "regime", st
+        lbr50 = p.get("long_br50_min")
+        if (lbr50 is not None and float(lbr50) > 0.0 and raw == 1
+                and mkt_breadth50 is not None and not math.isnan(float(mkt_breadth50))
+                and float(mkt_breadth50) < float(lbr50)):
+            return "STAY_OUT", "regime", st
+        ibs_m = p.get("ibs_max")
+        if (ibs_m is not None and float(ibs_m) < 0.99 and ibs is not None and not math.isnan(float(ibs))
+                and ((raw == 1 and float(ibs) > float(ibs_m)) or (raw == -1 and float(ibs) < 1.0 - float(ibs_m)))):
+            return "STAY_OUT", "pullback", st
+        rsi_m = p.get("rsi2_max")
+        if (rsi_m is not None and float(rsi_m) < 99.0 and rsi2 is not None and not math.isnan(float(rsi2))
+                and ((raw == 1 and float(rsi2) > float(rsi_m)) or (raw == -1 and float(rsi2) < 100.0 - float(rsi_m)))):
+            return "STAY_OUT", "pullback", st
         if st["streak"] < int(p["confirm_days"]):
             return "STAY_OUT", "confirm", st
         st.update(pos=raw, days_held=0, seg_peak=0.0, seg_ret=0.0)
@@ -305,8 +462,11 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
     else:
         is_flip = raw == -st["pos"]
 
+    tp_atr = float(p.get("take_profit_atr") or 0.0)
     if is_flip:
         exit_reason = "flip"
+    elif tp_atr > 0.0 and float(atr_now) > 0.0 and st["seg_ret"] >= tp_atr * float(atr_now):
+        exit_reason = "take_profit"
     elif (st["pos"] == 1 and prob < buy_thr - p["exit_hysteresis"]
           or st["pos"] == -1 and prob > sell_thr + p["exit_hysteresis"]):
         exit_reason = "hysteresis"
@@ -314,13 +474,14 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
         exit_reason = "max_hold"
     elif st["seg_peak"] - st["seg_ret"] > p["trail_atr"] * float(atr_now):
         exit_reason = "trail_stop"
+    elif (p.get("exit_z_floor") is not None and float(p["exit_z_floor"]) > -0.95
+          and z_eff is not None and st["pos"] * z_eff < float(p["exit_z_floor"])):
+        exit_reason = "hysteresis"
     else:
         exit_reason = None
 
-    # A flip is the signal itself reversing, so it closes whatever min_hold
-    # says: holding a position against your own model is not a timing choice.
-    # The three DISCRETIONARY exits are the ones the floor suppresses.
-    if exit_reason and exit_reason != "flip" and st["days_held"] < int(p["min_hold_days"]):
+    # Flips and take-profit hits close regardless of min_hold_days.
+    if exit_reason and exit_reason not in ("flip", "take_profit") and st["days_held"] < int(p["min_hold_days"]):
         return "HOLD", "min_hold", st
 
     if exit_reason:
@@ -339,15 +500,11 @@ class RulesPolicy:
         self.params.update(params or {})
 
     def apply(self, probs, buy_thr, sell_thr, atr, taleb_hi, risky,
-              next_ret=None, mkt_r21=None, z_edge=None):
-        """Vector run over history. Returns (sides, actions, reasons).
-
-        `next_ret` (optional): per-bar next returns used ONLY to maintain
-        the open segment's running return/peak for the trailing stop;
-        when None the trail rule never fires.
-        `mkt_r21` (optional): causal 21-day market median return per bar.
-        `z_edge` (optional): standardized cross-sectional score `(prob - mean_t) / std_t`.
-        """
+              next_ret=None, mkt_r21=None, z_edge=None,
+              mkt_breadth=None, above_ma50=None, z_ov=None,
+              ibs=None, rsi2=None, above_ma200=None,
+              mkt_above_ma50=None, mkt_above_ma200=None, mkt_breadth50=None):
+        """Vector run over history. Returns (sides, actions, reasons)."""
         n = len(probs)
         sides = np.zeros(n, dtype=int)
         actions, reasons = [], []
@@ -355,9 +512,21 @@ class RulesPolicy:
         for i in range(n):
             mr = None if mkt_r21 is None else float(mkt_r21[i])
             ze = None if z_edge is None else float(z_edge[i])
+            mb = None if mkt_breadth is None else float(mkt_breadth[i])
+            ab = None if above_ma50 is None else bool(above_ma50[i])
+            zo = None if z_ov is None else float(z_ov[i])
+            ib = None if ibs is None else float(ibs[i])
+            r2 = None if rsi2 is None else float(rsi2[i])
+            ab2 = None if above_ma200 is None else bool(above_ma200[i])
+            ma50 = None if mkt_above_ma50 is None else bool(mkt_above_ma50[i])
+            ma200 = None if mkt_above_ma200 is None else bool(mkt_above_ma200[i])
+            mb50 = None if mkt_breadth50 is None else float(mkt_breadth50[i])
             action, reason, st = policy_step(
                 self, float(probs[i]), buy_thr, sell_thr,
-                float(atr[i]), bool(taleb_hi[i]), risky, st, mkt_r21=mr, z_edge=ze)
+                float(atr[i]), bool(taleb_hi[i]), risky, st,
+                mkt_r21=mr, z_edge=ze, mkt_breadth=mb, above_ma50=ab, z_ov=zo,
+                ibs=ib, rsi2=r2, above_ma200=ab2, mkt_above_ma50=ma50,
+                mkt_above_ma200=ma200, mkt_breadth50=mb50)
             sides[i] = st["pos"]
             actions.append(action)
             reasons.append(reason)
@@ -367,3 +536,184 @@ class RulesPolicy:
                     st["seg_ret"] += st["pos"] * r
                     st["seg_peak"] = max(st["seg_peak"], st["seg_ret"])
         return sides, actions, reasons
+
+    def apply_sides(self, probs, buy_thr, sell_thr, atr, taleb_hi, risky,
+                    next_ret=None, mkt_r21=None, z_edge=None,
+                    mkt_breadth=None, above_ma50=None, z_ov=None,
+                    ibs=None, rsi2=None, above_ma200=None,
+                    mkt_above_ma50=None, mkt_above_ma200=None, mkt_breadth50=None):
+        """Vectorized fast path returning `sides` identically to `self.apply(...)[0]`."""
+        p = self.params
+        probs_a = np.asarray(probs, dtype=float)
+        n = len(probs_a)
+        if n == 0:
+            return np.zeros(0, dtype=int)
+        atr_a = np.asarray(atr, dtype=float)
+        taleb_a = np.asarray(taleb_hi, dtype=bool)
+        raw = np.where(probs_a > buy_thr, 1, np.where(probs_a < sell_thr, -1, 0))
+
+        z_eff = None
+        if z_edge is not None:
+            ze_a = np.asarray(z_edge, dtype=float)
+            ov_w = float(p.get("ov_weight") or 0.0)
+            if ov_w > 0.0 and z_ov is not None:
+                zo_a = np.asarray(z_ov, dtype=float)
+                use_blend = np.isfinite(ze_a) & np.isfinite(zo_a)
+                z_eff = np.where(use_blend, (1.0 - ov_w) * ze_a + ov_w * zo_a, ze_a)
+            else:
+                z_eff = ze_a
+
+        can_enter = raw != 0
+        m_long = float(p["entry_margin"])
+        m_short = m_long if p.get("entry_margin_short") is None else float(p["entry_margin_short"])
+        m_arr = np.where(raw == 1, m_long, m_short).astype(float)
+        if float(p["entry_margin_hi_taleb"]):
+            m_arr += np.where(taleb_a, float(p["entry_margin_hi_taleb"]), 0.0)
+        if risky:
+            m_arr += float(p["entry_margin_risky"])
+        can_enter &= np.where(
+            raw == 1, probs_a > (buy_thr + m_arr),
+            np.where(raw == -1, probs_a < (sell_thr - m_arr), False),
+        )
+
+        min_z = p.get("min_z_edge")
+        if min_z is not None and float(min_z) > 0.0 and z_eff is not None:
+            can_enter &= (~np.isfinite(z_eff)) | ((raw * z_eff) >= float(min_z))
+        ov_min = p.get("ov_min_z")
+        if ov_min is not None and float(ov_min) > -0.5 and z_ov is not None:
+            zo_arr = np.asarray(z_ov, dtype=float)
+            can_enter &= (~np.isfinite(zo_arr)) | ((raw * zo_arr) >= float(ov_min))
+        min_atr_v = p.get("min_atr")
+        if min_atr_v is not None and float(min_atr_v) > 0.0:
+            can_enter &= ~(atr_a < float(min_atr_v))
+        if mkt_r21 is not None:
+            mr_a = np.asarray(mkt_r21, dtype=float)
+            fin_mr = np.isfinite(mr_a)
+            if p.get("long_mkt_min") is not None:
+                can_enter &= ~((raw == 1) & fin_mr & (mr_a < float(p["long_mkt_min"])))
+            if p.get("short_mkt_max") is not None:
+                can_enter &= ~((raw == -1) & fin_mr & (mr_a > float(p["short_mkt_max"])))
+        if mkt_breadth is not None:
+            br_a = np.asarray(mkt_breadth, dtype=float)
+            fin_br = np.isfinite(br_a)
+            lbm = p.get("long_breadth_min")
+            sbm = p.get("short_breadth_max")
+            if lbm is not None and float(lbm) > 0.0:
+                can_enter &= ~((raw == 1) & fin_br & (br_a < float(lbm)))
+            if sbm is not None and float(sbm) < 1.0:
+                can_enter &= ~((raw == -1) & fin_br & (br_a > float(sbm)))
+        if int(p.get("trend_align") or 0) == 1 and above_ma50 is not None:
+            ab50 = np.asarray(above_ma50, dtype=bool)
+            can_enter &= ~(((raw == 1) & (~ab50)) | ((raw == -1) & ab50))
+        if int(p.get("trend_ma200") or 0) == 1 and above_ma200 is not None:
+            ab200 = np.asarray(above_ma200, dtype=bool)
+            can_enter &= ~(((raw == 1) & (~ab200)) | ((raw == -1) & ab200))
+        mtm = int(p.get("mkt_trend_ma") or 0)
+        if mtm == 1 and mkt_above_ma50 is not None:
+            ma50 = np.asarray(mkt_above_ma50, dtype=bool)
+            can_enter &= ~(((raw == 1) & (~ma50)) | ((raw == -1) & ma50))
+        if mtm == 2 and mkt_above_ma200 is not None:
+            ma200 = np.asarray(mkt_above_ma200, dtype=bool)
+            can_enter &= ~(((raw == 1) & (~ma200)) | ((raw == -1) & ma200))
+        lbr50 = p.get("long_br50_min")
+        if lbr50 is not None and float(lbr50) > 0.0 and mkt_breadth50 is not None:
+            br50 = np.asarray(mkt_breadth50, dtype=float)
+            can_enter &= ~((raw == 1) & np.isfinite(br50) & (br50 < float(lbr50)))
+        ibs_m = p.get("ibs_max")
+        if ibs_m is not None and float(ibs_m) < 0.99 and ibs is not None:
+            ib_a = np.asarray(ibs, dtype=float)
+            fin_ib = np.isfinite(ib_a)
+            ib_f = float(ibs_m)
+            can_enter &= ~(((raw == 1) & fin_ib & (ib_a > ib_f)) | ((raw == -1) & fin_ib & (ib_a < 1.0 - ib_f)))
+        rsi_m = p.get("rsi2_max")
+        if rsi_m is not None and float(rsi_m) < 99.0 and rsi2 is not None:
+            r2_a = np.asarray(rsi2, dtype=float)
+            fin_r2 = np.isfinite(r2_a)
+            r2_f = float(rsi_m)
+            can_enter &= ~(((raw == 1) & fin_r2 & (r2_a > r2_f)) | ((raw == -1) & fin_r2 & (r2_a < 100.0 - r2_f)))
+
+        cd = int(p["confirm_days"])
+        if cd > 1:
+            if cd > n:
+                return np.zeros(n, dtype=int)
+            for lag in range(1, cd):
+                can_enter[lag:] &= raw[lag:] == raw[:-lag]
+            can_enter[:cd - 1] = False
+
+        if not can_enter.any():
+            return np.zeros(n, dtype=int)
+
+        flip_m = p.get("flip_margin")
+        if flip_m is not None:
+            fm = float(flip_m)
+            flip_l = (probs_a < (sell_thr - fm)).tolist()
+            flip_s = (probs_a > (buy_thr + fm)).tolist()
+        else:
+            flip_l = (raw == -1).tolist()
+            flip_s = (raw == 1).tolist()
+        eh = float(p["exit_hysteresis"])
+        hyst_l = (probs_a < (buy_thr - eh)).tolist()
+        hyst_s = (probs_a > (sell_thr + eh)).tolist()
+        ezf = p.get("exit_z_floor")
+        if ezf is not None and float(ezf) > -0.95 and z_eff is not None:
+            ef = float(ezf)
+            fin_z = np.isfinite(z_eff)
+            zfl_l = (fin_z & (z_eff < ef)).tolist()
+            zfl_s = (fin_z & ((-z_eff) < ef)).tolist()
+        else:
+            zfl_l = zfl_s = [False] * n
+
+        atr_l = atr_a.tolist()
+        nr_l = None if next_ret is None else np.asarray(next_ret, dtype=float).tolist()
+        raw_l = raw.tolist()
+        tp_atr = float(p.get("take_profit_atr") or 0.0)
+        max_hold = int(p["max_hold_days"])
+        min_hold = int(p["min_hold_days"])
+        trail_atr = float(p["trail_atr"])
+        cd_step = max(1, int(p["cooldown_days"]))
+
+        sides = np.zeros(n, dtype=int)
+        ent_idx = np.flatnonzero(can_enter)
+        num_ent = len(ent_idx)
+        ptr = 0
+        next_allowed = 0
+        while ptr < num_ent:
+            if ent_idx[ptr] < next_allowed:
+                ptr += int(np.searchsorted(ent_idx[ptr:], next_allowed))
+                if ptr >= num_ent:
+                    break
+            i = int(ent_idx[ptr])
+            pos = int(raw_l[i])
+            sides[i] = pos
+            flip_cur = flip_l if pos == 1 else flip_s
+            hyst_cur = hyst_l if pos == 1 else hyst_s
+            zfl_cur = zfl_l if pos == 1 else zfl_s
+            seg_ret = 0.0
+            seg_peak = 0.0
+            exited = False
+            for days_held, j in enumerate(range(i + 1, n), start=1):
+                if nr_l is not None:
+                    r_prev = nr_l[j - 1]
+                    if not math.isnan(r_prev):
+                        seg_ret += pos * r_prev
+                        seg_peak = max(seg_peak, seg_ret)
+                atr_j = atr_l[j]
+                if flip_cur[j] or (tp_atr > 0.0 and atr_j > 0.0 and seg_ret >= tp_atr * atr_j):
+                    exit_now = True
+                else:
+                    disc_exit = (
+                        hyst_cur[j]
+                        or (days_held >= max_hold)
+                        or ((seg_peak - seg_ret) > (trail_atr * atr_j))
+                        or zfl_cur[j]
+                    )
+                    exit_now = disc_exit and (days_held >= min_hold)
+                if exit_now:
+                    next_allowed = j + cd_step
+                    ptr += 1
+                    exited = True
+                    break
+                sides[j] = pos
+            if not exited:
+                break
+        return sides

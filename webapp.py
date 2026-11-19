@@ -673,6 +673,7 @@ def radar(request: Request):
     session_record = sessions_data.get("record") or {}
     vs_old_list = sessions_data.get("vs_old") or []
     session_vs_old = vs_old_list[0] if vs_old_list else None
+    timing_total = (sessions_data.get("timing") or {}).get("total")
 
     tail = dashboard.tail_index(track_record.DB_PATH)
     ranges = dashboard.range_index(track_record.DB_PATH)
@@ -731,6 +732,7 @@ def radar(request: Request):
         "lb_chance": dashboard.leaderboard_chance(),
         "session_record": session_record,
         "session_vs_old": session_vs_old,
+        "timing_total": timing_total,
         "config": RISK_CONFIG,
     })
 

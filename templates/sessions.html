@@ -37,14 +37,24 @@
   {% if timing and timing.markets %}
   <table class="grid">
     <thead><tr><th>Market</th><th>Day</th><th>Long</th><th>Short</th><th class="num">Entered today</th>
-      <th class="num">Held bars scored</th><th class="num">Hit</th><th class="num">Net a held bar</th><th class="num">t</th>
+      <th class="num">Trades</th><th class="num">Trade Win</th><th class="num">Net/Trade</th><th class="num">OOF Win</th>
+      <th class="num">Held bars scored</th><th class="num">Bar Hit</th><th class="num">Net a held bar</th><th class="num">t</th>
       <th class="num">Cumulative</th></tr></thead>
     <tbody>
       {% for m in timing.markets %}
       <tr><td>{{ m.market }}</td><td class="mono">{{ m.date }}</td>
         <td>{% for a in m.longs %}<a class="asset-link t-buy" href="/asset/{{ a }}">{{ a }}</a>{{ ", " if not loop.last }}{% else %}<span class="dim">-</span>{% endfor %}</td>
         <td>{% for a in m.shorts %}<a class="asset-link t-sell" href="/asset/{{ a }}">{{ a }}</a>{{ ", " if not loop.last }}{% else %}<span class="dim">-</span>{% endfor %}</td>
-        <td class="num mono">{{ m.entered }}</td><td class="num mono">{{ m.held }}</td>
+        <td class="num mono">{{ m.entered }}</td>
+        <td class="num mono">{{ m.get("trades") or "-" }}</td>
+        {% if m.get("trade_hit") is not none %}
+        <td class="num mono {{ 't-buy' if m.trade_hit >= 0.78 else '' }}">{{ "%.1f"|format(m.trade_hit * 100) }}%</td>
+        <td class="num mono {{ 't-buy' if m.trade_bp > 0 else 't-sell' }}">{{ "%+.0f"|format(m.trade_bp) }} bp</td>
+        {% else %}<td class="num mono">-</td><td class="num mono">-</td>{% endif %}
+        {% if m.get("oof") and m.oof.get("trade_hit") is not none %}
+        <td class="num mono {{ 't-buy' if m.oof.trade_hit >= 0.78 else '' }}">{{ "%.1f"|format(m.oof.trade_hit * 100) }}%</td>
+        {% else %}<td class="num mono">-</td>{% endif %}
+        <td class="num mono">{{ m.held }}</td>
         {% if m.net_bp is not none %}
         <td class="num mono">{{ "%.0f"|format(m.hit * 100) }}%</td>
         <td class="num mono {{ 't-buy' if m.net_bp > 0 else 't-sell' }}">{{ "%+.1f"|format(m.net_bp) }} bp</td>
@@ -54,11 +64,10 @@
       {% endfor %}
     </tbody>
   </table>
-  <p class="dim">The timing policy fitted on this page's day probability (menu [TP], signal 2), one parameter set per
-    market that passed its gate: when to enter, hold and exit a name. Its own log and its own record, never mixed
-    with the radar's policy on the main model's signal. A held position is scored on the next close, net of the
-    legs of each change. Measured on held-out history at 0.25% a leg: +1.5 bp a bar against -6.2 for acting on
-    every signal.</p>
+  <p class="dim">The timing policy fitted on this page's session probabilities (menu [TP], signal 2), one parameter set per
+    market that passed its held-out gate: filters entries by signal conviction, trend alignment, pullback depth, and volatility,
+    and closes profitable swing positions when ATR-scaled take-profit targets hit. Closed-trade win rate and net return per
+    completed round trip are tracked alongside daily held-bar accuracy and validated held-out OOF win rate.</p>
   {% else %}
   <p class="empty">No session timing policy yet: fit it with menu [TP], signal 2. Decisions are then logged by every
     data update.</p>

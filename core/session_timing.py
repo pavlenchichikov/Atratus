@@ -10,6 +10,7 @@ the fit used (core.backtesting). Shown on the Sessions page only.
 """
 import datetime as dt
 import json
+import os
 import sqlite3
 from contextlib import closing
 
@@ -40,7 +41,8 @@ def _active_markets(markets):
 
 
 def _overnight_map(today):
-    """Build causal `(market, asset, YYYY-MM-DD) -> (q_ov, p_ov)` lookup from `target == 'overnight'` rows."""
+    """Build causal `(market, asset, YYYY-MM-DD) -> (q_ov, p_ov, z_ov)` lookup from `target == 'overnight'` rows."""
+    from core import session_split as ss
     if "target" not in today.columns:
         return {}
     ov_rows = today[today.target == "overnight"]
@@ -57,9 +59,16 @@ def _overnight_map(today):
         if "q" in grp.columns:
             qv = pd.to_numeric(grp.q, errors="coerce")
             q_vals = qv.where(qv.notna(), q_vals)
-        for asset_ov, q_v, p_v in zip(grp.asset, q_vals, probs):
+        if "z" in grp.columns:
+            zv = pd.to_numeric(grp.z, errors="coerce")
+            z_fallback = pd.Series(ss._cs_z(probs.fillna(0.5).to_numpy(dtype=float)), index=grp.index)
+            z_vals = zv.where(zv.notna(), z_fallback)
+        else:
+            z_vals = pd.Series(ss._cs_z(probs.fillna(0.5).to_numpy(dtype=float)), index=grp.index)
+        for asset_ov, q_v, p_v, z_v in zip(grp.asset, q_vals, probs, z_vals):
             if np.isfinite(q_v) and np.isfinite(p_v):
-                ov_map[(str(m_ov), str(asset_ov), day_ov)] = (float(q_v), float(p_v))
+                zf = float(z_v) if np.isfinite(z_v) else 0.0
+                ov_map[(str(m_ov), str(asset_ov), day_ov)] = (float(q_v), float(p_v), zf)
     return ov_map
 
 
@@ -91,12 +100,32 @@ def step(today, db_path=None, log=print):
                         out.append((day, market, r.asset, float(r.prob), "EXIT", "retired", 0,
                                     json.dumps(dict(tp.FRESH_STATE)), stamp))
                 continue
-            C = ss.frames(db_path or ss.DB_PATH, market, pd.Timestamp(day) - pd.Timedelta(days=ss.HISTORY_DAYS))["C"]
+            fr = ss.frames(db_path or ss.DB_PATH, market, pd.Timestamp(day) - pd.Timedelta(days=ss.HISTORY_DAYS))
+            C = fr["C"]
+            H = fr.get("H")
+            L = fr.get("L")
             C.index = C.index.strftime("%Y-%m-%d")
+            if H is not None:
+                H.index = H.index.strftime("%Y-%m-%d")
+            if L is not None:
+                L.index = L.index.strftime("%Y-%m-%d")
             mkt_r21_s = tp.session_mkt_r21(C)
             mkt_now = (float(mkt_r21_s.loc[day])
                        if day in mkt_r21_s.index and pd.notna(mkt_r21_s.loc[day]) else 0.0)
+            mkt_br_s = tp.session_mkt_breadth20(C)
+            breadth_now = (float(mkt_br_s.loc[day])
+                           if day in mkt_br_s.index and pd.notna(mkt_br_s.loc[day]) else None)
+            mkt_br50_s = tp.session_mkt_breadth50(C)
+            br50_now = (float(mkt_br50_s.loc[day])
+                        if day in mkt_br50_s.index and pd.notna(mkt_br50_s.loc[day]) else None)
+            mkt_a50_s = tp.session_mkt_above_ma(C, 50)
+            mkt_a50_now = (bool(mkt_a50_s.loc[day])
+                           if day in mkt_a50_s.index and pd.notna(mkt_a50_s.loc[day]) else True)
+            mkt_a200_s = tp.session_mkt_above_ma(C, 200)
+            mkt_a200_now = (bool(mkt_a200_s.loc[day])
+                            if day in mkt_a200_s.index and pd.notna(mkt_a200_s.loc[day]) else True)
             use_q = getattr(pol, "input", "prob") == "q"
+            has_v3_ov = any(k in pol.params for k in ("ov_weight", "ov_min_z", "take_profit_atr", "ibs_max", "rsi2_max"))
             q_map = (dict(zip(part.asset, part.q))
                      if (use_q and "q" in part.columns)
                      else dict(zip(part.asset, part.prob.rank(pct=True))))
@@ -116,24 +145,41 @@ def step(today, db_path=None, log=print):
                     st["seg_ret"] += st["pos"] * ret
                     st["seg_peak"] = max(st["seg_peak"], st["seg_ret"])
                 atr = float(tp.session_atr(c).iloc[-1]) if len(c) > 1 else 0.0
+                above_ma50_now = bool(tp.session_above_ma50(c).iloc[-1]) if len(c) else True
+                above_ma200_now = bool(tp.session_above_ma200(c).iloc[-1]) if len(c) else True
+                rsi2_now = float(tp.session_rsi2(c).iloc[-1]) if len(c) > 1 else 50.0
+                ibs_now = None
+                if H is not None and L is not None and r.asset in H and r.asset in L:
+                    ibs_s = tp.session_ibs(c, H[r.asset].loc[:day].reindex(c.index),
+                                           L[r.asset].loc[:day].reindex(c.index))
+                    if ibs_s is not None and len(ibs_s) and pd.notna(ibs_s.iloc[-1]):
+                        ibs_now = float(ibs_s.iloc[-1])
                 taleb = compute_taleb_risk(c)
                 taleb_hi = bool(len(taleb) and taleb.iloc[-1] > 0.7)
                 sig_in = float(q_map[r.asset]) if use_q else float(r.prob)
                 z_edge = float(z_map[r.asset])
                 ov = ov_map.get((str(market), str(r.asset), day))
+                z_ov_now = None
                 if ov is not None:
-                    q_ov, _ = ov
-                    day_dir = sig_in - 0.5
-                    ov_dir = q_ov - 0.5
-                    if day_dir * ov_dir > 0.0 and abs(ov_dir) >= 0.25:
-                        sig_in = float(np.clip(sig_in + 0.15 * ov_dir, 0.0, 1.0))
-                        z_edge = float(z_edge * (1.0 + 0.35 * abs(ov_dir)))
-                    elif day_dir * ov_dir < 0.0 and abs(ov_dir) >= 0.30:
-                        sig_in = float(0.5 + 0.5 * day_dir)
-                        z_edge = float(z_edge * 0.5)
+                    q_ov, _, z_ov_val = ov
+                    if has_v3_ov:
+                        z_ov_now = float(z_ov_val)
+                    else:
+                        day_dir = sig_in - 0.5
+                        ov_dir = q_ov - 0.5
+                        if day_dir * ov_dir > 0.0 and abs(ov_dir) >= 0.25:
+                            sig_in = float(np.clip(sig_in + 0.15 * ov_dir, 0.0, 1.0))
+                            z_edge = float(z_edge * (1.0 + 0.35 * abs(ov_dir)))
+                        elif day_dir * ov_dir < 0.0 and abs(ov_dir) >= 0.30:
+                            sig_in = float(0.5 + 0.5 * day_dir)
+                            z_edge = float(z_edge * 0.5)
                 act, reason, st2 = tp.policy_step(pol, sig_in, 0.5, 0.5, atr, taleb_hi,
                                                   market in ("FOREX", "CRYPTO"), st, mkt_r21=mkt_now,
-                                                  z_edge=z_edge)
+                                                  z_edge=z_edge, mkt_breadth=breadth_now,
+                                                  above_ma50=above_ma50_now, z_ov=z_ov_now,
+                                                  ibs=ibs_now, rsi2=rsi2_now, above_ma200=above_ma200_now,
+                                                  mkt_above_ma50=mkt_a50_now, mkt_above_ma200=mkt_a200_now,
+                                                  mkt_breadth50=br50_now)
                 label = ("ENTER:%+d" % st2["pos"]) if act == "ENTER" else act
                 out.append((day, market, r.asset, float(r.prob), label, reason, int(st2["pos"]), json.dumps(st2), stamp))
         con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?,?)", out)
@@ -164,6 +210,11 @@ def rebuild_log(db_path=None, log=print):
         res = pd.read_sql(f"SELECT * FROM {TABLE} ORDER BY date, market, asset", con)
     if log:
         log("  session timing: rebuilt %d decisions across %d days" % (total, int(all_rows["date"].nunique())))
+    try:
+        from core import dashboard
+        dashboard.cache_clear("session_split", "confluence_signals")
+    except Exception:
+        pass
     return res
 
 
@@ -223,9 +274,80 @@ def _t(daily):
     return float(b.mean() / b.std(ddof=1) * np.sqrt(len(b))) if len(b) > 2 and b.std() > 0 else None
 
 
+def _closed_trade_stats(s_df):
+    """Compute closed round-trip trade count, wins, win rate, mean net bp, and profit factor."""
+    empty = {"trades": 0, "trade_wins": 0, "trade_hit": None, "trade_bp": None, "profit_factor": None}
+    if s_df is None or s_df.empty:
+        return empty
+    nets = []
+    for _asset, g in s_df.sort_values("date").groupby("asset", sort=False):
+        mkt = str(g["market"].iloc[0])
+        cost = _cost(mkt)
+        cur_side = 0
+        gross = 1.0
+        broken = False
+        for r in g.itertuples():
+            npos = int(r.pos)
+            if cur_side != 0 and npos != cur_side:
+                if not broken:
+                    net = (gross - 1.0) - 2.0 * cost
+                    if np.isfinite(net) and abs(net) <= 1.0:
+                        nets.append(float(net))
+                cur_side = 0
+                gross = 1.0
+                broken = False
+            if npos != 0:
+                if cur_side == 0:
+                    cur_side = npos
+                    gross = 1.0
+                    broken = False
+                if np.isfinite(r.ret) and abs(float(r.ret)) <= 0.45:
+                    gross *= (1.0 + cur_side * float(r.ret))
+                else:
+                    broken = True
+    if not nets:
+        return empty
+    arr = np.asarray(nets, dtype=float)
+    wins = int((arr > 0).sum())
+    pos_sum = float(arr[arr > 0].sum())
+    neg_sum = float(-arr[arr < 0].sum())
+    pf = (pos_sum / neg_sum) if neg_sum > 0 else (99.0 if pos_sum > 0 else None)
+    return {
+        "trades": len(arr),
+        "trade_wins": wins,
+        "trade_hit": float(wins / len(arr)),
+        "trade_bp": float(arr.mean() * 1e4),
+        "profit_factor": pf,
+    }
+
+
+def _load_oof_report():
+    """Load held-out walk-forward OOF stats from `timing_report_session.json`, if present."""
+    rpath = os.path.join(os.path.dirname(tp.SESSION_POLICY_PATH), "timing_report_session.json")
+    try:
+        with open(rpath, encoding="utf-8") as fh:
+            blob = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return {}
+    out = {}
+    for m, g in (blob.get("markets") or {}).items():
+        if not isinstance(g, dict):
+            continue
+        out[m] = {
+            "verdict": g.get("verdict"),
+            "closed_trades": g.get("closed_trades"),
+            "trade_hit": g.get("trade_hit"),
+            "trade_bp": g.get("trade_bp"),
+            "profit_factor": g.get("profit_factor"),
+            "held_hit": g.get("held_hit"),
+            "net_bp_held": g.get("net_bp_held"),
+        }
+    return out
+
+
 def summary(db_path=None):
-    """{"markets": [per market: day, longs, shorts, held bars scored, hit, net bp a held bar, t, cumulative bp],
-    "assets": {asset: newest action / label / pos + held, hits, net bp}}; {} before the first decision."""
+    """{"markets": [per market: day, longs, shorts, held bars scored, hit, net bp a held bar, t, cumulative bp,
+    closed-trade win rate/net bp/profit factor, and held-out OOF stats], "assets": {...}, "total": {...}}."""
     from core import session_split as ss
     with closing(sqlite3.connect(db_path or ss.DB_PATH)) as con:
         try:
@@ -246,14 +368,17 @@ def summary(db_path=None):
             closes[m] = C
     s = scored(log, closes)
     held = s[(s.pos != 0) & s.ret.notna()]
+    oof_map = _load_oof_report()
     markets, assets = [], {}
     for m, x in s.groupby("market"):
         day = x.date.max()
         today = x[x.date == day]
         h = held[held.market == m]
+        tr_stats = _closed_trade_stats(x)
         row = {"market": m, "date": day, "longs": sorted(today[today.pos > 0].asset),
                "shorts": sorted(today[today.pos < 0].asset), "entered": int(today.action.str.startswith("ENTER").sum()),
-               "held": len(h), "hit": None, "net_bp": None, "t": None, "cum_bp": None}
+               "held": len(h), "hit": None, "net_bp": None, "t": None, "cum_bp": None,
+               **tr_stats, "oof": oof_map.get(m)}
         if len(h):
             daily = h.groupby("date").net.mean()
             row.update(hit=float((h.pos * h.ret > 0).mean()), net_bp=float(h.net.mean() * 1e4), t=_t(daily),
@@ -266,4 +391,32 @@ def summary(db_path=None):
         assets[a] = {"action": last.action, "label": label or ("policy: holding" if last.pos else "policy: flat"),
                      "pos": int(last.pos), "held": len(h), "hits": int((h.pos * h.ret > 0).sum()),
                      "net_bp": float(h.net.sum() * 1e4) if len(h) else None}
-    return {"markets": markets, "assets": assets}
+    tot_held = len(held)
+    tot_hits = int((held.pos * held.ret > 0).sum()) if tot_held else 0
+    tot_hit = (tot_hits / tot_held) if tot_held else None
+    tot_net_bp = float(held.net.mean() * 1e4) if tot_held else None
+    tot_tr = _closed_trade_stats(s)
+    active_oofs = [
+        row["oof"] for row in markets
+        if row.get("oof") and row["oof"].get("trade_hit") is not None and (row["oof"].get("closed_trades") or 0) > 0
+    ]
+    if active_oofs:
+        tot_oof_n = sum(int(o["closed_trades"]) for o in active_oofs)
+        tot_oof_hit = sum(float(o["trade_hit"]) * int(o["closed_trades"]) for o in active_oofs) / max(tot_oof_n, 1)
+        tot_oof_bp = sum(float(o.get("trade_bp") or 0.0) * int(o["closed_trades"]) for o in active_oofs) / max(tot_oof_n, 1)
+        tot_oof = {
+            "closed_trades": tot_oof_n,
+            "trade_hit": float(tot_oof_hit),
+            "trade_bp": float(tot_oof_bp),
+            "min_trade_hit": min(float(o["trade_hit"]) for o in active_oofs),
+        }
+    else:
+        tot_oof = None
+    return {
+        "markets": markets,
+        "assets": assets,
+        "total": {
+            "held": tot_held, "hits": tot_hits, "hit": tot_hit, "net_bp": tot_net_bp,
+            **tot_tr, "oof": tot_oof,
+        },
+    }
