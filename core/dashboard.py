@@ -804,12 +804,33 @@ def current_model_version():
 
 @ttl_cache(300)
 def accuracy_timeseries(window=7):
-    """Rolling accuracy over time for the current model and all generations.
+    """Rolling accuracy over time for Session Split (primary) and legacy generations.
 
-    {"current": [...], "all": [...]} where each list holds
+    {"session": [...], "current": [...], "all": [...]} where each list holds
     {date, rolling_acc, predictions_count} records.
     """
-    res = {"current": [], "all": []}
+    res = {"session": [], "current": [], "all": []}
+    try:
+        from core import session_split as ss
+        s = ss.scored()
+        if s is not None and not s.empty:
+            daily = (
+                s.groupby("date")["right"]
+                .agg(correct="sum", calls="count")
+                .sort_index()
+            )
+            cum_c = daily["correct"].cumsum()
+            cum_n = daily["calls"].cumsum()
+            res["session"] = [
+                {
+                    "date": str(dt_idx),
+                    "rolling_acc": float(c / n) if n else 0.0,
+                    "predictions_count": int(n),
+                }
+                for dt_idx, c, n in zip(daily.index, cum_c, cum_n)
+            ]
+    except Exception:
+        pass
     try:
         import performance_tracker as pt
         from core.features import feature_version

@@ -345,17 +345,61 @@
   var d = JSON.parse(document.getElementById("perf-data").textContent);
   var el = document.getElementById("perf-chart");
   if (!el || typeof echarts === "undefined") return;
-  function pts(arr) { return (arr || []).map(function (r) { return [r.date, r.rolling_acc * 100]; }); }
+  function pts(arr) {
+    return (arr || []).map(function (r) {
+      return { value: [r.date, Number((r.rolling_acc * 100).toFixed(1))], n: r.predictions_count };
+    });
+  }
   var chart = echarts.init(el);
+  var seriesList = [
+    {
+      name: "Session Split (primary)",
+      type: "line",
+      smooth: true,
+      showSymbol: true,
+      symbolSize: 5,
+      lineStyle: { width: 2.5, color: "#26a69a" },
+      itemStyle: { color: "#26a69a" },
+      data: pts(d.session),
+    },
+    {
+      name: "Legacy (all generations)",
+      type: "line",
+      smooth: true,
+      showSymbol: false,
+      lineStyle: { width: 1.5, type: "dashed", color: "#8e9aaf" },
+      itemStyle: { color: "#8e9aaf" },
+      data: pts(d.all),
+    },
+  ];
+  var legendNames = ["Session Split (primary)", "Legacy (all generations)"];
+  if (d.current && d.current.length) {
+    seriesList.push({
+      name: "Current legacy",
+      type: "line",
+      smooth: true,
+      showSymbol: false,
+      data: pts(d.current),
+    });
+    legendNames.push("Current legacy");
+  }
   chart.setOption({
-    tooltip: { trigger: "axis" },
-    legend: { data: ["Current model", "All generations"], textStyle: { color: "#9aa0a6" } },
+    tooltip: {
+      trigger: "axis",
+      formatter: function (params) {
+        if (!params || !params.length) return "";
+        var out = params[0].value[0] + "<br/>";
+        params.forEach(function (p) {
+          var extra = p.data && p.data.n ? " (" + p.data.n + " calls)" : "";
+          out += p.marker + p.seriesName + ": <b>" + p.value[1] + "%</b>" + extra + "<br/>";
+        });
+        return out;
+      },
+    },
+    legend: { data: legendNames, textStyle: { color: "#9aa0a6" } },
     xAxis: { type: "time" },
     yAxis: { type: "value", min: 0, max: 100, axisLabel: { formatter: "{value}%" } },
-    series: [
-      { name: "Current model", type: "line", smooth: true, showSymbol: false, data: pts(d.current) },
-      { name: "All generations", type: "line", smooth: true, showSymbol: false, data: pts(d.all) },
-    ],
+    series: seriesList,
   });
   window.addEventListener("resize", function () { chart.resize(); });
 })();

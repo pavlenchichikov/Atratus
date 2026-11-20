@@ -92,6 +92,33 @@
   {% endif %}
 </section>
 
+{% if role_stats or (critic_stats and critic_stats.n_pre) %}
+<section class="panel fade">
+  <div class="panel-head"><h2>Team specialist accuracy &amp; critic impact</h2></div>
+  {% if role_stats %}
+  <table class="table">
+    <thead><tr><th>Specialist role</th><th>Scored leans</th><th>Hit rate</th></tr></thead>
+    <tbody>
+      {% for rname, rs in role_stats.items() %}
+      <tr>
+        <td class="mono">{{ rname }}</td>
+        <td class="mono">{{ rs.n }}</td>
+        <td class="mono {{ 'good' if rs.hit is not none and rs.hit >= 0.55 else 'bad' if rs.hit is not none and rs.hit < 0.45 else '' }}">{% if rs.hit is not none %}{{ "%.1f"|format(rs.hit * 100) }}%{% else %}-{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if critic_stats and critic_stats.n_pre %}
+  <div class="kv" style="margin-top:.8em">
+    <span>pre-critic hit</span><span class="mono">{{ "%.1f"|format(critic_stats.pre_hit * 100) }}% (n={{ critic_stats.n_pre }})</span>
+    <span>post-critic hit</span><span class="mono">{{ "%.1f"|format(critic_stats.post_hit * 100) }}% (n={{ critic_stats.n_post }})</span>
+    <span>critic flips</span><span class="mono">{{ critic_stats.changed }}</span>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
 <section class="panel fade">
   <div class="panel-head"><h2>Does conviction mean anything?</h2></div>
   <p class="dim">The agent states a conviction on every judgment and the card

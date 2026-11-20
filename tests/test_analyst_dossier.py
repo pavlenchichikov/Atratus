@@ -117,9 +117,9 @@ def test_the_dossier_shape_is_declared_and_any_new_field_must_be_too(db):
         # to see.
         "past_calls", "past_hit_rate", "past_last_call", "lessons",  # the analyst's own lessons from resolved calls, no ensemble field
         "macro_view",  # the analyst's own daily top-down view from raw data (core/analyst/macro.py), no ensemble field
-        "past_last_outcome",
+        "past_last_outcome", "self_calibration",
         # flow: how much actually traded, and how the day opened
-        "volume_vs_20", "turnover", "gap_open", "range_atr",
+        "volume_vs_20", "turnover", "gap_open", "range_atr", "clv_1",
         # the market the asset moved in, so a fall can be told apart from a
         # fall that everything shared
         "benchmark", "benchmark_ret_1", "benchmark_ret_20",

@@ -282,3 +282,19 @@ class TestFieldUsage:
         rows = [{"direction": "up", "realized_ret": 1.0,
                  "evidence_json": "not json"}]
         assert score.field_usage(rows)["n"] == 1
+
+
+def test_critic_effect_measures_pre_vs_post_hit_rate():
+    rows = [
+        {"direction": "up", "realized_ret": 1.0, "pre_critic_json": '{"direction": "down"}'},
+        {"direction": "up", "realized_ret": 1.0, "pre_critic_json": '{"direction": "up"}'},
+        {"direction": "down", "realized_ret": -1.0, "pre_critic_json": '{"direction": "up"}'},
+        {"direction": "flat", "realized_ret": 0.5, "pre_critic_json": '{"direction": "up"}'},
+    ]
+    eff = score.critic_effect(rows)
+    assert eff["n_pre"] == 4
+    assert eff["n_post"] == 3
+    assert eff["changed"] == 3
+    assert eff["pre_hit"] == 0.5
+    assert eff["post_hit"] == 1.0
+    assert eff["delta"] == 0.5

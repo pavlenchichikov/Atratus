@@ -198,6 +198,41 @@ def _streak(closes):
     return step * n
 
 
+def _self_calibration(all_rows, before=None):
+    """Analyst's own historical hit rate by conviction and direction (strictly before `before`)."""
+    from core.analyst.project_tools import _resolved_before
+
+    by_conv, by_dir = {}, {}
+    n_dir = 0
+    for r in all_rows:
+        d = r.get("direction")
+        ret = r.get("realized_ret")
+        if d not in ("up", "down") or ret is None:
+            continue
+        if before is not None:
+            if (r.get("date") or "") >= before:
+                continue
+            if not _resolved_before(r["asset"], r["date"], r.get("horizon") or 1, before):
+                continue
+        hit = int((d == "up") == (ret > 0))
+        n_dir += 1
+        c = r.get("conviction")
+        if c is not None:
+            slot = by_conv.setdefault(int(c), [0, 0])
+            slot[0] += hit
+            slot[1] += 1
+        dslot = by_dir.setdefault(d, [0, 0])
+        dslot[0] += hit
+        dslot[1] += 1
+    if n_dir < 5:
+        return None
+    return {
+        "n": n_dir,
+        "by_direction": {k: {"hit": round(v[0] / v[1], 3), "n": v[1]} for k, v in sorted(by_dir.items())},
+        "by_conviction": {str(k): {"hit": round(v[0] / v[1], 3), "n": v[1]} for k, v in sorted(by_conv.items())},
+    }
+
+
 def _own_record(asset, before=None):
     """What this analyst has already said about this asset, and how it went.
 
@@ -214,19 +249,21 @@ def _own_record(asset, before=None):
         from core.analyst import store
         from core.analyst.project_tools import _resolved_before
 
+        all_scored = store.scored_rows()
+        cal = _self_calibration(all_scored, before=before)
         # Dated before AND resolved before: a 20-day call made the day before
         # the rewind date had its outcome filled weeks later.
-        rows = [r for r in store.scored_rows() if r.get("asset") == asset
+        rows = [r for r in all_scored if r.get("asset") == asset
                 and (before is None or ((r.get("date") or "") < before
                                         and _resolved_before(asset, r["date"],
                                                              r.get("horizon") or 1,
                                                              before)))]
     except Exception:
         return {"past_calls": 0, "past_hit_rate": None, "past_last_call": None,
-                "past_last_outcome": None}
+                "past_last_outcome": None, "self_calibration": None}
     if not rows:
         return {"past_calls": 0, "past_hit_rate": None, "past_last_call": None,
-                "past_last_outcome": None}
+                "past_last_outcome": None, "self_calibration": cal}
     hits = 0
     for r in rows:
         realized = r.get("realized_ret")
@@ -243,6 +280,7 @@ def _own_record(asset, before=None):
         "past_last_call": last.get("direction"),
         "past_last_outcome": (round(last["realized_ret"], 5)
                               if last.get("realized_ret") is not None else None),
+        "self_calibration": cal,
     }
 
 
@@ -981,6 +1019,12 @@ def build(asset, db_path=None, today=None):
     high_60 = max(closes[-60:]) if closes else None
     vol_now = _realized_vol(closes, 20)
     vol_ref = _realized_vol(closes, 60)
+    clv_1 = None
+    if bars:
+        b_last = bars[-1]
+        hi_b, lo_b, cl_b = b_last.get("high"), b_last.get("low"), b_last.get("close")
+        if hi_b is not None and lo_b is not None and cl_b is not None and hi_b > lo_b:
+            clv_1 = round((cl_b - lo_b) / (hi_b - lo_b), 3)
 
     return {
         "asset": asset,
@@ -988,6 +1032,7 @@ def build(asset, db_path=None, today=None):
         "close": close,
         "atr": atr,
         "atr_pct": (atr / close) if (atr and close) else None,
+        "clv_1": clv_1,
         "ret_1": _pct(closes[-2], closes[-1]) if len(closes) >= 2 else None,
         "ret_5": _pct(closes[-6], closes[-1]) if len(closes) >= 6 else None,
         "ret_20": _pct(closes[-21], closes[-1]) if len(closes) >= 21 else None,

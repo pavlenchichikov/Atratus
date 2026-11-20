@@ -199,3 +199,35 @@ def test_solo_and_team_do_not_share_the_dossier_skip(tmp_path):
                          db_path=path)
     assert store.judged_with_hash("SP500", "h", db_path=path, horizon=1, mode="solo")
     assert not store.judged_with_hash("SP500", "h", db_path=path, horizon=1, mode="team")
+
+
+def test_team_conviction_guardrail_caps_on_conflict_and_thin_support():
+    # Conflict: 2 up vs 1 down -> high conviction capped to 3
+    j1 = {"direction": "up", "conviction": 5}
+    r1 = [
+        {"role": "technical", "lean": "up"},
+        {"role": "macro", "lean": "up"},
+        {"role": "news", "lean": "down"},
+        {"role": "fundamental", "lean": "flat"},
+    ]
+    assert team._apply_team_conviction_guardrail(j1, r1)["conviction"] == 3
+
+    # Outvoted / split: 1 up vs 2 down -> conviction capped to 2
+    j2 = {"direction": "up", "conviction": 4}
+    r2 = [
+        {"role": "technical", "lean": "up"},
+        {"role": "macro", "lean": "down"},
+        {"role": "news", "lean": "down"},
+        {"role": "fundamental", "lean": "flat"},
+    ]
+    assert team._apply_team_conviction_guardrail(j2, r2)["conviction"] == 2
+
+    # Unanimous support: 3 up, 0 down -> conviction 4 preserved
+    j3 = {"direction": "up", "conviction": 4}
+    r3 = [
+        {"role": "technical", "lean": "up"},
+        {"role": "macro", "lean": "up"},
+        {"role": "news", "lean": "up"},
+        {"role": "fundamental", "lean": "flat"},
+    ]
+    assert team._apply_team_conviction_guardrail(j3, r3)["conviction"] == 4

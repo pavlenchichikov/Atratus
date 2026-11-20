@@ -1758,10 +1758,14 @@ def analyst_page(request: Request, asset: str = ""):
     from core.analyst import score as analyst_score
     from core.analyst import store
     try:
+        if store.pending_count() > 0:
+            store.backfill_outcomes()
         rows = store.scored_rows()
         pending = store.pending_count()
+        role_stats = analyst_score.by_role(store.team_scored_rows())
+        critic_stats = analyst_score.critic_effect(rows)
     except Exception:
-        rows, pending = [], 0
+        rows, pending, role_stats, critic_stats = [], 0, {}, None
 
     # The standings need the three baselines, which only analyst.py knows how to
     # build (they go through the payoff table and the calibrator). Reusing that
@@ -1819,6 +1823,8 @@ def analyst_page(request: Request, asset: str = ""):
         "floor": analyst_score.SHIP_FLOOR,
         "stand": stand,
         "board": board,
+        "role_stats": role_stats,
+        "critic_stats": critic_stats,
         "disabled": (os.getenv("GTRADE_ANALYST") or "1").strip() == "0",
     })
 

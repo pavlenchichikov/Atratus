@@ -356,3 +356,38 @@ def revision_scores(rows):
     n = len(pairs)
     return {"n": n, "revised_hit": (sum(p[0] for p in pairs) / n) if n else None,
             "original_hit": (sum(p[1] for p in pairs) / n) if n else None}
+
+
+def critic_effect(rows):
+    """Measure whether the critic pass improves or degrades directional accuracy."""
+    import json
+
+    pre_hits, post_hits, changed = [], [], 0
+    for r in rows:
+        raw_pc = r.get("pre_critic_json")
+        ret = r.get("realized_ret")
+        if not raw_pc or ret is None:
+            continue
+        try:
+            pc = json.loads(raw_pc) if isinstance(raw_pc, str) else raw_pc
+        except Exception:
+            continue
+        d_pre = (pc.get("direction") or "").lower()
+        d_post = (r.get("direction") or "").lower()
+        if d_pre != d_post:
+            changed += 1
+        if d_pre in ("up", "down"):
+            pre_hits.append(int((d_pre == "up") == (ret > 0)))
+        if d_post in ("up", "down"):
+            post_hits.append(int((d_post == "up") == (ret > 0)))
+    pre_acc = (sum(pre_hits) / len(pre_hits)) if pre_hits else None
+    post_acc = (sum(post_hits) / len(post_hits)) if post_hits else None
+    delta = (post_acc - pre_acc) if (pre_acc is not None and post_acc is not None) else None
+    return {
+        "n_pre": len(pre_hits),
+        "n_post": len(post_hits),
+        "changed": changed,
+        "pre_hit": pre_acc,
+        "post_hit": post_acc,
+        "delta": delta,
+    }
