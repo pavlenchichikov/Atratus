@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -71,7 +72,7 @@ def _warm_heavy_pages():
         except Exception:
             pass
 
-    # Tier 1: Radar essentials (instant warm from disk cache)
+    # Tier 1: Radar essentials (fast sequential warm from disk cache, zero lock contention)
     run(lambda: dashboard.latest_signals(track_record.DB_PATH),
         lambda: dashboard.session_split(track_record.DB_PATH),
         lambda: dashboard.resolved_signals(track_record.DB_PATH),
@@ -80,11 +81,16 @@ def _warm_heavy_pages():
         dashboard.global_regime,
         lambda: dashboard.stale_assets(db_path=track_record.DB_PATH),
         _warm_radar,
-        dashboard.top_movers, dashboard.market_sentiment, dashboard.market_breadth,
-        dashboard.top_leaderboard, dashboard.leaderboard_chance)
+        dashboard.top_movers,
+        dashboard.market_sentiment,
+        dashboard.market_breadth,
+        dashboard.top_leaderboard,
+        dashboard.leaderboard_chance)
 
-    # Tier 2: Only warm disk-cached tabs so background threads do not starve the GIL / SQLite.
-    # Uncached heavy analytics (/levels, /correlations, /ta) compute lazily on first visit.
+    # Independent background thread for RSS news (does not hold _WARM_LOCK)
+    threading.Thread(target=lambda: run(dashboard.news_digest), name="warm-news", daemon=True).start()
+
+    # Tier 2: Pre-warm all remaining dashboard tabs so every first click opens immediately
     def _warm_cached_tabs():
         run(lambda: dashboard.recommendations(track_record.DB_PATH),
             lambda: dashboard.rl_recommendations(track_record.DB_PATH),
@@ -92,10 +98,15 @@ def _warm_heavy_pages():
             lambda: dashboard.hybrid_rank(track_record.DB_PATH),
             dashboard.vol_regime,
             lambda: dashboard.rel_strength(track_record.DB_PATH),
-            lambda: dashboard.sector_momentum(db_path=track_record.DB_PATH))
+            lambda: dashboard.rel_model(track_record.DB_PATH),
+            lambda: dashboard.sector_momentum(db_path=track_record.DB_PATH),
+            dashboard.intraday_last_bars,
+            dashboard.performance_extras,
+            dashboard.guru_latest,
+            dashboard.guru_accuracy,
+            _portfolio_snapshot)
 
     import time
-    time.sleep(2.0)
     _warm_cached_tabs()
 
     # Tier 3: Pre-warm top actionable asset cards in the background so clicks open immediately.
@@ -133,9 +144,59 @@ async def _lifespan(_app):
 
 
 app = FastAPI(title="Atratus", lifespan=_lifespan)
-# the radar alone is about 1 MB of HTML; compressed it is a tenth (phones, the mobile app)
-app.add_middleware(GZipMiddleware, minimum_size=2048)
+# Fast gzip (level 4 vs default 9 cuts 1 MB HTML compression CPU by ~4-5x)
+app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=4)
+
+_CACHED_HTML_PATHS = frozenset({
+    "/", "/today", "/sessions", "/rl", "/intraday", "/hybrid",
+    "/strength", "/guru", "/performance", "/models", "/news", "/levels", "/portfolio",
+})
+_HTML_CACHE: dict[tuple, tuple[float, bytes]] = {}
+_HTML_CACHE_TTL = 120.0
+
+
+def _clear_html_cache():
+    _HTML_CACHE.clear()
+
+
+dashboard.register_clear_hook(_clear_html_cache)
+
+
+@app.middleware("http")
+async def _html_page_cache_middleware(request: Request, call_next):
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return await call_next(request)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        resp = await call_next(request)
+        _HTML_CACHE.clear()
+        return resp
+    path = request.url.path
+    if request.method == "GET" and path in _CACHED_HTML_PATHS:
+        db_mt = dashboard._disk_cache_mtime(track_record.DB_PATH)
+        key = (path, request.url.query, db_mt)
+        now = time.time()
+        hit = _HTML_CACHE.get(key)
+        if hit is not None and (now - hit[0]) < _HTML_CACHE_TTL:
+            return HTMLResponse(content=hit[1], media_type="text/html; charset=utf-8")
+        resp = await call_next(request)
+        if resp.status_code == 200 and "text/html" in (resp.headers.get("content-type") or ""):
+            body = b""
+            async for chunk in resp.body_iterator:
+                body += chunk
+            _HTML_CACHE[key] = (time.time(), body)
+            if len(_HTML_CACHE) > 64:
+                oldest = sorted(_HTML_CACHE.items(), key=lambda kv: kv[1][0])[:16]
+                for k, _ in oldest:
+                    _HTML_CACHE.pop(k, None)
+            headers = {k: v for k, v in resp.headers.items() if k.lower() != "content-length"}
+            return HTMLResponse(content=body, status_code=resp.status_code, headers=headers)
+        return resp
+    return await call_next(request)
+
+
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
+if "PYTEST_CURRENT_TEST" not in os.environ:
+    templates.env.auto_reload = False
 
 
 def _hms(seconds):
@@ -746,7 +807,6 @@ _TODAY_ORDER = {"ENTER LONG": 0, "ENTER SHORT": 0, "EXIT": 1, "HOLD": 2}
 def today_page(request: Request, cat: str = "all", actionable: int = 0,
                proven_ta: int = 0, rl_only: int = 0):
     """Every asset's recommendation on one sheet, actionable rows first."""
-    import intraday_fetch
     from core import recommendation
     tickets = [dict(t) for t in (dashboard.recommendations() or {}).values()]
     rl_map = dashboard.rl_recommendations() or {}
@@ -761,18 +821,15 @@ def today_page(request: Request, cat: str = "all", actionable: int = 0,
         tickets = [t for t in tickets if t["rank"] < 3]
     if rl_only:
         tickets = [t for t in tickets if t.get("rl") and t["rl"].get("rank", 4) < 3]
-    try:
-        from core.ta import live as ta_live
-        counts = ta_live.today_counts(dates={t["asset"]: t["date"] for t in tickets})
-    except Exception:
-        counts = {}
+    dates_key = tuple(sorted((t["asset"], t["date"]) for t in tickets))
+    counts = dashboard.ta_today_counts(dates_key) if dates_key else {}
     for t in tickets:
         t["ta_counts"] = counts.get(t["asset"])
     if proven_ta:
         tickets = [t for t in tickets if t["ta_counts"] and t["ta_counts"]["proven"]]
     tickets.sort(key=lambda t: (t["rank"], t["asset"]))
-    # one query for every asset's newest hourly bar; never a fetch from this page
-    last = intraday_fetch.last_bars()
+    # cached query for every asset's newest hourly bar; never a fetch from this page
+    last = dashboard.intraday_last_bars()
     for t in tickets:
         bar = last.get(t["asset"])
         t["now"] = recommendation.intraday_state(t, [bar]) if bar else None
@@ -1931,23 +1988,11 @@ def correlations_page(request: Request):
 
 @app.get("/performance", response_class=HTMLResponse)
 def performance_page(request: Request):
-    import performance_tracker
-    try:
-        meta_shadow = performance_tracker.meta_shadow_report(days=30)
-    except Exception:
-        meta_shadow = {"rows": 0}
-    try:
-        levels = performance_tracker.level_summary()
-    except Exception:
-        levels = {"issued": 0}
-    try:
-        har = performance_tracker.range_summary()
-    except Exception:
-        har = {"n": 0}
-    try:
-        recs = performance_tracker.recommendation_summary()
-    except Exception:
-        recs = {"n": 0, "rows": []}
+    extras = dashboard.performance_extras()
+    meta_shadow = extras.get("meta_shadow", {"rows": 0})
+    levels = extras.get("levels", {"issued": 0})
+    har = extras.get("har", {"n": 0})
+    recs = extras.get("recs", {"n": 0, "rows": []})
     try:
         ta_live = dashboard.ta_live_summary()
     except Exception:
@@ -1980,7 +2025,7 @@ def guru_page(request: Request):
     verdicts = dashboard.guru_latest()
     # Overlay the ML signal so it is always visible next to the value verdict;
     # flag divergence (ML bullish vs guru bearish or vice versa) as advisory.
-    ml = {s["asset"]: s for s in track_record.latest_signals()}
+    ml = {s["asset"]: s for s in dashboard.latest_signals(track_record.DB_PATH)}
     for v in verdicts:
         sig = ml.get(v["asset"])
         v["ml_signal"] = sig["signal"] if sig else None

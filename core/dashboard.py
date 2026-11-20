@@ -15,7 +15,14 @@ from functools import wraps
 _CACHE = {}
 _REFRESHING = set()
 _REFRESH_LOCK = threading.Lock()
-_WARM_LOCK = threading.RLock()    # single reentrant warm-up lock prevents cross-key AB-BA deadlocks
+_WARM_LOCK = threading.RLock()    # single reentrant lock prevents all AB-BA deadlocks
+_NO_WARM_LOCK = frozenset({"news_digest"})
+_CLEAR_HOOKS = []                # callbacks notified on cache_clear() (e.g. HTML response cache)
+
+
+def register_clear_hook(fn):
+    if fn not in _CLEAR_HOOKS:
+        _CLEAR_HOOKS.append(fn)
 
 # status to bull/bear gauge score (0 = max bearish, 100 = max bullish)
 _REGIME_SCORE = {
@@ -83,6 +90,10 @@ def ttl_cache(ttl_seconds, stale_ok=False, db_keyed=False):
                 return hit[1]
             # A visitor arriving while the startup warm-up (or another visitor) computes the
             # same value waits for that result instead of running a second 30-60 s copy.
+            if fn.__name__ in _NO_WARM_LOCK:
+                value = fn(*args, **kwargs)
+                _CACHE[key] = (time.time(), value)
+                return value
             with _WARM_LOCK:
                 hit = _CACHE.get(key)
                 if hit is not None and (stale_ok or time.time() - hit[0] < ttl_seconds):
@@ -108,6 +119,11 @@ def cache_clear(*names, keep=()):
     else:
         for key in [k for k in _CACHE if k[0] in names]:
             _CACHE.pop(key, None)
+    for hook in _CLEAR_HOOKS:
+        try:
+            hook()
+        except Exception:
+            pass
 
     if "PYTEST_CURRENT_TEST" in os.environ:
         return
@@ -902,22 +918,112 @@ def models_stale(max_age_days=30, limit=20):
         return []
 
 
+_NEWS_REFRESHING = False
+
+
+def _news_cache_path():
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "_news_digest_cache.json")
+
+
+def _refresh_news_disk_cache():
+    global _NEWS_REFRESHING
+    try:
+        from news_analyzer import fetch_authority_digest
+        items = fetch_authority_digest(max_per_source=5, lang_filter="all",
+                                       category_filter="all", fetch_summaries=False)
+        if items:
+            tmp = _news_cache_path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"ts": time.time(), "items": items}, fh, ensure_ascii=False, default=str)
+            os.replace(tmp, _news_cache_path())
+            _CACHE.pop(("news_digest", (), (("category", "all"), ("lang", "all"), ("limit", 40))), None)
+    except Exception:
+        pass
+    finally:
+        _NEWS_REFRESHING = False
+
+
 @ttl_cache(1200, stale_ok=True)
 def news_digest(lang="all", category="all", limit=40):
     """Ranked authority news digest (console parity); empty list on failure.
 
-    Cached 20 min - each call otherwise refetches every RSS feed. Summaries are
-    off (fetch_summaries=False) so a page load does not block on per-article
-    requests; the digest itself still carries title, source, sentiment, score.
+    Disk-cached for 30 min with non-blocking stale-while-revalidate so opening
+    /news never stalls on live RSS network latency.
     """
+    global _NEWS_REFRESHING
+    use_disk = "PYTEST_CURRENT_TEST" not in os.environ
+    cpath = _news_cache_path()
+    if use_disk and os.path.exists(cpath):
+        try:
+            with open(cpath, encoding="utf-8") as fh:
+                blob = json.load(fh)
+            age = time.time() - float(blob.get("ts", 0))
+            items = blob.get("items") or []
+            if items:
+                if age > 1800 and not _NEWS_REFRESHING:
+                    _NEWS_REFRESHING = True
+                    threading.Thread(target=_refresh_news_disk_cache, name="news-refresh", daemon=True).start()
+                if lang != "all":
+                    items = [x for x in items if str(x.get("lang", "")).lower() == lang.lower()]
+                if category != "all":
+                    items = [x for x in items if str(x.get("category", "")).lower() == category.lower()]
+                return items[:limit]
+        except Exception:
+            pass
     try:
         from news_analyzer import fetch_authority_digest
         items = fetch_authority_digest(max_per_source=5, lang_filter=lang,
                                        category_filter=category,
                                        fetch_summaries=False)
+        if use_disk and lang == "all" and category == "all" and items:
+            try:
+                tmp = cpath + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump({"ts": time.time(), "items": items}, fh, ensure_ascii=False, default=str)
+                os.replace(tmp, cpath)
+            except Exception:
+                pass
         return items[:limit]
     except Exception:
         return []
+
+
+@ttl_cache(60, stale_ok=True)
+def intraday_last_bars():
+    """Latest 1H bar per asset from intraday.db, cached 60s to avoid per-request full scans."""
+    try:
+        import intraday_fetch
+        return intraday_fetch.last_bars()
+    except Exception:
+        return {}
+
+
+@ttl_cache(120, stale_ok=True, db_keyed=True)
+def ta_today_counts(dates_key):
+    """Cached TA signal counts for /today."""
+    try:
+        from core.ta import live as ta_live
+        return ta_live.today_counts(dates=dict(dates_key))
+    except Exception:
+        return {}
+
+
+@ttl_cache(120, stale_ok=True, db_keyed=True)
+def performance_extras():
+    """Cached SQLite summaries for /performance (meta shadow, levels, HAR range, recs)."""
+    import performance_tracker
+    out = {}
+    for key, fn, fallback in (
+        ("meta_shadow", lambda: performance_tracker.meta_shadow_report(days=30), {"rows": 0}),
+        ("levels", performance_tracker.level_summary, {"issued": 0}),
+        ("har", performance_tracker.range_summary, {"n": 0}),
+        ("recs", performance_tracker.recommendation_summary, {"n": 0, "rows": []}),
+    ):
+        try:
+            out[key] = fn()
+        except Exception:
+            out[key] = fallback
+    return out
 
 
 def tail_regime(value, soft_cap, hard_cap):
