@@ -236,7 +236,8 @@ def build_asset_series(asset, engine=None):
     from catboost import CatBoostClassifier
 
     import config
-    from core.features import build_features, compute_taleb_risk
+    from core.features import build_features, tail_rank_series
+    from core.levels import TALEB_HI
     from core.scaling import load_or_fit_scaler
     from core.track_record import _table_name
     from whatif_simulator import _load_registry
@@ -335,14 +336,14 @@ def build_asset_series(asset, engine=None):
                   % (asset, len(probs), MIN_PROB_ROWS))
         return None
 
-    # Taleb risk needs the earlier history to warm up its rolling window, so
-    # compute it on the full close series and slice afterward (same alignment
-    # as atr/close below).
-    taleb_full = compute_taleb_risk(df_feat["close"])
+    # Tail rank needs earlier history to warm up its 1Y robust MAD scale, so
+    # compute it causally on the full OHLC series and slice afterward.
+    taleb_full = tail_rank_series(
+        df_feat["close"], high=df_feat.get("high"), low=df_feat.get("low"))
     close_slice = df_feat["close"].iloc[split:]
     next_ret = close_slice.pct_change().shift(-1).to_numpy(dtype=float)
     atr = df_feat["atr"].iloc[split:].to_numpy(dtype=float)
-    taleb_hi = (taleb_full.iloc[split:] > 0.7).fillna(False).to_numpy()
+    taleb_hi = (taleb_full.iloc[split:] > TALEB_HI).fillna(False).to_numpy()
     dates = df_feat.index[split:].to_numpy()
 
     thresholds = {}
@@ -383,7 +384,8 @@ def build_session_series(markets=None, db_path=None):
     import pandas as pd
 
     from core import session_split as ss
-    from core.features import compute_taleb_risk
+    from core.features import tail_rank_series
+    from core.levels import TALEB_HI
     out = {}
     for m in markets or ss.MARKETS:
         path = ss.oof_path(m)
@@ -444,7 +446,7 @@ def build_session_series(markets=None, db_path=None):
                       "mkt_next_ret": mkt_next.reindex(idx).fillna(0.0).to_numpy(dtype=float),
                       "next_ret": move.shift(-1).reindex(idx).to_numpy(dtype=float),
                       "atr": tp.session_atr(c).reindex(idx).to_numpy(dtype=float),
-                      "taleb_hi": (compute_taleb_risk(c) > 0.7).reindex(idx).fillna(False).to_numpy(),
+                      "taleb_hi": (tail_rank_series(c) > TALEB_HI).reindex(idx).fillna(False).to_numpy(),
                       "close": c.reindex(idx).to_numpy(dtype=float),
                       "buy_thr": 0.5, "sell_thr": 0.5, "risky": m in ("FOREX", "CRYPTO"), "is_forex": m == "FOREX",
                       "dates": idx.to_numpy(), "market": m}

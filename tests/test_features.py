@@ -439,6 +439,40 @@ def test_tail_rank_is_high_only_while_volatility_is():
     assert tail_rank(closes[:300]) is None, "too little history for a year of scale"
 
 
+def test_directional_tail_ranks_separate_upside_and_downside_shocks():
+    import numpy as np
+
+    from core.features import composite_tail_risk, directional_tail_ranks, tail_rank_series
+
+    rng = np.random.default_rng(7)
+    base = rng.normal(0, 0.008, 600)
+    # Sharp crash at the end -> downside_rank >> upside_rank
+    crash = np.concatenate([base, np.full(12, -0.045)])
+    c_crash = 100.0 * np.exp(np.cumsum(crash))
+    d_crash = directional_tail_ranks(c_crash)
+    assert d_crash["downside_rank"] > 0.90
+    assert d_crash["downside_rank"] > d_crash["upside_rank"] + 0.30
+
+    # Sharp rally at the end -> upside_rank >> downside_rank
+    rally = np.concatenate([base, np.full(12, 0.045)])
+    c_rally = 100.0 * np.exp(np.cumsum(rally))
+    d_rally = directional_tail_ranks(c_rally)
+    assert d_rally["upside_rank"] > 0.90
+    assert d_rally["upside_rank"] > d_rally["downside_rank"] + 0.30
+
+    # Causal series: values stay in [0, 1] and do not depend on future bars
+    s_full = tail_rank_series(pd.Series(c_crash))
+    s_cut = tail_rank_series(pd.Series(c_crash[:-20]))
+    valid_idx = s_cut.dropna().index
+    assert np.allclose(s_full.loc[valid_idx], s_cut.loc[valid_idx])
+
+    # Composite tail risk combines direction + forward storm probability
+    buy_eff = composite_tail_risk(0.80, storm_prob=0.90, side="BUY", downside_rank=0.20, upside_rank=0.95)
+    sell_eff = composite_tail_risk(0.80, storm_prob=0.90, side="SELL", downside_rank=0.20, upside_rank=0.95)
+    assert sell_eff > buy_eff
+    assert buy_eff >= 0.70  # storm_prob elevates warning above directional base (0.50)
+
+
 def test_direction_h_is_the_sign_of_the_h_bar_move_and_reaches_h_bars():
     import os
 

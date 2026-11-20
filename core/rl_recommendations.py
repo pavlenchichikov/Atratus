@@ -24,9 +24,10 @@ from core import timing_dpg as dpg
 from core import timing_fqi as fq
 from core import timing_iql as iql
 from core import timing_policy as tp
-from core.features import compute_taleb_risk
+from core.features import tail_rank_series
 from core.intraday import session_zone, sessionize
 from core.intraday_features import build_frame
+from core.levels import TALEB_HI
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RL_MODEL_DIR = os.path.join(BASE_DIR, "models", "rl")
@@ -305,7 +306,13 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
                         tr_pct = np.maximum(ohigh - olow, 0.0) / np.maximum(oclose, 1e-8)
                         s_atr = pd.Series(tr_pct, index=odates).rolling(14, min_periods=1).mean()
                         try:
-                            s_taleb = compute_taleb_risk(pd.Series(oclose, index=pd.to_datetime(odates))) > 0.7
+                            s_taleb = tail_rank_series(
+                                pd.Series(oclose, index=pd.to_datetime(odates)),
+                                scale_window=min(250, max(60, len(oclose) // 2)),
+                                min_history=min(120, max(30, len(oclose) // 4)),
+                                high=pd.Series(ohigh, index=pd.to_datetime(odates)),
+                                low=pd.Series(olow, index=pd.to_datetime(odates)),
+                            ) > TALEB_HI
                             s_taleb.index = odates
                         except Exception:
                             s_taleb = pd.Series(False, index=odates)

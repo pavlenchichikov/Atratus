@@ -165,11 +165,15 @@ def _default_levels(asset, row, segment, con=None):
     if con is not None:     # the tail index from the shared connection too (847 x 15 ms)
         from core import features
         try:
-            taleb = features.latest_taleb_risk(
-                [r["close"] for r in track_record.price_series(asset, days=120, con=con)])
+            bars = track_record.ohlc_series(asset, days=dashboard.TAIL_HISTORY_BARS, con=con)
+            taleb = features.tail_rank(
+                [r["close"] for r in bars],
+                high=[r["high"] for r in bars],
+                low=[r["low"] for r in bars],
+            )
         except Exception:
             taleb = None
-    taleb_hi, risky = dashboard.regime_flags(asset, taleb) if taleb is not None else dashboard.regime_flags(asset)
+    taleb_hi, risky = dashboard.regime_flags(asset, taleb, side=side) if taleb is not None else dashboard.regime_flags(asset, side=side)
     return levels_mod.levels(track_record.ohlc_series(asset, days=60, con=con), side,
                              segment=segment, taleb_hi=taleb_hi, risky=risky)
 

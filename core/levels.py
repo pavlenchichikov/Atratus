@@ -35,10 +35,11 @@ POLICY_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "levels_policy.json")
 
-# A Taleb risk above this reads as the fat-tail regime. The same number
-# train_timing.py uses to build its taleb_hi flag, so the policy is fitted on
-# the regime serving will report.
-TALEB_HI = 0.7
+# A calibrated tail rank (0..1, EWMA+range vol over 1Y MAD scale) above this
+# reads as the fat-tail regime (~top 20% of an asset's own history). Shared by
+# train_timing.py, intraday_series.py, rl_recommendations.py, and dashboard.py
+# so fitted policies match live serving.
+TALEB_HI = 0.80
 
 # The policy's genes. The four deltas default to zero, so a policy that carries
 # only k_entry and k_stop behaves exactly like one that never heard of regimes,

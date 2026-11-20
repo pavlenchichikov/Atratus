@@ -20,11 +20,9 @@ a builder that reaches for them cannot be tested without both stores.
 import numpy as np
 import pandas as pd
 
-from core.features import compute_taleb_risk
+from core.features import tail_rank_series
 from core.intraday import session_zone, sessionize
-from core.levels import ATR_PERIOD, atr_series
-
-TALEB_HI = 0.7
+from core.levels import ATR_PERIOD, TALEB_HI, atr_series
 
 # The per-bar arrays train_timing._SLICED cuts, plus the scalars it copies.
 SERIES_KEYS = ("probs", "next_ret", "atr", "taleb_hi", "dates",
@@ -64,7 +62,10 @@ def build_hourly_series(bars, tz_name, asset, daily_probs, buy_thr, sell_thr,
     atr = np.asarray(atr[keep], dtype=float)
 
     close = df["close"].to_numpy(dtype=float)
-    taleb = compute_taleb_risk(df["close"])
+    taleb = tail_rank_series(
+        df["close"], window=40, scale_window=120, min_history=40,
+        ewma_halflife=12, high=df["high"], low=df["low"],
+    )
     series = {
         "probs": df["session"].map(daily_probs).to_numpy(dtype=float),
         "next_ret": pd.Series(close).pct_change().shift(-1).to_numpy(dtype=float),

@@ -1107,22 +1107,45 @@ def intraday_for_asset(asset):
                 "lower": None, "cutoff": None}
 
 
-def regime_flags(asset, taleb=None):
+def _storm_prob_for_asset(asset):
+    """Latest forward 5d storm probability from vol_regime, or None if unavailable."""
+    try:
+        from core import vol_regime
+        tbl = vol_regime.latest_table() if hasattr(vol_regime, "latest_table") else None
+        if isinstance(tbl, dict):
+            row = tbl.get(asset)
+            if isinstance(row, dict) and row.get("prob") is not None:
+                return float(row["prob"])
+    except Exception:
+        pass
+    return None
+
+
+def regime_flags(asset, taleb=None, side=None):
     """(taleb_hi, risky) for one asset, the two conditions a levels policy reads.
 
-    Resolved here rather than inside core.levels so that module stays a pure
-    function of bars and numbers. The Taleb cut is core.levels.TALEB_HI, the
-    same number train_timing.py builds its taleb_hi flag with, so the policy is
-    fitted on the regime serving reports.
+    Uses calibrated EWMA+range tail_rank (0..1) combined with directional tail
+    and forward vol_regime storm probability when available, compared against
+    core.levels.TALEB_HI (0.80).
     """
     import config
+    from core import features
     from core.levels import TALEB_HI
 
+    downside = upside = None
     if taleb is None:
-        taleb = taleb_for_asset(asset)
+        dt = directional_tail_for_asset(asset)
+        taleb = dt.get("tail_rank")
+        downside = dt.get("downside_rank")
+        upside = dt.get("upside_rank")
+    storm = _storm_prob_for_asset(asset)
+    eff_tail = features.composite_tail_risk(
+        taleb, storm_prob=storm, side=side,
+        downside_rank=downside, upside_rank=upside,
+    )
     groups = ("FOREX MAJORS", "FOREX CROSSES", "FOREX EXOTIC", "CRYPTO")
     risky = any(asset in config.ASSET_TYPES.get(g, []) for g in groups)
-    return bool(taleb is not None and taleb > TALEB_HI), risky
+    return bool(eff_tail is not None and eff_tail > TALEB_HI), risky
 
 
 # Bars behind a tail rank: a year of scale plus about five years to rank against.
@@ -1130,15 +1153,38 @@ TAIL_HISTORY_BARS = 1500
 
 
 @ttl_cache(300)
-def tail_for_asset(asset):
-    """Tail rank (0-1) for one asset, or None if too little history."""
+def directional_tail_for_asset(asset):
+    """Overall, downside (left-tail) and upside (right-tail) ranks (0-1) for one asset."""
     try:
         from core import features, track_record
+        bars = track_record.ohlc_series(asset, days=TAIL_HISTORY_BARS)
+        if bars:
+            return features.directional_tail_ranks(
+                [r["close"] for r in bars],
+                high=[r["high"] for r in bars],
+                low=[r["low"] for r in bars],
+            )
         closes = [r["close"] for r in
                   track_record.price_series(asset, days=TAIL_HISTORY_BARS)]
-        return features.tail_rank(closes)
+        return features.directional_tail_ranks(closes)
     except Exception:
-        return None
+        return {"tail_rank": None, "downside_rank": None, "upside_rank": None}
+
+
+@ttl_cache(300)
+def tail_for_asset(asset):
+    """Tail rank (0-1) for one asset, or None if too little history."""
+    return directional_tail_for_asset(asset).get("tail_rank")
+
+
+@ttl_cache(600, stale_ok=True)
+def market_tail_stress(db_path=None, cutoff: float = 0.85):
+    """Cross-sectional share (0-1) of the universe currently in high tail stress."""
+    idx = tail_index(db_path=db_path) or {}
+    vals = [float(v) for v in idx.values() if v is not None]
+    if not vals:
+        return 0.0
+    return sum(1 for v in vals if v > cutoff) / len(vals)
 
 
 # ponytail: fixed cut points for "wider/calmer than usual"; fit them on the logged

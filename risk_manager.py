@@ -34,6 +34,8 @@ RISK_CONFIG = {
     # kurtosis caps touched (about 30% and 16%), so what changed is WHICH days.
     "tail_soft_rank":         0.70,   # size shrinks above this rank
     "tail_hard_rank":         0.85,   # no new entry, either side, above this
+    "market_stress_threshold": 0.30,  # systemic stress trigger (share of universe > 0.85)
+    "market_stress_scale":    0.50,   # size & exposure multiplier during systemic stress
     "correlation_penalty":    0.15,   # Size reduction per correlated open position
     # Default trade expectations (used when historical stats are unavailable)
     "default_avg_win":        0.025,  # 2.5 % average winning trade
@@ -50,6 +52,7 @@ _FRACTION_KEYS = {
     "max_drawdown_halt", "kelly_fraction", "min_kelly_threshold",
     "correlation_penalty", "default_avg_win", "default_avg_loss",
     "risk_per_trade", "fee_rate", "tail_soft_rank", "tail_hard_rank",
+    "market_stress_threshold", "market_stress_scale",
 }
 
 
@@ -263,6 +266,7 @@ class RiskManager:
         avg_loss: float | None = None,
         tail_rank: float | None = None,
         n_correlated: int = 0,
+        market_stress: float | None = None,
     ) -> float:
         """
         Compute the recommended position size as a fraction of current capital.
@@ -271,6 +275,7 @@ class RiskManager:
         Then applies:
           - Fractional Kelly  (x kelly_fraction)
           - Tail penalty (linear shrink above the soft rank, floor 25%)
+          - Systemic market-stress scaling when broad universe stress exceeds threshold
           - Correlation penalty (linear reduction per correlated position)
           - Hard cap at max_single_position and remaining_capacity
 
@@ -299,12 +304,21 @@ class RiskManager:
         if tail_rank is not None and tail_rank > soft and soft < 1.0:
             size *= max(0.25, 1.0 - 0.75 * (tail_rank - soft) / (1.0 - soft))
 
+        # 2b. Systemic market stress throttle: shrink size & effective exposure cap
+        stress_thr = RISK_CONFIG["market_stress_threshold"]
+        stress_mult = 1.0
+        if market_stress is not None and market_stress > stress_thr:
+            stress_mult = max(0.1, float(RISK_CONFIG["market_stress_scale"]))
+            size *= stress_mult
+
         # 3. Correlation penalty - each correlated open position reduces size
         if n_correlated > 0:
             size *= max(0.1, 1.0 - n_correlated * RISK_CONFIG["correlation_penalty"])
 
-        # 4. Hard caps
-        size = min(size, RISK_CONFIG["max_single_position"], self.remaining_capacity)
+        # 4. Hard caps (exposure cap also tightens under systemic market stress)
+        eff_max_exp = RISK_CONFIG["max_portfolio_exposure"] * stress_mult
+        eff_rem = max(0.0, eff_max_exp - self.total_exposure)
+        size = min(size, RISK_CONFIG["max_single_position"] * stress_mult, eff_rem)
 
         if size < RISK_CONFIG["min_kelly_threshold"]:
             return 0.0
@@ -323,6 +337,10 @@ class RiskManager:
         win_rate: float | None = None,
         avg_win: float | None = None,
         avg_loss: float | None = None,
+        storm_prob: float | None = None,
+        downside_rank: float | None = None,
+        upside_rank: float | None = None,
+        market_stress: float | None = None,
     ) -> dict:
         """
         Full risk gate for a trading signal.
@@ -361,12 +379,18 @@ class RiskManager:
             result["reason"] = f"TRADING HALTED - {halt_reason}"
             return result
 
-        # No new entry in the top of the asset's own volatility history. Both
-        # sides: a short is as exposed to a violent week as a long is.
-        if tail_rank is not None and tail_rank > RISK_CONFIG["tail_hard_rank"]:
-            result["reason"] = (f"HIGH TAIL RISK - volatility at the "
-                                f"{tail_rank:.0%} rank of its own history "
-                                f"> cap {RISK_CONFIG['tail_hard_rank']:.0%}")
+        # Combine directional tail rank (downside for BUY, upside for SELL)
+        # with forward vol_regime storm probability when provided.
+        from core.features import composite_tail_risk
+        eff_tail = composite_tail_risk(
+            tail_rank, storm_prob=storm_prob, side=signal,
+            downside_rank=downside_rank, upside_rank=upside_rank,
+        )
+
+        # No new entry in the top of the asset's own volatility history.
+        if eff_tail is not None and eff_tail > RISK_CONFIG["tail_hard_rank"]:
+            result["reason"] = (f"HIGH TAIL RISK - composite tail risk at "
+                                f"{eff_tail:.0%} > cap {RISK_CONFIG['tail_hard_rank']:.0%}")
             return result
 
         # Map signal to win_rate
@@ -379,8 +403,9 @@ class RiskManager:
             win_rate=effective_wr,
             avg_win=avg_win,
             avg_loss=avg_loss,
-            tail_rank=tail_rank,
+            tail_rank=eff_tail,
             n_correlated=n_correlated,
+            market_stress=market_stress,
         )
 
         # Compute raw Kelly for reporting (no caps)

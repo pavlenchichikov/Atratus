@@ -191,40 +191,144 @@ def latest_taleb_risk(closes) -> float | None:
 TAIL_WINDOW = 60
 TAIL_SCALE_WINDOW = 250
 TAIL_MIN_HISTORY = 120
+TAIL_EWMA_HALFLIFE = 15
 
 
-def tail_rank(closes) -> float | None:
+def _ewma_range_vol(log_ret: pd.Series, high: pd.Series | None = None,
+                    low: pd.Series | None = None,
+                    window: int = TAIL_WINDOW,
+                    ewma_halflife: int = TAIL_EWMA_HALFLIFE) -> pd.Series:
+    """Blended EWMA + rolling volatility with optional Parkinson high-low range.
+
+    Combines fast EWMA response (eliminates the 60-bar cliff effect) with
+    medium-window stability and intraday range capture when OHLC is present.
+    """
+    ewm_vol = log_ret.ewm(halflife=ewma_halflife, min_periods=max(10, ewma_halflife)).std()
+    roll_vol = log_ret.rolling(window, min_periods=max(10, window // 2)).std()
+    vol = 0.5 * ewm_vol + 0.5 * roll_vol
+    if high is not None and low is not None:
+        h = pd.to_numeric(high, errors="coerce")
+        lo = pd.to_numeric(low, errors="coerce")
+        valid = (h > 0) & (lo > 0) & (h >= lo)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            hl = np.log((h / lo).where(valid))
+        park_var = (hl ** 2) / (4.0 * np.log(2.0))
+        park_vol = np.sqrt(park_var.ewm(halflife=ewma_halflife, min_periods=max(10, ewma_halflife)).mean())
+        vol = np.where(park_vol.notna(), 0.65 * vol + 0.35 * park_vol, vol)
+        vol = pd.Series(vol, index=log_ret.index, dtype="float64")
+    return vol
+
+
+def tail_rank_series(close: pd.Series, window: int = TAIL_WINDOW,
+                     scale_window: int = TAIL_SCALE_WINDOW,
+                     min_history: int = TAIL_MIN_HISTORY,
+                     ewma_halflife: int = TAIL_EWMA_HALFLIFE,
+                     high: pd.Series | None = None,
+                     low: pd.Series | None = None) -> pd.Series:
+    """Causal historical percentile rank (0..1) of EWMA+range tail volatility.
+
+    For each bar t, computes current volatility divided by the asset's robust
+    one-year MAD scale (1.4826 * rolling median |log_ret|) and ranks it strictly
+    against earlier bars [0..t] (zero look-ahead). Returns NaN during warm-up.
+    """
+    s = pd.Series(close, dtype="float64")
+    ratio = s / s.shift(1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        log_ret = np.log(ratio.where(ratio > 0))
+    vol = _ewma_range_vol(log_ret, high=high, low=low, window=window, ewma_halflife=ewma_halflife)
+    scale = 1.4826 * log_ret.abs().rolling(
+        scale_window, min_periods=max(20, int(scale_window * 0.8))).median()
+    rel = (vol / scale).replace([np.inf, -np.inf], np.nan)
+    return rel.expanding(min_periods=min_history).rank(pct=True)
+
+
+def directional_tail_ranks(closes, high=None, low=None,
+                           window: int = TAIL_WINDOW,
+                           scale_window: int = TAIL_SCALE_WINDOW,
+                           min_history: int = TAIL_MIN_HISTORY,
+                           ewma_halflife: int = TAIL_EWMA_HALFLIFE) -> dict:
+    """Overall, downside (left-tail), and upside (right-tail) ranks in [0, 1].
+
+    Separating downside semi-volatility from upside semi-volatility prevents
+    bullish breakouts from being misclassified as crash risk for BUY signals,
+    while preserving short-squeeze protection for SELL signals.
+    """
+    empty = {"tail_rank": None, "downside_rank": None, "upside_rank": None}
+    s = pd.Series(list(closes), dtype="float64")
+    if len(s) < scale_window + min_history:
+        return empty
+    h_s = pd.Series(list(high), dtype="float64") if high is not None and len(high) == len(s) else None
+    l_s = pd.Series(list(low), dtype="float64") if low is not None and len(low) == len(s) else None
+
+    ratio = s / s.shift(1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        log_ret = np.log(ratio.where(ratio > 0))
+    scale = 1.4826 * log_ret.abs().rolling(
+        scale_window, min_periods=max(20, int(scale_window * 0.8))).median()
+
+    # 1. Overall EWMA + range tail rank
+    vol = _ewma_range_vol(log_ret, high=h_s, low=l_s, window=window, ewma_halflife=ewma_halflife)
+    rel = (vol / scale).replace([np.inf, -np.inf], np.nan).dropna()
+    if len(rel) < min_history:
+        return empty
+    overall = float((rel <= rel.iloc[-1]).mean())
+
+    # 2. Downside semi-deviation (left tail)
+    neg = log_ret.clip(upper=0.0)
+    down_vol = np.sqrt((neg ** 2).ewm(halflife=ewma_halflife, min_periods=max(10, ewma_halflife)).mean())
+    down_rel = (down_vol / scale).replace([np.inf, -np.inf], np.nan).dropna()
+    down_rank = float((down_rel <= down_rel.iloc[-1]).mean()) if len(down_rel) >= min_history else overall
+
+    # 3. Upside semi-deviation (right tail / short squeeze)
+    pos = log_ret.clip(lower=0.0)
+    up_vol = np.sqrt((pos ** 2).ewm(halflife=ewma_halflife, min_periods=max(10, ewma_halflife)).mean())
+    up_rel = (up_vol / scale).replace([np.inf, -np.inf], np.nan).dropna()
+    up_rank = float((up_rel <= up_rel.iloc[-1]).mean()) if len(up_rel) >= min_history else overall
+
+    return {
+        "tail_rank": overall,
+        "downside_rank": down_rank,
+        "upside_rank": up_rank,
+    }
+
+
+def composite_tail_risk(tail_rank_val: float | None,
+                        storm_prob: float | None = None,
+                        side: str | None = None,
+                        downside_rank: float | None = None,
+                        upside_rank: float | None = None) -> float | None:
+    """Combine directional tail rank with forward vol_regime storm probability.
+
+    - BUY blends overall tail_rank with downside_rank (left-tail focus).
+    - SELL blends overall tail_rank with upside_rank (short-squeeze focus).
+    - Forward `storm_prob` (P(next 5d rougher than usual)) provides early
+      warning before realized volatility spikes while never diluting an active
+      tail-risk reading.
+    """
+    base = tail_rank_val
+    s = (side or "").upper()
+    if base is not None:
+        if s == "BUY" and downside_rank is not None:
+            base = 0.5 * base + 0.5 * float(downside_rank)
+        elif s == "SELL" and upside_rank is not None:
+            base = 0.5 * base + 0.5 * float(upside_rank)
+    if storm_prob is None:
+        return base
+    sp = max(0.0, min(1.0, float(storm_prob)))
+    if base is None:
+        return sp
+    return max(base, 0.5 * base + 0.5 * sp)
+
+
+def tail_rank(closes, high=None, low=None) -> float | None:
     """Where today's volatility sits in this asset's own history, from 0 to 1.
 
-    Volatility is the 60-bar std of log-returns over a robust one-year scale
-    (1.4826 x the median absolute return), so a single outlier cannot inflate
-    the yardstick it is measured against. The rank is taken against the same
-    ratio on every earlier bar of THIS asset, because a volatile week for a bond
-    ETF and one for a coin are different numbers and the same event.
-
-    Replaces the kurtosis index as the tail-risk read. Measured 2026-09-19 over
-    830 assets since 2010, predicting a move beyond 4 robust sigmas within 20
-    bars: this ratio IC +0.176 (97% of assets positive), kurtosis +0.060 (77%),
-    and kurtosis added nothing once the volatility level was known (IC -0.009
-    inside volatility quintiles). Kurtosis also did not persist: IC +0.04 with
-    itself 60 bars later, an echo of one old outlier rather than a regime.
-
-    None when there is not enough history for a year of scale plus a
-    TAIL_MIN_HISTORY-bar record to rank against.
+    Uses blended EWMA + 60-bar volatility (plus Parkinson high-low range when
+    available) over a robust one-year MAD scale (1.4826 x median |log_ret|),
+    ranked against this asset's own history. None when history is too short.
     """
-    s = pd.Series(list(closes), dtype="float64")
-    if len(s) < TAIL_SCALE_WINDOW + TAIL_MIN_HISTORY:
-        return None
-    ratio = s / s.shift(1)
-    with np.errstate(invalid='ignore', divide='ignore'):
-        log_ret = np.log(ratio.where(ratio > 0))
-    vol = log_ret.rolling(TAIL_WINDOW, min_periods=TAIL_WINDOW // 2).std()
-    scale = 1.4826 * log_ret.abs().rolling(
-        TAIL_SCALE_WINDOW, min_periods=int(TAIL_SCALE_WINDOW * 0.8)).median()
-    rel = (vol / scale).replace([np.inf, -np.inf], np.nan).dropna()
-    if len(rel) < TAIL_MIN_HISTORY:
-        return None
-    return float((rel <= rel.iloc[-1]).mean())
+    res = directional_tail_ranks(closes, high=high, low=low)
+    return res["tail_rank"]
 
 
 def engineer_features(df: pd.DataFrame, keep_last: bool = False) -> pd.DataFrame:

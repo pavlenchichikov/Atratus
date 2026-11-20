@@ -202,6 +202,27 @@ class TestRiskConfigOverride:
         with pytest.raises(ValueError):
             rm_mod.save_risk_config_override({"tail_hard_rank": 5.0})
 
+    def test_directional_tail_storm_and_market_stress_gates(self):
+        from risk_manager import RiskManager
+        rm = RiskManager(10000.0)
+        # Bullish breakout: high overall tail (0.86), low downside (0.20), high upside (0.96)
+        # BUY composite = 0.5*0.86 + 0.5*0.20 = 0.53 (approved); SELL composite = 0.91 (blocked)
+        buy_res = rm.check_signal("BTC", "BUY", confidence=0.65, tail_rank=0.86,
+                                  downside_rank=0.20, upside_rank=0.96)
+        sell_res = rm.check_signal("BTC", "SELL", confidence=0.35, tail_rank=0.86,
+                                   downside_rank=0.20, upside_rank=0.96)
+        assert buy_res["approved"] is True
+        assert sell_res["approved"] is False
+
+        # Forward storm_prob elevates composite risk and can trigger hard cap
+        storm_res = rm.check_signal("BTC", "BUY", confidence=0.65, tail_rank=0.82, storm_prob=0.95)
+        assert storm_res["approved"] is False
+
+        # Systemic market stress (> 0.30) cuts position size by market_stress_scale
+        calm = rm.kelly_fraction(win_rate=0.60, tail_rank=0.40, market_stress=0.10)
+        stressed = rm.kelly_fraction(win_rate=0.60, tail_rank=0.40, market_stress=0.45)
+        assert stressed < calm and stressed > 0.0
+
     def test_a_renamed_key_in_an_old_override_file_is_ignored(self, tmp_path, monkeypatch):
         import json
 
