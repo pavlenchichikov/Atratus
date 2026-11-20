@@ -68,7 +68,7 @@ namespace Atratus.Launcher
 
         static void RenderMenu()
         {
-            Console.Clear();
+            try { Console.Clear(); } catch { }
             Console.ForegroundColor = ConsoleColor.Cyan;
             Console.WriteLine("=========================================================================================");
             Console.ForegroundColor = ConsoleColor.Green;
@@ -103,7 +103,8 @@ namespace Atratus.Launcher
                 Console.ForegroundColor = item.IsService ? ConsoleColor.Magenta : ConsoleColor.Green;
                 Console.Write(string.Format("    [{0}]", item.Id.PadRight(4)));
                 Console.ForegroundColor = ConsoleColor.White;
-                Console.Write(string.Format(" {0}", item.Name.PadRight(34)));
+                string nm = CommandOptionsRegistry.HasOptions(item.Id) ? (item.Name + " [*]") : item.Name;
+                Console.Write(string.Format(" {0}", nm.PadRight(36)));
                 Console.ForegroundColor = ConsoleColor.DarkGray;
                 Console.WriteLine(string.Format("· {0}", item.Description));
             }
@@ -131,13 +132,30 @@ namespace Atratus.Launcher
                 return;
             }
 
-            string pyPath = CommandRegistry.ResolvePython(selected.Env);
+            LaunchSpec spec = new LaunchSpec(selected.Command, selected.Env);
+            if (CommandOptionsRegistry.HasOptions(selected.Id))
+            {
+                spec = PromptCliOptions(selected, rootDir);
+                if (spec == null)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine(Loc.CurrentLanguage == AppLanguage.RU ? "\n[Отменено]" : "\n[Cancelled]");
+                    Console.ResetColor();
+                    return;
+                }
+            }
+
+            string pyPath = CommandRegistry.ResolvePython(spec.Env);
 
             Console.ForegroundColor = ConsoleColor.Cyan;
             Console.WriteLine(string.Format("\n>>> [LAUNCH]: {0}", selected.Name));
             Console.ForegroundColor = ConsoleColor.DarkGray;
             Console.WriteLine(string.Format("    Interpreter: {0}", pyPath));
-            Console.WriteLine(string.Format("    Command:     {0}", selected.Command));
+            Console.WriteLine(string.Format("    Command:     {0}", spec.Arguments));
+            foreach (KeyValuePair<string, string> kv in spec.EnvVars)
+            {
+                Console.WriteLine(string.Format("    ENV:         {0}={1}", kv.Key, kv.Value));
+            }
             Console.WriteLine(string.Format("    Workspace:   {0}", rootDir));
 
             if (selected.Id.Equals("WU", StringComparison.OrdinalIgnoreCase))
@@ -183,7 +201,7 @@ namespace Atratus.Launcher
                 ProcessStartInfo psi = new ProcessStartInfo
                 {
                     FileName = pyPath,
-                    Arguments = selected.Command,
+                    Arguments = spec.Arguments,
                     WorkingDirectory = rootDir,
                     UseShellExecute = false,
                     RedirectStandardOutput = false,
@@ -194,6 +212,10 @@ namespace Atratus.Launcher
 
                 psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
                 psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+                foreach (KeyValuePair<string, string> kv in spec.EnvVars)
+                {
+                    psi.EnvironmentVariables[kv.Key] = kv.Value;
+                }
 
                 using (Process proc = new Process { StartInfo = psi })
                 {
@@ -216,6 +238,106 @@ namespace Atratus.Launcher
             {
                 currentProcess = null;
             }
+        }
+
+        static LaunchSpec PromptCliOptions(CommandItem item, string rootDir)
+        {
+            List<CommandOption> options = CommandOptionsRegistry.GetOptions(item.Id);
+            Dictionary<string, string> values = new Dictionary<string, string>();
+            foreach (CommandOption opt in options)
+            {
+                values[opt.Key] = opt.DefaultValue ?? "";
+            }
+
+            Console.ForegroundColor = ConsoleColor.Cyan;
+            Console.WriteLine(string.Format("\n=== [{0}] {1} ===", item.Id, item.Name));
+            Console.ForegroundColor = ConsoleColor.DarkGray;
+            Console.WriteLine(Loc.CurrentLanguage == AppLanguage.RU
+                ? "  Enter = значение по умолчанию, 'q' = отмена"
+                : "  Enter = default value, 'q' = cancel");
+
+            foreach (CommandOption opt in options)
+            {
+                if (!opt.IsVisibleFor(values)) continue;
+
+                if (opt.Kind == OptionKind.ModelPicker)
+                {
+                    string prov = "";
+                    if (!string.IsNullOrEmpty(opt.ProviderOptionKey))
+                        values.TryGetValue(opt.ProviderOptionKey, out prov);
+                    if (string.IsNullOrEmpty(prov) || prov.Equals("none", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine(string.Format("\n  {0} ({1}):", opt.Label, prov));
+                    List<string> models = CommandOptionsRegistry.FetchModels(prov, rootDir);
+                    Console.ForegroundColor = ConsoleColor.White;
+                    for (int i = 0; i < models.Count; i++)
+                    {
+                        Console.WriteLine(string.Format("    [{0}] {1}", i + 1, models[i]));
+                    }
+                    Console.ForegroundColor = ConsoleColor.Gray;
+                    Console.Write(Loc.CurrentLanguage == AppLanguage.RU
+                        ? "  Номер или точный ID модели (Enter = по умолчанию): "
+                        : "  Number or exact model ID (Enter = provider default): ");
+                    string ans = (Console.ReadLine() ?? "").Trim();
+                    if (ans.Equals("q", StringComparison.OrdinalIgnoreCase)) return null;
+                    int idx;
+                    if (int.TryParse(ans, out idx) && idx >= 1 && idx <= models.Count)
+                        values[opt.Key] = models[idx - 1];
+                    else
+                        values[opt.Key] = ans;
+                }
+                else if (opt.Kind == OptionKind.Choice)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine(string.Format("\n  {0}:", opt.Label));
+                    int defIdx = 1;
+                    Console.ForegroundColor = ConsoleColor.White;
+                    for (int i = 0; i < opt.Choices.Count; i++)
+                    {
+                        bool isDef = opt.Choices[i].Value.Equals(opt.DefaultValue ?? "", StringComparison.OrdinalIgnoreCase);
+                        if (isDef) defIdx = i + 1;
+                        Console.WriteLine(string.Format("    [{0}] {1}{2}", i + 1, opt.Choices[i].Label, isDef ? " *" : ""));
+                    }
+                    Console.ForegroundColor = ConsoleColor.Gray;
+                    Console.Write(string.Format(Loc.CurrentLanguage == AppLanguage.RU ? "  Выбор [{0}]: " : "  Choice [{0}]: ", defIdx));
+                    string ans = (Console.ReadLine() ?? "").Trim();
+                    if (ans.Equals("q", StringComparison.OrdinalIgnoreCase)) return null;
+                    int idx;
+                    if (int.TryParse(ans, out idx) && idx >= 1 && idx <= opt.Choices.Count)
+                        values[opt.Key] = opt.Choices[idx - 1].Value;
+                    else
+                        values[opt.Key] = opt.Choices[defIdx - 1].Value;
+                }
+                else if (opt.Kind == OptionKind.Bool)
+                {
+                    bool defBool = (opt.DefaultValue ?? "").Equals("true", StringComparison.OrdinalIgnoreCase);
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.Write(string.Format("\n  {0} [{1}]: ", opt.Label, defBool ? "Y/n" : "y/N"));
+                    string ans = (Console.ReadLine() ?? "").Trim();
+                    if (ans.Equals("q", StringComparison.OrdinalIgnoreCase)) return null;
+                    if (string.IsNullOrEmpty(ans)) values[opt.Key] = defBool ? "true" : "false";
+                    else values[opt.Key] = (ans.StartsWith("y", StringComparison.OrdinalIgnoreCase) || ans == "1") ? "true" : "false";
+                }
+                else
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    if (!string.IsNullOrEmpty(opt.Hint))
+                    {
+                        Console.ForegroundColor = ConsoleColor.DarkGray;
+                        Console.WriteLine("  (" + opt.Hint + ")");
+                        Console.ForegroundColor = ConsoleColor.Yellow;
+                    }
+                    string defDisp = string.IsNullOrEmpty(opt.DefaultValue) ? "-" : opt.DefaultValue;
+                    Console.Write(string.Format("\n  {0} [{1}]: ", opt.Label, defDisp));
+                    string ans = (Console.ReadLine() ?? "").Trim();
+                    if (ans.Equals("q", StringComparison.OrdinalIgnoreCase)) return null;
+                    values[opt.Key] = string.IsNullOrEmpty(ans) ? (opt.DefaultValue ?? "") : ans;
+                }
+            }
+
+            return CommandOptionsRegistry.BuildLaunch(item, values);
         }
 
         static void OnCancelKeyPress(object sender, ConsoleCancelEventArgs e)

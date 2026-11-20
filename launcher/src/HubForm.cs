@@ -932,15 +932,16 @@ namespace Atratus.Launcher
             };
 
             // Tag Pill (Top Right, fixed bounds)
+            bool hasOpts = CommandOptionsRegistry.HasOptions(item.Id);
             Label lblTag = new Label
             {
-                Text = item.Tag,
+                Text = hasOpts ? (item.Tag + " \u25BE") : item.Tag,
                 Font = new Font("Segoe UI", 7.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(139, 152, 173),
-                BackColor = Color.FromArgb(24, 32, 48),
+                ForeColor = hasOpts ? Color.FromArgb(0, 212, 255) : Color.FromArgb(139, 152, 173),
+                BackColor = hasOpts ? Color.FromArgb(18, 34, 52) : Color.FromArgb(24, 32, 48),
                 TextAlign = ContentAlignment.MiddleCenter,
-                Size = new Size(58, 20),
-                Location = new Point(card.Width - 70, 14)
+                Size = new Size(64, 20),
+                Location = new Point(card.Width - 76, 14)
             };
 
             // Title (Top row: y=14..36, Width strictly bounded to prevent collision with lblTag)
@@ -1036,6 +1037,20 @@ namespace Atratus.Launcher
                 return;
             }
 
+            LaunchSpec spec = new LaunchSpec(item.Command, item.Env);
+            if (CommandOptionsRegistry.HasOptions(item.Id))
+            {
+                List<CommandOption> opts = CommandOptionsRegistry.GetOptions(item.Id);
+                using (OptionsDialog dlg = new OptionsDialog(item, opts, this.rootDir))
+                {
+                    if (dlg.ShowDialog(this) != DialogResult.OK || dlg.ResultSpec == null)
+                    {
+                        return;
+                    }
+                    spec = dlg.ResultSpec;
+                }
+            }
+
             if (currentProc != null && !currentProc.HasExited)
             {
                 DialogResult dr = MessageBox.Show(
@@ -1052,8 +1067,15 @@ namespace Atratus.Launcher
                 }
             }
 
-            string pyPath = CommandRegistry.ResolvePython(item.Env);
-            AppendLog(Loc.StatusStart(item.Name, item.Command, pyPath), Color.FromArgb(0, 255, 163));
+            string pyPath = CommandRegistry.ResolvePython(spec.Env);
+            AppendLog(Loc.StatusStart(item.Name, spec.Arguments, pyPath), Color.FromArgb(0, 255, 163));
+            if (spec.EnvVars.Count > 0)
+            {
+                foreach (KeyValuePair<string, string> kv in spec.EnvVars)
+                {
+                    AppendLog(string.Format("    ENV: {0}={1}\n", kv.Key, kv.Value), Color.FromArgb(0, 212, 255));
+                }
+            }
 
             lblProcStatus.Text = Loc.StatusRunning(item.Id, item.Name);
             lblProcStatus.ForeColor = Color.FromArgb(0, 255, 163);
@@ -1102,7 +1124,7 @@ namespace Atratus.Launcher
                 ProcessStartInfo psi = new ProcessStartInfo
                 {
                     FileName = pyPath,
-                    Arguments = item.Command,
+                    Arguments = spec.Arguments,
                     WorkingDirectory = this.rootDir,
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
@@ -1114,6 +1136,10 @@ namespace Atratus.Launcher
 
                 psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
                 psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+                foreach (KeyValuePair<string, string> kv in spec.EnvVars)
+                {
+                    psi.EnvironmentVariables[kv.Key] = kv.Value;
+                }
 
                 currentProc = new Process { StartInfo = psi };
                 currentProc.EnableRaisingEvents = true;
