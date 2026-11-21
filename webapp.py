@@ -87,13 +87,13 @@ def _warm_heavy_pages():
         dashboard.top_leaderboard,
         dashboard.leaderboard_chance)
 
-    # Independent background thread for RSS news (does not hold _WARM_LOCK)
+    # Independent background thread for RSS news (does not hold per-key locks)
     threading.Thread(target=lambda: run(dashboard.news_digest), name="warm-news", daemon=True).start()
 
     # Tier 2: Pre-warm all remaining dashboard tabs so every first click opens immediately
     def _warm_cached_tabs():
-        run(lambda: dashboard.recommendations(track_record.DB_PATH),
-            lambda: dashboard.rl_recommendations(track_record.DB_PATH),
+        run(lambda: dashboard.rl_recommendations(track_record.DB_PATH),
+            lambda: dashboard.recommendations(track_record.DB_PATH),
             lambda: dashboard.confluence_signals(track_record.DB_PATH),
             lambda: dashboard.hybrid_rank(track_record.DB_PATH),
             dashboard.vol_regime,

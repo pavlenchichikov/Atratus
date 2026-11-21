@@ -469,3 +469,20 @@ def test_ttl_cache_db_keyed_invalidates_on_db_mtime_change(tmp_path):
     os.utime(db_file, (2000.0, 2000.0))
     assert read_sig(str(db_file)) == 2
     assert len(calls) == 2
+
+
+def test_disk_cache_mtime_ignores_empty_wal_file(tmp_path):
+    import os
+
+    db = tmp_path / "m.db"
+    db.write_bytes(b"sqlite")
+    m0 = dash._disk_cache_mtime(db)
+
+    wal = tmp_path / "m.db-wal"
+    wal.write_bytes(b"")
+    os.utime(wal, (m0 + 100.0, m0 + 100.0))
+    assert dash._disk_cache_mtime(db) == m0
+
+    wal.write_bytes(b"wal-data")
+    os.utime(wal, (m0 + 200.0, m0 + 200.0))
+    assert dash._disk_cache_mtime(db) > m0

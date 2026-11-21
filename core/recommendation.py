@@ -8,6 +8,7 @@ period, to clear the break-even accuracy after costs. The raw output always
 travels beside it, so nothing the models compute is hidden.
 """
 import math
+import os
 import sqlite3
 from contextlib import closing
 from statistics import median
@@ -154,26 +155,30 @@ _RAW = ("signal", "probability", "cb_prob", "lstm_prob", "tf_prob", "tcn_prob",
         "gate_reason", "har_typical", "har_q90")
 
 
-def _default_levels(asset, row, segment, con=None):
+def _default_levels(asset, row, segment, con=None, tail_map=None):
     """The same levels the card and the Levels sheet quote (dashboard.levels_sheet). `con`
     is one connection for a whole build: a new one per asset cost 13 ms of schema parse."""
     from core import dashboard, track_record
     from core import levels as levels_mod
     side = levels_mod.acting_side(row.get("sig_shown") or row.get("signal"), asset,
                                   row.get("timing_action"))
-    taleb = None
-    if con is not None:     # the tail index from the shared connection too (847 x 15 ms)
-        from core import features
-        try:
-            bars = track_record.ohlc_series(asset, days=dashboard.TAIL_HISTORY_BARS, con=con)
-            taleb = features.tail_rank(
-                [r["close"] for r in bars],
-                high=[r["high"] for r in bars],
-                low=[r["low"] for r in bars],
-            )
-        except Exception:
-            taleb = None
-    taleb_hi, risky = dashboard.regime_flags(asset, taleb, side=side) if taleb is not None else dashboard.regime_flags(asset, side=side)
+    if tail_map is not None:
+        taleb = tail_map.get(asset)
+        taleb_hi, risky = dashboard.regime_flags(asset, taleb, side=side, allow_fetch=False)
+    else:
+        taleb = None
+        if con is not None:     # the tail index from the shared connection too (847 x 15 ms)
+            from core import features
+            try:
+                bars = track_record.ohlc_series(asset, days=dashboard.TAIL_HISTORY_BARS, con=con)
+                taleb = features.tail_rank(
+                    [r["close"] for r in bars],
+                    high=[r["high"] for r in bars],
+                    low=[r["low"] for r in bars],
+                )
+            except Exception:
+                taleb = None
+        taleb_hi, risky = dashboard.regime_flags(asset, taleb, side=side)
     return levels_mod.levels(track_record.ohlc_series(asset, days=60, con=con), side,
                              segment=segment, taleb_hi=taleb_hi, risky=risky)
 
@@ -217,19 +222,26 @@ def build_tickets(db_path=None, assets=None, levels_fn=None, forex=(),
     returns the asset's matured ENTER outcomes from recommendation_log; from
     MIN_RECORD of them on, they replace the replay over prediction_log."""
     from core.track_record import DB_PATH
+    target_db = db_path or DB_PATH
+    is_default_db = (db_path is None or os.path.abspath(str(db_path)) == os.path.abspath(str(DB_PATH)))
     bars_con = None
     if levels_fn is None:
         from functools import partial
-        bars_con = sqlite3.connect(db_path or DB_PATH)
-        levels_fn = partial(_default_levels, con=bars_con)
+        bars_con = sqlite3.connect(target_db)
+        tail_map = None
+        if is_default_db and assets is None:
+            from core import dashboard
+            tail_map = dashboard.tail_index(DB_PATH)
+        levels_fn = partial(_default_levels, con=bars_con, tail_map=tail_map)
     try:
-        return _build_tickets(db_path or DB_PATH, assets, levels_fn, forex, journal_record, ta_fn)
+        return _build_tickets(target_db, assets, levels_fn, forex, journal_record, ta_fn,
+                              use_cached_rl=(is_default_db and assets is None))
     finally:
         if bars_con is not None:
             bars_con.close()
 
 
-def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn):
+def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn, use_cached_rl=False):
     from core import positions as positions_mod
     with closing(sqlite3.connect(db_path)) as con:
         journal = _journal(con)
@@ -250,9 +262,10 @@ def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn):
         outcomes[asset] = entry_outcomes(p["rows"], by_date, dates, p["hold"])
         pooled.extend(outcomes[asset])
     try:
-        if db_path is None and assets is None:
+        if use_cached_rl:
             from core import dashboard
-            rl_map = dashboard.rl_recommendations() or {}
+            from core.track_record import DB_PATH
+            rl_map = dashboard.rl_recommendations(DB_PATH) or {}
         else:
             from core import rl_recommendations as rlr
             rl_map = rlr.build_live_rl_recommendations(db_path=db_path, assets=assets)

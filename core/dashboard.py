@@ -15,9 +15,19 @@ from functools import wraps
 _CACHE = {}
 _REFRESHING = set()
 _REFRESH_LOCK = threading.Lock()
-_WARM_LOCK = threading.RLock()    # single reentrant lock prevents all AB-BA deadlocks
+_KEY_LOCKS: dict[tuple, threading.RLock] = {}
+_KEY_LOCKS_GUARD = threading.Lock()
 _NO_WARM_LOCK = frozenset({"news_digest"})
 _CLEAR_HOOKS = []                # callbacks notified on cache_clear() (e.g. HTML response cache)
+
+
+def _lock_for(key):
+    with _KEY_LOCKS_GUARD:
+        lock = _KEY_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _KEY_LOCKS[key] = lock
+        return lock
 
 
 def register_clear_hook(fn):
@@ -40,19 +50,30 @@ _REGIME_FALLBACK = {
 }
 
 
+def _sqlite_mtimes(path):
+    """Modification timestamps for a SQLite DB and any non-empty -wal file."""
+    p = str(path)
+    wal = f"{p}-wal"
+    mtimes = []
+    try:
+        if os.path.exists(p):
+            mtimes.append(os.path.getmtime(p))
+    except OSError:
+        pass
+    try:
+        if os.path.exists(wal) and os.path.getsize(wal) > 0:
+            mtimes.append(os.path.getmtime(wal))
+    except OSError:
+        pass
+    return mtimes
+
+
 def _db_mtime(args, kwargs):
     from core import track_record
     db_path = kwargs.get("db_path")
     if db_path is None and args and isinstance(args[0], (str, os.PathLike)):
         db_path = args[0]
-    path = str(db_path or track_record.DB_PATH)
-    mtimes = []
-    for p in (path, f"{path}-wal"):
-        try:
-            if os.path.exists(p):
-                mtimes.append(os.path.getmtime(p))
-        except OSError:
-            pass
+    mtimes = _sqlite_mtimes(db_path or track_record.DB_PATH)
     return tuple(mtimes) if mtimes else None
 
 
@@ -94,7 +115,7 @@ def ttl_cache(ttl_seconds, stale_ok=False, db_keyed=False):
                 value = fn(*args, **kwargs)
                 _CACHE[key] = (time.time(), value)
                 return value
-            with _WARM_LOCK:
+            with _lock_for(base):
                 hit = _CACHE.get(key)
                 if hit is not None and (stale_ok or time.time() - hit[0] < ttl_seconds):
                     return hit[1]
@@ -154,14 +175,8 @@ def cache_clear(*names, keep=()):
 
 
 def _disk_cache_mtime(db_path):
-    """Return latest modification timestamp across SQLite DB and its WAL file."""
-    mtimes = []
-    for p in (str(db_path), f"{db_path}-wal"):
-        try:
-            if os.path.exists(p):
-                mtimes.append(os.path.getmtime(p))
-        except OSError:
-            pass
+    """Return latest modification timestamp across SQLite DB and non-empty WAL."""
+    mtimes = _sqlite_mtimes(db_path)
     return max(mtimes) if mtimes else 0
 
 
@@ -1107,21 +1122,33 @@ def intraday_for_asset(asset):
                 "lower": None, "cutoff": None}
 
 
-def _storm_prob_for_asset(asset):
-    """Latest forward 5d storm probability from vol_regime, or None if unavailable."""
+@ttl_cache(1800, stale_ok=True)
+def vol_storm_map(db_path=None):
+    """Latest forward 5d storm probability {asset: prob} from vol_regime table."""
+    import sqlite3
+    from contextlib import closing
+
+    from core import track_record
+    from core import vol_regime as vr
+
+    path = db_path or track_record.DB_PATH
     try:
-        from core import vol_regime
-        tbl = vol_regime.latest_table() if hasattr(vol_regime, "latest_table") else None
-        if isinstance(tbl, dict):
-            row = tbl.get(asset)
-            if isinstance(row, dict) and row.get("prob") is not None:
-                return float(row["prob"])
+        with closing(sqlite3.connect(path)) as con:
+            rows = con.execute(
+                f"SELECT asset, prob FROM {vr.TABLE} "
+                f"WHERE date = (SELECT max(date) FROM {vr.TABLE})"
+            ).fetchall()
+        return {str(a): float(p) for a, p in rows if p is not None}
     except Exception:
-        pass
-    return None
+        return {}
 
 
-def regime_flags(asset, taleb=None, side=None):
+def _storm_prob_for_asset(asset, db_path=None):
+    """Latest forward 5d storm probability from vol_regime, or None if unavailable."""
+    return (vol_storm_map(db_path=db_path) or {}).get(asset)
+
+
+def regime_flags(asset, taleb=None, side=None, allow_fetch=True):
     """(taleb_hi, risky) for one asset, the two conditions a levels policy reads.
 
     Uses calibrated EWMA+range tail_rank (0..1) combined with directional tail
@@ -1133,7 +1160,7 @@ def regime_flags(asset, taleb=None, side=None):
     from core.levels import TALEB_HI
 
     downside = upside = None
-    if taleb is None:
+    if taleb is None and allow_fetch:
         dt = directional_tail_for_asset(asset)
         taleb = dt.get("tail_rank")
         downside = dt.get("downside_rank")

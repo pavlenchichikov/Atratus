@@ -327,8 +327,21 @@ def tail_rank(closes, high=None, low=None) -> float | None:
     available) over a robust one-year MAD scale (1.4826 x median |log_ret|),
     ranked against this asset's own history. None when history is too short.
     """
-    res = directional_tail_ranks(closes, high=high, low=low)
-    return res["tail_rank"]
+    s = pd.Series(list(closes), dtype="float64")
+    if len(s) < TAIL_SCALE_WINDOW + TAIL_MIN_HISTORY:
+        return None
+    h_s = pd.Series(list(high), dtype="float64") if high is not None and len(high) == len(s) else None
+    l_s = pd.Series(list(low), dtype="float64") if low is not None and len(low) == len(s) else None
+    ratio = s / s.shift(1)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        log_ret = np.log(ratio.where(ratio > 0))
+    scale = 1.4826 * log_ret.abs().rolling(
+        TAIL_SCALE_WINDOW, min_periods=max(20, int(TAIL_SCALE_WINDOW * 0.8))).median()
+    vol = _ewma_range_vol(log_ret, high=h_s, low=l_s)
+    rel = (vol / scale).replace([np.inf, -np.inf], np.nan).dropna()
+    if len(rel) < TAIL_MIN_HISTORY:
+        return None
+    return float((rel <= rel.iloc[-1]).mean())
 
 
 def engineer_features(df: pd.DataFrame, keep_last: bool = False) -> pd.DataFrame:
