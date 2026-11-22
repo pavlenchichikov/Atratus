@@ -205,10 +205,25 @@ def scan(db_path=None, assets=None, horizons=None, jobs=1, holds=None):
     trend_rows, pattern_rows = _pooled(extras, costs, alpha, now)
     # per-asset proof only for what is judged per asset; pooled signals get theirs below
     own = [r for r in sig if r["family"] != "system" and r["signal"] not in POOLED]
-    q = ev.bh([r["p"] for r in own] + [r["p"] for r in lvl], alpha)
-    for r, qq in zip(own + lvl, q):
-        r["q"] = qq
-        r["proven"] = int(bool(r["pass0"] and r["pass1"] and qq <= alpha))
+    own_by_fam = {}
+    for r in own:
+        own_by_fam.setdefault(r["family"], []).append(r)
+    for frows in (*own_by_fam.values(), lvl):
+        if not frows:
+            continue
+        p0_rows = [r for r in frows if r.get("pass0")]
+        if p0_rows:
+            for r in frows:
+                if not r.get("pass0"):
+                    r["q"] = float(min(1.0, max(0.0, r.get("p") or 1.0)))
+                    r["proven"] = 0
+            for r, qq in zip(p0_rows, ev.bh([r["p"] for r in p0_rows], alpha)):
+                r["q"] = qq
+                r["proven"] = int(bool(r["pass0"] and r["pass1"] and qq <= alpha))
+        else:
+            for r, qq in zip(frows, ev.bh([r["p"] for r in frows], alpha)):
+                r["q"] = qq
+                r["proven"] = int(bool(r["pass0"] and r["pass1"] and qq <= alpha))
     _mark_pooled(sig, trend_rows, pattern_rows)
     for r in sig + lvl:
         r["scanned_at"] = now
@@ -362,6 +377,10 @@ def _prove_patterns(rows, alpha, routes=True, vol_first_half=False):
         # cut later than VOL_CHOSEN_BEFORE, records between the two count in p but not here.
         # The hourly scan asks for both halves (vol_first_half): its history mostly starts
         # after the filter was chosen, so its first half is out of sample too.
+        edge_val = r.get("edge")
+        min_edge = 0.0 if r.get("kind") in ("family", "sides") else getattr(ev, "MIN_PATTERN_EDGE", 0.08)
+        if edge_val is not None and edge_val < min_edge:
+            return False
         if r["signal"].endswith("_vol") and not vol_first_half:
             return r["edge1"] is not None and r["edge1"] > 0
         if r["edge0"] is None or r["edge1"] is None:
@@ -404,10 +423,17 @@ def _mark_pooled(sig, trend_rows, pattern_rows):
     nature and must not suspend it; the evidence is what the ticket quotes."""
     systems = {(r["scope"], r["system"]): r for r in trend_rows if r["kind"] == "edge"}
     scoped = {(r.get("scope", "ALL"), r["signal"]): r for r in pattern_rows}
+    pats_by_scope = {}
+    for (sc, s), x in scoped.items():
+        pats_by_scope.setdefault(sc, {})[s] = x
+    cls_cache = {}
     for r in sig:
         if r["family"] == "system":
             name = r["signal"][len("trend_"):]
-            t = systems.get((_class_of(r["asset"]), name)) or systems.get(("ALL", name))
+            acls = cls_cache.get(r["asset"])
+            if acls is None:
+                acls = cls_cache[r["asset"]] = _class_of(r["asset"])
+            t = systems.get((acls, name)) or systems.get(("ALL", name))
             if t is None:
                 r.update(scope="ALL", q=1.0, proven=0, bar=None)
                 continue
@@ -418,19 +444,24 @@ def _mark_pooled(sig, trend_rows, pattern_rows):
                                   t["bench0"], t["bench1"], t["n_assets"])))
         elif r["signal"] in POOLED:
             # all assets first; the asset's class when all assets do not prove it
+            acls = cls_cache.get(r["asset"])
+            if acls is None:
+                acls = cls_cache[r["asset"]] = _class_of(r["asset"])
             t_all = scoped.get(("ALL", r["signal"]))
-            t_cls = scoped.get((_class_of(r["asset"]), r["signal"]))
+            t_cls = scoped.get((acls, r["signal"]))
             t = t_all if (t_all and t_all["proven"]) or not (t_cls and t_cls["proven"]) else t_cls
             if t is None:
                 r.update(scope="universe", q=1.0, proven=0, bar=None)
                 continue
             scope = t.get("scope", "ALL")
-            pats = {s: x for (sc, s), x in scoped.items() if sc == scope}
+            pats = pats_by_scope.get(scope, {})
+            e0 = t["edge0"] if t["edge0"] is not None else float("nan")
+            e1 = t["edge1"] if t["edge1"] is not None else float("nan")
             evidence = ("over %d signals on %s %+.2f ATR a trade against a "
                         "random entry in the same trend (halves %+.2f/%+.2f), target "
                         "before stop %.0f%% against %.0f%%"
-                        % (t["n"], "all assets" if scope == "ALL" else scope + " assets", t["edge"],
-                           t["edge0"], t["edge1"], 100 * t["hit"], 100 * t["placebo_hit"]))
+                        % (t["n"], "all assets" if scope == "ALL" else scope + " assets", t["edge"] or 0.0,
+                           e0, e1, 100 * (t["hit"] or 0.0), 100 * (t["placebo_hit"] or 0.0)))
             if t.get("proven_by") == "family" and t.get("family") in pats:
                 f = pats[t["family"]]
                 evidence += ("; proven with its family (%d breakouts, %+.2f ATR), family-weighted "
@@ -511,13 +542,113 @@ def summary(db_path=None):
         print(f"{name:22s} {n:6d} {p or 0:7d}")
 
 
+def rescore_verdicts(db_path=None):
+    """Re-apply the statistical verdict gates (proportional holdout min_n, Stage-1/2 per-family
+    BH-FDR, and MIN_PATTERN_EDGE hurdle) to existing scan tables in market.db."""
+    from core.recommendation import wilson_lower
+    from core.track_record import DB_PATH
+    db_path = db_path or DB_PATH
+    alpha = float(_env("GTRADE_TA_ALPHA", "0.05"))
+    split = float(_env("GTRADE_TA_SPLIT", "0.7"))
+    min_n = int(_env("GTRADE_TA_MIN_N", "30"))
+    min_n1 = max(10, round(min_n * (1.0 - split)))
+    now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M")
+    with sqlite3.connect(db_path) as con:
+        con.row_factory = sqlite3.Row
+        sig = [dict(r) for r in con.execute("SELECT * FROM ta_signal_stats").fetchall()]
+        lvl = [dict(r) for r in con.execute("SELECT * FROM ta_level_stats").fetchall()]
+        trend_rows = [dict(r) for r in con.execute("SELECT * FROM ta_trend_stats").fetchall()]
+        pattern_rows = [dict(r) for r in con.execute("SELECT * FROM ta_pattern_stats").fetchall()]
+
+    min_edge = getattr(ev, "MIN_PATTERN_EDGE", 0.08)
+    for r in pattern_rows:
+        if r.get("kind") not in ("family", "sides") and (r.get("edge") is None or float(r["edge"]) < min_edge):
+            r["proven"] = 0
+            r["proven_by"] = None
+        r["scanned_at"] = now
+    for r in trend_rows:
+        r["scanned_at"] = now
+
+    own = [r for r in sig if r["family"] != "system" and r["signal"] not in POOLED]
+    for r in own:
+        n_w, h_w = int(r.get("n") or 0), int(r.get("hits") or 0)
+        bar_w = r.get("bar")
+        w_lo = wilson_lower(h_w, n_w) if n_w else None
+        whole_pass = bool(n_w >= min_n and w_lo is not None and bar_w is not None and w_lo > bar_w)
+        n1, h1 = int(r.get("n1") or 0), int(r.get("hits1") or 0)
+        b1 = max(x for x in (r.get("drift1"), r.get("need1"), 0.5) if x is not None)
+        z1 = 1.96 if n1 >= 60 else 1.0
+        lo1 = wilson_lower(h1, n1, z=z1) if n1 else None
+        r["pass1"] = int(bool(whole_pass and n1 >= min_n1 and lo1 is not None and lo1 > b1))
+
+    for r in lvl:
+        n_w, h_w = int(r.get("n") or 0), int(r.get("held") or 0)
+        plc_w = r.get("placebo")
+        w_lo = wilson_lower(h_w, n_w) if n_w else None
+        whole_pass = bool(n_w >= min_n and w_lo is not None and plc_w is not None and w_lo > plc_w)
+        n1, h1 = int(r.get("n1") or 0), int(r.get("held1") or 0)
+        plc1 = r.get("placebo1")
+        lo1 = wilson_lower(h1, n1, z=1.0) if n1 else None
+        r["pass1"] = int(bool(whole_pass and n1 >= min_n1 and lo1 is not None and plc1 is not None and lo1 > plc1))
+
+    own_by_fam = {}
+    for r in own:
+        own_by_fam.setdefault(r["family"], []).append(r)
+    for frows in (*own_by_fam.values(), lvl):
+        if not frows:
+            continue
+        p0_rows = [r for r in frows if r.get("pass0")]
+        if p0_rows:
+            for r in frows:
+                if not r.get("pass0"):
+                    r["q"] = float(min(1.0, max(0.0, r.get("p") or 1.0)))
+                    r["proven"] = 0
+            for r, qq in zip(p0_rows, ev.bh([r["p"] for r in p0_rows], alpha)):
+                r["q"] = qq
+                r["proven"] = int(bool(r["pass0"] and r["pass1"] and qq <= alpha))
+        else:
+            for r, qq in zip(frows, ev.bh([r["p"] for r in frows], alpha)):
+                r["q"] = qq
+                r["proven"] = int(bool(r["pass0"] and r["pass1"] and qq <= alpha))
+
+    _mark_pooled(sig, trend_rows, pattern_rows)
+    for r in sig + lvl:
+        r["scanned_at"] = now
+
+    with sqlite3.connect(db_path) as con:
+        con.execute("BEGIN")
+        for name, cols, rows in (("ta_signal_stats", SIG_COLS, sig), ("ta_level_stats", LVL_COLS, lvl),
+                                 ("ta_trend_stats", TREND_COLS, trend_rows),
+                                 ("ta_pattern_stats", PATTERN_COLS, pattern_rows)):
+            con.execute(f"DROP TABLE IF EXISTS {name}")
+            con.execute(f"CREATE TABLE {name} ({', '.join(cols)})")
+            con.executemany(f"INSERT INTO {name} VALUES ({','.join('?' * len(cols))})",
+                            [tuple(r.get(c) for c in cols) for r in rows])
+        con.execute("CREATE INDEX IF NOT EXISTS ix_ta_sig_asset ON ta_signal_stats (asset, signal, horizon)")
+        con.execute("CREATE INDEX IF NOT EXISTS ix_ta_lvl_asset ON ta_level_stats (asset)")
+        con.commit()
+    return {
+        "signals": len(sig),
+        "levels": len(lvl),
+        "own_proven": sum(int(r.get("proven") or 0) for r in own),
+        "lvl_proven": sum(int(r.get("proven") or 0) for r in lvl),
+        "trend_proven": sum(int(r.get("proven") or 0) for r in trend_rows),
+        "pattern_proven": sum(int(r.get("proven") or 0) for r in pattern_rows if r.get("kind") != "sides"),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--assets", default="")
     ap.add_argument("--jobs", type=int, default=int(_env("GTRADE_TA_JOBS", "1")))
     ap.add_argument("--summary", action="store_true")
+    ap.add_argument("--rescore", action="store_true")
     args = ap.parse_args()
     if args.summary:
+        summary()
+        return
+    if args.rescore:
+        print(rescore_verdicts())
         summary()
         return
     assets = [a.strip().upper() for a in args.assets.split(",") if a.strip()] or None

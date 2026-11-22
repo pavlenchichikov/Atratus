@@ -137,7 +137,7 @@ def ta_headline(events):
     if len(sides) > 1:
         names = ", ".join(sorted(e["signal"] for e in events))
         return "FLAT", "conflicting proven signals: %s" % names, 0, None
-    best = max(events, key=lambda e: (e.get("hit") or 0, e.get("n") or 0))
+    best = max(events, key=lambda e: (e.get("bar") is not None, e.get("hit") or 0, e.get("n") or 0))
     side = best["side"]
     if best.get("evidence"):
         # proven pooled (trend systems, patterns with the trend): the pooled numbers are

@@ -27,6 +27,37 @@ def suspended(record, drift):
     return len(record) >= 30 and drift is not None and sum(record) / len(record) < drift
 
 
+def pooled_suspended(record, sig, floor=0.48):
+    """Non-system pooled signals (candles and chart patterns) are judged over the universe
+    and have bar=None per asset; if their pooled live record across all assets reaches 30+
+    matured outcomes with hit rate below `floor`, suspend them."""
+    if not sig or sig.startswith("trend_"):
+        return False
+    s_obj = signals_mod.SIGNALS.get(sig)
+    if s_obj is not None and s_obj.family == "system":
+        return False
+    return len(record) >= 30 and (sum(record) / len(record)) < floor
+
+
+def _pooled_live_records(con, keys):
+    """{(signal, horizon): [bool, ...]} of matured live outcomes across all assets for pooled keys."""
+    if not keys:
+        return {}
+    sigs = sorted({k[0] for k in keys})
+    out = {}
+    try:
+        for sig, h, c in con.execute(
+            "SELECT signal, horizon, correct FROM ta_signal_log WHERE correct IS NOT NULL "
+            "AND signal IN (%s) ORDER BY date" % ",".join("?" * len(sigs)),
+            sigs,
+        ):
+            if (sig, h) in keys:
+                out.setdefault((sig, h), []).append(bool(c))
+    except sqlite3.Error:
+        return {}
+    return out
+
+
 def proven_events(db_path=None):
     """{asset: [proven, not suspended events of its latest journaled date]}."""
     import performance_tracker
@@ -46,12 +77,17 @@ def proven_events(db_path=None):
                 rows = con.execute(sql % "NULL").fetchall()
             except sqlite3.Error:
                 return {}
+        pooled_keys = {(sig, h) for _a, _d, sig, _sd, h, _ht, _n, bar, *_ in rows
+                       if bar is None and not sig.startswith("trend_")}
+        pooled_live = _pooled_live_records(con, pooled_keys)
     for asset, day, sig, side, h, hits, n, bar, drift, q, evidence in rows:
         rec = performance_tracker.ta_live_record(asset, sig, h)
         # live hit below the proof bar (drift AND break-even), not only below drift:
         # above drift but under break-even still loses after costs. A pooled row has no
         # bar (NULL): a trend system's hit is low by nature, so it is never suspended here
         if suspended(rec, bar):
+            continue
+        if bar is None and pooled_suspended(pooled_live.get((sig, h), []), sig):
             continue
         out.setdefault(asset, []).append({
             "signal": sig, "label": signals_mod.SIGNALS[sig].label if sig in signals_mod.SIGNALS else sig,
@@ -129,6 +165,9 @@ def today_counts(db_path=None, dates=None):
         # every proven key's matured outcomes in ONE read: a ta_live_record per key opened a
         # connection and scanned the journal each time (88 keys, ~7 s per Today visit)
         need = {(a, sig, h) for a, _d, sig, _s, h, proven, _b in rows if proven}
+        pooled_keys = {(sig, h) for _a, _d, sig, _s, h, proven, bar in rows
+                       if proven and bar is None and not sig.startswith("trend_")}
+        pooled_live = _pooled_live_records(con, pooled_keys)
         live = {}
         if need:
             for a, sig, h, c in con.execute(
@@ -140,7 +179,9 @@ def today_counts(db_path=None, dates=None):
     seen = {}
     for asset, day, sig, side, h, proven, bar in rows:
         key = (asset, sig, side)
-        ok = bool(proven) and not suspended(live.get((asset, sig, h), []), bar)
+        is_susp = (suspended(live.get((asset, sig, h), []), bar)
+                   or (bar is None and pooled_suspended(pooled_live.get((sig, h), []), sig)))
+        ok = bool(proven) and not is_susp
         seen[key] = seen.get(key, False) or ok
     out = {}
     for (asset, _sig, side), ok in seen.items():
@@ -182,8 +223,11 @@ def asset_panel(asset, db_path=None):
                 "SELECT kind, horizon, n, held, placebo FROM ta_level_stats "
                 "WHERE asset=? AND proven=1", (asset,))}
             proven = proven_map(con, asset)
+            pooled_keys = {(sig, h) for (sig, h), bar in proven.items()
+                           if bar is None and not sig.startswith("trend_")}
+            pooled_live = _pooled_live_records(con, pooled_keys)
         except sqlite3.Error:
-            stats, lstats, proven = [], {}, {}
+            stats, lstats, proven, pooled_live = [], {}, {}, {}
     out["stats"] = [{"signal": s, "label": signals_mod.SIGNALS[s].label if s in signals_mod.SIGNALS else s,
                      "horizon": h, "n": n, "hit": hits / n if n else None, "bar": bar,
                      "lower": lo, "proven": bool(p), "drift": dr}
@@ -193,8 +237,11 @@ def asset_panel(asset, db_path=None):
     for e in today_events(d, vol, sig_table):
         mine = {h: bar for (sig, h), bar in proven.items() if sig == e["signal"]}
         e["proven"] = bool(mine)
-        e["suspended"] = any(suspended(performance_tracker.ta_live_record(asset, e["signal"], h), bar)
-                             for h, bar in mine.items())
+        e["suspended"] = any(
+            suspended(performance_tracker.ta_live_record(asset, e["signal"], h), bar)
+            or (bar is None and pooled_suspended(pooled_live.get((e["signal"], h), []), e["signal"]))
+            for h, bar in mine.items()
+        )
         out["events"].append(e)
     tail = d.tail(TAIL)
     table = levels_mod.level_table(tail, vol)

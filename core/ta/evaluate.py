@@ -28,7 +28,7 @@ def _drift(close, h, lo, hi):
     return float(np.mean(mv > 0)) if len(mv) else None
 
 
-def _part(close, events, side, h, cost, lo, hi, min_n):
+def _part(close, events, side, h, cost, lo, hi, min_n, z=1.96):
     ev = [e for e in events if lo <= e and e + h < hi]
     out = np.sign(close[[e + h for e in ev]] - close[ev]) if ev else np.array([])
     keep = (out != 0) & ~np.isnan(out)    # a missing close is no outcome, not a miss
@@ -41,8 +41,10 @@ def _part(close, events, side, h, cost, lo, hi, min_n):
     need = acc_needed(cost, typical_move(list(close[lo:hi]), h, window=hi - lo))
     bar = max(x for x in (drift, need, 0.5) if x is not None)
     lower = wilson_lower(hits, n)
+    eff_z = 1.96 if n >= 60 else z
+    gate_lo = wilson_lower(hits, n, z=eff_z) if eff_z != 1.96 else lower
     return {"n": n, "hits": hits, "drift": drift, "need": need, "bar": bar, "lower": lower,
-            "pass": bool(n >= min_n and lower is not None and lower > bar)}
+            "pass": bool(n >= min_n and gate_lo is not None and gate_lo > bar)}
 
 
 def signal_stats(close, side, h, cost, split=0.7, min_n=30):
@@ -50,9 +52,12 @@ def signal_stats(close, side, h, cost, split=0.7, min_n=30):
     side = np.asarray(side, dtype=int)
     events = thin(list(np.flatnonzero(side)), h)
     s = int(len(close) * split)
-    p0 = _part(close, events, side, h, cost, 0, s, min_n)
-    p1 = _part(close, events, side, h, cost, s, len(close), min_n)
-    whole = _part(close, events, side, h, cost, 0, len(close), min_n)
+    min_n1 = max(10, round(min_n * (1.0 - split)))
+    p0 = _part(close, events, side, h, cost, 0, s, min_n, z=1.96)
+    p1 = _part(close, events, side, h, cost, s, len(close), min_n1, z=1.0)
+    whole = _part(close, events, side, h, cost, 0, len(close), min_n, z=1.96)
+    if not whole["pass"]:
+        p1["pass"] = False
     p = float(binom.sf(whole["hits"] - 1, whole["n"], whole["bar"])) if whole["n"] else 1.0
     out = {"n": whole["n"], "hits": whole["hits"], "bar": whole["bar"], "p": p}
     for tag, part in (("0", p0), ("1", p1)):
@@ -129,7 +134,7 @@ def placebo_rates(H, L, C, A, h, lo, hi):
     return {k: held.get(k, 0) / v for k, v in touched.items() if v}
 
 
-def _level_part(df_arrays, levels_per_bar, h, lo, hi, min_n, rates):
+def _level_part(df_arrays, levels_per_bar, h, lo, hi, min_n, rates, z=1.96):
     H, L, C, A = df_arrays
     n = held = 0
     expect = []
@@ -150,7 +155,8 @@ def _level_part(df_arrays, levels_per_bar, h, lo, hi, min_n, rates):
             expect.append(rates.get((side, _bucket(abs(C[t] - lvl) / A[t])), 0.5))
     placebo = float(np.mean(expect)) if expect else None
     lower = wilson_lower(held, n)
-    ok = bool(n >= min_n and lower is not None and placebo is not None and lower > placebo)
+    gate_lo = wilson_lower(held, n, z=z) if z != 1.96 else lower
+    ok = bool(n >= min_n and gate_lo is not None and placebo is not None and gate_lo > placebo)
     return {"n": n, "held": held, "placebo": placebo, "lower": lower, "pass": ok,
             "expect": expect}
 
@@ -172,9 +178,12 @@ def level_stats(df, levels_per_bar, h, split=0.7, min_n=30, arrays=None, rates=N
     s = int(len(C) * split)
     if rates is None:
         rates = placebo_rates(H, L, C, A, h, 0, len(C))
-    p0 = _level_part(arrays, levels_per_bar, h, 0, s, min_n, rates)
-    p1 = _level_part(arrays, levels_per_bar, h, s, len(C), min_n, rates)
-    whole = _level_part(arrays, levels_per_bar, h, 0, len(C), min_n, rates)
+    min_n1 = max(10, round(min_n * (1.0 - split)))
+    p0 = _level_part(arrays, levels_per_bar, h, 0, s, min_n, rates, z=1.96)
+    p1 = _level_part(arrays, levels_per_bar, h, s, len(C), min_n1, rates, z=1.0)
+    whole = _level_part(arrays, levels_per_bar, h, 0, len(C), min_n, rates, z=1.96)
+    if not whole["pass"]:
+        p1["pass"] = False
     e = np.asarray(whole["expect"])
     if len(e):
         z = (whole["held"] - e.sum()) / max(1e-9, float(np.sqrt(np.sum(e * (1 - e)))))
@@ -204,6 +213,7 @@ MIN_SIDE_T = 1.645     # a side carried by its shape's both-sides test: one-side
                        # at 1.0 a null side next to a real one was carried ~9% of the time)
 MIN_OWN_T_CDL = 1.96   # candle members share trades (two bases on one bar = one trade): the
                        # family lends them less, so they must nearly stand alone
+MIN_PATTERN_EDGE = 0.08  # minimum economic edge in ATR over matched placebo after execution friction
 EXPIRY = 40            # bars a pattern trade may last
 PLACEBO_K = 20
 

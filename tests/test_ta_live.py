@@ -44,6 +44,14 @@ def test_suspension_needs_thirty_events_below_drift():
     assert not live.suspended([True] * 20 + [False] * 10, 0.5)
 
 
+def test_pooled_suspension_suspends_bad_candles_but_never_trend_systems():
+    bad = [False] * 22 + [True] * 10
+    good = [True] * 20 + [False] * 12
+    assert live.pooled_suspended(bad, "cdl_harami_trend_short")
+    assert not live.pooled_suspended(good, "cdl_outside_bar_counter_long")
+    assert not live.pooled_suspended(bad, "trend_donchian_55_20")
+
+
 def test_proven_events_empty_before_any_scan(db):
     assert live.proven_events(db) == {}
 
