@@ -144,8 +144,6 @@ async def _lifespan(_app):
 
 
 app = FastAPI(title="Atratus", lifespan=_lifespan)
-# Fast gzip (level 4 vs default 9 cuts 1 MB HTML compression CPU by ~4-5x)
-app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=4)
 
 _CACHED_HTML_PATHS = frozenset({
     "/", "/today", "/sessions", "/rl", "/intraday", "/hybrid",
@@ -179,7 +177,12 @@ async def _html_page_cache_middleware(request: Request, call_next):
         if hit is not None and (now - hit[0]) < _HTML_CACHE_TTL:
             return HTMLResponse(content=hit[1], media_type="text/html; charset=utf-8")
         resp = await call_next(request)
-        if resp.status_code == 200 and "text/html" in (resp.headers.get("content-type") or ""):
+        has_encoding = any(k.lower() == "content-encoding" for k in resp.headers)
+        if (
+            resp.status_code == 200
+            and not has_encoding
+            and "text/html" in (resp.headers.get("content-type") or "")
+        ):
             body = b""
             async for chunk in resp.body_iterator:
                 body += chunk
@@ -192,6 +195,12 @@ async def _html_page_cache_middleware(request: Request, call_next):
             return HTMLResponse(content=body, status_code=resp.status_code, headers=headers)
         return resp
     return await call_next(request)
+
+
+# Register GZipMiddleware AFTER the HTML cache middleware so GZip is the OUTER
+# layer: _html_page_cache_middleware always caches uncompressed UTF-8 HTML and
+# GZipMiddleware compresses on the wire with the proper Content-Encoding header.
+app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=4)
 
 
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))

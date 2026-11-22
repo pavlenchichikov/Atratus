@@ -2353,3 +2353,26 @@ def test_asset_signal_journal_shows_session_ranks_and_timing(client, monkeypatch
         assert expected in journal, f"missing {expected} in signal journal"
     for obsolete in ("<th>CB</th>", "<th>LSTM</th>", "<th>TF</th>", "<th>TCN</th>"):
         assert obsolete not in journal, f"obsolete {obsolete} still in signal journal"
+
+
+def test_html_page_cache_never_stores_gzipped_bytes(client, monkeypatch):
+    """GZipMiddleware must wrap _html_page_cache_middleware (outer), never sit
+    inside it — otherwise cached gzip bytes get served without Content-Encoding."""
+    import webapp
+
+    webapp._HTML_CACHE.clear()
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    try:
+        r1 = client.get("/", headers={"Accept-Encoding": "gzip"})
+        r2 = client.get("/", headers={"Accept-Encoding": "gzip"})
+        r3 = client.get("/", headers={"Accept-Encoding": "identity"})
+    finally:
+        webapp._HTML_CACHE.clear()
+
+    for r in (r1, r2, r3):
+        assert r.status_code == 200
+        assert not r.content.startswith(b"\x1f\x8b")
+        assert "<!doctype html>" in r.text.lower() or "<html" in r.text.lower()
+    assert r1.headers.get("content-encoding") == "gzip"
+    assert r2.headers.get("content-encoding") == "gzip"
+    assert "content-encoding" not in r3.headers
