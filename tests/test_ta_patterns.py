@@ -25,7 +25,7 @@ def _legs(points, step=1.0):
 
 def test_registry_has_the_wave_three_patterns():
     fams = [s.family for s in signals.SIGNALS.values()]
-    assert fams.count("pattern") == 17 + 168 and fams.count("harmonic") == 4  # 17 shapes + 21 x 2 modes x 2 sides x (plain, volume)
+    assert fams.count("pattern") == 21 + 216 and fams.count("harmonic") == 6  # 21 shapes + 27 x 2 modes x 2 sides x (plain, volume)
 
 
 def test_a_head_and_shoulders_fires_short_on_the_neckline_break():
@@ -111,3 +111,19 @@ def test_one_wide_bar_is_never_both_the_high_and_the_low_swing():
     idx = pd.bdate_range("2020-01-01", periods=n)
     pts = zigzag(pd.Series(h, idx), pd.Series(lo, idx), pd.Series(c, idx))
     assert all(a["i"] != b["i"] for a, b in pairwise(pts))
+
+
+def test_new_shapes_and_harmonics_are_visible_in_found_for():
+    from core.ta import found
+    # Bearish Quasimodo: H(120) -> L(105) -> HH(130) -> LL(95) -> LH(120) -> break below 105
+    path_qm = [100] * 40 + _legs([100, 120, 105, 130, 95, 120, 92])
+    d_qm = _frame(path_qm)
+    geo_qm = []
+    out_qm = patterns.swing_shapes(d_qm, geometry=geo_qm)
+    assert (out_qm["quasimodo"] == -1).sum() == 1
+    assert any(f["name"] == "quasimodo" for f in found.found_for(d_qm, True, 200))
+
+    # Bullish AB=CD is no longer dropped by found_for (entry != stop)
+    path_ab = [130] * 40 + _legs([130, 100, 118, 88, 110])
+    d_ab = _frame(path_ab)
+    assert any(f["name"] == "abcd" for f in found.found_for(d_ab, True, 200))

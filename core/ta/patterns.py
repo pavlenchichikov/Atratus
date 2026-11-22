@@ -13,18 +13,20 @@ HARMONICS = {   # (AB/XA range, BC/AB range, AD/XA range)
     "harmonic_bat": ((0.382, 0.5), (0.382, 0.886), (0.836, 0.936)),
     "harmonic_butterfly": ((0.736, 0.836), (0.382, 0.886), (1.27, 1.618)),
     "harmonic_crab": ((0.382, 0.618), (0.382, 0.886), (1.568, 1.668)),
+    "harmonic_shark": ((0.382, 0.618), (1.13, 1.618), (0.886, 1.13)),
+    "harmonic_cypher": ((0.382, 0.618), (1.13, 1.414), (0.736, 0.836)),
 }
 SHAPES = ("head_shoulders", "double_top_bottom", "triple_top_bottom", "triangle_ascending",
           "triangle_descending", "triangle_symmetric", "wedge", "rectangle", "broadening",
-          "cup_handle", "channel", "diamond", "v_turn", "rounding", "island", "flag", "abcd",
-          *HARMONICS)
+          "cup_handle", "channel", "diamond", "v_turn", "rounding", "island", "flag",
+          "pennant", "three_drives", "wolfe", "quasimodo", "abcd", *HARMONICS)
 # drawing in the web UI: the pivots that form each shape and how to join them ("rails": a
 # line through the highs and one through the lows; "zigzag": pivot to pivot)
 PIVOTS = {"head_shoulders": 5, "triple_top_bottom": 5, "diamond": 6, "v_turn": 2, "double_top_bottom": 3,
           "triangle_ascending": 4, "triangle_descending": 4, "triangle_symmetric": 4, "wedge": 4,
-          "rectangle": 4, "broadening": 4, "cup_handle": 4}
+          "rectangle": 4, "broadening": 4, "cup_handle": 4, "three_drives": 6, "wolfe": 5, "quasimodo": 5}
 RAILS = {"triangle_ascending", "triangle_descending", "triangle_symmetric", "wedge", "rectangle",
-         "broadening", "channel"}
+         "broadening", "channel", "pennant"}
 V_BARS, V_DEPTH = 10, 4.0      # a V: a swing of >= 4 ATR within 10 bars, then a break back
 ROUND_W, ROUND_R2 = 60, 0.8    # a rounding bottom/top: a 60-bar parabola that fits (R2 >= 0.8)
 ISLAND_MAX = 10                # an island: at most 10 bars between the two gaps
@@ -90,13 +92,45 @@ def swing_shapes(d, geometry=None):
         if len(s) >= 5:
             a, b, c, e, f = p[-5:]                    # H L H L H  or  L H L H L
             if kinds.endswith("HLHLH") and c > a + tol and c > f + tol and _near(a, f, 2 * tol):
-                fire("head_shoulders", None, min(b, e), long_ok=False)
+                neck_lo = min(b, e) if _near(b, e, tol) else (e if abs(e - b) <= 0.45 * (c - min(b, e)) else min(b, e))
+                fire("head_shoulders", None, neck_lo, long_ok=False)
             if kinds.endswith("LHLHL") and c < a - tol and c < f - tol and _near(a, f, 2 * tol):
-                fire("head_shoulders", max(b, e), None, short_ok=False)
+                neck_hi = max(b, e) if _near(b, e, tol) else (e if abs(e - b) <= 0.45 * (max(b, e) - c) else max(b, e))
+                fire("head_shoulders", neck_hi, None, short_ok=False)
             if kinds.endswith("HLHLH") and _near(a, c, tol) and _near(c, f, tol):
                 fire("triple_top_bottom", None, min(b, e), long_ok=False)
             if kinds.endswith("LHLHL") and _near(a, c, tol) and _near(c, f, tol):
                 fire("triple_top_bottom", max(b, e), None, short_ok=False)
+            # Quasimodo (Over-and-Under): H-L-HH-LL-LH (short) or L-H-LL-HH-HL (long)
+            if (kinds.endswith("HLHLH") and c > a + tol and e < b - tol
+                    and _near(f, a, 1.2 * tol) and f < c - tol):
+                fire("quasimodo", None, b, height=c - e, long_ok=False)
+            if (kinds.endswith("LHLHL") and c < a - tol and e > b + tol
+                    and _near(f, a, 1.2 * tol) and f > c + tol):
+                fire("quasimodo", b, None, height=e - c, short_ok=False)
+            # Wolfe Wave (1-2-3-4-5 converging wedge reversal towards 1-4 ray)
+            if (kinds.endswith("LHLHL") and c < a - tol and f < c - tol
+                    and e < b - tol and a < e < b and (b - e) > (a - c) * 0.3
+                    and ("wolfe", conf) not in seen):
+                out["wolfe"][conf] = 1
+                seen.add(("wolfe", conf))
+                if geometry is not None:
+                    entry_w = float(close[conf]) if close[conf] != float(f) else float(f + 0.25 * A[conf])
+                    tgt_w = float(max(e, entry_w + abs(e - f)))
+                    geometry.append({"name": "wolfe", "bar": conf, "side": 1, "level": entry_w,
+                                     "stop": float(f), "target": tgt_w,
+                                     **_drawing("wolfe", s[-5:])})
+            if (kinds.endswith("HLHLH") and c > a + tol and f > c + tol
+                    and e > b + tol and b < e < a and (e - b) > (c - a) * 0.3
+                    and ("wolfe", conf) not in seen):
+                out["wolfe"][conf] = -1
+                seen.add(("wolfe", conf))
+                if geometry is not None:
+                    entry_w = float(close[conf]) if close[conf] != float(f) else float(f - 0.25 * A[conf])
+                    tgt_w = float(min(e, entry_w - abs(f - e)))
+                    geometry.append({"name": "wolfe", "bar": conf, "side": -1, "level": entry_w,
+                                     "stop": float(f), "target": tgt_w,
+                                     **_drawing("wolfe", s[-5:])})
             x_, a_, b_, c_, d_ = p[-5:]
             xa, ab, bc, ad = abs(a_ - x_), abs(b_ - a_), abs(c_ - b_), abs(d_ - a_)
             if xa > 0 and ab > 0:
@@ -107,9 +141,13 @@ def swing_shapes(d, geometry=None):
                         out[name][conf] = side
                         if geometry is not None and (name, conf) not in seen:
                             seen.add((name, conf))
-                            # stop beyond D, target the classic 0.618 retracement of AD
-                            geometry.append({"name": name, "bar": conf, "side": side, "level": float(d_),
-                                             "stop": float(d_), "target": float(d_ + side * 0.618 * ad),
+                            # stop beyond D, entry at confirmation close, target 0.618 retracement of AD
+                            entry_h = float(close[conf]) if close[conf] != float(d_) else float(d_ + side * 0.25 * A[conf])
+                            tgt_h = float(d_ + side * 0.618 * ad)
+                            if side * (tgt_h - entry_h) < 0.25 * A[conf]:
+                                tgt_h = float(entry_h + side * max(0.618 * ad, 0.5 * A[conf]))
+                            geometry.append({"name": name, "bar": conf, "side": side, "level": entry_h,
+                                             "stop": float(d_), "target": tgt_h,
                                              **_drawing(name, s[-5:])})
             if len(s) >= 6 and kinds[-6:] in ("HLHLHL", "LHLHLH"):
                 six = s[-6:]
@@ -117,6 +155,38 @@ def swing_shapes(d, geometry=None):
                 ls6 = [x["price"] for x in six if x["kind"] == "L"]
                 if (hs6[1] > max(hs6[0], hs6[2]) + tol and ls6[1] < min(ls6[0], ls6[2]) - tol):
                     fire("diamond", hs6[2], ls6[2], height=max(hs6) - min(ls6))   # widening, then narrowing
+                # Three Drives (3 symmetric drives with fib extensions 1.13..1.786)
+                p6 = [x["price"] for x in six]
+                if kinds[-6:] == "LHLHLH" and ("three_drives", conf) not in seen:
+                    d1, c1, d2, c2, d3 = p6[1], p6[2], p6[3], p6[4], p6[5]
+                    leg1, leg2 = d1 - c1, d2 - c2
+                    if (d2 > d1 + tol and d3 > d2 + tol and leg1 > 0 and leg2 > 0
+                            and _near(leg1, leg2, 1.5 * tol)
+                            and 1.13 <= (d2 - c1) / leg1 <= 1.786
+                            and 1.13 <= (d3 - c2) / leg2 <= 1.786):
+                        out["three_drives"][conf] = -1
+                        seen.add(("three_drives", conf))
+                        if geometry is not None:
+                            entry_td = float(close[conf]) if close[conf] != float(d3) else float(d3 - 0.25 * A[conf])
+                            tgt_td = float(min(c2, entry_td - 0.618 * (d3 - p6[0])))
+                            geometry.append({"name": "three_drives", "bar": conf, "side": -1, "level": entry_td,
+                                             "stop": float(d3), "target": tgt_td,
+                                             **_drawing("three_drives", six)})
+                elif kinds[-6:] == "HLHLHL" and ("three_drives", conf) not in seen:
+                    d1, c1, d2, c2, d3 = p6[1], p6[2], p6[3], p6[4], p6[5]
+                    leg1, leg2 = c1 - d1, c2 - d2
+                    if (d2 < d1 - tol and d3 < d2 - tol and leg1 > 0 and leg2 > 0
+                            and _near(leg1, leg2, 1.5 * tol)
+                            and 1.13 <= (c1 - d2) / leg1 <= 1.786
+                            and 1.13 <= (c2 - d3) / leg2 <= 1.786):
+                        out["three_drives"][conf] = 1
+                        seen.add(("three_drives", conf))
+                        if geometry is not None:
+                            entry_td = float(close[conf]) if close[conf] != float(d3) else float(d3 + 0.25 * A[conf])
+                            tgt_td = float(max(c2, entry_td + 0.618 * (p6[0] - d3)))
+                            geometry.append({"name": "three_drives", "bar": conf, "side": 1, "level": entry_td,
+                                             "stop": float(d3), "target": tgt_td,
+                                             **_drawing("three_drives", six)})
         if len(s) >= 4:
             pa, pb, pc, pd_ = p[-4:]
             ab_, bc_, cd_ = abs(pb - pa), abs(pc - pb), abs(pd_ - pc)
@@ -127,8 +197,13 @@ def swing_shapes(d, geometry=None):
                 out["abcd"][conf] = side
                 seen.add(("abcd", conf))
                 if geometry is not None:
-                    geometry.append({"name": "abcd", "bar": conf, "side": side, "level": float(pd_),
-                                     "stop": float(pd_), "target": float(pd_ + side * 0.618 * abs(pd_ - pa)),
+                    entry_ab = float(close[conf]) if close[conf] != float(pd_) else float(pd_ + side * 0.25 * A[conf])
+                    span_ab = abs(pd_ - pa)
+                    tgt_ab = float(pd_ + side * 0.618 * span_ab)
+                    if side * (tgt_ab - entry_ab) < 0.25 * A[conf]:
+                        tgt_ab = float(entry_ab + side * max(0.618 * span_ab, 0.5 * A[conf]))
+                    geometry.append({"name": "abcd", "bar": conf, "side": side, "level": entry_ab,
+                                     "stop": float(pd_), "target": tgt_ab,
                                      **_drawing("abcd", s[-4:])})
         if len(s) >= 2:
             x0, x1 = s[-2], s[-1]
@@ -175,10 +250,18 @@ def swing_shapes(d, geometry=None):
                 if (kinds.endswith("HLHL") and _near(h1, h2, tol) and h1 - l1 >= 3 * A[conf]
                         and l2 > l1 + 0.5 * (h1 - l1)):
                     fire("cup_handle", max(h1, h2), None, short_ok=False)
+                elif len(s) >= 6 and kinds.endswith("HLHLHL"):
+                    h0, l0 = s[-6]["price"], min(s[-5]["price"], s[-3]["price"])
+                    if (_near(h0, h2, 1.5 * tol) and h2 - l0 >= 3 * A[conf]
+                            and l2 > l0 + 0.5 * (h2 - l0)):
+                        fire("cup_handle", max(h0, h2), None,
+                             s=[s[-6], s[-5] if s[-5]["price"] <= s[-3]["price"] else s[-3], s[-2], s[-1]],
+                             height=h2 - l0, short_ok=False)
     _one_per_move(out["channel"], "channel", geometry)
     _rounding(d, out["rounding"], A, geometry)
     _island(d, out["island"], A, geometry)
     out["flag"] = flag(d, geometry=geometry, A=A)
+    out["pennant"] = pennant(d, geometry=geometry, A=A)
     return out
 
 
@@ -237,36 +320,38 @@ def _rounding(d, out, A, geometry):
     40%, depth >= 3 ATR) fires on the first close beyond its rim (the extreme of its first
     10 bars). Stop at the bowl's extreme, target the depth again beyond the rim."""
     c = d.close.to_numpy(dtype=float)
-    n, w = len(c), ROUND_W
-    if n <= w + 1:
-        return
-    x = np.linspace(-1, 1, w)
-    X = np.c_[np.ones(w), x, x * x]
-    win = np.lib.stride_tricks.sliding_window_view(c, w)[:-1]     # row j = bars j .. j+w-1
-    coef = win @ np.linalg.pinv(X).T
-    fit = coef @ X.T
-    ss = ((win - win.mean(axis=1, keepdims=True)) ** 2).sum(axis=1)
-    r2 = 1 - ((win - fit) ** 2).sum(axis=1) / np.where(ss > 0, ss, np.nan)
-    last = -w
-    for j in range(len(win)):
-        t = j + w
-        a2, a1 = coef[j, 2], coef[j, 1]
-        if t - last < w or not r2[j] >= ROUND_R2 or a2 == 0 or abs(-a1 / (2 * a2)) > 0.4:
+    n = len(c)
+    last = -ROUND_W
+    for w, r2_min in ((ROUND_W, ROUND_R2), (40, 0.78), (85, 0.78)):
+        if n <= w + 1:
             continue
-        if not A[t - 1] > 0:
-            continue
-        side = 1 if a2 > 0 else -1
-        rim = win[j, :10].max() if side > 0 else win[j, :10].min()
-        ext = win[j].min() if side > 0 else win[j].max()
-        if side * (rim - ext) < 3 * A[t - 1]:
-            continue
-        if side * (c[t] - rim) > 0 and side * (c[t - 1] - rim) <= 0:
-            out[t], last = side, t
-            if geometry is not None:
-                ks = np.linspace(0, w - 1, 9).astype(int)       # the fitted bowl, for drawing
-                geometry.append({"name": "rounding", "bar": t, "side": side, "level": float(rim),
-                                 "stop": float(ext), "target": float(rim + (rim - ext)),
-                                 "points": [[int(j + k), float(fit[j, k]), ""] for k in ks], "draw": "curve"})
+        x = np.linspace(-1, 1, w)
+        X = np.c_[np.ones(w), x, x * x]
+        win = np.lib.stride_tricks.sliding_window_view(c, w)[:-1]     # row j = bars j .. j+w-1
+        coef = win @ np.linalg.pinv(X).T
+        fit = coef @ X.T
+        ss = ((win - win.mean(axis=1, keepdims=True)) ** 2).sum(axis=1)
+        r2 = 1 - ((win - fit) ** 2).sum(axis=1) / np.where(ss > 0, ss, np.nan)
+        rim_span = max(6, w // 6)
+        for j in range(len(win)):
+            t = j + w
+            a2, a1 = coef[j, 2], coef[j, 1]
+            if out[t] != 0 or abs(t - last) < 40 or not r2[j] >= r2_min or a2 == 0 or abs(-a1 / (2 * a2)) > 0.4:
+                continue
+            if not A[t - 1] > 0:
+                continue
+            side = 1 if a2 > 0 else -1
+            rim = win[j, :rim_span].max() if side > 0 else win[j, :rim_span].min()
+            ext = win[j].min() if side > 0 else win[j].max()
+            if side * (rim - ext) < 3 * A[t - 1]:
+                continue
+            if side * (c[t] - rim) > 0 and side * (c[t - 1] - rim) <= 0:
+                out[t], last = side, t
+                if geometry is not None:
+                    ks = np.linspace(0, w - 1, 9).astype(int)       # the fitted bowl, for drawing
+                    geometry.append({"name": "rounding", "bar": t, "side": side, "level": float(rim),
+                                     "stop": float(ext), "target": float(rim + (rim - ext)),
+                                     "points": [[int(j + k), float(fit[j, k]), ""] for k in ks], "draw": "curve"})
 
 
 def _island(d, out, A, geometry):
@@ -343,4 +428,49 @@ def flag(d, impulse_bars=10, pause_bars=5, geometry=None, A=None):
                              "stop": float(stop), "target": float(level + side * abs(imp)),
                              "points": [[int(a0), float(c[a0]), ""], [int(p0 - 1), float(c[p0 - 1]), ""]],
                              "draw": "zigzag", "box": [int(p0), int(p1), float(lo_p), float(hi_p)]})
+    return out
+
+
+def pennant(d, impulse_bars=10, pause_bars=6, geometry=None, A=None):
+    """Impulse of >= 3 ATR within `impulse_bars`, followed by a converging `pause_bars`
+    consolidation triangle (second half range narrower than first half, lower highs and
+    higher lows); fires on the first close beyond the converging pause in the impulse's
+    direction. Stop at the opposite side of the pennant, target one pole length."""
+    c, h, lo = (d[k].to_numpy(dtype=float) for k in ("close", "high", "low"))
+    A = atr(d.high, d.low, d.close).to_numpy() if A is None else A
+    out = np.zeros(len(c), dtype="int8")
+    t0 = impulse_bars + pause_bars
+    half = pause_bars // 2
+    last = {1: -10 ** 9, -1: -10 ** 9}
+    for t in range(t0, len(c)):
+        if np.isnan(A[t - pause_bars - 1]):
+            continue
+        p0, pm, p1 = t - pause_bars, t - half, t - 1
+        imp = c[p0 - 1] - c[p0 - 1 - impulse_bars]
+        hi1, lo1 = h[p0:pm].max(), lo[p0:pm].min()
+        hi2, lo2 = h[pm:p1 + 1].max(), lo[pm:p1 + 1].min()
+        hi_p, lo_p = max(hi1, hi2), min(lo1, lo2)
+        if abs(imp) < 3 * A[p0 - 1] or (hi_p - lo_p) > 0.5 * abs(imp):
+            continue
+        if not (hi2 <= hi1 and lo2 >= lo1 and (hi2 - lo2) < 0.8 * max(hi1 - lo1, 1e-9)):
+            continue
+        if imp > 0 and c[t] > hi2 and c[t - 1] <= hi2 and t - last[1] > t0:
+            out[t] = 1
+        elif imp < 0 and c[t] < lo2 and c[t - 1] >= lo2 and t - last[-1] > t0:
+            out[t] = -1
+        else:
+            continue
+        last[int(out[t])] = t
+        if geometry is not None:
+            side = int(out[t])
+            level, stop = (hi2, lo2) if side > 0 else (lo2, hi2)
+            ih1 = int(p0 + np.argmax(h[p0:pm]))
+            il1 = int(p0 + np.argmin(lo[p0:pm]))
+            ih2 = int(pm + np.argmax(h[pm:p1 + 1]))
+            il2 = int(pm + np.argmin(lo[pm:p1 + 1]))
+            pts = sorted([[ih1, float(h[ih1]), "H"], [il1, float(lo[il1]), "L"],
+                          [ih2, float(h[ih2]), "H"], [il2, float(lo[il2]), "L"]], key=lambda x: x[0])
+            geometry.append({"name": "pennant", "bar": t, "side": side, "level": float(level),
+                             "stop": float(stop), "target": float(level + side * abs(imp)),
+                             "points": pts, "draw": "rails"})
     return out

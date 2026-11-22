@@ -14,9 +14,12 @@ LABELS = {
     "cup_handle": "Cup and handle", "channel": "Channel (parallel rails) breakout",
     "diamond": "Diamond", "v_turn": "V-turn", "rounding": "Rounding bottom / top",
     "island": "Island reversal", "flag": "Flag / pennant after an impulse",
+    "pennant": "Pennant (converging impulse triangle)", "three_drives": "Three drives",
+    "wolfe": "Wolfe wave", "quasimodo": "Quasimodo (over-and-under)",
     "abcd": "AB = CD",
     "harmonic_gartley": "Gartley", "harmonic_bat": "Bat",
     "harmonic_butterfly": "Butterfly", "harmonic_crab": "Crab",
+    "harmonic_shark": "Shark", "harmonic_cypher": "Cypher",
 }
 
 
