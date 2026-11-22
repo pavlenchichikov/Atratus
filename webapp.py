@@ -813,8 +813,8 @@ _TODAY_ORDER = {"ENTER LONG": 0, "ENTER SHORT": 0, "EXIT": 1, "HOLD": 2}
 
 
 @app.get("/today", response_class=HTMLResponse)
-def today_page(request: Request, cat: str = "all", actionable: int = 0,
-               proven_ta: int = 0, rl_only: int = 0):
+def today_page(request: Request, cat: str = "all", source: str = "all",
+               actionable: int = 0, proven_ta: int = 0, rl_only: int = 0):
     """Every asset's recommendation on one sheet, actionable rows first."""
     from core import recommendation
     tickets = [dict(t) for t in (dashboard.recommendations() or {}).values()]
@@ -824,8 +824,17 @@ def today_page(request: Request, cat: str = "all", actionable: int = 0,
         t["rl"] = rl_map.get(t["asset"]) or t.get("rl")
         leans = ((t.get("raw") or {}).get("timing_action") or "").startswith("ENTER")
         t["rank"] = _TODAY_ORDER.get(t["headline"], 3 if leans else 4)
+    source_counts = {
+        "actionable": sum(1 for t in tickets if t["rank"] < 3),
+        "session_policy": sum(1 for t in tickets if t.get("source_tag") == "session_policy"),
+        "rl_suite": sum(1 for t in tickets if t.get("source_tag") == "rl_suite"),
+        "multi_factor": sum(1 for t in tickets if t.get("source_tag") == "multi_factor"),
+        "ta": sum(1 for t in tickets if t.get("source_tag") == "ta"),
+    }
     if cat != "all":
         tickets = [t for t in tickets if t["cat"] == cat]
+    if source in ("session_policy", "rl_suite", "multi_factor", "ta", "timing"):
+        tickets = [t for t in tickets if t.get("source_tag") == source]
     if actionable:
         tickets = [t for t in tickets if t["rank"] < 3]
     if rl_only:
@@ -843,8 +852,10 @@ def today_page(request: Request, cat: str = "all", actionable: int = 0,
         bar = last.get(t["asset"])
         t["now"] = recommendation.intraday_state(t, [bar]) if bar else None
     return templates.TemplateResponse(request, "today.html", {
-        "tickets": tickets, "cat": cat, "actionable": actionable, "proven_ta": proven_ta,
-        "rl_only": rl_only, "rl_status": dashboard.rl_status(),
+        "tickets": tickets, "cat": cat, "source": source,
+        "source_counts": source_counts, "actionable": actionable,
+        "proven_ta": proven_ta, "rl_only": rl_only,
+        "rl_status": dashboard.rl_status(),
         "cats": sorted({radar_category(a) for a in FULL_ASSET_MAP}),
         "breadth": _breadth_rows()})
 

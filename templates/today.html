@@ -9,6 +9,13 @@
       <option value="all" {% if cat == 'all' %}selected{% endif %}>All classes</option>
       {% for c in cats %}<option value="{{ c }}" {% if cat == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
     </select>
+    <select name="source" onchange="this.form.submit()">
+      <option value="all" {% if (source or 'all') == 'all' %}selected{% endif %}>All engines</option>
+      <option value="session_policy" {% if source == 'session_policy' %}selected{% endif %}>Session Policy</option>
+      <option value="rl_suite" {% if source == 'rl_suite' %}selected{% endif %}>Universal RL</option>
+      <option value="multi_factor" {% if source == 'multi_factor' %}selected{% endif %}>Multi-Factor (Session · Hybrid · Guru · Analyst)</option>
+      <option value="ta" {% if source == 'ta' %}selected{% endif %}>Proven TA</option>
+    </select>
     <label><input type="checkbox" name="actionable" value="1" {% if actionable %}checked{% endif %}
       onchange="this.form.submit()"> actionable only</label>
     <label><input type="checkbox" name="proven_ta" value="1" {% if proven_ta %}checked{% endif %}
@@ -16,9 +23,40 @@
     <label><input type="checkbox" name="rl_only" value="1" {% if rl_only %}checked{% endif %}
       onchange="this.form.submit()"> RL actionable</label>
     <a class="fbtn" href="/rl">RL Hub</a>
+    <a class="fbtn" href="/sessions">Sessions</a>
     <input type="search" id="today-search" placeholder="Find asset..." autocomplete="off" spellcheck="false">
   </form>
 </div>
+
+{% if source_counts %}
+<div class="statgrid fade">
+  <div class="stat">
+    <span class="stat-label">Actionable today</span>
+    <span class="stat-value"><em class="t-buy">{{ source_counts.actionable }}</em></span>
+    <span class="stat-sub">ENTER / HOLD / EXIT across all engines</span>
+  </div>
+  <div class="stat">
+    <span class="stat-label">Session Policy</span>
+    <span class="stat-value">{{ source_counts.session_policy }}</span>
+    <span class="stat-sub">held-out gated session timing</span>
+  </div>
+  <div class="stat">
+    <span class="stat-label">Universal RL</span>
+    <span class="stat-value">{{ source_counts.rl_suite }}</span>
+    <span class="stat-sub">DPG + Double-IQL + 1H Snell stopping</span>
+  </div>
+  <div class="stat">
+    <span class="stat-label">Multi-Factor</span>
+    <span class="stat-value">{{ source_counts.multi_factor }}</span>
+    <span class="stat-sub">Session · Hybrid 5d · Guru · Analyst</span>
+  </div>
+  <div class="stat">
+    <span class="stat-label">Proven TA</span>
+    <span class="stat-value">{{ source_counts.ta }}</span>
+    <span class="stat-sub">FDR-passing 196-indicator library</span>
+  </div>
+</div>
+{% endif %}
 
 {% if breadth %}
 <section class="panel fade">
@@ -41,7 +79,7 @@
 <section class="panel fade">
   {% if tickets %}
   <table class="grid">
-    <thead><tr><th>Asset</th><th>Recommendation</th><th>RL (DPG &middot; IQL &middot; 1H)</th><th>Models</th><th>TA</th><th>Entry record</th>
+    <thead><tr><th>Asset</th><th>Recommendation</th><th>RL (DPG &middot; IQL &middot; 1H)</th><th>Signals (Session &middot; Hybrid &middot; Guru &middot; Analyst)</th><th>Models</th><th>TA</th><th>Entry record</th>
       <th>Move / hold</th><th>Entry zone</th><th>Stop</th><th>Now</th><th>Date</th></tr></thead>
     <tbody>
     {% for t in tickets %}
@@ -50,6 +88,7 @@
         <td><b class="rec rec-{{ t.headline|replace(' ', '-')|lower }}">{{ t.headline }}</b>
           <div class="dim">{{ t.reason }}</div></td>
         <td class="mono">{% if t.rl %}<b class="{{ 't-buy' if t.rl.side > 0 else 't-sell' if t.rl.side < 0 else 'dim' }}">{{ t.rl.consensus }}</b><div class="dim">DPG {{ t.rl.dpg.action }} &middot; IQL {{ t.rl.iql.action }}{% if t.rl.intraday and t.rl.intraday.available and t.rl.side != 0 %} &middot; 1H {{ t.rl.intraday.decision }}{% endif %}</div>{% else %}-{% endif %}</td>
+        <td class="mono">{% if t.sources and t.sources.pillars %}{% for p in t.sources.pillars %}<div class="{{ 't-buy' if p.side > 0 else 't-sell' if p.side < 0 else 'dim' }}">{{ p.label }}</div>{% endfor %}{% if t.sources.risk and t.sources.risk.veto %}<div class="t-sell">Risk veto</div>{% endif %}{% elif t.sources and t.sources.risk and t.sources.risk.veto %}<div class="t-sell">Risk veto</div>{% else %}-{% endif %}</td>
         <td class="mono">{{ t.raw.signal or '-' }}{% if t.raw.probability is not none %} {{ "%.2f"|format(t.raw.probability) }}{% endif %}</td>
         <td class="mono">{% if t.ta_counts %}{{ t.ta_counts.up }} up {{ t.ta_counts.down }} down{% if t.ta_counts.proven %} <b>({{ t.ta_counts.proven }} proven)</b>{% endif %}{% else %}-{% endif %}</td>
         <td class="mono">{% if t.record.hit is not none %}{{ "%.0f"|format(t.record.hit * 100) }}% (n={{ t.record.n }}{% if t.record.pooled %}, all assets{% endif %}){% else %}-{% endif %}{% if t.acc_needed %}<div class="dim">needs {{ "%.0f"|format(t.acc_needed * 100) }}%</div>{% endif %}</td>
@@ -66,12 +105,10 @@
   {% else %}
   <p class="empty">No recommendations yet: the journal is empty or still being read.</p>
   {% endif %}
-  <p class="help">The headline is FLAT unless this asset's past ENTER decisions were right
-  often enough over the holding period to clear the break-even accuracy after costs
-  ("needs"). With fewer than 30 entries of its own, the record of all assets is used.
-  The RL column shows the universal RL consensus (DPG + DoubleIQL + Intraday 1H Stopping) across all assets.
-  The Models column is the raw call it was derived from. Now is where the last hourly
-  price stands against the entry zone and stop; refresh the hourly bars on the asset card.</p>
+  <p class="help">Today synthesizes all verified engines across the asset universe: held-out gated Session Timing Policy,
+  Universal RL Consensus (DPG + Double-IQL + 1H Snell stopping), Multi-Factor Confluence (Session Split day/overnight +
+  Hybrid 5d Rank + Guru Council Fundamentals + Independent Analyst), and FDR-proven Technical Analysis, guarded by
+  Vol-Forecast and Tail-Risk vetoes. The Signals column breaks down every active non-TA and TA pillar per asset.</p>
 </section>
 <script>
 // Filters the rows already on the page as you type; the class and checkbox filters still apply.

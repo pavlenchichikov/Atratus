@@ -23,7 +23,8 @@ import pandas as pd
 import config
 from core import policy_report as pr
 from core import sizing_policy as sp
-from core.features import compute_taleb_risk
+from core.features import tail_rank_series
+from core.levels import TALEB_HI
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE, "market.db")
@@ -90,7 +91,9 @@ def sizing_sizes(conn, thresholds, policy):
             (df["low"] - df["close"].shift()).abs(),
         ], axis=1).max(axis=1)
         df["atr"] = tr.rolling(14).mean() / (df["close"] + 1e-9)
-        df["taleb_hi"] = (compute_taleb_risk(df["close"]) > 0.7).fillna(False)
+        df["taleb_hi"] = (
+            tail_rank_series(df["close"], high=df.get("high"), low=df.get("low")) > TALEB_HI
+        ).fillna(False)
         cache[asset] = df
         return df
 
@@ -137,14 +140,14 @@ def lines(reports, recon, days_seen):
         out.append(head)
         out.append("                 %s" % r["what"])
     out += ["", "=== WHAT HAPPENED ON LIVE SIGNALS (%d trading days) ===" % days_seen,
-            "  %-9s %7s %7s %9s %8s %8s %7s"
+            "  %-14s %7s %7s %9s %8s %8s %7s"
             % ("arm", "assets", "rows", "profit%", "winrate", "sharpe", "trades")]
-    for name in ("emitted", "timing A", "timing B", "sizing"):
+    for name in ("session_timing", "emitted", "timing A", "timing B", "sizing"):
         a = recon.get(name) or {}
         if a.get("status") != "measured":
-            out.append("  %-9s %s" % (name, "no live decisions logged"))
+            out.append("  %-14s %s" % (name, "no live decisions logged"))
             continue
-        out.append("  %-9s %7d %7d %+9.3f %8.1f %8.3f %7d"
+        out.append("  %-14s %7d %7d %+9.3f %8.1f %8.3f %7d"
                    % (name, a["assets"], a["rows"], a["profit"], a["winrate"],
                       a["sharpe"], a["trades"]))
     out += ["",
@@ -257,6 +260,30 @@ def main():
               if fitted.get("params") else None)
     sizes = sizing_sizes(conn, thresholds, policy) if policy else None
     recon = pr.reconcile(rows, forex=forex_assets(), sizing=sizes)
+    try:
+        from core import session_timing as st_mod
+        st_sum = st_mod.summary(db_path=DB_PATH) or {}
+        st_tot = st_sum.get("total") or {}
+        st_assets = st_sum.get("assets") or {}
+        if st_tot.get("trades") or st_tot.get("held"):
+            tr_n = int(st_tot.get("trades") or 0)
+            wr = float((st_tot.get("trade_hit") if tr_n > 0 else st_tot.get("hit")) or 0.0) * 100.0
+            prof = float(st_tot.get("trade_bp") or st_tot.get("net_bp") or 0.0) / 100.0
+            ts = [float(m["t"]) for m in (st_sum.get("markets") or []) if m.get("t") is not None]
+            recon = {
+                "session_timing": {
+                    "status": "measured",
+                    "assets": len(st_assets),
+                    "rows": int(st_tot.get("held") or 0),
+                    "profit": prof,
+                    "winrate": wr,
+                    "sharpe": float(np.mean(ts)) if ts else 0.0,
+                    "trades": tr_n,
+                },
+                **recon,
+            }
+    except Exception:
+        pass
     buckets = accuracy_by_confidence(conn)
     reports = pr.reports()
     for line in lines(reports, recon, days_seen):

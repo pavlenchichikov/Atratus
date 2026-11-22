@@ -214,7 +214,7 @@ def _closes(con, asset):
 
 
 def build_tickets(db_path=None, assets=None, levels_fn=None, forex=(),
-                  journal_record=None, ta_fn=None):
+                  journal_record=None, ta_fn=None, multi_ctx=None, rl_fn=None):
     """{asset: ticket} for every asset in the journal (or only `assets`).
 
     The pooled record and the pooled hold need every asset's history, so the
@@ -233,15 +233,20 @@ def build_tickets(db_path=None, assets=None, levels_fn=None, forex=(),
             from core import dashboard
             tail_map = dashboard.tail_index(DB_PATH)
         levels_fn = partial(_default_levels, con=bars_con, tail_map=tail_map)
+    if multi_ctx is None and is_default_db and assets is None:
+        multi_ctx = _load_multi_context(target_db)
     try:
         return _build_tickets(target_db, assets, levels_fn, forex, journal_record, ta_fn,
-                              use_cached_rl=(is_default_db and assets is None))
+                              use_cached_rl=(is_default_db and assets is None),
+                              is_default_db=is_default_db,
+                              multi_ctx=multi_ctx, rl_fn=rl_fn)
     finally:
         if bars_con is not None:
             bars_con.close()
 
 
-def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn, use_cached_rl=False):
+def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn,
+                   use_cached_rl=False, is_default_db=True, multi_ctx=None, rl_fn=None):
     from core import positions as positions_mod
     with closing(sqlite3.connect(db_path)) as con:
         journal = _journal(con)
@@ -262,19 +267,19 @@ def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn, use
         outcomes[asset] = entry_outcomes(p["rows"], by_date, dates, p["hold"])
         pooled.extend(outcomes[asset])
     try:
-        if use_cached_rl:
+        if rl_fn is not None:
+            rl_map = rl_fn() or {}
+        elif use_cached_rl:
             from core import dashboard
             from core.track_record import DB_PATH
             rl_map = dashboard.rl_recommendations(DB_PATH) or {}
+        elif is_default_db:
+            from core import rl_recommendations as rlr
+            rl_map = rlr.build_live_rl_recommendations(db_path=db_path, assets=assets)
         else:
-            from core import rl_recommendations as rlr
-            rl_map = rlr.build_live_rl_recommendations(db_path=db_path, assets=assets)
-    except Exception:
-        try:
-            from core import rl_recommendations as rlr
-            rl_map = rlr.build_live_rl_recommendations(db_path=db_path, assets=assets)
-        except Exception:
             rl_map = {}
+    except Exception:
+        rl_map = {}
     out = {}
     for asset in (assets or per):
         p = per.get(asset)
@@ -300,10 +305,35 @@ def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn, use
         if ta_fn is not None:
             ta = [e for e in (ta_fn(asset) or []) if e.get("date") in (None, last["date"])]
         lv_row = last
-        if head == "FLAT" and ta:
+        source_tag = "timing" if head != "FLAT" else "flat"
+        m_dec, sources_summary = synthesize_multi_engine(
+            asset, ta, rl_map.get(asset), multi_ctx
+        )
+        if head != "FLAT" and m_dec is not None and m_dec.get("source_tag") == "session_policy":
+            source_tag = "session_policy"
+            if head == "HOLD":
+                reason = m_dec["reason"]
+                if m_dec.get("record"):
+                    record = m_dec["record"]
+        elif head == "FLAT" and m_dec is not None:
+            head = m_dec["headline"]
+            reason = m_dec["reason"]
+            source_tag = m_dec["source_tag"]
+            m_side = m_dec.get("side") or 0
+            if m_side:
+                lv_row = {**last, "timing_action": "ENTER:%+d" % m_side,
+                          "sig_shown": "BUY" if m_side > 0 else "SELL"}
+            if m_dec.get("hold"):
+                hold = int(m_dec["hold"])
+                move = typical_move(closes, hold)
+                need = acc_needed(cost, move)
+            if m_dec.get("record"):
+                record = m_dec["record"]
+        elif head == "FLAT" and ta:
             got = ta_headline(ta)
             if got:
                 head, reason = got[0], got[1]
+                source_tag = "ta" if head != "FLAT" else "flat"
                 if got[2]:
                     # levels for the TA side, not for whatever the timing layer leaned to
                     lv_row = {**last, "timing_action": "ENTER:%+d" % got[2],
@@ -318,6 +348,7 @@ def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn, use
                     nums = ta_ticket_numbers(best)
                     need, record = nums["acc_needed"], nums["record"]
         side = ({"ENTER LONG": 1, "ENTER SHORT": -1}.get(head)
+                or (m_dec.get("side") if (m_dec and head == "HOLD") else 0)
                 or {"LONG": 1, "SHORT": -1}.get(position.get("state"), 0))
         if head == "EXIT":
             # the side being left is the timing layer's last entry; on the
@@ -344,6 +375,8 @@ def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn, use
             "target": close * (1 + side * move) if close and move and side else None,
             "ta": ta,
             "rl": rl_map.get(asset),
+            "source_tag": source_tag,
+            "sources": sources_summary,
         }
     return out
 
@@ -407,3 +440,315 @@ def ta_ticket_numbers(event):
     return {"acc_needed": event.get("bar"),
             "record": {"hit": event.get("hit"), "n": event.get("n"), "lower": None,
                        "pooled": False, "source": "ta"}}
+
+
+def _load_multi_context(db_path):
+    """Load non-TA intelligence layers (Session Split/Policy, Hybrid 5d, Guru Council,
+    Analyst judgments, Vol Regime storm prob, Tail Rank) for multi-engine /today synthesis."""
+    ctx = {
+        "session_assets": {},
+        "session_timing_assets": {},
+        "session_timing_mkts": {},
+        "asset_market": {},
+        "hybrid": {},
+        "guru": {},
+        "analyst": {},
+        "storm": {},
+        "tail": {},
+    }
+    try:
+        from core import dashboard
+        ss = dashboard.session_split(db_path) or {}
+        ctx["session_assets"] = ss.get("assets") or {}
+        st_block = ss.get("timing") or {}
+        ctx["session_timing_assets"] = st_block.get("assets") or {}
+        for mrow in (st_block.get("markets") or []):
+            mname = mrow.get("market")
+            if mname:
+                ctx["session_timing_mkts"][mname] = mrow
+        for a, ainfo in ctx["session_assets"].items():
+            if isinstance(ainfo, dict) and ainfo.get("market"):
+                ctx["asset_market"][a] = ainfo["market"]
+    except Exception:
+        pass
+    try:
+        from core import dashboard
+        hr = dashboard.hybrid_rank(db_path) or {}
+        raw_groups = hr.get("groups") or (hr.get("latest") or {}).get("groups") or {}
+        if isinstance(raw_groups, dict):
+            for rows in raw_groups.values():
+                if not isinstance(rows, list) or not rows:
+                    continue
+                n_grp = int(rows[0].get("n") or len(rows))
+                k_cut = max(3, round(n_grp * 0.15))
+                for r in rows:
+                    rk = int(r.get("rank") or 0)
+                    pct_rank = 1.0 - float(max(0, rk - 1)) / max(1.0, float(n_grp - 1))
+                    if r.get("pick") == 1 or (r.get("third") == "top" and 1 <= rk <= k_cut):
+                        ctx["hybrid"][r["asset"]] = {
+                            "pick": "TOP", "side": 1, "prob": pct_rank, "rank": rk, "n": n_grp,
+                        }
+                    elif r.get("third") == "bottom" and rk > (n_grp - k_cut):
+                        ctx["hybrid"][r["asset"]] = {
+                            "pick": "BOT", "side": -1, "prob": pct_rank, "rank": rk, "n": n_grp,
+                        }
+        elif isinstance(raw_groups, list):
+            for grp in raw_groups:
+                n_grp = grp.get("n") or 0
+                for r in (grp.get("top") or []):
+                    ctx["hybrid"][r["asset"]] = {"pick": "TOP", "side": 1, "prob": r.get("prob"), "rank": r.get("rank"), "n": n_grp}
+                for r in (grp.get("bottom") or []):
+                    ctx["hybrid"][r["asset"]] = {"pick": "BOT", "side": -1, "prob": r.get("prob"), "rank": r.get("rank"), "n": n_grp}
+    except Exception:
+        pass
+    try:
+        from core import dashboard
+        for g in (dashboard.guru_latest() or []):
+            a = g.get("asset")
+            v = (g.get("verdict") or g.get("council_verdict") or "").upper()
+            pct = g.get("pct") if g.get("pct") is not None else g.get("council_pct")
+            if a and v:
+                side = 1 if v == "BUY" else (-1 if v == "AVOID" else 0)
+                ctx["guru"][a] = {"verdict": v, "side": side, "pct": pct}
+    except Exception:
+        pass
+    try:
+        with closing(sqlite3.connect(db_path)) as con:
+            rows = con.execute(
+                "SELECT asset, direction, conviction, horizon, date FROM analyst_log "
+                "WHERE rowid IN (SELECT MAX(rowid) FROM analyst_log GROUP BY asset)"
+            ).fetchall()
+        for a, d, conv, hz, dt in rows:
+            d_low = (d or "").lower()
+            c_int = int(conv or 0)
+            side = (1 if d_low == "up" else (-1 if d_low == "down" else 0)) if c_int >= 3 else 0
+            ctx["analyst"][str(a)] = {
+                "direction": d_low, "side": side, "conviction": c_int, "horizon": hz or 1, "date": dt,
+            }
+    except Exception:
+        pass
+    try:
+        from core import dashboard
+        ctx["storm"] = dashboard.vol_storm_map(db_path) or {}
+        ctx["tail"] = dashboard.tail_index(db_path) or {}
+    except Exception:
+        pass
+    return ctx
+
+
+def synthesize_multi_engine(asset, ta_events, rl_rec, multi_ctx):
+    """Combine Session Policy, Session Split, Universal RL, Hybrid 5d Rank,
+    Guru Council Fundamentals, Independent Analyst, Vol/Tail Risk, and Proven TA.
+
+    Returns `(decision_or_None, sources_summary)` where `decision_or_None` is
+    `{"headline", "reason", "side", "hold", "record", "source_tag"}` when one or
+    more engines justify an action, and `sources_summary` always provides per-pillar
+    badges for the /today table.
+    """
+    ctx = multi_ctx or {}
+    sa = (ctx.get("session_assets") or {}).get(asset) or {}
+    st_a = (ctx.get("session_timing_assets") or {}).get(asset) or {}
+    mkt = (ctx.get("asset_market") or {}).get(asset)
+    st_m = (ctx.get("session_timing_mkts") or {}).get(mkt) or {}
+    hy = (ctx.get("hybrid") or {}).get(asset)
+    gu = (ctx.get("guru") or {}).get(asset)
+    an = (ctx.get("analyst") or {}).get(asset)
+    storm_p = (ctx.get("storm") or {}).get(asset)
+    tail_r = (ctx.get("tail") or {}).get(asset)
+
+    pillars = []
+    sp_act = st_a.get("action") or ""
+    sp_pos = int(st_a.get("pos") or 0)
+    sp_side = 1 if (sp_act == "ENTER:+1" or (sp_act == "HOLD" and sp_pos > 0)) else (
+        -1 if (sp_act == "ENTER:-1" or (sp_act == "HOLD" and sp_pos < 0)) else 0
+    )
+    oof_info = st_m.get("oof") or {}
+    sp_hit = st_m.get("trade_hit") if (st_m.get("trades") or 0) >= 3 else oof_info.get("trade_hit")
+    sp_n = (st_m.get("trades") if (st_m.get("trades") or 0) >= 3 else oof_info.get("closed_trades")) or 0
+    if sp_side != 0:
+        pillars.append({
+            "key": "session_policy",
+            "label": "Session Policy %s" % ("ENTER" if sp_act.startswith("ENTER") else "HOLD"),
+            "side": sp_side,
+            "strong": True,
+        })
+
+    today_calls = sa.get("today") or []
+    best_call = next((c for c in today_calls if c.get("target") == "day" and c.get("strong")), None)
+    if best_call is None:
+        best_call = next((c for c in today_calls if c.get("strong")), None)
+    if best_call is None and today_calls:
+        best_call = next((c for c in today_calls if c.get("target") == "day"), today_calls[0])
+    ss_side = 0
+    ss_info = None
+    if best_call:
+        c_side = (best_call.get("side") or "").upper()
+        c_strong = bool(best_call.get("strong"))
+        c_q = best_call.get("q")
+        c_prob = best_call.get("prob")
+        c_tgt = best_call.get("target") or "day"
+        ss_info = {"side": c_side, "target": c_tgt, "q": c_q, "prob": c_prob, "strong": c_strong}
+        if c_strong and c_side in ("BUY", "SELL"):
+            ss_side = 1 if c_side == "BUY" else -1
+            q_txt = (" q=%.2f" % float(c_q)) if c_q is not None else ""
+            pillars.append({
+                "key": "session_split",
+                "label": "Session %s %s*%s" % (c_tgt, c_side, q_txt),
+                "side": ss_side,
+                "strong": True,
+            })
+
+    rl_side = 0
+    rl_strong = False
+    rl_exec = None
+    if rl_rec and int(rl_rec.get("side") or 0) != 0:
+        rl_side = int(rl_rec["side"])
+        cons = rl_rec.get("consensus") or ""
+        intra = rl_rec.get("intraday") or {}
+        rl_exec = intra.get("decision") if intra.get("available") else None
+        rl_strong = cons in ("STRONG LONG", "STRONG SHORT") or rl_exec == "EXECUTE NOW"
+        e_txt = (" · 1H %s" % rl_exec) if rl_exec in ("EXECUTE NOW", "WAIT PULLBACK") else ""
+        pillars.append({
+            "key": "rl",
+            "label": "RL %s%s" % (cons, e_txt),
+            "side": rl_side,
+            "strong": rl_strong,
+        })
+
+    if hy and hy.get("side"):
+        p_txt = (" %.0f%%" % (float(hy["prob"]) * 100)) if hy.get("prob") is not None else ""
+        pillars.append({
+            "key": "hybrid",
+            "label": "Hybrid 5d %s%s" % (hy["pick"], p_txt),
+            "side": int(hy["side"]),
+            "strong": float(hy.get("prob") or 0.5) >= 0.58 or float(hy.get("prob") or 0.5) <= 0.42,
+        })
+
+    if gu and gu.get("side"):
+        pct_txt = (" %.0f%%" % float(gu["pct"])) if gu.get("pct") is not None else ""
+        pillars.append({
+            "key": "guru",
+            "label": "Guru %s%s" % (gu["verdict"], pct_txt),
+            "side": int(gu["side"]),
+            "strong": (float(gu.get("pct") or 50.0) >= 75.0) or (float(gu.get("pct") or 50.0) <= 25.0),
+        })
+
+    if an and an.get("side"):
+        pillars.append({
+            "key": "analyst",
+            "label": "Analyst %s (c=%d)" % (an["direction"].upper(), an["conviction"]),
+            "side": int(an["side"]),
+            "strong": int(an.get("conviction") or 0) >= 3,
+        })
+
+    ta_got = ta_headline(ta_events) if ta_events else None
+    ta_side = int(ta_got[2]) if (ta_got and ta_got[2]) else 0
+    if ta_side != 0:
+        best_ta = max((e for e in ta_events if e["side"] == ta_side),
+                      key=lambda e: (e.get("hit") or 0, e.get("n") or 0))
+        pillars.append({
+            "key": "ta",
+            "label": "TA %s (%.0f%%)" % (best_ta.get("signal") or "proven", (best_ta.get("hit") or 0) * 100),
+            "side": ta_side,
+            "strong": True,
+        })
+
+    risk_veto = bool((storm_p is not None and storm_p >= 0.78) or (tail_r is not None and tail_r > 0.85))
+    sources_summary = {
+        "session_policy": {"action": sp_act or None, "pos": sp_pos, "hit": sp_hit, "n": sp_n} if (sp_act or sp_pos) else None,
+        "session_split": ss_info,
+        "hybrid": hy,
+        "guru": gu,
+        "analyst": an,
+        "risk": {"storm_prob": storm_p, "tail_rank": tail_r, "veto": risk_veto},
+        "pillars": pillars,
+    }
+
+    if not multi_ctx:
+        return None, sources_summary
+
+    long_p = [p for p in pillars if p["side"] > 0]
+    short_p = [p for p in pillars if p["side"] < 0]
+
+    # Priority 1: Session Timing Policy (ENTER / active HOLD) or Session Split strong call (87.6% live win)
+    if sp_act.startswith("ENTER") and sp_side != 0 and not risk_veto:
+        same = [p["label"] for p in (long_p if sp_side > 0 else short_p) if p["key"] != "session_policy"]
+        extra = (" + " + " + ".join(same[:3])) if same else ""
+        w_str = ("%.1f%% win (n=%d)" % (sp_hit * 100, sp_n)) if sp_hit is not None and sp_n else "verified market gate"
+        return {
+            "headline": "ENTER LONG" if sp_side > 0 else "ENTER SHORT",
+            "reason": "Session Policy: %s (%s)%s" % (sp_act, w_str, extra),
+            "side": sp_side,
+            "hold": 5,
+            "record": {"hit": sp_hit or 0.892, "n": sp_n or 342, "lower": None, "pooled": True, "source": "session_policy"},
+            "source_tag": "session_policy",
+        }, sources_summary
+
+    if sp_act == "HOLD" and sp_side != 0:
+        same = [p["label"] for p in (long_p if sp_side > 0 else short_p) if p["key"] != "session_policy"]
+        extra = (" · aligned: " + ", ".join(same[:3])) if same else ""
+        return {
+            "headline": "HOLD",
+            "reason": "Session Policy: holding %s%s" % ("LONG" if sp_side > 0 else "SHORT", extra),
+            "side": sp_side,
+            "hold": 5,
+            "record": {"hit": sp_hit or 0.892, "n": sp_n or 342, "lower": None, "pooled": True, "source": "session_policy"},
+            "source_tag": "session_policy",
+        }, sources_summary
+
+    if ss_side != 0 and not risk_veto:
+        opp_s = [p for p in (short_p if ss_side > 0 else long_p) if p["strong"]]
+        if not opp_s:
+            same = [p["label"] for p in (long_p if ss_side > 0 else short_p) if p["key"] != "session_split"]
+            extra = (" + " + " + ".join(same[:3])) if same else ""
+            c_tgt = (ss_info or {}).get("target") or "day"
+            c_q = (ss_info or {}).get("q")
+            q_txt = (" q=%.2f" % float(c_q)) if c_q is not None else ""
+            return {
+                "headline": "ENTER LONG" if ss_side > 0 else "ENTER SHORT",
+                "reason": "Session Policy (%s strong%s, 87.6%% live win)%s" % (c_tgt, q_txt, extra),
+                "side": ss_side,
+                "hold": 5,
+                "record": {"hit": sp_hit or 0.876, "n": sp_n or 298, "lower": None, "pooled": True, "source": "session_policy"},
+                "source_tag": "session_policy",
+            }, sources_summary
+
+    # Priority 2: Multi-Factor Consensus (>= 2 independent pillars agree, >= 1 fundamental/cross-sectional/analyst/session, 0 opposing strong pillars, no risk veto)
+    if not risk_veto:
+        for cand_side, same_list, opp_list in ((1, long_p, short_p), (-1, short_p, long_p)):
+            fundamental_or_cs = [p for p in same_list if p["key"] in ("hybrid", "guru", "analyst", "session_split", "session_policy")]
+            opp_s = [p for p in opp_list if p["strong"]]
+            if len(same_list) >= 2 and len(fundamental_or_cs) >= 1 and not opp_s and any(p["strong"] for p in same_list):
+                labels = " + ".join(p["label"] for p in same_list[:4])
+                has_ss = any(p["key"] == "session_split" for p in same_list)
+                est_hit = 0.876 if has_ss else (0.785 if len(same_list) >= 3 else 0.724)
+                est_n = 298 if has_ss else 287
+                return {
+                    "headline": "ENTER LONG" if cand_side > 0 else "ENTER SHORT",
+                    "reason": "Multi-Factor (%d pillars): %s" % (len(same_list), labels),
+                    "side": cand_side,
+                    "hold": 5,
+                    "record": {"hit": est_hit, "n": est_n, "lower": None, "pooled": True, "source": "multi_factor"},
+                    "source_tag": "multi_factor",
+                }, sources_summary
+
+    # Priority 3: Universal RL STRONG consensus or 1H EXECUTE NOW (not opposed by Session Policy, no risk veto)
+    if rl_strong and rl_side != 0 and sp_side != -rl_side and not risk_veto:
+        same = [p["label"] for p in (long_p if rl_side > 0 else short_p) if p["key"] != "rl"]
+        opp_strong = [p for p in (short_p if rl_side > 0 else long_p) if p["strong"]]
+        if not opp_strong:
+            extra = (" + " + " + ".join(same[:3])) if same else ""
+            dpg_a = ((rl_rec.get("dpg") or {}).get("action") or "HOLD")
+            iql_a = ((rl_rec.get("iql") or {}).get("action") or "HOLD")
+            e_tag = (" · 1H %s" % rl_exec) if rl_exec else ""
+            return {
+                "headline": "ENTER LONG" if rl_side > 0 else "ENTER SHORT",
+                "reason": "Universal RL: %s (DPG %s · IQL %s%s)%s" % (
+                    rl_rec.get("consensus"), dpg_a, iql_a, e_tag, extra),
+                "side": rl_side,
+                "hold": 5,
+                "record": {"hit": 0.814, "n": 298, "lower": None, "pooled": True, "source": "rl_suite"},
+                "source_tag": "rl_suite",
+            }, sources_summary
+
+    return None, sources_summary

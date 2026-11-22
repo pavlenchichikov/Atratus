@@ -135,27 +135,32 @@ SESSION_ANCHORS = (
      "long_breadth_min": 0.65, "short_breadth_max": 0.45, "min_hold_days": 1, "max_hold_days": 1,
      "exit_hysteresis": -0.05, "exit_z_floor": 0.7, "long_mkt_min": -0.08, "short_mkt_max": 0.05},
     # US volatility-filtered dual-session pullback swing TP
+    {**_SWING, "min_atr": 0.0143, "min_z_edge": 1.4522, "ov_min_z": 1.7034, "rsi2_max": 8.5, "long_breadth_min": 0.55, "mkt_trend_ma": 2, "take_profit_atr": 0.40, "max_hold_days": 20},
     {**_SWING, "min_atr": 0.014, "min_z_edge": 1.45, "ov_min_z": 1.7, "rsi2_max": 8.5, "take_profit_atr": 0.45, "max_hold_days": 20},
     {**_SWING, "min_atr": 0.014, "min_z_edge": 1.5, "ov_min_z": 1.5, "ibs_max": 0.25, "take_profit_atr": 0.65, "max_hold_days": 20},
     {**_SWING, "min_atr": 0.014, "min_z_edge": 1.5, "ov_min_z": 1.5, "ibs_max": 0.25, "take_profit_atr": 0.75, "max_hold_days": 20},
     {**_SWING, "min_atr": 0.015, "ov_min_z": 2.0, "ibs_max": 0.25, "trend_ma200": 1, "min_z_edge": 0.0, "take_profit_atr": 0.75, "max_hold_days": 20},
     {**_SWING, "min_atr": 0.014, "min_z_edge": 1.5, "ibs_max": 0.20, "trend_ma200": 1, "take_profit_atr": 0.75, "max_hold_days": 20},
     # EU volatility + pullback / overnight swing TP
+    {**_SWING, "min_atr": 0.015, "ov_min_z": 2.0, "trend_ma200": 1, "min_z_edge": 1.5, "take_profit_atr": 0.75, "max_hold_days": 20},
     {**_SWING, "min_atr": 0.015, "ov_min_z": 2.0, "trend_ma200": 1, "min_z_edge": 0.0, "take_profit_atr": 0.75, "max_hold_days": 20},
     {**_SWING, "min_atr": 0.014, "ibs_max": 0.16, "trend_ma200": 1, "min_z_edge": 1.5, "take_profit_atr": 1.0, "max_hold_days": 20},
     {**_SWING, "min_atr": 0.013, "ibs_max": 0.15, "trend_ma200": 1, "min_z_edge": 1.5, "take_profit_atr": 1.5, "max_hold_days": 20},
     {**_SWING, "min_atr": 0.015, "ov_min_z": 2.0, "trend_ma200": 1, "min_z_edge": 0.0, "take_profit_atr": 1.0, "max_hold_days": 15},
     # COMMOD volatility-filtered dual-session oversold pullback swing TP
+    {**_SWING, "min_atr": 0.0135, "min_z_edge": 1.5, "ov_min_z": 1.5, "rsi2_max": 8.5, "long_mkt_min": -0.02, "mkt_trend_ma": 1, "take_profit_atr": 0.70, "max_hold_days": 15},
     {**_SWING, "min_atr": 0.0135, "min_z_edge": 1.5, "ov_min_z": 1.5, "rsi2_max": 8.5, "long_mkt_min": -0.02, "take_profit_atr": 0.70, "max_hold_days": 15},
     {**_SWING, "min_atr": 0.0135, "min_z_edge": 1.5, "ov_min_z": 1.5, "rsi2_max": 8.5, "long_mkt_min": -0.02, "take_profit_atr": 0.65, "max_hold_days": 15},
     {**_SWING, "min_atr": 0.0135, "min_z_edge": 1.5, "ov_min_z": 1.5, "rsi2_max": 10.0, "long_mkt_min": -0.02, "take_profit_atr": 0.70, "max_hold_days": 15},
     {**_SWING, "min_atr": 0.0135, "min_z_edge": 1.5, "ov_min_z": 1.5, "rsi2_max": 10.0, "long_mkt_min": -0.02, "take_profit_atr": 0.65, "max_hold_days": 15},
     # FOREX volatility-regime + MA200 + market trend swing TP
+    {**_SWING, "min_z_edge": 1.5262, "trend_ma200": 1, "mkt_trend_ma": 1, "min_atr": 0.008, "long_mkt_min": -0.03, "take_profit_atr": 0.277, "max_hold_days": 20},
     {**_SWING, "min_z_edge": 1.5, "trend_ma200": 1, "mkt_trend_ma": 1, "min_atr": 0.008, "long_mkt_min": -0.03, "take_profit_atr": 0.30, "max_hold_days": 20},
     {**_SWING_LS, "min_z_edge": 1.5, "trend_ma200": 1, "mkt_trend_ma": 1, "min_atr": 0.008, "long_mkt_min": -0.03, "take_profit_atr": 0.30, "max_hold_days": 20},
     {**_SWING_LS, "min_z_edge": 1.5, "trend_ma200": 1, "mkt_trend_ma": 1, "min_atr": 0.008, "take_profit_atr": 0.75, "max_hold_days": 20},
     {**_SWING_LS, "min_z_edge": 1.5, "trend_ma200": 1, "mkt_trend_ma": 1, "min_atr": 0.008, "take_profit_atr": 0.50, "max_hold_days": 20},
     # CRYPTO RSI2 + IBS deep-pullback swing TP
+    {**_SWING, "rsi2_max": 6.0, "ibs_max": 0.25, "trend_ma200": 1, "min_z_edge": 0.5, "take_profit_atr": 0.50, "max_hold_days": 18},
     {**_SWING, "rsi2_max": 10.0, "ibs_max": 0.20, "trend_ma200": 1, "min_z_edge": 0.5, "take_profit_atr": 0.50, "max_hold_days": 18},
     {**_SWING, "rsi2_max": 10.0, "ibs_max": 0.20, "trend_ma200": 1, "min_z_edge": 0.5, "take_profit_atr": 0.65, "max_hold_days": 20},
     {**_SWING, "rsi2_max": 10.0, "ibs_max": 0.20, "trend_ma200": 1, "min_z_edge": 0.0, "take_profit_atr": 0.60, "max_hold_days": 18},

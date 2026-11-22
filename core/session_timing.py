@@ -76,7 +76,8 @@ def step(today, db_path=None, log=print):
     """One decision per name with today's day probability (a session_split score_today frame). Returns the
     number of rows written; nothing when no session policy is fitted."""
     from core import session_split as ss
-    from core.features import compute_taleb_risk
+    from core.features import tail_rank
+    from core.levels import TALEB_HI
     if tp.load_policy(tp.SESSION_POLICY_PATH) is None or today is None or today.empty:
         return 0
     day_rows = today[today.target == "day"]
@@ -154,8 +155,8 @@ def step(today, db_path=None, log=print):
                                            L[r.asset].loc[:day].reindex(c.index))
                     if ibs_s is not None and len(ibs_s) and pd.notna(ibs_s.iloc[-1]):
                         ibs_now = float(ibs_s.iloc[-1])
-                taleb = compute_taleb_risk(c)
-                taleb_hi = bool(len(taleb) and taleb.iloc[-1] > 0.7)
+                tr_val = tail_rank(c)
+                taleb_hi = bool(tr_val is not None and tr_val > TALEB_HI)
                 sig_in = float(q_map[r.asset]) if use_q else float(r.prob)
                 z_edge = float(z_map[r.asset])
                 ov = ov_map.get((str(market), str(r.asset), day))
@@ -191,6 +192,7 @@ def step(today, db_path=None, log=print):
 
 def rebuild_log(db_path=None, log=print):
     """Causally replay `session_split_all` dates chronologically through `step()` to sync `session_timing_log`."""
+    from core import hybrid_rank as hr
     from core import session_split as ss
     path = db_path or ss.DB_PATH
     with closing(sqlite3.connect(path)) as con:
@@ -204,8 +206,9 @@ def rebuild_log(db_path=None, log=print):
         con.execute(f"DELETE FROM {TABLE}")
         con.commit()
     total = 0
-    for _day, df_day in all_rows.groupby("date", sort=True):
-        total += step(df_day, db_path=path, log=None)
+    with hr.bars_memo():
+        for _day, df_day in all_rows.groupby("date", sort=True):
+            total += step(df_day, db_path=path, log=None)
     with closing(sqlite3.connect(path)) as con:
         res = pd.read_sql(f"SELECT * FROM {TABLE} ORDER BY date, market, asset", con)
     if log:

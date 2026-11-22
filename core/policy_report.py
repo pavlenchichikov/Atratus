@@ -35,6 +35,8 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # name -> (file, what it is)
 REPORT_FILES = (
+    ("session_timing", "timing_report_session.json",
+     "Session Timing Policy: per-market swing & pullback rules on session_split"),
     ("timing_rules", "timing_report.json",
      "Stage A: the interpretable timing rules, fitted by ES"),
     ("timing_fqi", "timing_fqi_report.json",
@@ -71,20 +73,36 @@ def reports(base=None):
         row = {"name": name, "what": what, "file": fname,
                "present": blob is not None}
         if blob:
-            row["verdict"] = blob.get("verdict") or (
-                "generation %s" % blob.get("generation")
-                if "generation" in blob else None)
-            row["fitted"] = blob.get("fitted") or blob.get("ts")
-            row["params"] = blob.get("params")
-            row["n"] = blob.get("n") or blob.get("assets")
-            row["p"] = blob.get("p")
-            row["mean_d"] = blob.get("mean_d")
-            per = blob.get("per_asset") or {}
-            if per:
-                vals = sorted(per.values())
-                row["median_d"] = vals[len(vals) // 2]
-                row["up"] = sum(1 for v in vals if v > 0)
-                row["down"] = sum(1 for v in vals if v < 0)
+            mkts = blob.get("markets") if isinstance(blob.get("markets"), dict) else None
+            if mkts:
+                adopted = [g for g in mkts.values() if isinstance(g, dict) and g.get("verdict") == "ADOPT"]
+                row["verdict"] = "ADOPT" if adopted else (blob.get("verdict") or "HOLD")
+                row["fitted"] = blob.get("fitted") or blob.get("ts")
+                row["n"] = sum(int(g.get("n") or 0) for g in mkts.values() if isinstance(g, dict))
+                tot_tr = sum(int(g.get("closed_trades") or 0) for g in adopted)
+                if tot_tr > 0:
+                    w_hit = sum(float(g.get("trade_hit") or 0.0) * int(g.get("closed_trades") or 0) for g in adopted) / tot_tr
+                    row["mean_d"] = w_hit * 100.0
+                hits = sorted(float(g.get("trade_hit") or 0.0) * 100.0 for g in adopted if g.get("trade_hit") is not None)
+                if hits:
+                    row["median_d"] = hits[len(hits) // 2]
+                row["up"] = len(adopted)
+                row["down"] = len(mkts) - len(adopted)
+            else:
+                row["verdict"] = blob.get("verdict") or (
+                    "generation %s" % blob.get("generation")
+                    if "generation" in blob else None)
+                row["fitted"] = blob.get("fitted") or blob.get("ts")
+                row["params"] = blob.get("params")
+                row["n"] = blob.get("n") or blob.get("assets")
+                row["p"] = blob.get("p")
+                row["mean_d"] = blob.get("mean_d")
+                per = blob.get("per_asset") or {}
+                if per:
+                    vals = sorted(per.values())
+                    row["median_d"] = vals[len(vals) // 2]
+                    row["up"] = sum(1 for v in vals if v > 0)
+                    row["down"] = sum(1 for v in vals if v < 0)
         out.append(row)
     return out
 

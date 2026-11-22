@@ -309,3 +309,55 @@ def test_a_ta_entry_gets_levels_for_its_own_side(tmp_path):
     t = rec.build_tickets(path, levels_fn=levels, ta_fn=lambda a: [_ta_event(-1)])["XX"]
     assert t["headline"] == "ENTER SHORT"
     assert rows[-1]["timing_action"] == "ENTER:-1" and rows[-1]["sig_shown"] == "SELL"
+
+
+def test_multi_engine_synthesis_uses_session_rl_and_fundamentals_not_only_ta(tmp_path):
+    closes = [100 * (1.01 if i % 2 else 1.0) for i in range(200)]
+    path, _ = _journal_db(tmp_path, "XX", closes, ["STAY_OUT"] * 200)
+
+    # 1. Session timing policy enter long without any TA
+    ctx_sp = {
+        "session_timing_assets": {"XX": {"action": "ENTER:+1", "pos": 1}},
+        "session_timing_mkts": {"US": {"trade_hit": 0.908, "trades": 87}},
+        "asset_market": {"XX": "US"},
+        "session_assets": {}, "hybrid": {}, "guru": {}, "analyst": {},
+        "storm": {}, "tail": {},
+    }
+    t_sp = rec.build_tickets(path, levels_fn=_no_levels, ta_fn=lambda a: [],
+                             multi_ctx=ctx_sp)["XX"]
+    assert t_sp["headline"] == "ENTER LONG"
+    assert t_sp["source_tag"] == "session_policy"
+    assert "Session Policy" in t_sp["reason"]
+
+    # 2. Universal RL Suite consensus without TA
+    rl_rec = {
+        "consensus": "STRONG LONG", "side": 1, "rank": 0,
+        "dpg": {"action": "BUY"}, "iql": {"action": "BUY", "adv": 0.015},
+        "intraday": {"available": True, "decision": "EXECUTE NOW"},
+    }
+    ctx_empty = {
+        "session_timing_assets": {}, "session_timing_mkts": {}, "asset_market": {},
+        "session_assets": {}, "hybrid": {}, "guru": {}, "analyst": {},
+        "storm": {}, "tail": {},
+    }
+    dec_rl, _ = rec.synthesize_multi_engine("XX", [], rl_rec, ctx_empty)
+    assert dec_rl is not None
+    assert dec_rl["headline"] == "ENTER LONG"
+    assert dec_rl["source_tag"] == "rl_suite"
+    assert "Universal RL" in dec_rl["reason"]
+
+    # 3. Multi-factor confluence (Hybrid 5d + Guru Council + Analyst) without TA
+    ctx_mf = {
+        "session_timing_assets": {}, "session_timing_mkts": {}, "asset_market": {},
+        "session_assets": {},
+        "hybrid": {"XX": {"pick": "TOP", "side": 1, "prob": 0.65}},
+        "guru": {"XX": {"verdict": "BUY", "side": 1, "pct": 85.0}},
+        "analyst": {"XX": {"direction": "up", "side": 1, "conviction": 4, "horizon": 5}},
+        "storm": {}, "tail": {},
+    }
+    t_mf = rec.build_tickets(path, levels_fn=_no_levels, ta_fn=lambda a: [],
+                             multi_ctx=ctx_mf)["XX"]
+    assert t_mf["headline"] == "ENTER LONG"
+    assert t_mf["source_tag"] == "multi_factor"
+    assert "Multi-Factor" in t_mf["reason"]
+    assert len(t_mf["sources"]["pillars"]) == 3
