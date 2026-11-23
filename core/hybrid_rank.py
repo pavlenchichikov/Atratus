@@ -46,49 +46,41 @@ WIN, H = 20, 5
 W_NEAR = 2.0
 GROUPS = ("US", "EU", "RUS", "ETFS", "INDICES", "FOREX", "COMMOD", "CRYPTO")
 CS_COLS = ("near52", "from_lo52", "r1", "r5", "r21", "r63", "mom12_1", "vol20")
+W_ML_BY_GROUP = {
+    "COMMOD": 0.249, "CRYPTO": 0.189, "ETFS": 0.100, "EU": 0.120,
+    "FOREX": 0.230, "INDICES": 0.433, "RUS": 0.100, "US": 0.117,
+}
 W_NEAR_BY_GROUP = {
-    "CRYPTO": 0.0,
-    "RUS": -0.20,
-    "EU": 0.0,
-    "US": 0.30,
-    "ETFS": 0.30,
-    "INDICES": 0.0,
-    "FOREX": 0.0,
-    "COMMOD": 0.0,
-}
-W_R5_BY_GROUP = {
-    "RUS": 0.0,
-    "US": 0.0,
-    "EU": -0.30,
-    "FOREX": -0.30,
-    "INDICES": 0.30,
-    "CRYPTO": -0.30,
-    "ETFS": 0.30,
-    "COMMOD": -0.30,
-}
-W_VOL20_BY_GROUP = {
-    "COMMOD": -0.35,
-    "CRYPTO": -0.60,
-    "ETFS": -0.20,
-    "EU": -0.35,
-    "FOREX": -0.35,
-    "INDICES": -0.20,
-    "RUS": -0.35,
-    "US": -0.35,
+    "COMMOD": -0.056, "CRYPTO": 0.107, "ETFS": 0.063, "EU": 0.058,
+    "FOREX": -0.192, "INDICES": 0.076, "RUS": 0.094, "US": 0.244,
 }
 W_FROMLO_BY_GROUP = {
-    "COMMOD": -0.35,
-    "CRYPTO": -0.35,
-    "ETFS": -0.60,
-    "EU": -0.60,
-    "FOREX": 0.0,
-    "INDICES": -0.60,
-    "RUS": -0.60,
-    "US": -0.35,
+    "COMMOD": -0.031, "CRYPTO": -0.153, "ETFS": -0.226, "EU": -0.068,
+    "FOREX": 0.215, "INDICES": -0.160, "RUS": -0.061, "US": -0.313,
 }
 W_R1_BY_GROUP = {
-    "ETFS": -0.30,
-    "US": -0.30,
+    "COMMOD": 0.066, "CRYPTO": 0.127, "ETFS": -0.105, "EU": -0.067,
+    "FOREX": -0.046, "INDICES": -0.060, "RUS": 0.015, "US": -0.063,
+}
+W_R5_BY_GROUP = {
+    "COMMOD": -0.069, "CRYPTO": 0.041, "ETFS": -0.215, "EU": -0.086,
+    "FOREX": -0.138, "INDICES": -0.163, "RUS": -0.123, "US": -0.266,
+}
+W_R21_BY_GROUP = {
+    "COMMOD": -0.222, "CRYPTO": -0.171, "ETFS": 0.449, "EU": 0.024,
+    "FOREX": -0.159, "INDICES": 0.246, "RUS": 0.156, "US": 0.167,
+}
+W_R63_BY_GROUP = {
+    "COMMOD": 0.270, "CRYPTO": 0.026, "ETFS": -0.218, "EU": -0.177,
+    "FOREX": 0.197, "INDICES": -0.171, "RUS": -0.107, "US": -0.032,
+}
+W_MOM12_1_BY_GROUP = {
+    "COMMOD": -0.264, "CRYPTO": 0.160, "ETFS": -0.077, "EU": -0.220,
+    "FOREX": -0.211, "INDICES": 0.116, "RUS": -0.261, "US": 0.128,
+}
+W_VOL20_BY_GROUP = {
+    "COMMOD": -0.357, "CRYPTO": -0.152, "ETFS": 0.060, "EU": -0.036,
+    "FOREX": -0.157, "INDICES": 0.180, "RUS": -0.225, "US": 0.026,
 }
 MIN_GROUP = 6
 REFIT_DAYS = 30
@@ -253,7 +245,14 @@ def _causal_factor_overlay(frame, key):
     """Causal cross-sectional risk/overextension/reversal overlay inside date x group."""
     r = lambda v: pd.Series(v, index=frame.index).groupby(key).rank(pct=True)
     extra = np.zeros(len(frame), dtype=float)
-    for col, wmap in (("vol20", W_VOL20_BY_GROUP), ("from_lo52", W_FROMLO_BY_GROUP), ("r1", W_R1_BY_GROUP)):
+    for col, wmap in (
+        ("vol20", W_VOL20_BY_GROUP),
+        ("from_lo52", W_FROMLO_BY_GROUP),
+        ("r1", W_R1_BY_GROUP),
+        ("r21", W_R21_BY_GROUP),
+        ("r63", W_R63_BY_GROUP),
+        ("mom12_1", W_MOM12_1_BY_GROUP),
+    ):
         if col not in frame.columns:
             continue
         w = frame.grp.map(lambda g, wm=wmap: wm.get(g, 0.0)).to_numpy(dtype=float)
@@ -270,22 +269,23 @@ def combine(frame, p_lgb, p_et, p_net, p_hub=None, p_cb=None):
     near = frame.near52.fillna(frame.groupby(key).near52.transform("median"))
     w_near = frame.grp.map(lambda g: W_NEAR_BY_GROUP.get(g, W_NEAR)).to_numpy(dtype=float)
     w_r5 = frame.grp.map(lambda g: W_R5_BY_GROUP.get(g, 0.0)).to_numpy(dtype=float)
+    w_ml = frame.grp.map(lambda g: W_ML_BY_GROUP.get(g, 0.35)).to_numpy(dtype=float)
     r5_term = 0.0
     if "r5" in frame.columns and np.any(w_r5 != 0.0):
         r5 = frame.r5.fillna(frame.groupby(key).r5.transform("median"))
         r5_term = w_r5 * r(r5.to_numpy())
     overlay = _causal_factor_overlay(frame, key)
-    has_overlay = any(c in frame.columns for c in ("vol20", "from_lo52", "r1"))
+    has_overlay = any(c in frame.columns for c in ("vol20", "from_lo52", "r1", "r21", "r63", "mom12_1"))
     if p_hub is not None and p_cb is not None:
         trees = 0.35 * r(p_lgb) + 0.05 * r(p_et) + 0.30 * r(p_hub) + 0.30 * r(p_cb)
         ml = 1.25 * trees + 0.75 * r(p_net)
         if has_overlay:
-            return 0.35 * r(ml.to_numpy()) + w_near * r(near.to_numpy()) + r5_term + overlay
+            return w_ml * r(ml.to_numpy()) + w_near * r(near.to_numpy()) + r5_term + overlay
         return ml + w_near * r(near.to_numpy()) + r5_term
     trees = 0.5 * (r(p_lgb) + r(p_et))
     ml = trees + r(p_net)
     if has_overlay:
-        return 0.35 * r(ml.to_numpy()) + w_near * r(near.to_numpy()) + r5_term + overlay
+        return w_ml * r(ml.to_numpy()) + w_near * r(near.to_numpy()) + r5_term + overlay
     return ml + w_near * r(near.to_numpy()) + r5_term
 
 
@@ -659,7 +659,8 @@ def rebuild_log(db_path=None, log=print):
     r5 = merged.r5.fillna(merged.groupby(key).r5.transform("median"))
     w_r5 = merged.grp.map(lambda g: W_R5_BY_GROUP.get(g, 0.0)).to_numpy(dtype=float)
     overlay = _causal_factor_overlay(merged, key)
-    merged["new_score"] = (0.35 * rk(merged.score.to_numpy())
+    w_ml = merged.grp.map(lambda g: W_ML_BY_GROUP.get(g, 0.35)).to_numpy(dtype=float)
+    merged["new_score"] = (w_ml * rk(merged.score.to_numpy())
                            + w_near * rk(near.to_numpy())
                            + w_r5 * rk(r5.to_numpy()) + overlay)
     out = []

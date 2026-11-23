@@ -29,9 +29,26 @@ from contextlib import closing
 
 import numpy as np
 import pandas as pd
-from scipy.special import ndtr
+from scipy.special import expit, ndtr
 
 from core import hybrid_rank as hr
+
+CAL_COLS = (
+    "p_v2", "d1", "d5", "d22", "d66", "dpk", "lrs5", "lon5",
+    "neg5", "ret5", "ret22", "vov", "vol_surge",
+    "grp_d1", "grp_d5", "grp_d22", "grp_hot", "rel_d5",
+)
+
+GROUP_CALIBRATION = {
+    "COMMOD":  [0.1341, -0.01518, -0.00105, -0.03996, 0.07013, 0.01819, 0.10679, -0.06218, 0.03776, -0.11556, -0.00241, 0.04374, 0.01429, 0.01161, 0.01086, -0.01346, -0.04039, 0.01983, -0.02649],
+    "CRYPTO":  [0.09952, 0.0268, -0.00607, -0.05554, 0.12343, 0.16353, 0.02597, -0.03669, -0.00418, 0.0989, -0.04126, 0.05216, -0.07566, 0.25547, -0.04568, -0.06767, -0.14236, -0.11937, 0.01213],
+    "ETFS":    [0.3645, 0.15538, -0.01045, -0.05096, 0.07511, -0.19087, -0.00848, 0.09334, 0.00275, -0.06454, 0.03942, -0.15593, -0.05919, 0.08937, 0.01395, -0.12225, 0.08527, 0.03313, 0.0713],
+    "EU":      [0.01483, 0.24899, -0.00071, -0.12514, -0.0389, -0.07597, -0.12801, 0.04105, 0.01605, 7e-05, -0.08693, -0.25306, -0.01791, -0.00335, 0.05312, -0.304, -0.25923, -0.10157, 0.17885],
+    "FOREX":   [0.26323, 0.07362, 0.00202, -0.07625, 0.07807, -0.1527, 0.11172, 0.08685, 0.03284, -0.03529, -0.00452, 0.00549, 0.0115, 0.0, 0.02639, -0.1595, -0.16647, -0.03745, 0.08325],
+    "INDICES": [0.05507, 0.05586, 0.0112, -0.01316, 0.07882, -0.08869, -0.05302, 0.06178, 0.01154, 0.02584, -0.00392, -0.07152, 0.05857, 0.06058, -0.02753, -0.06477, 0.12844, -0.1017, 0.05161],
+    "RUS":     [-0.27834, 0.19292, 0.0007, -0.0821, 0.03715, 0.07627, 0.07099, 0.01095, -0.00219, -0.14155, 0.00051, 0.08788, -0.05706, 0.00034, -0.09009, -0.1759, -0.14873, 0.0522, 0.0938],
+    "US":      [0.14595, 0.47142, -0.00132, -0.1119, -0.04385, -0.06126, -0.08894, 0.09647, -0.03377, -0.0018, -0.0787, -0.40112, -0.01987, 0.05808, 0.10648, -0.28672, -0.25175, -0.14826, 0.17481],
+}
 
 DB_PATH = hr.DB_PATH
 MODEL_DIR = os.path.join(hr.BASE_DIR, "models", "vol_regime")
@@ -209,6 +226,27 @@ def regime(p):
     return "rough" if p >= ROUGH else "calm" if p <= CALM else "normal"
 
 
+def _apply_group_calibration(X_feat, raw_probs):
+    """Apply causal ridge-calibrated per-group log-odds calibration when group & factor columns exist."""
+    raw_arr = np.asarray(raw_probs, dtype=float)
+    if "grp" not in X_feat.columns or any(c not in X_feat.columns for c in CAL_COLS[1:]):
+        return raw_arr
+    out = raw_arr.copy()
+    feat_cols = CAL_COLS[1:]
+    mat = np.column_stack([
+        np.ones(len(X_feat), dtype=float),
+        raw_arr,
+        *[pd.to_numeric(X_feat[c], errors="coerce").fillna(0.0).to_numpy(dtype=float) for c in feat_cols],
+    ])
+    grps = X_feat["grp"].astype(str).to_numpy()
+    for g, weights in GROUP_CALIBRATION.items():
+        mask = grps == g
+        if np.any(mask):
+            w = np.asarray(weights, dtype=float)
+            out[mask] = expit(4.0 * (mat[mask] @ w))
+    return out
+
+
 def _predict_probs(X_feat, meta):
     import lightgbm as lgb
     cols = meta["features"]
@@ -222,9 +260,58 @@ def _predict_probs(X_feat, meta):
         if meta.get("has_hub") and os.path.exists(hub_path):
             with open(hub_path, encoding="utf-8") as fh:
                 p_hub = ndtr(lgb.Booster(model_str=fh.read()).predict(X_feat[cols].to_numpy()))
-            return 0.40 * p_lgb + 0.40 * p_cb + 0.20 * p_hub
-        return 0.5 * (p_lgb + p_cb)
-    return p_lgb
+            return _apply_group_calibration(X_feat, 0.40 * p_lgb + 0.40 * p_cb + 0.20 * p_hub)
+        return _apply_group_calibration(X_feat, 0.5 * (p_lgb + p_cb))
+    return _apply_group_calibration(X_feat, p_lgb)
+
+
+def rebuild_log(db_path=None, log=print):
+    """Causally recompute prob and regime for all rows in vol_regime_log."""
+    meta = _meta()
+    if meta is None:
+        return 0
+    db = db_path or DB_PATH
+    with hr.bars_memo(), closing(sqlite3.connect(db)) as con:
+        _ensure(con)
+        vlog = pd.read_sql_query(f"SELECT date, asset, grp FROM {TABLE}", con)
+        if vlog.empty:
+            return 0
+        vix = _vix(con)
+        frows = []
+        for a, g in vlog[["asset", "grp"]].drop_duplicates().itertuples(index=False):
+            d = hr._bars(con, a)
+            if d is None:
+                continue
+            f = features(d, g, vix)
+            for dt_s in vlog.loc[vlog.asset == a, "date"].unique():
+                ts = pd.Timestamp(dt_s)
+                if ts in f.index:
+                    row = f.loc[ts].to_dict()
+                    row.update(date=dt_s, asset=a, grp=g)
+                    frows.append(row)
+    if not frows:
+        return 0
+    panel = _attach_group_vol(pd.DataFrame(frows))
+    for col in meta["features"]:
+        if col not in panel.columns:
+            panel[col] = np.nan
+    probs = _predict_probs(panel, meta)
+    out = [
+        (float(pr), regime(float(pr)), str(r.date), str(r.asset))
+        for r, pr in zip(panel.itertuples(), probs)
+        if np.isfinite(pr)
+    ]
+    with closing(sqlite3.connect(db)) as con:
+        con.executemany(f"UPDATE {TABLE} SET prob = ?, regime = ? WHERE date = ? AND asset = ?", out)
+        con.commit()
+    try:
+        from core import dashboard
+        dashboard.cache_clear("vol_regime")
+    except Exception:
+        pass
+    if log:
+        log("  vol regime log rebuilt: %d rows across %d dates" % (len(out), int(vlog["date"].nunique())))
+    return len(out)
 
 
 def record(db_path=None, log=print, refit=True):

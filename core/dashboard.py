@@ -327,6 +327,19 @@ def resolve_session_signal(asset, session_timing_map, session_assets_map,
     if act in ("ENTER:+1", "ENTER:-1", "HOLD", "EXIT") and day_call and day_call.get("conf") is not None:
         prob = float(day_call["conf"])
 
+    if st.get("held"):
+        s_calls = int(st["held"])
+        s_correct = int(st.get("hits") or 0)
+        s_acc = s_correct / s_calls
+    elif sa.get("strong_calls"):
+        s_calls = int(sa["strong_calls"])
+        s_correct = int(sa.get("strong_correct") or 0)
+        s_acc = s_correct / s_calls
+    else:
+        s_calls = int(sa.get("calls") or 0)
+        s_correct = int(sa.get("correct") or 0)
+        s_acc = sa.get("acc")
+
     return {
         "primary_sig": primary_sig,
         "badge": badge,
@@ -338,9 +351,9 @@ def resolve_session_signal(asset, session_timing_map, session_assets_map,
         "session_held": st.get("held", 0),
         "session_net_bp": st.get("net_bp"),
         "session_hits": st.get("hits", 0),
-        "session_calls": sa.get("calls", 0),
-        "session_correct": sa.get("correct", 0),
-        "session_acc": sa.get("acc"),
+        "session_calls": s_calls,
+        "session_correct": s_correct,
+        "session_acc": s_acc,
         "day_call": day_call,
         "today_calls": today_calls,
     }

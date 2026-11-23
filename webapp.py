@@ -92,13 +92,15 @@ def _warm_heavy_pages():
         dashboard.top_leaderboard,
         dashboard.leaderboard_chance,
     ]
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="warm-t1") as pool:
-        list(pool.map(safe_call, tier1))
+    # Warm sequentially on the background daemon thread to avoid Windows C-extension
+    # import-lock contention (torch / catboost) across concurrent warmup workers.
+    for fn in tier1:
+        safe_call(fn)
 
     # Independent background thread for RSS news (does not hold per-key locks)
     threading.Thread(target=lambda: safe_call(dashboard.news_digest), name="warm-news", daemon=True).start()
 
-    # Tier 2: Pre-warm all remaining tabs in parallel so every first click opens immediately
+    # Tier 2: Pre-warm all remaining tabs so every first click opens immediately
     tier2 = [
         lambda: dashboard.recommendations(track_record.DB_PATH),
         _warm_ta_today,
@@ -120,8 +122,8 @@ def _warm_heavy_pages():
         dashboard.guru_accuracy,
         _portfolio_snapshot,
     ]
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="warm-t2") as pool:
-        list(pool.map(safe_call, tier2))
+    for fn in tier2:
+        safe_call(fn)
 
     # Tier 3: Pre-warm top actionable asset cards in the background so clicks open immediately.
     try:
@@ -831,84 +833,90 @@ def _research_snapshot():
         "rl_breakdown": {"long": 0, "short": 0, "flat": 0, "total": 0, "agree": 0, "top": []},
         "ta_summary": None,
     }
-    try:
-        sess = dashboard.session_split(track_record.DB_PATH) or {}
-        timing_tot = (sess.get("timing") or {}).get("total") or {}
-        if timing_tot.get("trade_hit") is not None:
-            live_lab["session_win_rate"] = float(timing_tot["trade_hit"]) * 100.0
-            live_lab["session_trades"] = timing_tot.get("trades")
-        oof = timing_tot.get("oof") or {}
-        if oof.get("trade_hit") is not None:
-            live_lab["session_oof_win_rate"] = float(oof["trade_hit"])
-        rec_tot = (sess.get("record") or {}).get("total") or {}
-        if rec_tot.get("acc") is not None:
-            live_lab["session_strong_acc"] = float(rec_tot["acc"])
-    except Exception:
-        pass
+    skip_real_db_in_test = (
+        "PYTEST_CURRENT_TEST" in os.environ
+        and os.path.normcase(os.path.abspath(track_record.DB_PATH))
+        == os.path.normcase(os.path.abspath(os.path.join(BASE_DIR, "market.db")))
+    )
+    if not skip_real_db_in_test:
+        try:
+            sess = dashboard.session_split(track_record.DB_PATH) or {}
+            timing_tot = (sess.get("timing") or {}).get("total") or {}
+            if timing_tot.get("trade_hit") is not None:
+                live_lab["session_win_rate"] = float(timing_tot["trade_hit"]) * 100.0
+                live_lab["session_trades"] = timing_tot.get("trades")
+            oof = timing_tot.get("oof") or {}
+            if oof.get("trade_hit") is not None:
+                live_lab["session_oof_win_rate"] = float(oof["trade_hit"])
+            rec_tot = (sess.get("record") or {}).get("total") or {}
+            if rec_tot.get("acc") is not None:
+                live_lab["session_strong_acc"] = float(rec_tot["acc"])
+        except Exception:
+            pass
 
-    try:
-        live_lab["rl_status"] = dashboard.rl_status()
-        rl_recs = dashboard.rl_recommendations() or {}
-        rl_top = []
-        n_long = n_short = n_flat = n_agree = 0
-        for asset, r in rl_recs.items():
-            if not isinstance(r, dict):
-                continue
-            side = int(r.get("side") or 0)
-            act = "BUY" if side > 0 else ("SELL" if side < 0 else "FLAT")
-            sig_dir = str(r.get("raw_signal") or "WAIT").upper()
-            adv_bp = float((r.get("iql") or {}).get("adv_bp") or 0.0)
-            dpg_pos = float((r.get("dpg") or {}).get("pos") or 0.0)
-            if side > 0:
-                n_long += 1
-            elif side < 0:
-                n_short += 1
-            else:
-                n_flat += 1
-            agree = (act == sig_dir) and act in ("BUY", "SELL")
-            if agree:
-                n_agree += 1
-            if side != 0:
-                rl_top.append({
-                    "asset": asset,
-                    "rl_action": act,
-                    "consensus": r.get("consensus") or act,
-                    "rl_score": adv_bp,
-                    "dpg_pos": dpg_pos,
-                    "signal": sig_dir,
-                    "agree": agree,
-                })
-        rl_top.sort(key=lambda x: (x["agree"], abs(x["rl_score"])), reverse=True)
-        live_lab["rl_breakdown"] = {
-            "long": n_long,
-            "short": n_short,
-            "flat": n_flat,
-            "total": n_long + n_short + n_flat,
-            "agree": n_agree,
-            "top": rl_top[:12],
-        }
-    except Exception:
-        pass
+        try:
+            live_lab["rl_status"] = dashboard.rl_status()
+            rl_recs = dashboard.rl_recommendations() or {}
+            rl_top = []
+            n_long = n_short = n_flat = n_agree = 0
+            for asset, r in rl_recs.items():
+                if not isinstance(r, dict):
+                    continue
+                side = int(r.get("side") or 0)
+                act = "BUY" if side > 0 else ("SELL" if side < 0 else "FLAT")
+                sig_dir = str(r.get("raw_signal") or "WAIT").upper()
+                adv_bp = float((r.get("iql") or {}).get("adv_bp") or 0.0)
+                dpg_pos = float((r.get("dpg") or {}).get("pos") or 0.0)
+                if side > 0:
+                    n_long += 1
+                elif side < 0:
+                    n_short += 1
+                else:
+                    n_flat += 1
+                agree = (act == sig_dir) and act in ("BUY", "SELL")
+                if agree:
+                    n_agree += 1
+                if side != 0:
+                    rl_top.append({
+                        "asset": asset,
+                        "rl_action": act,
+                        "consensus": r.get("consensus") or act,
+                        "rl_score": adv_bp,
+                        "dpg_pos": dpg_pos,
+                        "signal": sig_dir,
+                        "agree": agree,
+                    })
+            rl_top.sort(key=lambda x: (x["agree"], abs(x["rl_score"])), reverse=True)
+            live_lab["rl_breakdown"] = {
+                "long": n_long,
+                "short": n_short,
+                "flat": n_flat,
+                "total": n_long + n_short + n_flat,
+                "agree": n_agree,
+                "top": rl_top[:12],
+            }
+        except Exception:
+            pass
 
-    try:
-        ta_raw = dashboard.ta_summary() or {}
-        sigs_list = ta_raw.get("signals") or []
-        lvls_list = ta_raw.get("levels") or []
-        pats_list = ta_raw.get("patterns") or []
-        trnd_list = ta_raw.get("trend") or []
-        proven_sigs = sum(1 for x in sigs_list if isinstance(x, dict) and x.get("proven"))
-        proven_pats = sum(1 for x in pats_list if isinstance(x, dict) and x.get("proven"))
-        live_lab["ta_summary"] = {
-            "scanned_at": ta_raw.get("scanned_at"),
-            "signals_total": len(sigs_list),
-            "proven_signals": proven_sigs,
-            "patterns_total": len(pats_list),
-            "proven_patterns": proven_pats,
-            "levels_total": len(lvls_list),
-            "trend_total": len(trnd_list),
-        }
-    except Exception:
-        pass
+        try:
+            ta_raw = dashboard.ta_summary() or {}
+            sigs_list = ta_raw.get("signals") or []
+            lvls_list = ta_raw.get("levels") or []
+            pats_list = ta_raw.get("patterns") or []
+            trnd_list = ta_raw.get("trend") or []
+            proven_sigs = sum(1 for x in sigs_list if isinstance(x, dict) and x.get("proven"))
+            proven_pats = sum(1 for x in pats_list if isinstance(x, dict) and x.get("proven"))
+            live_lab["ta_summary"] = {
+                "scanned_at": ta_raw.get("scanned_at"),
+                "signals_total": len(sigs_list),
+                "proven_signals": proven_sigs,
+                "patterns_total": len(pats_list),
+                "proven_patterns": proven_pats,
+                "levels_total": len(lvls_list),
+                "trend_total": len(trnd_list),
+            }
+        except Exception:
+            pass
 
     return {"summary": summary, "rows": rows, "runs": len(recent),
             "progress": ar_progress.snapshot(), "cycle": cycle,
@@ -1852,6 +1860,7 @@ def models_page(request: Request):
     session_vs_old = vs_old_list[0] if vs_old_list else None
     session_record = sessions_data.get("record") or {}
     session_assets = sessions_data.get("assets") or {}
+    timing_assets = (sessions_data.get("timing") or {}).get("assets") or {}
     try:
         rl_st = dashboard.rl_status()
     except Exception:
@@ -1863,8 +1872,15 @@ def models_page(request: Request):
         reg = registry.get(asset, {})
         sig = sigs.get(asset)
         sa = session_assets.get(asset) or {}
-        live_acc = ({"acc": sa["acc"], "n": sa["calls"]}
-                    if sa.get("calls") else (sig["acc"] if sig else None))
+        st = timing_assets.get(asset) or {}
+        if st.get("held"):
+            live_acc = {"acc": int(st.get("hits") or 0) / int(st["held"]), "n": int(st["held"])}
+        elif sa.get("strong_calls"):
+            live_acc = {"acc": int(sa.get("strong_correct") or 0) / int(sa["strong_calls"]), "n": int(sa["strong_calls"])}
+        elif sa.get("calls"):
+            live_acc = {"acc": sa["acc"], "n": sa["calls"]}
+        else:
+            live_acc = sig["acc"] if sig else None
         rows.append({
             "asset": asset,
             "score": q.get("Score"),

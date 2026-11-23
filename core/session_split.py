@@ -127,9 +127,10 @@ def parts(market):
 
 def call_side(market, target, q):
     """The every-name call: the market's side for the part, or BUY above the rank cutoff / SELL below
-    where the part has no side that wins most of the time."""
-    if (market, target) in BY_RANK:
-        cut = float((_research_config().get("rank_cutoffs") or {}).get(f"{market}:{target}", 0.5))
+    where the part has no side that wins most of the time (or a tuned cutoff is configured)."""
+    rc = _research_config().get("rank_cutoffs") or {}
+    if (market, target) in BY_RANK or f"{market}:{target}" in rc:
+        cut = float(rc.get(f"{market}:{target}", 0.5))
         return "BUY" if q > cut else "SELL"
     return SIDE[(market, target)]
 
@@ -1204,7 +1205,11 @@ def apply_rules(today):
         if d.empty:
             continue
         ov = overrides.get(f"{market}:{t}:{side}") or {}
+        if ov.get("enabled") is False:
+            continue
         top = float(ov.get("top", RULE_TOP.get((market, t, side), TOP)))
+        if top <= 0:
+            continue
         eflt = ov.get("filter", flt)
         pick = d.q > 1 - top if side == "BUY" else d.q <= top
         if eflt == "small_move":
@@ -1359,6 +1364,14 @@ def rebuild_log(db_path=None, log=print):
         con.executemany(
             f"INSERT OR REPLACE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?)",
             [c + (stamp_map.get((c[0], c[2], c[3]), fallback_stamp),) for c in calls],
+        )
+        side_updates = [
+            (call_side(r.market, r.target, float(r.q)), r.date, r.target, r.asset)
+            for r in all_df.itertuples()
+        ]
+        con.executemany(
+            f"UPDATE {TABLE_ALL} SET side = ? WHERE date = ? AND target = ? AND asset = ?",
+            side_updates,
         )
         con.execute(f"UPDATE {TABLE_ALL} SET strong = 0")
         con.executemany(

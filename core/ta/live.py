@@ -39,6 +39,22 @@ def pooled_suspended(record, sig, floor=0.48):
     return len(record) >= 30 and (sum(record) / len(record)) < floor
 
 
+def live_below_bar(rec_asset, rec_pooled, sig, bar, min_n=3, floor=0.60):
+    """High-precision live quality gate for proven non-trend signals: suspend early once an
+    asset's (or pooled family's) live hit drops below max(bar, floor) after `min_n` matured outcomes."""
+    if not sig or str(sig).startswith("trend_"):
+        return False
+    s_obj = signals_mod.SIGNALS.get(sig)
+    if s_obj is not None and s_obj.family == "system":
+        return False
+    req = max(float(bar) if bar is not None else 0.0, float(floor))
+    if len(rec_asset) >= min_n and (sum(rec_asset) / len(rec_asset)) < req:
+        return True
+    if bar is None and len(rec_pooled) >= min_n and (sum(rec_pooled) / len(rec_pooled)) < float(floor):
+        return True
+    return False
+
+
 def _pooled_live_records(con, keys):
     """{(signal, horizon): [bool, ...]} of matured live outcomes across all assets for pooled keys."""
     if not keys:
@@ -88,6 +104,8 @@ def proven_events(db_path=None):
         if suspended(rec, bar):
             continue
         if bar is None and pooled_suspended(pooled_live.get((sig, h), []), sig):
+            continue
+        if live_below_bar(rec, pooled_live.get((sig, h), []), sig, bar):
             continue
         out.setdefault(asset, []).append({
             "signal": sig, "label": signals_mod.SIGNALS[sig].label if sig in signals_mod.SIGNALS else sig,
@@ -179,8 +197,11 @@ def today_counts(db_path=None, dates=None):
     seen = {}
     for asset, day, sig, side, h, proven, bar in rows:
         key = (asset, sig, side)
-        is_susp = (suspended(live.get((asset, sig, h), []), bar)
-                   or (bar is None and pooled_suspended(pooled_live.get((sig, h), []), sig)))
+        rec_a = live.get((asset, sig, h), [])
+        rec_p = pooled_live.get((sig, h), [])
+        is_susp = (suspended(rec_a, bar)
+                   or (bar is None and pooled_suspended(rec_p, sig))
+                   or live_below_bar(rec_a, rec_p, sig, bar))
         ok = bool(proven) and not is_susp
         seen[key] = seen.get(key, False) or ok
     out = {}

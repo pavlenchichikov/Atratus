@@ -1560,8 +1560,11 @@ def ta_live_summary():
         if drift is not None:
             b["d"].append(drift)
         if proven:
-            is_susp = (ta_live.suspended(per_asset_rec.get((asset, sig, h), []), bar)
-                       or (bar is None and ta_live.pooled_suspended(pooled_rec.get((sig, h), []), str(sig))))
+            rec_a = per_asset_rec.get((asset, sig, h), [])
+            rec_p = pooled_rec.get((sig, h), [])
+            is_susp = (ta_live.suspended(rec_a, bar)
+                       or (bar is None and ta_live.pooled_suspended(rec_p, str(sig)))
+                       or ta_live.live_below_bar(rec_a, rec_p, str(sig), bar))
             if not is_susp:
                 b["pc"].append(int(corr))
     out = []
