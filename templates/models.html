@@ -3,11 +3,7 @@
 {% block content %}
 
 {% set _sr_tot = session_record.total if session_record and session_record.total else none %}
-{% set _st = session_vs_old.strong if session_vs_old and session_vs_old.strong else none %}
-{% set _new = session_vs_old.new if session_vs_old and session_vs_old.new else none %}
-{% set _old = session_vs_old.old if session_vs_old and session_vs_old.old else none %}
-{% set _primary_acc = _sr_tot.acc if _sr_tot and _sr_tot.acc is not none else (_st.acc if _st and _st.acc is not none else (_new.acc if _new and _new.acc is not none else none)) %}
-{% set _strong_acc = _st.acc if _st and _st.acc is not none else (_sr_tot.acc if _sr_tot and _sr_tot.acc is not none else none) %}
+{% set _primary_acc = _sr_tot.acc if _sr_tot and _sr_tot.acc is not none else none %}
 {% set _m_dpg = (rl_status.meta or {}).get('dpg') or {} if rl_status else {} %}
 {% set _m_iql = (rl_status.meta or {}).get('iql') or {} if rl_status else {} %}
 <section class="panel fade">
@@ -17,14 +13,14 @@
   </div>
   <div class="statgrid" style="padding: 12px 16px;">
     <div class="stat">
-      <span class="stat-label">Session Split (primary)</span>
-      <span class="stat-value">{% if _primary_acc is not none %}<b class="t-buy">{{ "%.1f"|format(_primary_acc * 100) }}</b><small>%</small>{% else %}-{% endif %}</span>
-      <span class="stat-sub">{% if _sr_tot and _sr_tot.acc is not none and _sr_tot.base is not none %}{{ _sr_tot.correct }}/{{ _sr_tot.calls }} strong calls &middot; edge {{ "%+.1f"|format((_sr_tot.acc - _sr_tot.base) * 100) }} pp{% elif _new and _new.acc is not none %}{{ _new.calls }} calls &middot; edge {{ "%+.1f"|format(_new.edge * 100) }} pp{% else %}cross-sectional ranker{% endif %}</span>
+      <span class="stat-label">Session Policy Win Rate</span>
+      <span class="stat-value">{% if timing_total and timing_total.get("trades") and timing_total.get("trade_hit") is not none %}<b class="t-buy">{{ "%.1f"|format(timing_total.trade_hit * 100) }}</b><small>%</small>{% elif timing_total and timing_total.get("oof") and timing_total.oof.get("trade_hit") is not none %}<b class="t-buy">{{ "%.1f"|format(timing_total.oof.trade_hit * 100) }}</b><small>%</small>{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if timing_total and timing_total.get("trades") and timing_total.get("trade_hit") is not none %}{{ timing_total.trade_wins }}/{{ timing_total.trades }} live trades ({{ "%+.0f"|format(timing_total.trade_bp) }} bp/tr){% if timing_total.get("oof") and timing_total.oof.get("trade_hit") is not none %} &middot; OOF {{ "%.1f"|format(timing_total.oof.trade_hit * 100) }}%{% endif %}{% else %}gated session policy{% endif %}</span>
     </div>
     <div class="stat">
-      <span class="stat-label">Strong vs legacy</span>
-      <span class="stat-value">{% if _strong_acc is not none %}<b class="t-buy">{{ "%.1f"|format(_strong_acc * 100) }}</b><small>%</small>{% else %}-{% endif %}</span>
-      <span class="stat-sub">{% if _st and _st.acc is not none %}{{ _st.calls }} matched &middot; edge {{ "%+.1f"|format(_st.edge * 100) }} pp{% if _old and _old.acc is not none %} vs {{ "%.1f"|format(_old.acc * 100) }}% legacy{% endif %}{% elif _sr_tot %}{{ _sr_tot.correct }}/{{ _sr_tot.calls }} over {{ _sr_tot.days }}d{% else %}no scored calls{% endif %}</span>
+      <span class="stat-label">Session Split (strong calls)</span>
+      <span class="stat-value">{% if _primary_acc is not none %}<b class="t-buy">{{ "%.1f"|format(_primary_acc * 100) }}</b><small>%</small>{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if _sr_tot and _sr_tot.acc is not none and _sr_tot.base is not none %}{{ _sr_tot.correct }}/{{ _sr_tot.calls }} strong calls &middot; edge {{ "%+.1f"|format((_sr_tot.acc - _sr_tot.base) * 100) }} pp{% else %}cross-sectional ranker{% endif %}</span>
     </div>
     <div class="stat">
       <span class="stat-label">All session targets</span>

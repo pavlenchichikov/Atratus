@@ -120,33 +120,38 @@ body.page-radar .asset-link:hover {
     <span class="stat-sub">{% if summary.absent %}{{ summary.absent }} of {{ summary.universe }} absent: {% if summary.absent_no_champion %}{{ summary.absent_no_champion }} untrained{% endif %}{% if summary.absent_no_champion and summary.absent_no_bar_today %}, {% endif %}{% if summary.absent_no_bar_today %}{{ summary.absent_no_bar_today }} with no bar today{% endif %}{% if summary.absent_unexplained %}{% if summary.absent_no_champion or summary.absent_no_bar_today %}, {% endif %}<b class="t-sell">{{ summary.absent_unexplained }} unexplained</b>{% if summary.absent_unexplained_names %} ({{ summary.absent_unexplained_names | join(", ") }}){% endif %}{% endif %}{% else %}cross-sectional universe &middot; {{ summary.universe }} mapped{% endif %}</span>
   </div>
   <div class="stat fade">
-    <span class="stat-label">Session Policy</span>
+    <span class="stat-label">Session Policy Win Rate</span>
     <span class="stat-value">
-      <em class="t-buy">{{ breadth.BUY }}</em><span class="stat-sep">/</span><em class="t-sell">{{ breadth.SELL }}</em><span class="stat-sep">/</span><em class="t-wait">{{ breadth.WAIT }}</em>
+      {% if timing_total and timing_total.get("trades") and timing_total.get("trade_hit") is not none %}
+        <b class="t-buy">{{ "%.1f"|format(timing_total.trade_hit * 100) }}</b><small>%</small>
+      {% elif timing_total and timing_total.get("oof") and timing_total.oof.get("trade_hit") is not none %}
+        <b class="t-buy">{{ "%.1f"|format(timing_total.oof.trade_hit * 100) }}</b><small>%</small>
+      {% elif timing_total and timing_total.get("hit") is not none %}
+        <b class="t-buy">{{ "%.1f"|format(timing_total.hit * 100) }}</b><small>%</small>
+      {% else %}
+        <em class="t-buy">{{ breadth.BUY }}</em><span class="stat-sep">/</span><em class="t-sell">{{ breadth.SELL }}</em><span class="stat-sep">/</span><em class="t-wait">{{ breadth.WAIT }}</em>
+      {% endif %}
     </span>
     <span class="stat-sub">
       {% if timing_total and timing_total.get("trades") and timing_total.get("trade_hit") is not none %}
-        {{ "%.1f"|format(timing_total.trade_hit * 100) }}% trade win ({{ "%+.0f"|format(timing_total.trade_bp) }} bp/tr &middot; {{ timing_total.trades }} tr){% if timing_total.get("oof") and timing_total.oof.get("trade_hit") is not none %} &middot; OOF {{ "%.1f"|format(timing_total.oof.trade_hit * 100) }}%{% endif %}
+        {{ timing_total.trade_wins }}/{{ timing_total.trades }} live trades ({{ "%+.0f"|format(timing_total.trade_bp) }} bp/tr){% if timing_total.get("oof") and timing_total.oof.get("trade_hit") is not none %} &middot; OOF {{ "%.1f"|format(timing_total.oof.trade_hit * 100) }}%{% endif %}
       {% elif timing_total and timing_total.get("hit") is not none %}
-        {{ "%.1f"|format(timing_total.hit * 100) }}% bar hit ({{ "%+.1f"|format(timing_total.net_bp) }} bp/bar &middot; {{ timing_total.held }} bars){% if timing_total.get("oof") and timing_total.oof.get("trade_hit") is not none %} &middot; OOF {{ "%.1f"|format(timing_total.oof.trade_hit * 100) }}%{% endif %}
+        {{ timing_total.hits }}/{{ timing_total.held }} held bars ({{ "%+.1f"|format(timing_total.net_bp) }} bp/bar){% if timing_total.get("oof") and timing_total.oof.get("trade_hit") is not none %} &middot; OOF {{ "%.1f"|format(timing_total.oof.trade_hit * 100) }}%{% endif %}
       {% else %}
         long / short / flat positions
       {% endif %}
     </span>
   </div>
   <div class="stat fade">
-    <span class="stat-label">Session Accuracy</span>
+    <span class="stat-label">Session Strong Accuracy</span>
     {% set _sr_tot = session_record.total if session_record and session_record.total else none %}
-    {% set _st_acc = session_vs_old.strong.acc if session_vs_old and session_vs_old.strong and session_vs_old.strong.acc is not none else none %}
-    {% set _new_acc = session_vs_old.new.acc if session_vs_old and session_vs_old.new and session_vs_old.new.acc is not none else none %}
-    {% set _all_acc = session_record.all_acc if session_record and session_record.all_acc is not none else none %}
-    {% set _main_acc = _sr_tot.acc if _sr_tot and _sr_tot.acc is not none else (_st_acc if _st_acc is not none else (_new_acc if _new_acc is not none else _all_acc)) %}
+    {% set _main_acc = _sr_tot.acc if _sr_tot and _sr_tot.acc is not none else (session_record.all_acc if session_record and session_record.all_acc is not none else none) %}
     <span class="stat-value">
       {% if _main_acc is not none %}<b class="t-buy">{{ "%.1f"|format(_main_acc * 100) }}</b><small>%</small>
       {% else %}<b class="dim">-</b>{% endif %}
     </span>
     <span class="stat-sub">
-      {% if _sr_tot and _sr_tot.acc is not none and _sr_tot.base is not none %}{{ _sr_tot.correct }}/{{ _sr_tot.calls }} strong ({{ "%+.1f"|format((_sr_tot.acc - _sr_tot.base) * 100) }} pp edge) &middot; live forward
+      {% if _sr_tot and _sr_tot.acc is not none and _sr_tot.base is not none %}{{ _sr_tot.correct }}/{{ _sr_tot.calls }} strong ({{ "%+.1f"|format((_sr_tot.acc - _sr_tot.base) * 100) }} pp edge) &middot; {{ _sr_tot.days }}d live
       {% elif _sr_tot and _sr_tot.acc is not none %}{{ _sr_tot.correct }}/{{ _sr_tot.calls }} strong &middot; live forward
       {% else %}live forward{% endif %}
     </span>

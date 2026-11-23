@@ -123,36 +123,6 @@
 </section>
 
 <section class="panel fade">
-  <div class="panel-head"><h2>Old model vs session split</h2></div>
-  {% if vs_old %}
-  <table class="grid">
-    <thead><tr><th>Market</th><th>Session part</th><th class="num">Days</th>
-      <th class="num">Old: calls</th><th class="num">Old: accuracy</th><th class="num">Old: edge</th>
-      <th class="num">New: calls</th><th class="num">New: accuracy</th><th class="num">New: edge</th>
-      <th class="num">Strong: calls</th><th class="num">Strong: accuracy</th><th class="num">Strong: edge</th></tr></thead>
-    <tbody>
-      {% for r in vs_old %}
-      <tr><td>{{ r.market }}</td><td>{{ r.target }}</td><td class="num mono">{{ r.days }}</td>
-        {% for x in (r.old, r.new, r.strong) %}
-        {% if x %}
-        <td class="num mono">{{ x.calls }}</td><td class="num mono">{{ "%.1f"|format(x.acc * 100) }}%</td>
-        <td class="num mono {{ 't-buy' if x.edge > 0 else 't-sell' }}">{{ "%+.1f"|format(x.edge * 100) }} pp</td>
-        {% else %}<td class="num mono">-</td><td class="num mono">-</td><td class="num mono">-</td>{% endif %}
-        {% endfor %}</tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  <p class="dim">The same names on the same days. Old = the main model's shown BUY / SELL, scored on the next
-    close-to-close move. New = this page's call per name (the day part where the market has one, else the overnight
-    part), scored on its own session. Edge = accuracy minus the share of those names that moved the call's way, so a
-    market that simply rose or fell does not count for either. Decide after about 20 scored days: one day per market
-    is one market move.</p>
-  {% else %}
-  <p class="empty">Nothing to compare yet: needs a scored day that both models called.</p>
-  {% endif %}
-</section>
-
-<section class="panel fade">
   <div class="panel-head"><h2>Forward record</h2></div>
   {% if record and record.rules %}
   <table class="grid">

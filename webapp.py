@@ -1530,6 +1530,7 @@ def models_page(request: Request):
         "stale": dashboard.models_stale(),
         "session_vs_old": session_vs_old,
         "session_record": session_record,
+        "timing_total": (sessions_data.get("timing") or {}).get("total"),
         "rl_status": rl_st,
     })
 
@@ -2046,6 +2047,7 @@ def performance_page(request: Request):
         "noise": dashboard.signal_noise(),
         "session_vs_old": vs_old_list[0] if vs_old_list else None,
         "session_record": sessions_data.get("record") or {},
+        "timing_total": (sessions_data.get("timing") or {}).get("total"),
     }
     context.update(_accuracy_panels())
     return templates.TemplateResponse(request, "performance.html", context)
