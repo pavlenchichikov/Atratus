@@ -747,6 +747,10 @@ def radar(request: Request):
 
     tail = dashboard.tail_index(track_record.DB_PATH)
     ranges = dashboard.range_index(track_record.DB_PATH)
+    try:
+        rl_map = dashboard.rl_recommendations(track_record.DB_PATH) or {}
+    except Exception:
+        rl_map = {}
     soft_cap, hard_cap = RISK_CONFIG["tail_soft_rank"], RISK_CONFIG["tail_hard_rank"]
     assets_tuple = tuple(s["asset"] for s in signals)
     spark_series = dashboard.price_sparks(assets_tuple, days=30, db_path=track_record.DB_PATH)
@@ -757,6 +761,7 @@ def radar(request: Request):
         s["tail"] = tail.get(asset)
         s["tail_regime"] = dashboard.tail_regime(s["tail"], soft_cap, hard_cap)
         s["range"] = ranges.get(asset)
+        s["rl"] = rl_map.get(asset)
         s["exp_move"] = (dashboard.expected_move(s["probability"], s["range"]["typical"])
                          if s["range"] and s.get("probability") is not None else None)
 
@@ -2221,7 +2226,12 @@ def api_news(lang: str = "all", category: str = "all"):
 
 @app.get("/api/signals")
 def api_signals():
-    return dashboard.resolved_signals()
+    sigs = dashboard.resolved_signals()
+    try:
+        rl_map = dashboard.rl_recommendations() or {}
+    except Exception:
+        rl_map = {}
+    return [{**s, "rl": rl_map.get(s["asset"])} for s in sigs]
 
 
 @app.get("/api/prices/{name}")

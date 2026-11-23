@@ -167,6 +167,9 @@ body.page-radar .asset-link:hover {
       </span>
       <span class="topcard-prob mono">{% if s.session_pos is defined and s.session_pos != 0 %}pos: {{ '+1' if s.session_pos > 0 else '-1' }}{% else %}q = {{ "%.2f"|format(s.probability) }}{% endif %}</span>
       <span class="probbar"><i class="probbar-fill {{ 'pb-buy' if s.signal == 'BUY' else 'pb-sell' }}" style="--w: {{ ((s.probability - 0.5) * 2) | abs | round(3) }}"></i></span>
+      {% if s.rl %}
+      <span class="topcard-rl mono font-11"><b class="{{ 't-buy' if s.rl.side > 0 else 't-sell' if s.rl.side < 0 else 'dim' }}">RL {{ s.rl.consensus }}</b>{% if s.rl.dpg and s.rl.iql %} <span class="dim">({{ s.rl.dpg.action }} &middot; {{ s.rl.iql.action }}{% if s.rl.intraday and s.rl.intraday.available and s.rl.side != 0 %} &middot; 1H {{ s.rl.intraday.decision }}{% endif %})</span>{% endif %}</span>
+      {% endif %}
       <span class="topcard-acc">{% if s.session_calls %}accuracy {{ "%.0f"|format((s.session_acc or 0) * 100) }}% ({{ s.session_correct }}/{{ s.session_calls }}){% elif s.acc.n %}accuracy {{ "%.0f"|format(s.acc.acc * 100) }}% ({{ s.acc.correct }}/{{ s.acc.n }}){% else %}no stats{% endif %}</span>
     </a>
     {% endfor %}
@@ -189,7 +192,9 @@ body.page-radar .asset-link:hover {
     <button class="fbtn" data-f="BUY">BUY</button>
     <button class="fbtn" data-f="SELL">SELL</button>
     <button class="fbtn" data-f="ACTIVE">ACTIVE</button>
+    <button class="fbtn" data-f="RL">RL</button>
     <button class="fbtn" data-f="WAIT">WAIT</button>
+    <a class="fbtn" href="/rl">RL Hub</a>
   </div>
   <span class="sync mono" id="sync"></span>
 </div>
@@ -205,6 +210,7 @@ body.page-radar .asset-link:hover {
       <tr>
         <th>Asset</th>
         <th>Session Signal</th>
+        <th>RL (DPG &middot; IQL &middot; 1H)</th>
         <th class="num">Conviction</th>
         <th>Confidence</th>
         <th>Session Acc</th>
@@ -217,7 +223,7 @@ body.page-radar .asset-link:hover {
     </thead>
     <tbody>
       {% for s in g.rows %}
-      <tr data-asset="{{ s.asset }}" data-signal="{{ s.signal }}" data-actionable="{{ '1' if s.actionable else '0' }}">
+      <tr data-asset="{{ s.asset }}" data-signal="{{ s.signal }}" data-actionable="{{ '1' if s.actionable else '0' }}" data-rl="{{ '1' if s.rl and s.rl.rank < 3 else '0' }}">
         <td><a class="asset-link" href="/asset/{{ s.asset }}">{{ s.asset }}</a><span class="chip-cat chip-cat-{{ s.cat }}">{{ s.cat }}</span></td>
         <td class="c-sig">
           {% if s.action_badge %}
@@ -235,6 +241,7 @@ body.page-radar .asset-link:hover {
           {% if s.gate_reason %} <span class="chip taleb-elevated" title="{{ s.gate_reason }}">{{ 'low-q' if s.gate_reason.startswith('low-q') else 'gated' }}</span>{% endif %}
           {% if s.timing_badge %} <span class="chip timing-badge" title="{{ s.timing_badge }}">{{ s.timing_badge }}</span>{% endif %}
         </td>
+        <td class="mono c-rl">{% if s.rl %}<b class="{{ 't-buy' if s.rl.side > 0 else 't-sell' if s.rl.side < 0 else 'dim' }}">{{ s.rl.consensus }}</b><div class="dim font-11">DPG {{ s.rl.dpg.action }} &middot; IQL {{ s.rl.iql.action }}{% if s.rl.intraday and s.rl.intraday.available and s.rl.side != 0 %} &middot; 1H {{ s.rl.intraday.decision }}{% endif %}</div>{% else %}<span class="dim">-</span>{% endif %}</td>
         <td class="num mono c-prob">{{ "%.2f"|format(s.probability) }}</td>
         <td class="cell-prob">
           <span class="probbar"><i class="probbar-fill {{ 'pb-buy' if s.signal == 'BUY' else ('pb-sell' if s.signal == 'SELL' else 'pb-wait') }}" style="--w: {{ ((s.probability - 0.5) * 2) | abs | round(3) }}"></i></span>
@@ -277,7 +284,7 @@ body.page-radar .asset-link:hover {
 
 <script>
 const q = document.getElementById('q');
-const btns = document.querySelectorAll('.fbtn');
+const btns = document.querySelectorAll('button.fbtn');
 let sig = '';
 function apply() {
   const text = q.value.trim().toUpperCase();
@@ -286,6 +293,8 @@ function apply() {
     let okSig = true;
     if (sig === 'ACTIVE') {
       okSig = tr.dataset.actionable === '1';
+    } else if (sig === 'RL') {
+      okSig = tr.dataset.rl === '1';
     } else if (sig) {
       okSig = tr.dataset.signal === sig;
     }
@@ -312,6 +321,15 @@ function fmtAcc(acc) {
   const cls = acc.acc >= 0.55 ? 'good' : (acc.acc < 0.45 ? 'bad' : '');
   return `<span class="acc ${cls} mono">${Math.round(acc.acc * 100)}%</span> ` +
          `<span class="acc-n mono">${acc.correct}/${acc.n}</span>`;
+}
+
+function fmtRl(rl) {
+  if (!rl) return '<span class="dim">-</span>';
+  const cls = rl.side > 0 ? 't-buy' : (rl.side < 0 ? 't-sell' : 'dim');
+  const dpg = (rl.dpg && rl.dpg.action) ? rl.dpg.action : 'HOLD';
+  const iql = (rl.iql && rl.iql.action) ? rl.iql.action : 'HOLD';
+  const h1 = (rl.intraday && rl.intraday.available && rl.side !== 0) ? ` &middot; 1H ${rl.intraday.decision}` : '';
+  return `<b class="${cls}">${rl.consensus || 'FLAT'}</b><div class="dim font-11">DPG ${dpg} &middot; IQL ${iql}${h1}</div>`;
 }
 
 function flashEl(el) {
@@ -347,6 +365,9 @@ async function refresh() {
     if (s.actionable !== undefined) {
       tr.dataset.actionable = s.actionable ? '1' : '0';
     }
+    tr.dataset.rl = (s.rl && s.rl.rank < 3) ? '1' : '0';
+    const rlEl = tr.querySelector('.c-rl');
+    if (rlEl) rlEl.innerHTML = fmtRl(s.rl);
     const chip = tr.querySelector('.c-sig .chip');
     if (chip) {
       const badge = s.action_badge || s.signal;
