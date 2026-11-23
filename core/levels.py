@@ -425,9 +425,12 @@ def levels(bars, signal, segment=None, k_entry=None, k_stop=None,
 
 
 def size_for(close, stop, equity, risk_per_trade, max_single_position,
-             kelly_pct=None):
+             kelly_pct=None, tail_mult=1.0, stress_mult=1.0, dd_mult=1.0,
+             vol_cap_pct=None, heat_cap_pct=None):
     """Position size from the distance to the stop, clipped by the existing
-    risk limits, plus the name of whichever limit actually bound it.
+    risk limits, dynamic risk multipliers (tail, systemic stress, drawdown tier),
+    volatility targeting, and portfolio heat budget, plus the name of whichever
+    limit actually bound it.
 
     Sizing off the stop is the point: a fixed fraction of capital risks a
     different amount on every asset, because the stop distance is what decides
@@ -438,12 +441,26 @@ def size_for(close, stop, equity, risk_per_trade, max_single_position,
     distance = abs(close - stop) if (close and stop is not None) else 0.0
     if distance <= 0:
         return out
-    pct = (risk_per_trade * close) / distance
+    mult = max(0.0, float(tail_mult)) * max(0.0, float(stress_mult)) * max(0.0, float(dd_mult))
+    pct = ((risk_per_trade * mult) * close) / distance
     bound = "risk"
+    if mult < 0.999:
+        if dd_mult < 0.999:
+            bound = "drawdown_scale"
+        elif stress_mult < 0.999:
+            bound = "market_stress"
+        elif tail_mult < 0.999:
+            bound = "tail_risk"
     if kelly_pct is not None and kelly_pct < pct:
         pct, bound = kelly_pct, "kelly"
-    if max_single_position < pct:
-        pct, bound = max_single_position, "max_single_position"
+    if vol_cap_pct is not None and vol_cap_pct < pct:
+        pct, bound = vol_cap_pct, "vol_target"
+    if heat_cap_pct is not None and heat_cap_pct < pct:
+        pct, bound = heat_cap_pct, "portfolio_heat"
+    eff_max_single = max_single_position * max(0.1, float(stress_mult))
+    if eff_max_single < pct:
+        pct, bound = eff_max_single, "max_single_position"
+    pct = max(0.0, pct)
     out["pct"] = pct
     out["bound_by"] = bound
     # Without an equity number there is nothing to multiply by, so the caller

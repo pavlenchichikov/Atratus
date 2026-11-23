@@ -326,3 +326,80 @@ class TestGoingLive:
         first.save_state()
         again = rm_mod.RiskManager()
         assert again.current_capital == 205_000.0   # profit is not wiped
+
+
+class TestRiskEngineUpgrades:
+    """Tests for MTM drawdown/halts, portfolio heat, sector/net caps, vol targeting, and VaR/CVaR."""
+
+    def test_mtm_unrealized_drawdown_triggers_halt(self, rm):
+        rm.record_trade("BTC", "BUY", 5_000.0, 100.0, stop_price=90.0)
+        # Before MTM, realized drawdown is 0
+        assert rm.current_drawdown == 0.0
+        assert not rm.is_trading_halted()[0]
+        # Price drops 35% -> unrealized loss = -$1,750 (-17.5% of $10,000) > 15% halt
+        rm.mark_to_market({"BTC": 65.0})
+        assert abs(rm.unrealized_pnl() - (-1_750.0)) < 1e-6
+        assert rm.current_drawdown >= 0.15
+        halted, reason = rm.is_trading_halted()
+        assert halted
+        assert "MAX DRAWDOWN" in reason
+
+    def test_dynamic_drawdown_scaling_tiers(self, rm):
+        assert rm.drawdown_scale == 1.0
+        rm.current_capital = 9_400.0  # 6% DD -> tier 1 (0.75)
+        assert rm.drawdown_scale == 0.75
+        rm.current_capital = 8_900.0  # 11% DD -> tier 2 (0.50)
+        assert rm.drawdown_scale == 0.50
+        rm.current_capital = 8_400.0  # 16% DD -> halted (0.0)
+        assert rm.drawdown_scale == 0.0
+
+    def test_portfolio_heat_and_sector_and_net_caps(self, rm):
+        # Open $1,500 BTC long with 40% stop distance -> heat = 6.0% (hits 6% heat cap)
+        rm.record_trade("BTC", "BUY", 1_500.0, 100.0, stop_price=60.0, sector="crypto")
+        assert abs(rm.portfolio_heat - 0.06) < 1e-6
+        assert rm.remaining_heat == 0.0
+        res = rm.check_signal("ETH", "BUY", confidence=0.70, stop_distance_pct=0.05, asset_sector="crypto")
+        assert not res["approved"]
+        assert "HEAT" in res["reason"] or "SECTOR" in res["reason"]
+
+    def test_volatility_target_sizing_cap(self, rm):
+        # High-vol asset (100% ann vol) vs 15% target -> vol cap = 15% (further clipped by max_single_position 10%)
+        # Very high-vol asset (300% ann vol) -> vol cap = 5%
+        s_hi = rm.kelly_fraction(win_rate=0.75, asset_vol_annual=3.0)
+        s_lo = rm.kelly_fraction(win_rate=0.75, asset_vol_annual=0.20)
+        assert s_hi <= 0.05 + 1e-9
+        assert s_hi < s_lo
+
+    def test_correlated_assets_counts_only_open_same_direction(self, rm):
+        # Empty book: passing correlated_assets should NOT penalize sizing
+        s_empty = rm.check_signal("BTC", "BUY", confidence=0.65, correlated_assets=["ETH", "SOL"])["position_size_pct"]
+        # Open ETH in SAME direction -> should penalize
+        rm.record_trade("ETH", "BUY", 500.0, 100.0)
+        s_same = rm.check_signal("BTC", "BUY", confidence=0.65, correlated_assets=["ETH", "SOL"])["position_size_pct"]
+        assert s_same < s_empty
+
+    def test_sync_from_fills_merges_without_persisting_fill(self, rm):
+        fills = {"GOLD": {"side": "BUY", "qty": 2.0, "price": 500.0, "entry_date": "2026-11-20"}}
+        merged = rm.sync_from_fills(fills, stops={"GOLD": 480.0})
+        assert merged == 1
+        assert "GOLD" in rm.open_positions
+        assert rm.open_positions["GOLD"]["source"] == "fill"
+        assert rm.total_exposure == pytest.approx(0.10, abs=1e-6)
+        rm.save_state()
+        # Reloading disk state should NOT duplicate broker fills into risk_state.json
+        rm2 = RiskManager(initial_capital=10_000)
+        assert "GOLD" not in rm2.open_positions
+
+    def test_compute_portfolio_var_and_crisis_stress(self, rm):
+        import numpy as np
+        rng = np.random.default_rng(42)
+        r_a = rng.normal(0.0, 0.02, 100).tolist()
+        r_b = (-0.5 * np.array(r_a) + rng.normal(0.0, 0.015, 100)).tolist()
+        rm.record_trade("BTC", "BUY", 1_000.0, 100.0)
+        rm.record_trade("GOLD", "BUY", 1_000.0, 100.0)
+        vm = rm.compute_portfolio_var({"BTC": r_a, "GOLD": r_b}, horizon_days=5)
+        assert vm["n_assets"] == 2
+        assert vm["var_99_1d_pct"] >= vm["var_95_1d_pct"] > 0.0
+        assert vm["cvar_99_1d_pct"] >= vm["var_99_1d_pct"]
+        assert vm["stress_corr1_1d_pct"] >= vm["var_99_1d_pct"]
+        assert vm["diversification_ratio"] > 1.0

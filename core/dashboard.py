@@ -1600,7 +1600,7 @@ def levels_sheet(equity=0.0, db_path=None):
     from core import levels as levels_mod
     from core import positions as positions_mod
     from core import timing_policy, track_record
-    from risk_manager import RISK_CONFIG
+    from risk_manager import RISK_CONFIG, RiskManager
 
     path = db_path or track_record.DB_PATH
     cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), f"_levels_sheet_{int(equity)}_cache.json")
@@ -1613,6 +1613,24 @@ def levels_sheet(equity=0.0, db_path=None):
     # asset. Only a DIVERGENCE is shown - the states where the policy agrees
     # with the signal carry no label, same rule as webapp._timing_badge.
     show_timing = timing_policy.timing_on() and timing_policy.load_policy() is not None
+
+    # Precompute live risk multipliers once per sheet
+    tail_map = {}
+    stress_mult = 1.0
+    dd_mult = 1.0
+    try:
+        tail_map = tail_index() or {}
+        t_vals = [v for v in tail_map.values() if v is not None]
+        if t_vals:
+            hard_cap = float(RISK_CONFIG.get("tail_hard_rank", 0.85))
+            mkt_stress = sum(1 for v in t_vals if v > hard_cap) / len(t_vals)
+            if mkt_stress > float(RISK_CONFIG.get("market_stress_threshold", 0.30)):
+                stress_mult = max(0.1, float(RISK_CONFIG.get("market_stress_scale", 0.50)))
+        dd_mult = RiskManager().drawdown_scale
+    except Exception:
+        pass
+    soft_rank = float(RISK_CONFIG.get("tail_soft_rank", 0.70))
+    target_vol = float(RISK_CONFIG.get("target_annual_vol", 0.15))
 
     rows = []
     # One connection and one fills read for the whole sheet: a connection per
@@ -1657,9 +1675,29 @@ def levels_sheet(equity=0.0, db_path=None):
             lv["fill"] = levels_mod.fill_chance(
                 history, lv["side"], lv["entry_low"] if lv["side"] > 0 else lv["entry_high"],
                 weekdays_only=asset in MOEX_ASSETS)
+        t_val = tail_map.get(asset)
+        tail_mult = 1.0
+        if t_val is not None and t_val > soft_rank and soft_rank < 1.0:
+            tail_mult = max(0.25, 1.0 - 0.75 * (t_val - soft_rank) / (1.0 - soft_rank))
+        vol_cap_pct = None
+        if len(bars) >= 21:
+            closes = [float(b["close"]) for b in bars[-21:] if b.get("close")]
+            if len(closes) >= 21:
+                rets = [(closes[i] - closes[i - 1]) / closes[i - 1]
+                        for i in range(1, len(closes)) if closes[i - 1] > 0]
+                if len(rets) >= 15:
+                    mean_r = sum(rets) / len(rets)
+                    var_r = sum((r - mean_r) ** 2 for r in rets) / max(len(rets) - 1, 1)
+                    ann_vol = (var_r ** 0.5) * (252.0 ** 0.5)
+                    if ann_vol > 0:
+                        vol_cap_pct = (target_vol * dd_mult * stress_mult) / ann_vol
         sz = levels_mod.size_for(lv["close"], lv["stop"], equity,
                                  RISK_CONFIG["risk_per_trade"],
-                                 RISK_CONFIG["max_single_position"])
+                                 RISK_CONFIG["max_single_position"],
+                                 tail_mult=tail_mult,
+                                 stress_mult=stress_mult,
+                                 dd_mult=dd_mult,
+                                 vol_cap_pct=vol_cap_pct)
         # The sheet is what a trade is actually placed from: entry, stop and a
         # position size in money. A policy that would NOT take this trade has to
         # be visible right here, not only on the radar.

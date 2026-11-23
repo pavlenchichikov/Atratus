@@ -213,14 +213,31 @@ def analyze_asset(df, name, registry, thresholds):
         else:
             signal_type = "SNIPER SHORT" if mode != "CB" else "CB SHORT"
 
-        # Risk gate
+        # Risk gate (pass open-only correlated assets, storm_prob, market_stress, sector)
         risk_result = None
         if _rm is not None:
-            n_corr = 0
-            if _pm is not None:
-                n_corr = len(_pm.get_correlated_assets(name))
+            corr_assets = _pm.get_correlated_assets(name) if _pm is not None else None
+            sector = _pm.get_sector(name) if _pm is not None else None
+            storm_prob = None
+            market_stress = None
+            try:
+                from core import dashboard as _dash
+                vr = _dash.vol_regime() or {}
+                if vr.get("storm_prob") is not None:
+                    storm_prob = float(vr["storm_prob"])
+                t_idx = _dash.tail_index() or {}
+                vals = [v for v in t_idx.values() if v is not None]
+                if vals:
+                    hard_cap = float(RISK_CONFIG.get("tail_hard_rank", 0.85))
+                    market_stress = sum(1 for v in vals if v > hard_cap) / len(vals)
+            except Exception:
+                pass
             risk_result = _rm.check_signal(
-                name, action, confidence, tail, n_correlated=n_corr
+                name, action, confidence, tail,
+                storm_prob=storm_prob,
+                market_stress=market_stress,
+                asset_sector=sector,
+                correlated_assets=corr_assets,
             )
             if not risk_result["approved"]:
                 logger.info("Signal %s %s REJECTED by risk: %s",

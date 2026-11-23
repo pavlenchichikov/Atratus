@@ -29,9 +29,12 @@
         </div>
       </div>
       <table class="kv">
-        <tr><td>Capital</td><td class="mono" id="risk-capital-val">${{ "{:,.2f}".format(state.current_capital) }}</td></tr>
+        <tr><td>Equity (MTM)</td><td class="mono" id="risk-capital-val">${{ "{:,.2f}".format(state.effective_capital if state.effective_capital is defined else state.current_capital) }}</td></tr>
+        <tr><td>Unrealized P&amp;L</td><td class="mono {{ 't-buy' if (state.unrealized_pnl or 0) > 0 else 't-sell' if (state.unrealized_pnl or 0) < 0 else 'dim' }}" id="risk-upnl-val">{{ "{:+,.2f}".format(state.unrealized_pnl or 0) }}$</td></tr>
         <tr><td>Peak</td><td class="mono" id="risk-peak-val">${{ "{:,.2f}".format(state.peak_capital) }}</td></tr>
-        <tr><td>Initial</td><td class="mono">${{ "{:,.2f}".format(state.initial_capital) }}</td></tr>
+        <tr><td>Drawdown scale</td><td class="mono" id="risk-dd-scale-val">x{{ "%.2f"|format(drawdown_scale if drawdown_scale is defined else 1.0) }}</td></tr>
+        <tr><td>Exposure (Gross / Net)</td><td class="mono" id="risk-exp-val">{{ "%.1f"|format((gross_exposure or 0) * 100) }}% / {{ "%+.1f"|format((net_exposure or 0) * 100) }}%</td></tr>
+        <tr><td>Portfolio heat</td><td class="mono" id="risk-heat-val">{{ "%.2f"|format((portfolio_heat or 0) * 100) }}% / {{ "%.1f"|format(config.max_portfolio_heat * 100) }}%</td></tr>
         <tr><td>Open positions</td><td class="mono" id="risk-positions-val">{{ state.open_positions | length }}</td></tr>
       </table>
     </div>
@@ -45,25 +48,32 @@
         <option value="SELL">SELL</option>
       </select>
       <input type="number" name="size_usd" placeholder="size USD" required min="0.01" step="0.01" class="search mono" style="width:100px">
-      <input type="number" name="entry_price" placeholder="entry price (auto)" min="0" step="0.000001" class="search mono" style="width:140px">
+      <input type="number" name="entry_price" placeholder="entry (auto)" min="0" step="0.000001" class="search mono" style="width:115px">
+      <input type="number" name="stop_price" placeholder="stop (opt)" min="0" step="0.000001" class="search mono" style="width:105px">
       <button type="submit" class="fbtn">Open position</button>
     </form>
     <p class="empty" id="risk-open-error" hidden></p>
     <table class="grid" id="risk-positions-table" {% if not state.open_positions %}hidden{% endif %}>
-      <thead><tr><th>Asset</th><th class="num">Size</th><th class="num">Entry</th><th>Direction</th><th>Close</th></tr></thead>
+      <thead><tr><th>Asset</th><th class="num">Size</th><th class="num">Entry</th><th class="num">Stop</th><th class="num">MTM P&amp;L</th><th>Dir</th><th>Close</th></tr></thead>
       <tbody id="risk-positions-tbody">
         {% for name, p in state.open_positions.items() %}
         <tr data-asset="{{ name }}">
-          <td><a class="asset-link" href="/asset/{{ name }}">{{ name }}</a></td>
+          <td><a class="asset-link" href="/asset/{{ name }}">{{ name }}</a>{% if p.get('source') == 'fill' %} <span class="dim mono" style="font-size:10px;">FILL</span>{% endif %}</td>
           <td class="num mono">${{ "{:,.2f}".format(p.get('size_usd', 0)) }}</td>
           <td class="num mono">{{ p.get('entry_price', '-') }}</td>
+          <td class="num mono">{{ p.get('stop_price') if p.get('stop_price') is not none else '-' }}</td>
+          <td class="num mono {{ 't-buy' if (p.get('unrealized_pnl') or 0) > 0 else 't-sell' if (p.get('unrealized_pnl') or 0) < 0 else 'dim' }}">{{ "{:+,.2f}".format(p.get('unrealized_pnl')) if p.get('unrealized_pnl') is not none else '-' }}</td>
           <td>{{ p.get('direction', '-') }}</td>
           <td>
+            {% if p.get('source') == 'fill' %}
+            <a class="fbtn" href="/levels">Levels</a>
+            {% else %}
             <button class="fbtn close-position-btn" data-asset="{{ name }}">Close</button>
             <span class="close-position-form" hidden>
               <input type="number" class="search mono close-exit-price" placeholder="exit price" min="0" step="0.000001" style="width:110px">
               <button class="fbtn close-position-confirm" data-asset="{{ name }}">Confirm</button>
             </span>
+            {% endif %}
           </td>
         </tr>
         {% endfor %}
@@ -78,12 +88,16 @@
     </div>
     <div class="limits" id="risk-limits">
       <div class="limit" data-key="max_portfolio_exposure" data-pct="true">
-        <div class="limit-head"><span>Portfolio exposure</span><b class="mono limit-val">{{ "%.0f"|format(config.max_portfolio_exposure * 100) }}%</b></div>
+        <div class="limit-head"><span>Portfolio exposure (gross)</span><b class="mono limit-val">{{ "%.0f"|format(config.max_portfolio_exposure * 100) }}%</b></div>
         <div class="limit-bar"><i style="width: {{ config.max_portfolio_exposure * 100 }}%"></i></div>
       </div>
       <div class="limit" data-key="max_single_position" data-pct="true">
         <div class="limit-head"><span>Single position</span><b class="mono limit-val">{{ "%.0f"|format(config.max_single_position * 100) }}%</b></div>
         <div class="limit-bar"><i style="width: {{ config.max_single_position * 100 }}%"></i></div>
+      </div>
+      <div class="limit" data-key="max_portfolio_heat" data-pct="true">
+        <div class="limit-head"><span>Portfolio heat (stop risk)</span><b class="mono limit-val">{{ "%.1f"|format(config.max_portfolio_heat * 100) }}%</b></div>
+        <div class="limit-bar"><i style="width: {{ [config.max_portfolio_heat * 500, 100] | min }}%"></i></div>
       </div>
       <div class="limit" data-key="max_daily_loss" data-pct="true">
         <div class="limit-head"><span>Daily loss (halt)</span><b class="mono limit-val">{{ "%.0f"|format(config.max_daily_loss * 100) }}%</b></div>
@@ -96,6 +110,11 @@
     </div>
     <p class="empty" id="risk-limits-error" hidden></p>
     <table class="kv" id="risk-limits-kv">
+      <tr data-key="max_sector_exposure" data-pct="true"><td>Max sector / class exposure</td><td class="mono limit-val">{{ "%.0f"|format(config.max_sector_exposure * 100) }}%</td></tr>
+      <tr data-key="max_net_exposure" data-pct="true"><td>Max net directional exposure</td><td class="mono limit-val">{{ "%.0f"|format(config.max_net_exposure * 100) }}%</td></tr>
+      <tr data-key="target_annual_vol" data-pct="true"><td>Target annual volatility</td><td class="mono limit-val">{{ "%.0f"|format(config.target_annual_vol * 100) }}%</td></tr>
+      <tr data-key="dd_scale_tier1" data-pct="true"><td>Drawdown tier 1 (size x0.75)</td><td class="mono limit-val">{{ "%.0f"|format(config.dd_scale_tier1 * 100) }}%</td></tr>
+      <tr data-key="dd_scale_tier2" data-pct="true"><td>Drawdown tier 2 (size x0.50)</td><td class="mono limit-val">{{ "%.0f"|format(config.dd_scale_tier2 * 100) }}%</td></tr>
       <tr data-key="kelly_fraction"><td>Kelly fraction</td><td class="mono limit-val">{{ config.kelly_fraction }}</td></tr>
       <tr data-key="min_kelly_threshold" data-pct="true"><td>Min Kelly threshold</td><td class="mono limit-val">{{ "%.1f"|format(config.min_kelly_threshold * 100) }}%</td></tr>
       <tr data-key="tail_hard_rank" data-pct="true"><td>Taleb risk: no new entry above<br><span class="dim">rank of today's volatility in the asset's own history</span></td><td class="mono limit-val">{{ "%.0f"|format(config.tail_hard_rank * 100) }}%</td></tr>
@@ -108,6 +127,45 @@
     <button class="fbtn" id="risk-limits-save-btn" hidden>Save</button>
   </section>
 </div>
+
+<section class="panel fade" id="risk-var-panel">
+  <div class="panel-head">
+    <h2>Portfolio Risk Budget, VaR / CVaR &amp; Stress Test</h2>
+    <span class="dim mono" id="risk-stress-summary">Market stress {{ "%.1f"|format((market_stress or 0) * 100) }}% (trigger {{ "%.0f"|format(config.market_stress_threshold * 100) }}%)</span>
+  </div>
+  {% set vm = var_metrics or {} %}
+  <div class="risk-var-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; padding: 0 16px 14px;">
+    <div class="kv-box">
+      <div class="dim" style="font-size:11px; text-transform:uppercase; letter-spacing:0.6px; margin-bottom:6px;">Risk Budget Utilization</div>
+      <table class="kv" style="margin:0;">
+        <tr><td>Gross exposure</td><td class="mono" id="rb-gross">{{ "%.1f"|format((gross_exposure or 0) * 100) }}% / {{ "%.0f"|format(config.max_portfolio_exposure * 100) }}%</td></tr>
+        <tr><td>Net exposure</td><td class="mono" id="rb-net">{{ "%+.1f"|format((net_exposure or 0) * 100) }}% / &plusmn;{{ "%.0f"|format(config.max_net_exposure * 100) }}%</td></tr>
+        <tr><td>Portfolio heat</td><td class="mono" id="rb-heat">{{ "%.2f"|format((portfolio_heat or 0) * 100) }}% / {{ "%.1f"|format(config.max_portfolio_heat * 100) }}%</td></tr>
+        <tr><td>Sector concentration</td><td class="mono" id="rb-sectors">
+          {% if sector_exposures %}{% for sec, val in sector_exposures.items() %}{{ sec }}:{{ "%.1f"|format(val * 100) }}% {% endfor %}{% else %}-{% endif %}
+        </td></tr>
+      </table>
+    </div>
+    <div class="kv-box">
+      <div class="dim" style="font-size:11px; text-transform:uppercase; letter-spacing:0.6px; margin-bottom:6px;">1-Day Portfolio VaR &amp; CVaR</div>
+      <table class="kv" style="margin:0;">
+        <tr><td>VaR 95% (1d)</td><td class="mono" id="var-95-1d">{{ "%.2f"|format((vm.get('var_95_1d_pct', 0)) * 100) }}% (${{ "{:,.0f}".format(vm.get('var_95_1d_usd', 0)) }})</td></tr>
+        <tr><td>CVaR / ES 95% (1d)</td><td class="mono" id="cvar-95-1d">{{ "%.2f"|format((vm.get('cvar_95_1d_pct', 0)) * 100) }}% (${{ "{:,.0f}".format(vm.get('cvar_95_1d_usd', 0)) }})</td></tr>
+        <tr><td>VaR 99% (1d)</td><td class="mono t-sell" id="var-99-1d">{{ "%.2f"|format((vm.get('var_99_1d_pct', 0)) * 100) }}% (${{ "{:,.0f}".format(vm.get('var_99_1d_usd', 0)) }})</td></tr>
+        <tr><td>CVaR / ES 99% (1d)</td><td class="mono t-sell" id="cvar-99-1d">{{ "%.2f"|format((vm.get('cvar_99_1d_pct', 0)) * 100) }}% (${{ "{:,.0f}".format(vm.get('cvar_99_1d_usd', 0)) }})</td></tr>
+      </table>
+    </div>
+    <div class="kv-box">
+      <div class="dim" style="font-size:11px; text-transform:uppercase; letter-spacing:0.6px; margin-bottom:6px;">Horizon &amp; Crisis Stress (&rho; &rarr; 1.0)</div>
+      <table class="kv" style="margin:0;">
+        <tr><td>VaR 95% (5d)</td><td class="mono" id="var-95-5d">{{ "%.2f"|format((vm.get('var_95_nd_pct', 0)) * 100) }}% (${{ "{:,.0f}".format(vm.get('var_95_nd_usd', 0)) }})</td></tr>
+        <tr><td>Crisis &rho;&rarr;1 (1d 99%)</td><td class="mono t-sell" id="stress-1d">{{ "%.2f"|format((vm.get('stress_corr1_1d_pct', 0)) * 100) }}% (${{ "{:,.0f}".format(vm.get('stress_corr1_1d_usd', 0)) }})</td></tr>
+        <tr><td>Crisis &rho;&rarr;1 (5d 99%)</td><td class="mono t-sell" id="stress-5d">{{ "%.2f"|format((vm.get('stress_corr1_nd_pct', 0)) * 100) }}% (${{ "{:,.0f}".format(vm.get('stress_corr1_nd_usd', 0)) }})</td></tr>
+        <tr><td>Portfolio Vol / Div. Ratio</td><td class="mono" id="var-vol-div">{{ "%.1f"|format((vm.get('annual_vol_pct', 0)) * 100) }}% ann &middot; {{ "%.2f"|format(vm.get('diversification_ratio', 1.0)) }}x</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
 
 {% set vr = vol_regime %}
 <section class="panel fade">
@@ -185,6 +243,9 @@
 <script src="/static/js/live.js"></script>
 <script>
 const MAX_DD_HALT = {{ config.max_drawdown_halt }};
+const MAX_PORT_HEAT = {{ config.max_portfolio_heat }};
+const MAX_GROSS_EXP = {{ config.max_portfolio_exposure }};
+const MAX_NET_EXP = {{ config.max_net_exposure }};
 
 function renderPositionsTable(positions) {
   const tbody = document.getElementById('risk-positions-tbody');
@@ -192,25 +253,39 @@ function renderPositionsTable(positions) {
   const entries = Object.entries(positions || {});
   table.hidden = entries.length === 0;
   tbody.innerHTML = entries.map(function ([name, p]) {
+    const upnl = p.unrealized_pnl;
+    const upnlStr = upnl != null ? ((upnl >= 0 ? '+' : '') + Number(upnl).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})) : '-';
+    const upnlCls = upnl > 0 ? 't-buy' : upnl < 0 ? 't-sell' : 'dim';
+    const isFill = p.source === 'fill';
+    const actionHtml = isFill
+      ? '<a class="fbtn" href="/levels">Levels</a>'
+      : '<button class="fbtn close-position-btn" data-asset="' + name + '">Close</button>' +
+        '<span class="close-position-form" hidden>' +
+        '<input type="number" class="search mono close-exit-price" placeholder="exit price" min="0" step="0.000001" style="width:110px">' +
+        '<button class="fbtn close-position-confirm" data-asset="' + name + '">Confirm</button></span>';
     return '<tr data-asset="' + name + '">' +
-      '<td><a class="asset-link" href="/asset/' + name + '">' + name + '</a></td>' +
+      '<td><a class="asset-link" href="/asset/' + name + '">' + name + '</a>' + (isFill ? ' <span class="dim mono" style="font-size:10px;">FILL</span>' : '') + '</td>' +
       '<td class="num mono">$' + Number(p.size_usd || 0).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + '</td>' +
       '<td class="num mono">' + (p.entry_price != null ? p.entry_price : '-') + '</td>' +
+      '<td class="num mono">' + (p.stop_price != null ? p.stop_price : '-') + '</td>' +
+      '<td class="num mono ' + upnlCls + '">' + upnlStr + '</td>' +
       '<td>' + (p.direction || '-') + '</td>' +
-      '<td><button class="fbtn close-position-btn" data-asset="' + name + '">Close</button>' +
-      '<span class="close-position-form" hidden>' +
-      '<input type="number" class="search mono close-exit-price" placeholder="exit price" min="0" step="0.000001" style="width:110px">' +
-      '<button class="fbtn close-position-confirm" data-asset="' + name + '">Confirm</button></span></td></tr>';
+      '<td>' + actionHtml + '</td></tr>';
   }).join('');
   wireCloseButtons();
+}
+
+function _fmtPctUsd(pct, usd) {
+  return (Number(pct || 0) * 100).toFixed(2) + '% ($' + Math.round(Number(usd || 0)).toLocaleString('en-US') + ')';
 }
 
 function applyRiskSnapshot(r) {
   const ddEl = document.getElementById('risk-dd-val');
   if (!r.state || !ddEl) return;
-  const cap = r.state.current_capital || 0;
+  const cap = r.state.effective_capital != null ? r.state.effective_capital : (r.state.current_capital || 0);
+  const upnl = Number(r.state.unrealized_pnl || 0);
   const peak = r.state.peak_capital || cap;
-  const dd = peak ? (peak - cap) / peak : 0;
+  const dd = r.dd != null ? r.dd : (peak ? Math.max(0, (peak - cap) / peak) : 0);
   let pct = MAX_DD_HALT ? dd / MAX_DD_HALT : 0;
   if (pct > 1) pct = 1.0;
 
@@ -221,8 +296,46 @@ function applyRiskSnapshot(r) {
   const ddText = (dd * 100).toFixed(1) + '%';
   if (ddEl.textContent !== ddText) { ddEl.textContent = ddText; gtFlash(ddEl, 'flash-text'); }
   document.getElementById('risk-capital-val').textContent = '$' + cap.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const upnlEl = document.getElementById('risk-upnl-val');
+  if (upnlEl) {
+    upnlEl.textContent = (upnl >= 0 ? '+' : '') + upnl.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + '$';
+    upnlEl.className = 'mono ' + (upnl > 0 ? 't-buy' : upnl < 0 ? 't-sell' : 'dim');
+  }
   document.getElementById('risk-peak-val').textContent = '$' + peak.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
   document.getElementById('risk-positions-val').textContent = Object.keys(r.state.open_positions || {}).length;
+  const ddScaleEl = document.getElementById('risk-dd-scale-val');
+  if (ddScaleEl && r.drawdown_scale != null) ddScaleEl.textContent = 'x' + Number(r.drawdown_scale).toFixed(2);
+  const gross = Number(r.gross_exposure || 0);
+  const net = Number(r.net_exposure || 0);
+  const heat = Number(r.portfolio_heat || 0);
+  const expEl = document.getElementById('risk-exp-val');
+  if (expEl) expEl.textContent = (gross * 100).toFixed(1) + '% / ' + (net >= 0 ? '+' : '') + (net * 100).toFixed(1) + '%';
+  const heatEl = document.getElementById('risk-heat-val');
+  if (heatEl) heatEl.textContent = (heat * 100).toFixed(2) + '% / ' + (MAX_PORT_HEAT * 100).toFixed(1) + '%';
+
+  // Risk Budget & VaR / CVaR panel
+  const rbGross = document.getElementById('rb-gross');
+  if (rbGross) rbGross.textContent = (gross * 100).toFixed(1) + '% / ' + (MAX_GROSS_EXP * 100).toFixed(0) + '%';
+  const rbNet = document.getElementById('rb-net');
+  if (rbNet) rbNet.textContent = (net >= 0 ? '+' : '') + (net * 100).toFixed(1) + '% / ±' + (MAX_NET_EXP * 100).toFixed(0) + '%';
+  const rbHeat = document.getElementById('rb-heat');
+  if (rbHeat) rbHeat.textContent = (heat * 100).toFixed(2) + '% / ' + (MAX_PORT_HEAT * 100).toFixed(1) + '%';
+  const rbSec = document.getElementById('rb-sectors');
+  if (rbSec) {
+    const secs = Object.entries(r.sector_exposures || {});
+    rbSec.textContent = secs.length ? secs.map(function ([k, v]) { return k + ':' + (v * 100).toFixed(1) + '%'; }).join(' ') : '-';
+  }
+  const vm = r.var_metrics || {};
+  const setTxt = function (id, txt) { const el = document.getElementById(id); if (el) el.textContent = txt; };
+  setTxt('var-95-1d', _fmtPctUsd(vm.var_95_1d_pct, vm.var_95_1d_usd));
+  setTxt('cvar-95-1d', _fmtPctUsd(vm.cvar_95_1d_pct, vm.cvar_95_1d_usd));
+  setTxt('var-99-1d', _fmtPctUsd(vm.var_99_1d_pct, vm.var_99_1d_usd));
+  setTxt('cvar-99-1d', _fmtPctUsd(vm.cvar_99_1d_pct, vm.cvar_99_1d_usd));
+  setTxt('var-95-5d', _fmtPctUsd(vm.var_95_nd_pct, vm.var_95_nd_usd));
+  setTxt('stress-1d', _fmtPctUsd(vm.stress_corr1_1d_pct, vm.stress_corr1_1d_usd));
+  setTxt('stress-5d', _fmtPctUsd(vm.stress_corr1_nd_pct, vm.stress_corr1_nd_usd));
+  setTxt('var-vol-div', (Number(vm.annual_vol_pct || 0) * 100).toFixed(1) + '% ann · ' + Number(vm.diversification_ratio || 1.0).toFixed(2) + 'x');
+
   renderPositionsTable(r.state.open_positions);
 
   const chip = document.getElementById('risk-status-chip');
@@ -289,6 +402,7 @@ document.getElementById('risk-open-form').addEventListener('submit', async funct
     size_usd: parseFloat(form.size_usd.value),
   };
   if (form.entry_price.value) body.entry_price = parseFloat(form.entry_price.value);
+  if (form.stop_price && form.stop_price.value) body.stop_price = parseFloat(form.stop_price.value);
   try {
     const r = await fetch('/api/risk/position', {
       method: 'POST', headers: {'Content-Type': 'application/json'},

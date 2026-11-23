@@ -426,20 +426,82 @@ def _payoff_context(name, atr, close, table=_MISSING, analyst=None):
             "analyst": analyst, "coverage": None}
 
 
-def _risk_snapshot():
+def _risk_snapshot(include_var: bool = True):
     rm = RiskManager()
+    # Sync live broker fills so /risk and circuit breakers reflect actual holdings
+    try:
+        rm.sync_from_fills()
+    except Exception:
+        pass
+
+    # Live mark-to-market across all open positions
+    prices = {}
+    returns_by_asset = {}
+    positions_mtm = {}
+    for asset, pos in rm.open_positions.items():
+        try:
+            series = track_record.price_series(asset, days=120 if include_var else 5)
+        except Exception:
+            series = []
+        if series:
+            last_px = float(series[-1]["close"])
+            prices[asset] = last_px
+            if include_var and len(series) >= 12:
+                closes = [float(x["close"]) for x in series if x.get("close")]
+                rets = [(closes[i] - closes[i - 1]) / closes[i - 1]
+                        for i in range(1, len(closes)) if closes[i - 1] > 0]
+                if len(rets) >= 10:
+                    returns_by_asset[asset] = rets
+
+    mtm = rm.mark_to_market(prices)
+    for asset, pos in rm.open_positions.items():
+        px = prices.get(asset)
+        entry = pos.get("entry_price")
+        size = float(pos.get("size_usd") or 0.0)
+        direction = str(pos.get("direction", "BUY")).upper()
+        upnl = None
+        if px and entry and entry > 0:
+            ret = (px - entry) / entry if direction == "BUY" else (entry - px) / entry
+            upnl = size * ret
+        positions_mtm[asset] = {
+            **pos,
+            "current_price": px,
+            "unrealized_pnl": upnl,
+        }
+
     halted, halt_reason = rm.is_trading_halted()
+    var_metrics = rm.compute_portfolio_var(returns_by_asset, horizon_days=5) if include_var else None
+
+    market_stress = 0.0
+    try:
+        tc = _tail_counts()
+        if tc.get("total"):
+            market_stress = tc["extreme"] / tc["total"]
+    except Exception:
+        pass
+
     return {
         "state": {
-            "current_capital": rm.current_capital,
-            "peak_capital": rm.peak_capital,
-            "initial_capital": rm.initial_capital,
-            "open_positions": rm.open_positions,
+            "current_capital":   rm.current_capital,
+            "effective_capital": mtm["effective_capital"],
+            "unrealized_pnl":    mtm["unrealized_pnl"],
+            "peak_capital":      rm.peak_capital,
+            "initial_capital":   rm.initial_capital,
+            "open_positions":    positions_mtm,
         },
-        "dd": rm.current_drawdown,
-        "halted": halted,
-        "halt_reason": halt_reason,
-        "manual_halt": rm.manual_halt,
+        "dd":               rm.current_drawdown,
+        "daily_pnl":        rm.daily_pnl,
+        "drawdown_scale":   rm.drawdown_scale,
+        "gross_exposure":   rm.total_exposure,
+        "net_exposure":     rm.net_exposure,
+        "portfolio_heat":   rm.portfolio_heat,
+        "remaining_heat":   rm.remaining_heat,
+        "sector_exposures": rm.sector_exposures,
+        "market_stress":    market_stress,
+        "var_metrics":      var_metrics,
+        "halted":           halted,
+        "halt_reason":      halt_reason,
+        "manual_halt":      rm.manual_halt,
     }
 
 
@@ -2300,6 +2362,20 @@ def api_risk():
     return {**_risk_snapshot(), "config": RISK_CONFIG}
 
 
+@app.get("/api/risk/var")
+def api_risk_var():
+    snap = _risk_snapshot(include_var=True)
+    return {
+        "var_metrics":      snap["var_metrics"],
+        "portfolio_heat":   snap["portfolio_heat"],
+        "gross_exposure":   snap["gross_exposure"],
+        "net_exposure":     snap["net_exposure"],
+        "sector_exposures": snap["sector_exposures"],
+        "drawdown_scale":   snap["drawdown_scale"],
+        "market_stress":    snap["market_stress"],
+    }
+
+
 # The Risk Alerts scan reads every asset's price history + RSI (a few seconds), so
 # it is fetched lazily by the /risk panel and memoized briefly instead of blocking
 # the page or the 20s poll.
@@ -2342,6 +2418,7 @@ async def api_risk_open_position(request: Request):
     direction = body.get("direction")
     size_usd = body.get("size_usd")
     entry_price = body.get("entry_price")
+    stop_price = body.get("stop_price")
 
     if asset not in FULL_ASSET_MAP:
         raise HTTPException(404, f"Unknown asset: {asset}")
@@ -2359,8 +2436,17 @@ async def api_risk_open_position(request: Request):
     if entry_price is None:
         raise HTTPException(400, f"No price available for {asset} - supply entry_price")
 
+    if stop_price is not None:
+        try:
+            stop_price = float(stop_price)
+            if stop_price <= 0:
+                stop_price = None
+        except (TypeError, ValueError):
+            stop_price = None
+
     rm = RiskManager()
-    rm.record_trade(asset, direction, size_usd, float(entry_price))
+    rm.record_trade(asset, direction, size_usd, float(entry_price), stop_price=stop_price)
+    _clear_html_cache()
     return _risk_snapshot()
 
 
@@ -2383,6 +2469,7 @@ async def api_risk_close_position(asset: str, request: Request):
         raise HTTPException(400, f"No price available for {asset} - supply exit_price")
 
     pnl = rm.close_trade(asset, float(exit_price))
+    _clear_html_cache()
     return {"pnl": pnl, **_risk_snapshot()}
 
 
@@ -2396,6 +2483,7 @@ async def api_risk_config(request: Request):
         save_risk_config_override(body)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    _clear_html_cache()
     return {"config": RISK_CONFIG}
 
 
@@ -2403,6 +2491,7 @@ async def api_risk_config(request: Request):
 def api_risk_halt():
     rm = RiskManager()
     rm.set_manual_halt(True)
+    _clear_html_cache()
     return _risk_snapshot()
 
 
@@ -2410,4 +2499,5 @@ def api_risk_halt():
 def api_risk_resume():
     rm = RiskManager()
     rm.set_manual_halt(False)
+    _clear_html_cache()
     return _risk_snapshot()
