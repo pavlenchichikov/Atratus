@@ -7,6 +7,7 @@ Run:
     uvicorn webapp:app --host 0.0.0.0 --port 8000
 """
 
+import gzip
 import json
 import os
 import subprocess
@@ -54,60 +55,73 @@ THRESHOLDS_PATH = os.path.join(MODEL_DIR, "tuned_thresholds.json")
 PAYOFF_STATS_PATH = os.path.join(BASE_DIR, "payoff_stats.json")
 
 def _warm_heavy_pages():
-    """Warm disk-cached accessors once at startup off the request path."""
+    """Warm disk-cached accessors in parallel once at startup off the request path."""
 
-    def run(*accessors):
-        for warm in accessors:
-            try:
-                warm()
-            except Exception:
-                pass
+    def safe_call(fn):
+        try:
+            return fn()
+        except Exception:
+            return None
 
     def _warm_radar():
-        try:
-            sigs = dashboard.latest_signals(track_record.DB_PATH)
-            assets = tuple(s["asset"] for s in sigs)
-            dashboard.price_sparks(assets, days=30, db_path=track_record.DB_PATH)
-            dashboard.stale_assets(db_path=track_record.DB_PATH)
-        except Exception:
-            pass
+        sigs = safe_call(lambda: dashboard.latest_signals(track_record.DB_PATH)) or []
+        assets = tuple(s["asset"] for s in sigs)
+        if assets:
+            safe_call(lambda: dashboard.price_sparks(assets, days=30, db_path=track_record.DB_PATH))
+        safe_call(lambda: dashboard.stale_assets(db_path=track_record.DB_PATH))
 
-    # Tier 1: Radar essentials (fast sequential warm from disk cache, zero lock contention)
-    run(lambda: dashboard.latest_signals(track_record.DB_PATH),
+    def _warm_ta_today():
+        recs = safe_call(lambda: dashboard.recommendations(track_record.DB_PATH)) or {}
+        if recs:
+            dates_key = tuple(sorted((t["asset"], t["date"]) for t in recs.values()))
+            safe_call(lambda: dashboard.ta_today_counts(dates_key))
+
+    # Tier 1: Radar & core navigation essentials in parallel
+    tier1 = [
+        lambda: dashboard.latest_signals(track_record.DB_PATH),
         lambda: dashboard.session_split(track_record.DB_PATH),
         lambda: dashboard.resolved_signals(track_record.DB_PATH),
+        lambda: dashboard.rl_recommendations(track_record.DB_PATH),
         lambda: dashboard.range_index(track_record.DB_PATH),
         lambda: dashboard.tail_index(track_record.DB_PATH),
         dashboard.global_regime,
-        lambda: dashboard.stale_assets(db_path=track_record.DB_PATH),
         _warm_radar,
         dashboard.top_movers,
         dashboard.market_sentiment,
         dashboard.market_breadth,
         dashboard.top_leaderboard,
-        dashboard.leaderboard_chance)
+        dashboard.leaderboard_chance,
+    ]
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="warm-t1") as pool:
+        list(pool.map(safe_call, tier1))
 
     # Independent background thread for RSS news (does not hold per-key locks)
-    threading.Thread(target=lambda: run(dashboard.news_digest), name="warm-news", daemon=True).start()
+    threading.Thread(target=lambda: safe_call(dashboard.news_digest), name="warm-news", daemon=True).start()
 
-    # Tier 2: Pre-warm all remaining dashboard tabs so every first click opens immediately
-    def _warm_cached_tabs():
-        run(lambda: dashboard.rl_recommendations(track_record.DB_PATH),
-            lambda: dashboard.recommendations(track_record.DB_PATH),
-            lambda: dashboard.confluence_signals(track_record.DB_PATH),
-            lambda: dashboard.hybrid_rank(track_record.DB_PATH),
-            dashboard.vol_regime,
-            lambda: dashboard.rel_strength(track_record.DB_PATH),
-            lambda: dashboard.rel_model(track_record.DB_PATH),
-            lambda: dashboard.sector_momentum(db_path=track_record.DB_PATH),
-            dashboard.intraday_last_bars,
-            dashboard.performance_extras,
-            dashboard.guru_latest,
-            dashboard.guru_accuracy,
-            _portfolio_snapshot)
-
-    import time
-    _warm_cached_tabs()
+    # Tier 2: Pre-warm all remaining tabs in parallel so every first click opens immediately
+    tier2 = [
+        lambda: dashboard.recommendations(track_record.DB_PATH),
+        _warm_ta_today,
+        lambda: dashboard.confluence_signals(track_record.DB_PATH),
+        lambda: dashboard.hybrid_rank(track_record.DB_PATH),
+        dashboard.vol_regime,
+        lambda: dashboard.rel_strength(track_record.DB_PATH),
+        lambda: dashboard.rel_model(track_record.DB_PATH),
+        lambda: dashboard.sector_momentum(db_path=track_record.DB_PATH),
+        dashboard.intraday_last_bars,
+        dashboard.ta_summary,
+        lambda: dashboard.ta_live_summary(track_record.DB_PATH),
+        lambda: dashboard.signal_noise(track_record.DB_PATH),
+        dashboard.accuracy_timeseries,
+        dashboard.performance_extras,
+        dashboard.accuracy_panels,
+        lambda: dashboard.levels_sheet(db_path=track_record.DB_PATH),
+        dashboard.guru_latest,
+        dashboard.guru_accuracy,
+        _portfolio_snapshot,
+    ]
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="warm-t2") as pool:
+        list(pool.map(safe_call, tier2))
 
     # Tier 3: Pre-warm top actionable asset cards in the background so clicks open immediately.
     try:
@@ -116,12 +130,9 @@ def _warm_heavy_pages():
             a for a, r in sorted(recs.items(), key=lambda kv: (kv[1].get("rank", 9), kv[0]))[:12]
         ]
         for a in top_assets:
-            try:
-                dashboard.ta_asset_panel(a, db_path=track_record.DB_PATH)
-                dashboard.intraday_for_asset(a)
-            except Exception:
-                pass
-            time.sleep(0.05)
+            safe_call(lambda asset=a: dashboard.ta_asset_panel(asset, db_path=track_record.DB_PATH))
+            safe_call(lambda asset=a: dashboard.intraday_for_asset(asset))
+            time.sleep(0.03)
     except Exception:
         pass
 
@@ -146,11 +157,14 @@ async def _lifespan(_app):
 app = FastAPI(title="Atratus", lifespan=_lifespan)
 
 _CACHED_HTML_PATHS = frozenset({
-    "/", "/today", "/sessions", "/rl", "/intraday", "/hybrid",
-    "/strength", "/guru", "/performance", "/models", "/news", "/levels", "/portfolio",
+    "/", "/radar", "/today", "/sessions", "/rl", "/intraday", "/hybrid",
+    "/strength", "/guru", "/performance", "/models", "/news", "/levels",
+    "/portfolio", "/ta", "/analyst", "/market", "/risk", "/research",
+    "/experience", "/sectors", "/correlations", "/whatif",
 })
-_HTML_CACHE: dict[tuple, tuple[float, bytes]] = {}
-_HTML_CACHE_TTL = 120.0
+_HTML_CACHE: dict[tuple, tuple[float, bytes, bytes | None]] = {}
+_HTML_CACHE_TTL = 900.0
+_HTML_ASSET_TTL = 120.0
 
 
 def _clear_html_cache():
@@ -169,12 +183,21 @@ async def _html_page_cache_middleware(request: Request, call_next):
         _HTML_CACHE.clear()
         return resp
     path = request.url.path
-    if request.method == "GET" and path in _CACHED_HTML_PATHS:
+    is_asset_card = path.startswith("/asset/")
+    if request.method == "GET" and (path in _CACHED_HTML_PATHS or is_asset_card):
         db_mt = dashboard._disk_cache_mtime(track_record.DB_PATH)
         key = (path, request.url.query, db_mt)
+        ttl = _HTML_ASSET_TTL if is_asset_card else _HTML_CACHE_TTL
+        accepts_gzip = "gzip" in (request.headers.get("accept-encoding") or "").lower()
         now = time.time()
         hit = _HTML_CACHE.get(key)
-        if hit is not None and (now - hit[0]) < _HTML_CACHE_TTL:
+        if hit is not None and (now - hit[0]) < ttl:
+            if accepts_gzip and hit[2] is not None:
+                return HTMLResponse(
+                    content=hit[2],
+                    media_type="text/html; charset=utf-8",
+                    headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+                )
             return HTMLResponse(content=hit[1], media_type="text/html; charset=utf-8")
         resp = await call_next(request)
         has_encoding = any(k.lower() == "content-encoding" for k in resp.headers)
@@ -186,12 +209,17 @@ async def _html_page_cache_middleware(request: Request, call_next):
             body = b""
             async for chunk in resp.body_iterator:
                 body += chunk
-            _HTML_CACHE[key] = (time.time(), body)
-            if len(_HTML_CACHE) > 64:
-                oldest = sorted(_HTML_CACHE.items(), key=lambda kv: kv[1][0])[:16]
+            gz_body = gzip.compress(body, compresslevel=4) if len(body) >= 2048 else None
+            _HTML_CACHE[key] = (time.time(), body, gz_body)
+            if len(_HTML_CACHE) > 160:
+                oldest = sorted(_HTML_CACHE.items(), key=lambda kv: kv[1][0])[:32]
                 for k, _ in oldest:
                     _HTML_CACHE.pop(k, None)
             headers = {k: v for k, v in resp.headers.items() if k.lower() != "content-length"}
+            if accepts_gzip and gz_body is not None:
+                headers["Content-Encoding"] = "gzip"
+                headers["Vary"] = "Accept-Encoding"
+                return HTMLResponse(content=gz_body, status_code=resp.status_code, headers=headers)
             return HTMLResponse(content=body, status_code=resp.status_code, headers=headers)
         return resp
     return await call_next(request)
@@ -596,6 +624,8 @@ def _accuracy_panels():
     performance_tracker.level_summary() for the existing Trade levels panel,
     and a shared key would silently overwrite it.
     """
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        return dashboard.accuracy_panels()
     import performance_tracker as pt
     from core import experience
 

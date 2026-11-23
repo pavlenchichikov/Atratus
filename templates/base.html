@@ -6,8 +6,9 @@
   <title>{% block title %}Atratus{% endblock %}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Martian+Mono:wght@400;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css?v=20261105c">
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Martian+Mono:wght@400;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Martian+Mono:wght@400;600;700&display=swap" rel="stylesheet"></noscript>
+  <link rel="stylesheet" href="/static/style.css?v=20261123">
 </head>
 <body class="{% block body_class %}{% endblock %}">
   <div id="boot" aria-hidden="true">
@@ -112,15 +113,15 @@
       <div class="palette-hint mono">enter to open<span>esc to close</span></div>
     </div>
   </div>
-  <script src="/static/js/fx.js"></script>
-  <script src="/static/js/i18n.js"></script>
+  <script defer src="/static/js/fx.js?v=20261123"></script>
+  <script defer src="/static/js/i18n.js?v=20261123"></script>
   <script>document.addEventListener("click", function (e) {
     document.querySelectorAll(".nav-more[open]").forEach(function (d) { if (!d.contains(e.target)) d.open = false; });
   });
   (function () {
     const prefetched = new Set();
     document.addEventListener("mouseenter", function (e) {
-      const a = e.target && e.target.closest && e.target.closest('a[href^="/asset/"]');
+      const a = e.target && e.target.closest && e.target.closest('a[href^="/asset/"], nav a[href^="/"]');
       if (!a || prefetched.has(a.pathname)) return;
       prefetched.add(a.pathname);
       fetch(a.pathname, { credentials: "same-origin" }).catch(function () {});

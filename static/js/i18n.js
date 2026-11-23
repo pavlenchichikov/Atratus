@@ -188,6 +188,10 @@
           btn.setAttribute("title", btnTitle);
         }
       }
+      if (lang === "en" && !document.documentElement.dataset.i18nApplied) {
+        return;
+      }
+      document.documentElement.dataset.i18nApplied = "1";
 
       // 1. Navigation items & dropdowns
       var navLinks = document.querySelectorAll(".topbar nav a, .nav-menu a, .nav-more summary");

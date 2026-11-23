@@ -817,13 +817,24 @@ def current_model_version():
     return feature_version()
 
 
-@ttl_cache(300)
+@ttl_cache(1800, stale_ok=True, db_keyed=True)
 def accuracy_timeseries(window=7):
     """Rolling accuracy over time for Session Split (primary) and legacy generations.
 
     {"session": [...], "current": [...], "all": [...]} where each list holds
     {date, rolling_acc, predictions_count} records.
+    Persisted to disk cache keyed on market.db modification time for instant startup.
     """
+    from core import track_record
+    path = track_record.DB_PATH
+    cache_file = os.path.join(
+        os.path.dirname(os.path.abspath(path)),
+        f"_accuracy_timeseries_{int(window)}_cache.json",
+    )
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+
     res = {"session": [], "current": [], "all": []}
     try:
         from core import session_split as ss
@@ -855,6 +866,7 @@ def accuracy_timeseries(window=7):
                 res[key] = df.to_dict("records")
     except Exception:
         pass
+    _save_disk_cache(cache_file, path, res)
     return res
 
 
@@ -1034,20 +1046,40 @@ def intraday_last_bars():
         return {}
 
 
-@ttl_cache(120, stale_ok=True, db_keyed=True)
+@ttl_cache(1800, stale_ok=True, db_keyed=True)
 def ta_today_counts(dates_key):
-    """Cached TA signal counts for /today."""
+    """Cached TA signal counts for /today. Persisted to disk keyed on market.db mtime + dates digest."""
+    import hashlib
+
+    from core import track_record
+    path = track_record.DB_PATH
+    sig = hashlib.sha1(repr(dates_key).encode("utf-8")).hexdigest()[:12]
+    cache_file = os.path.join(
+        os.path.dirname(os.path.abspath(path)),
+        f"_ta_today_counts_{sig}_cache.json",
+    )
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
     try:
         from core.ta import live as ta_live
-        return ta_live.today_counts(dates=dict(dates_key))
+        res = ta_live.today_counts(dates=dict(dates_key))
     except Exception:
-        return {}
+        res = {}
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
-@ttl_cache(120, stale_ok=True, db_keyed=True)
+@ttl_cache(1800, stale_ok=True, db_keyed=True)
 def performance_extras():
     """Cached SQLite summaries for /performance (meta shadow, levels, HAR range, recs)."""
     import performance_tracker
+    from core import track_record
+    path = track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_performance_extras_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
     out = {}
     for key, fn, fallback in (
         ("meta_shadow", lambda: performance_tracker.meta_shadow_report(days=30), {"rows": 0}),
@@ -1059,6 +1091,32 @@ def performance_extras():
             out[key] = fn()
         except Exception:
             out[key] = fallback
+    _save_disk_cache(cache_file, path, out)
+    return out
+
+
+@ttl_cache(1800, stale_ok=True, db_keyed=True)
+def accuracy_panels():
+    """Cached SQLite evidence panels for /performance (calibration, by_asset, level_outcomes, generations)."""
+    import performance_tracker as pt
+    from core import experience, track_record
+    path = track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_accuracy_panels_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
+    out = {"calibration": [], "by_asset": [], "generations": [],
+           "level_outcomes": {"rows": []},
+           "panel_errors": []}
+    for key, call in (("calibration", pt.calibration),
+                      ("by_asset", pt.accuracy_by_asset),
+                      ("level_outcomes", pt.level_outcomes),
+                      ("generations", experience.generations)):
+        try:
+            out[key] = call()
+        except Exception:
+            out["panel_errors"].append(key)
+    _save_disk_cache(cache_file, path, out)
     return out
 
 
@@ -1657,13 +1715,21 @@ def ta_asset_panel(asset, db_path=None):
         return None
 
 
-@ttl_cache(1800, stale_ok=True)
+@ttl_cache(1800, stale_ok=True, db_keyed=True)
 def ta_summary():
+    from core import track_record
+    path = track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_ta_summary_cache.json")
+    cached = _load_disk_cache(cache_file, path)
+    if cached is not None:
+        return cached
     try:
         from core.ta import live as ta_live
-        return ta_live.universe_summary()
+        res = ta_live.universe_summary()
     except Exception:
-        return {"signals": [], "levels": [], "scanned_at": None}
+        res = {"signals": [], "levels": [], "scanned_at": None}
+    _save_disk_cache(cache_file, path, res)
+    return res
 
 
 @ttl_cache(1800, stale_ok=True)

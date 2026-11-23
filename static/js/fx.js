@@ -46,9 +46,27 @@
     });
   }
 
+  // ---- 60s sessionStorage JSON cache so tab switches fire 0 redundant API calls ----
+  function cachedJson(url, ttlMs) {
+    var k = "gt_api:" + url;
+    try {
+      var raw = sessionStorage.getItem(k);
+      if (raw) {
+        var obj = JSON.parse(raw);
+        if (obj && (Date.now() - obj.ts) < (ttlMs || 60000)) {
+          return Promise.resolve(obj.data);
+        }
+      }
+    } catch (e) {}
+    return fetch(url).then(function (r) { return r.json(); }).then(function (d) {
+      try { sessionStorage.setItem(k, JSON.stringify({ ts: Date.now(), data: d })); } catch (e) {}
+      return d;
+    });
+  }
+
   // ---- Regime-reactive ambient: tint the floor by the bull/bear score ----
   function regimeTint() {
-    fetch("/api/regime").then(function (r) { return r.json(); }).then(function (d) {
+    cachedJson("/api/regime", 60000).then(function (d) {
       var s = (d && typeof d.score === "number") ? d.score : 50;
       var tint;
       if (s >= 60) {
@@ -155,7 +173,7 @@
     var bar = document.getElementById("ticker");
     var track = document.getElementById("ticker-track");
     if (!bar || !track) return;
-    fetch("/api/ticker").then(function (r) { return r.json(); }).then(function (d) {
+    cachedJson("/api/ticker", 60000).then(function (d) {
       var m = (d && d.movers) || [];
       if (!m.length) { bar.style.display = "none"; return; }
       var html = m.map(function (x) {
@@ -173,7 +191,7 @@
 
   // ---- Header status LEDs from data freshness ----
   function leds() {
-    fetch("/api/health").then(function (r) { return r.json(); }).then(function (d) {
+    cachedJson("/api/health", 60000).then(function (d) {
       var dataLed = document.querySelector('.led[data-led="data"]');
       var modelsLed = document.querySelector('.led[data-led="models"]');
       if (dataLed) {
@@ -189,19 +207,25 @@
     }).catch(function () {});
   }
 
-  // ---- Command palette (Cmd/Ctrl-K) ----
+  // ---- Command palette (Cmd/Ctrl-K) — lazy-loads /api/palette only when opened ----
   function palette() {
     var pal = document.getElementById("palette");
     var input = document.getElementById("palette-input");
     var list = document.getElementById("palette-list");
     if (!pal || !input || !list) return;
-    var items = [], sel = 0;
-    fetch("/api/palette").then(function (r) { return r.json(); }).then(function (d) {
-      (d.pages || []).forEach(function (p) { items.push({ label: p[0], url: p[1], tag: "page" }); });
-      (d.assets || []).forEach(function (a) { items.push({ label: a, url: "/asset/" + a, tag: "asset" }); });
-    }).catch(function () {});
+    var items = [], sel = 0, loaded = false;
+    function ensureLoaded() {
+      if (loaded) return;
+      loaded = true;
+      cachedJson("/api/palette", 300000).then(function (d) {
+        items = [];
+        (d.pages || []).forEach(function (p) { items.push({ label: p[0], url: p[1], tag: "page" }); });
+        (d.assets || []).forEach(function (a) { items.push({ label: a, url: "/asset/" + a, tag: "asset" }); });
+        if (!pal.hidden) render(input.value);
+      }).catch(function () { loaded = false; });
+    }
 
-    function open() { pal.hidden = false; input.value = ""; render(""); input.focus(); }
+    function open() { ensureLoaded(); pal.hidden = false; input.value = ""; render(""); input.focus(); }
     function close() { pal.hidden = true; }
     function render(q) {
       q = q.toLowerCase();
@@ -247,10 +271,13 @@
     pal.addEventListener("click", function (e) { if (e.target === pal) close(); });
   }
 
-  // ---- Sparklines draw in from the left with a glowing leading dot ----
+  // ---- Sparklines draw in from the left with a glowing leading dot (small pages only) ----
   function sparklines() {
     if (reduce) return;
-    document.querySelectorAll(".spark polyline").forEach(function (pl) {
+    var nodes = document.querySelectorAll(".spark polyline");
+    // Avoid 800+ forced layout reflows on large universe tables like /radar
+    if (!nodes.length || nodes.length > 40) return;
+    nodes.forEach(function (pl) {
       var len;
       try { len = pl.getTotalLength(); } catch (e) { return; }
       if (!len) return;
@@ -275,10 +302,12 @@
     });
   }
 
-  // ---- Live number flip on radar probability / tail-risk cells ----
+  // ---- Live number flip on small tables only (avoid 1600+ MutationObservers on /radar) ----
   function liveFlips() {
     if (reduce || typeof MutationObserver === "undefined") return;
-    document.querySelectorAll('tr[data-asset] .c-prob, tr[data-asset] .c-taleb').forEach(function (cell) {
+    var cells = document.querySelectorAll('tr[data-asset] .c-prob, tr[data-asset] .c-taleb');
+    if (!cells.length || cells.length > 100) return;
+    cells.forEach(function (cell) {
       var prev = parseFloat(cell.textContent);
       new MutationObserver(function () {
         var now = parseFloat(cell.textContent);
