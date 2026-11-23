@@ -3,24 +3,42 @@
 {% block content %}
 
 <h1 class="fade">Portfolio</h1>
-<p class="lead fade">Your open positions (shared with the Risk page) plus portfolio-level
-  analytics: diversification, sector exposure, hidden correlation, and per-position warnings.</p>
+<p class="lead fade">Live command center over open positions (synced with Risk &amp; broker fills): MTM equity, risk contribution, live signal conflicts, rebalancing targets, correlation, and realized performance.</p>
 
+{% set vm = var_metrics or {} %}
 <div class="statgrid">
+  <div class="stat fade">
+    <span class="stat-label" style="display:flex; justify-content:space-between; align-items:center;">
+      <span>Capital (MTM)</span>
+      <button type="button" class="fbtn" id="pf-cap-edit-btn" style="padding:2px 8px; font-size:11px;">Edit</button>
+    </span>
+    <span class="stat-value mono" id="pf-cap-val">${{ "{:,.0f}".format(effective_capital if effective_capital is defined else (capital or 0)) }}</span>
+    <form id="pf-cap-form" hidden style="display:flex; gap:6px; align-items:center; margin:4px 0;">
+      <input type="number" id="pf-cap-input" class="search mono" min="1" step="any" value="{{ capital or 0 }}" style="width:120px;">
+      <button type="submit" class="fbtn" style="padding:3px 8px; font-size:11px;">Save</button>
+      <button type="button" class="fbtn" id="pf-cap-cancel" style="padding:3px 8px; font-size:11px;">Cancel</button>
+    </form>
+    <span class="stat-sub mono {{ 't-buy' if (unrealized_pnl or 0) > 0 else 't-sell' if (unrealized_pnl or 0) < 0 else '' }}" id="pf-cap-sub">
+      MTM P&amp;L: {{ "{:+,.2f}".format(unrealized_pnl or 0) }}$ ({{ "{:+.2f}".format((unrealized_pnl_pct or 0) * 100) }}%)
+    </span>
+  </div>
+
+  <div class="stat fade">
+    <span class="stat-label">Exposure (Gross / Net)</span>
+    <span class="stat-value" id="pf-exp">{{ "%.0f"|format(total_exposure * 100) }}<small>%</small> <small class="dim">/ {{ "{:+.0f}".format((net_exposure or 0) * 100) }}%</small></span>
+    <span class="stat-sub mono" id="pf-cash-sub">Free cash: ${{ "{:,.0f}".format(free_cash or 0) }} &middot; {{ holdings | length }} pos</span>
+  </div>
+
+  <div class="stat fade">
+    <span class="stat-label">Portfolio Heat &amp; 1d VaR</span>
+    <span class="stat-value mono" id="pf-heat-kpi">{{ "%.2f"|format((portfolio_heat or 0) * 100) }}<small>%</small> <small class="dim">/ {{ "%.1f"|format((max_portfolio_heat or 0.06) * 100) }}%</small></span>
+    <span class="stat-sub mono" id="pf-var-sub">VaR 95% (1d): {{ "%.2f"|format((vm.get('var_95_1d_pct', 0)) * 100) }}% (${{ "{:,.0f}".format(vm.get('var_95_1d_usd', 0)) }})</span>
+  </div>
+
   <div class="stat fade">
     <span class="stat-label">Diversification</span>
     <span class="stat-value" id="pf-div">{{ "%.0f"|format(diversification) }}<small>/100</small></span>
-    <span class="stat-sub">HHI over sectors (100 = perfectly spread)</span>
-  </div>
-  <div class="stat fade">
-    <span class="stat-label">Total exposure</span>
-    <span class="stat-value" id="pf-exp">{{ "%.0f"|format(total_exposure * 100) }}<small>%</small></span>
-    <span class="stat-sub">of capital across {{ holdings | length }} position(s)</span>
-  </div>
-  <div class="stat fade">
-    <span class="stat-label">Capital</span>
-    <span class="stat-value mono">${{ "{:,.0f}".format(capital or 0) }}</span>
-    <span class="stat-sub">from risk state</span>
+    <span class="stat-sub">HHI over sectors &middot; Div. ratio {{ "%.2f"|format(vm.get('diversification_ratio', 1.0)) }}x</span>
   </div>
 </div>
 
@@ -73,31 +91,129 @@
     </datalist>
     <select name="direction" class="fbtn"><option value="BUY">BUY</option><option value="SELL">SELL</option></select>
     <input type="number" name="size_usd" placeholder="size USD" required min="0.01" step="0.01" class="search mono" style="width:100px">
-    <input type="number" name="entry_price" placeholder="entry (auto)" min="0" step="0.000001" class="search mono" style="width:130px">
+    <input type="number" name="entry_price" placeholder="entry (auto)" min="0" step="0.000001" class="search mono" style="width:115px">
+    <input type="number" name="stop_price" placeholder="stop (opt)" min="0" step="0.000001" class="search mono" style="width:105px">
     <button type="submit" class="fbtn">Add / update</button>
   </form>
   <p class="empty" id="pf-open-error" hidden></p>
+  <div style="overflow-x:auto;">
   <table class="grid" id="pf-table" {% if not holdings %}hidden{% endif %}>
-    <thead><tr><th>Asset</th><th>Dir</th><th class="num">Size</th><th class="num">Weight</th>
-      <th>Sector</th><th class="num">Entry</th><th class="num">Price</th><th class="num">P&L</th><th>Warnings</th><th>Close</th></tr></thead>
+    <thead><tr>
+      <th>Asset</th><th>Dir</th><th class="num">Size</th><th class="num">Weight / Target</th>
+      <th class="num">Risk %</th><th>Signal</th><th class="num">Taleb</th>
+      <th class="num">Entry / Price</th><th class="num">Stop / Dist</th>
+      <th class="num">P&amp;L</th><th>Warnings</th><th>Actions</th>
+    </tr></thead>
     <tbody id="pf-tbody">
       {% for h in holdings %}
       <tr data-asset="{{ h.asset }}">
-        <td><a class="asset-link" href="/asset/{{ h.asset }}">{{ h.asset }}</a></td>
-        <td>{{ h.direction }}</td>
-        <td class="num mono">${{ "{:,.0f}".format(h.size_usd) }}</td>
-        <td class="num mono">{{ "%.1f"|format(h.weight * 100) }}%</td>
-        <td class="dim">{{ h.sector }}</td>
-        <td class="num mono">{% if h.entry is not none %}{{ h.entry }}{% else %}-{% endif %}</td>
-        <td class="num mono">{% if h.price is not none %}{{ "%.4f"|format(h.price) }}{% else %}-{% endif %}</td>
-        <td class="num mono {% if h.pnl is not none %}{{ 't-buy' if h.pnl >= 0 else 't-sell' }}{% endif %}">{% if h.pnl is not none %}{{ "{:+,.0f}".format(h.pnl) }}{% else %}-{% endif %}</td>
-        <td>{% if h.correlated_open %}<span class="taleb-elevated" title="highly correlated with held: {{ h.correlated_open | join(', ') }}">corr: {{ h.correlated_open | join(', ') }}</span>{% else %}<span class="dim">-</span>{% endif %}</td>
-        <td><button class="fbtn pf-close-btn" data-asset="{{ h.asset }}">Close</button></td>
+        <td>
+          <a class="asset-link" href="/asset/{{ h.asset }}">{{ h.asset }}</a>
+          {% if h.source == 'fill' %}<span class="dim mono" style="font-size:10px;"> FILL</span>{% endif %}
+          <div class="dim" style="font-size:11px;">{{ h.sector }}</div>
+        </td>
+        <td><span class="chip chip-{{ h.direction }}">{{ h.direction }}</span></td>
+        <td class="num mono">
+          <span class="pf-size-val">${{ "{:,.0f}".format(h.size_usd) }}</span>
+          <span class="pf-size-edit" hidden>
+            <input type="number" class="search mono pf-size-input" min="0.01" step="0.01" value="{{ h.size_usd }}" style="width:88px">
+            <button type="button" class="fbtn pf-size-save" data-asset="{{ h.asset }}" style="padding:2px 6px; font-size:11px;">OK</button>
+          </span>
+        </td>
+        <td class="num mono">
+          <div>{{ "%.1f"|format(h.weight * 100) }}% <span class="dim">/ {{ "%.1f"|format((h.target_weight or 0) * 100) }}%</span></div>
+          {% if h.rebal_status == 'OVERWEIGHT' %}<span class="taleb-elevated" style="font-size:10px;">OVERWEIGHT</span>
+          {% elif h.rebal_status == 'REVIEW' %}<span class="taleb-extreme" style="font-size:10px;">REVIEW</span>{% endif %}
+        </td>
+        <td class="num mono">{% if h.risk_contrib is not none %}{{ "%.0f"|format(h.risk_contrib * 100) }}%{% else %}<span class="dim">-</span>{% endif %}</td>
+        <td>
+          <span class="chip chip-{{ h.live_signal if h.live_signal in ('BUY', 'SELL', 'WAIT') else 'WAIT' }}">{{ h.live_signal }}</span>
+          {% if h.signal_conflict %}<div class="taleb-extreme" style="font-size:10px; margin-top:2px;">CONFLICT</div>{% endif %}
+        </td>
+        <td class="num mono">
+          {% if h.tail_rank is not none %}<span class="taleb-{{ h.tail_regime }}">{{ "%.0f"|format(h.tail_rank * 100) }}</span>{% else %}<span class="dim">-</span>{% endif %}
+        </td>
+        <td class="num mono">
+          <div>{% if h.entry is not none %}{{ h.entry }}{% else %}-{% endif %}</div>
+          <div class="dim" style="font-size:11px;">{% if h.price is not none %}{{ "%.4f"|format(h.price) }}{% else %}-{% endif %}</div>
+        </td>
+        <td class="num mono">
+          {% if h.stop_price is not none %}
+          <div>{{ h.stop_price }}</div>
+          <div class="dim" style="font-size:11px;">{% if h.stop_dist_pct is not none %}{{ "%.1f"|format(h.stop_dist_pct * 100) }}% (${{ "{:,.0f}".format(h.stop_risk_usd or 0) }}){% endif %}</div>
+          {% else %}<span class="dim">-</span>{% endif %}
+        </td>
+        <td class="num mono {% if h.pnl is not none %}{{ 't-buy' if h.pnl >= 0 else 't-sell' }}{% endif %}">
+          {% if h.pnl is not none %}
+          <div>{{ "{:+,.0f}".format(h.pnl) }}$</div>
+          <div style="font-size:11px;">{{ "{:+.1f}".format((h.pnl_pct or 0) * 100) }}%</div>
+          {% else %}-{% endif %}
+        </td>
+        <td>
+          {% if h.correlated_open %}<span class="taleb-elevated" title="highly correlated with held: {{ h.correlated_open | join(', ') }}">corr: {{ h.correlated_open | join(', ') }}</span>{% else %}<span class="dim">-</span>{% endif %}
+        </td>
+        <td style="white-space:nowrap;">
+          {% if h.source == 'fill' %}
+          <a class="fbtn" href="/levels">Levels</a>
+          {% else %}
+          <button class="fbtn pf-edit-btn" data-asset="{{ h.asset }}">Edit</button>
+          <button class="fbtn pf-close-btn" data-asset="{{ h.asset }}">Close</button>
+          {% endif %}
+        </td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% if not holdings %}<p class="empty" id="pf-empty">No open positions. Add one above (it is the same book as the Risk page).</p>{% endif %}
+</section>
+
+{% set ts = trade_stats or {} %}
+<section class="panel fade" id="pf-history-panel">
+  <div class="panel-head">
+    <h2>Closed Trades &amp; Realized Performance</h2>
+    <span class="dim mono">{{ ts.get('total_trades', 0) }} closed &middot; Win {{ "%.1f"|format((ts.get('win_rate', 0)) * 100) }}% &middot; PF {{ "%.2f"|format(ts.get('profit_factor', 0)) }} &middot; Net {{ "{:+,.2f}".format(ts.get('total_realized_pnl', 0)) }}$</span>
+  </div>
+  {% if equity_curve and equity_curve | length >= 2 %}
+  <div style="padding: 4px 16px 12px;">
+    {% set eq_min = equity_curve | min %}
+    {% set eq_max = equity_curve | max %}
+    {% set eq_span = (eq_max - eq_min) if (eq_max > eq_min) else 1.0 %}
+    {% set n_pts = equity_curve | length %}
+    <svg viewBox="0 0 600 72" style="width:100%; height:72px; display:block;" preserveAspectRatio="none">
+      <polyline fill="none" stroke="{{ 'var(--green)' if equity_curve[-1] >= equity_curve[0] else 'var(--red)' }}" stroke-width="2"
+        points="{% for v in equity_curve %}{{ "%.1f"|format((loop.index0 / (n_pts - 1)) * 596 + 2) }},{{ "%.1f"|format(66 - ((v - eq_min) / eq_span) * 58) }} {% endfor %}"/>
+    </svg>
+    <div class="dim mono" style="font-size:11px; display:flex; justify-content:space-between;">
+      <span>Start: ${{ "{:,.0f}".format(equity_curve[0]) }}</span>
+      <span>Fees paid: ${{ "{:,.2f}".format(ts.get('total_fees', 0)) }}</span>
+      <span>Current: ${{ "{:,.0f}".format(equity_curve[-1]) }}</span>
+    </div>
+  </div>
+  {% endif %}
+  {% if closed_trades %}
+  <div style="overflow-x:auto;">
+  <table class="grid">
+    <thead><tr><th>Closed</th><th>Asset</th><th>Dir</th><th class="num">Size</th><th class="num">Entry</th><th class="num">Exit</th><th class="num">Fee</th><th class="num">Realized P&amp;L</th></tr></thead>
+    <tbody>
+      {% for t in closed_trades %}
+      <tr>
+        <td class="dim mono" style="font-size:12px;">{{ t.closed_ts }}</td>
+        <td><a class="asset-link" href="/asset/{{ t.asset }}">{{ t.asset }}</a></td>
+        <td><span class="chip chip-{{ t.direction }}">{{ t.direction }}</span></td>
+        <td class="num mono">${{ "{:,.0f}".format(t.size_usd) }}</td>
+        <td class="num mono">{{ t.entry_price }}</td>
+        <td class="num mono">{{ t.exit_price }}</td>
+        <td class="num mono dim">${{ "{:,.2f}".format(t.fee) }}</td>
+        <td class="num mono {{ 't-buy' if t.pnl >= 0 else 't-sell' }}">{{ "{:+,.2f}".format(t.pnl) }}$ ({{ "{:+.1f}".format(t.ret_pct * 100) }}%)</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="empty">No closed trades recorded yet. Closed positions will appear here with realized P&amp;L, win rate, and equity curve.</p>
+  {% endif %}
 </section>
 
 <script src="/static/js/live.js"></script>
@@ -112,6 +228,7 @@ document.getElementById('pf-open-form').addEventListener('submit', async functio
   const body = { asset: form.asset.value.toUpperCase(), direction: form.direction.value,
                  size_usd: parseFloat(form.size_usd.value) };
   if (form.entry_price.value) body.entry_price = parseFloat(form.entry_price.value);
+  if (form.stop_price && form.stop_price.value) body.stop_price = parseFloat(form.stop_price.value);
   try {
     const r = await fetch('/api/risk/position', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
@@ -133,13 +250,90 @@ function wirePfClose() {
       if (r.ok) pfReload();
     };
   });
+  document.querySelectorAll('.pf-edit-btn').forEach(function (btn) {
+    btn.onclick = function () {
+      const tr = btn.closest('tr');
+      if (!tr) return;
+      const valSpan = tr.querySelector('.pf-size-val');
+      const editSpan = tr.querySelector('.pf-size-edit');
+      if (valSpan && editSpan) {
+        valSpan.hidden = true;
+        editSpan.hidden = false;
+        const inp = editSpan.querySelector('.pf-size-input');
+        if (inp) { inp.focus(); inp.select(); }
+      }
+    };
+  });
+  document.querySelectorAll('.pf-size-save').forEach(function (btn) {
+    btn.onclick = async function () {
+      const tr = btn.closest('tr');
+      const inp = tr && tr.querySelector('.pf-size-input');
+      const size = inp ? parseFloat(inp.value) : NaN;
+      if (!size || size <= 0) return;
+      const r = await fetch('/api/portfolio/position/' + btn.dataset.asset, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({size_usd: size}),
+      });
+      if (r.ok) pfReload();
+    };
+  });
 }
 wirePfClose();
+
+// Capital inline edit
+(function () {
+  const editBtn = document.getElementById('pf-cap-edit-btn');
+  const valEl = document.getElementById('pf-cap-val');
+  const form = document.getElementById('pf-cap-form');
+  const input = document.getElementById('pf-cap-input');
+  const cancelBtn = document.getElementById('pf-cap-cancel');
+  const subEl = document.getElementById('pf-cap-sub');
+  if (!editBtn || !form) return;
+
+  editBtn.addEventListener('click', function () {
+    valEl.hidden = true;
+    editBtn.hidden = true;
+    form.hidden = false;
+    input.focus();
+    input.select();
+  });
+  cancelBtn.addEventListener('click', function () {
+    form.hidden = true;
+    valEl.hidden = false;
+    editBtn.hidden = false;
+  });
+  form.addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    const cap = parseFloat(input.value);
+    if (!cap || cap <= 0) return;
+    try {
+      const r = await fetch('/api/portfolio/capital', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({capital: cap}),
+      });
+      if (!r.ok) throw new Error(await r.text());
+      pfReload();
+    } catch (e) {
+      subEl.textContent = 'Update failed - enter a positive number';
+    }
+  });
+})();
 
 // Light auto-refresh of the headline numbers (full re-render happens on edits).
 gtPoll('/api/portfolio', 30000, function (d) {
   document.getElementById('pf-div').innerHTML = Math.round(d.diversification) + '<small>/100</small>';
-  document.getElementById('pf-exp').innerHTML = Math.round(d.total_exposure * 100) + '<small>%</small>';
+  const netPct = Math.round((d.net_exposure || 0) * 100);
+  document.getElementById('pf-exp').innerHTML = Math.round(d.total_exposure * 100) + '<small>%</small> <small class="dim">/ ' + (netPct >= 0 ? '+' : '') + netPct + '%</small>';
+  const capEl = document.getElementById('pf-cap-val');
+  const capForm = document.getElementById('pf-cap-form');
+  if (capEl && capForm && capForm.hidden) {
+    const eq = d.effective_capital != null ? d.effective_capital : d.capital;
+    if (eq != null) capEl.textContent = '$' + Math.round(eq).toLocaleString('en-US');
+  }
+  const heatEl = document.getElementById('pf-heat-kpi');
+  if (heatEl && d.portfolio_heat != null) {
+    heatEl.innerHTML = (d.portfolio_heat * 100).toFixed(2) + '<small>%</small> <small class="dim">/ ' + ((d.max_portfolio_heat || 0.06) * 100).toFixed(1) + '%</small>';
+  }
 });
 </script>
 

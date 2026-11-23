@@ -449,6 +449,47 @@ class RiskManager:
         self.manual_halt = value
         self.save_state()
 
+    def set_capital(self, new_capital: float) -> None:
+        """Update the account capital across both risk_config_override and risk_state,
+        preserving existing open positions and closed trade history."""
+        cap = float(new_capital)
+        if cap <= 0:
+            raise ValueError("capital must be > 0")
+        save_risk_config_override({"equity": cap})
+        self.initial_capital = cap
+        self.current_capital = cap
+        self.peak_capital = cap
+        self.daily_start_capital = cap
+        self.daily_start_date = date.today().isoformat()
+        self.save_state()
+
+    def update_position(
+        self,
+        asset: str,
+        size_usd: float | None = None,
+        stop_price: float | None = None,
+        entry_price: float | None = None,
+    ) -> dict:
+        """Directly update size_usd, entry_price, or stop_price of an open position."""
+        if asset not in self.open_positions:
+            raise KeyError(f"No open position for {asset}")
+        pos = self.open_positions[asset]
+        if size_usd is not None:
+            s = float(size_usd)
+            if s <= 0:
+                raise ValueError("size_usd must be > 0")
+            pos["size_usd"] = s
+        if entry_price is not None:
+            ep = float(entry_price)
+            if ep <= 0:
+                raise ValueError("entry_price must be > 0")
+            pos["entry_price"] = ep
+        if stop_price is not None:
+            sp = float(stop_price)
+            pos["stop_price"] = sp if sp > 0 else None
+        self.save_state()
+        return pos
+
     def is_trading_halted(self) -> tuple:
         """
         Returns (halted: bool, reason: str).

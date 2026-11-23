@@ -511,34 +511,160 @@ def _latest_price(asset):
 
 
 def _portfolio_snapshot():
-    """Portfolio view over the risk-manager positions (the same book as /risk):
-    holdings + diversification / sector heat / held-asset correlation / per-
-    position warnings (portfolio.py analytics on the current positions)."""
+    """Portfolio command-center view over the risk-manager book + synced fills:
+    MTM equity, unrealized P&L, free cash, gross/net exposure, portfolio heat,
+    per-position live signal & Taleb risk, risk contribution (VaR share),
+    volatility-target rebalance check, diversification, sector heat, held-asset
+    correlation, and closed-trade performance + equity curve."""
+    import math
+    import numpy as np
+
     rm = RiskManager()
-    cap = rm.current_capital or 1.0
+    try:
+        rm.sync_from_fills()
+    except Exception:
+        pass
+
     pm = dashboard.portfolio_manager()
     positions = rm.open_positions
-    # weights as a fraction of capital
-    fractions = {a: (p.get("size_usd", 0) / cap) for a, p in positions.items()}
     held = list(positions.keys())
+
+    # Fetch live prices & 120d returns for open positions
+    prices = {}
+    returns_by_asset = {}
+    ann_vols = {}
+    for a in held:
+        try:
+            series = track_record.price_series(a, days=120)
+        except Exception:
+            series = []
+        if series:
+            prices[a] = float(series[-1]["close"])
+            closes = [float(x["close"]) for x in series if x.get("close")]
+            rets = [(closes[i] - closes[i - 1]) / closes[i - 1]
+                    for i in range(1, len(closes)) if closes[i - 1] > 0]
+            if len(rets) >= 10:
+                returns_by_asset[a] = rets
+                arr = np.asarray(rets[-20:] if len(rets) >= 20 else rets, dtype=float)
+                ann_vols[a] = float(np.std(arr, ddof=1) * math.sqrt(252.0)) if len(arr) > 1 else 0.0
+
+    mtm = rm.mark_to_market(prices)
+    eff_cap = max(mtm["effective_capital"], 1.0)
+    cap = rm.current_capital or 1.0
+    deployed_usd = sum(abs(float(p.get("size_usd", 0.0))) for p in positions.values())
+    free_cash = max(0.0, mtm["effective_capital"] - deployed_usd)
+
+    # Latest model signals & Taleb tail index
+    sig_map = {}
+    tail_map = {}
+    try:
+        for s in track_record.latest_signals():
+            sig_map[s["asset"]] = s
+    except Exception:
+        pass
+    try:
+        tail_map = dashboard.tail_index() or {}
+    except Exception:
+        pass
+
+    # Portfolio VaR & per-position risk contribution (% of total portfolio variance)
+    var_metrics = rm.compute_portfolio_var(returns_by_asset, horizon_days=5)
+    risk_contrib = {}
+    rc_assets = [a for a in held if a in returns_by_asset]
+    if rc_assets:
+        min_len = min(len(returns_by_asset[a]) for a in rc_assets)
+        R = np.column_stack([returns_by_asset[a][-min_len:] for a in rc_assets])
+        w = np.asarray([
+            (1.0 if str(positions[a].get("direction", "BUY")).upper() == "BUY" else -1.0)
+            * abs(float(positions[a].get("size_usd", 0.0))) / eff_cap
+            for a in rc_assets
+        ], dtype=float)
+        cov = np.array([[float(np.var(R[:, 0], ddof=1))]]) if len(rc_assets) == 1 else np.cov(R, rowvar=False, ddof=1)
+        pvar = float(max(0.0, w @ cov @ w))
+        if pvar > 1e-12:
+            mrc = cov @ w
+            raw_rc = w * mrc
+            denom = float(np.sum(np.abs(raw_rc))) or pvar
+            for idx, a in enumerate(rc_assets):
+                risk_contrib[a] = float(raw_rc[idx] / denom)
+        elif len(rc_assets) == 1:
+            risk_contrib[rc_assets[0]] = 1.0
+
+    # Weights as a fraction of capital
+    fractions = {a: (abs(float(p.get("size_usd", 0.0))) / eff_cap) for a, p in positions.items()}
+    soft_cap = float(RISK_CONFIG.get("tail_soft_rank", 0.70))
+    hard_cap = float(RISK_CONFIG.get("tail_hard_rank", 0.85))
+    target_vol = float(RISK_CONFIG.get("target_annual_vol", 0.15))
+    max_single = float(RISK_CONFIG.get("max_single_position", 0.10))
+    dd_mult = rm.drawdown_scale
 
     holdings = []
     for a, p in positions.items():
-        price = _latest_price(a)
-        size = p.get("size_usd", 0)
+        price = prices.get(a)
+        size = abs(float(p.get("size_usd", 0.0)))
         entry = p.get("entry_price")
-        direction = p.get("direction", "BUY")
+        stop = p.get("stop_price")
+        direction = str(p.get("direction", "BUY")).upper()
         pnl = None
-        if price and entry:
+        pnl_pct = None
+        if price and entry and entry > 0:
             ret = (price - entry) / entry if direction == "BUY" else (entry - price) / entry
             pnl = ret * size
+            pnl_pct = ret
+
+        stop_dist_pct = None
+        stop_risk_usd = None
+        if stop is not None and entry and entry > 0:
+            px_ref = price or entry
+            dist = (px_ref - float(stop)) / px_ref if direction == "BUY" else (float(stop) - px_ref) / px_ref
+            stop_dist_pct = dist
+            stop_risk_usd = max(0.0, dist) * size
+
+        # Live signal & conflict detection
+        sig_row = sig_map.get(a) or {}
+        live_sig = sig_row.get("signal") or "-"
+        timing_act = sig_row.get("timing_action")
+        signal_conflict = (
+            (direction == "BUY" and live_sig == "SELL")
+            or (direction == "SELL" and live_sig == "BUY")
+        )
+
+        # Taleb tail risk
+        t_val = tail_map.get(a)
+        t_reg = dashboard.tail_regime(t_val, soft_cap, hard_cap) if t_val is not None else "na"
+        tail_mult = 1.0
+        if t_val is not None and t_val > soft_cap and soft_cap < 1.0:
+            tail_mult = max(0.25, 1.0 - 0.75 * (t_val - soft_cap) / (1.0 - soft_cap))
+
+        # Target weight (Vol-Target + Stop-Risk + Tail + DD tier) & rebalance check
+        tgt_w = max_single * dd_mult * tail_mult
+        if ann_vols.get(a, 0.0) > 0:
+            tgt_w = min(tgt_w, (target_vol * dd_mult * tail_mult) / ann_vols[a])
+        if stop_dist_pct is not None and stop_dist_pct > 0:
+            tgt_w = min(tgt_w, (RISK_CONFIG["risk_per_trade"] * dd_mult * tail_mult) / stop_dist_pct)
+        weight = fractions[a]
+        rebal_status = "OK"
+        if signal_conflict or (t_val is not None and t_val > hard_cap):
+            rebal_status = "REVIEW"
+        elif tgt_w > 0 and weight > tgt_w * 1.35:
+            rebal_status = "OVERWEIGHT"
+
         corr_open = []
         if pm is not None:
             corr_open = [x for x in pm.get_correlated_assets(a, open_only=held) if x != a]
+
         holdings.append({
             "asset": a, "direction": direction, "size_usd": size,
-            "weight": fractions[a], "sector": pm.get_sector(a) if pm else "OTHER",
-            "entry": entry, "price": price, "pnl": pnl,
+            "weight": weight, "target_weight": tgt_w, "rebal_status": rebal_status,
+            "risk_contrib": risk_contrib.get(a),
+            "sector": pm.get_sector(a) if pm else str(p.get("sector") or "OTHER").upper(),
+            "entry": entry, "price": price, "stop_price": stop,
+            "stop_dist_pct": stop_dist_pct, "stop_risk_usd": stop_risk_usd,
+            "pnl": pnl, "pnl_pct": pnl_pct,
+            "live_signal": live_sig, "timing_action": timing_act,
+            "signal_conflict": signal_conflict,
+            "tail_rank": t_val, "tail_regime": t_reg,
+            "source": p.get("source", "book"),
             "correlated_open": corr_open,
         })
     holdings.sort(key=lambda h: h["weight"], reverse=True)
@@ -570,14 +696,74 @@ def _portfolio_snapshot():
                     vals.append(c)
                 corr_rows.append({"asset": a, "vals": vals})
 
+    # Closed trades summary & equity curve
+    raw_hist = list(rm.trade_history or [])
+    closed_trades = []
+    eq_curve = [float(rm.initial_capital)]
+    running_eq = float(rm.initial_capital)
+    wins = 0
+    gross_win = 0.0
+    gross_loss = 0.0
+    total_fees = 0.0
+    total_realized = 0.0
+    for tr in raw_hist:
+        pnl_v = float(tr.get("pnl") or 0.0)
+        fee_v = float(tr.get("fee") or 0.0)
+        sz_v = float(tr.get("size_usd") or 0.0)
+        running_eq += pnl_v
+        eq_curve.append(running_eq)
+        total_realized += pnl_v
+        total_fees += fee_v
+        if pnl_v > 0:
+            wins += 1
+            gross_win += pnl_v
+        elif pnl_v < 0:
+            gross_loss += abs(pnl_v)
+        closed_trades.append({
+            "asset": tr.get("asset", "-"),
+            "direction": tr.get("direction", "-"),
+            "entry_price": tr.get("entry_price"),
+            "exit_price": tr.get("exit_price"),
+            "size_usd": sz_v,
+            "fee": fee_v,
+            "pnl": pnl_v,
+            "ret_pct": (pnl_v / sz_v) if sz_v > 0 else 0.0,
+            "closed_ts": str(tr.get("closed_ts") or "")[:16].replace("T", " "),
+        })
+    closed_trades.reverse()
+    n_closed = len(closed_trades)
+    trade_stats = {
+        "total_trades": n_closed,
+        "wins": wins,
+        "losses": n_closed - wins,
+        "win_rate": (wins / n_closed) if n_closed else 0.0,
+        "profit_factor": (gross_win / gross_loss) if gross_loss > 0 else (99.0 if gross_win > 0 else 0.0),
+        "total_realized_pnl": total_realized,
+        "total_fees": total_fees,
+        "avg_pnl": (total_realized / n_closed) if n_closed else 0.0,
+    }
+
     return {
         "holdings": holdings,
         "held": held,
         "total_exposure": sum(fractions.values()),
+        "gross_exposure": rm.total_exposure,
+        "net_exposure": rm.net_exposure,
+        "portfolio_heat": rm.portfolio_heat,
+        "max_portfolio_heat": float(RISK_CONFIG.get("max_portfolio_heat", 0.06)),
+        "free_cash": free_cash,
+        "remaining_capacity": rm.remaining_capacity,
         "diversification": diversification,
         "heat": heat,
         "corr_rows": corr_rows,
         "capital": rm.current_capital,
+        "effective_capital": mtm["effective_capital"],
+        "unrealized_pnl": mtm["unrealized_pnl"],
+        "unrealized_pnl_pct": (mtm["unrealized_pnl"] / cap) if cap > 0 else 0.0,
+        "var_metrics": var_metrics,
+        "closed_trades": closed_trades[:25],
+        "trade_stats": trade_stats,
+        "equity_curve": eq_curve,
     }
 
 
@@ -634,9 +820,99 @@ def _research_snapshot():
     # snapshot policy_status.py writes, never recomputed here: the live sizing
     # arm reads every asset's bars, which is not something a page request does.
     policies = _load_json(os.path.join(BASE_DIR, "policy_status.json"), None)
+
+    # Live production research pillars: Session Policy, Universal RL (DPG/IQL), Proven TA
+    live_lab = {
+        "session_win_rate": None,
+        "session_oof_win_rate": None,
+        "session_strong_acc": None,
+        "session_trades": None,
+        "rl_status": None,
+        "rl_breakdown": {"long": 0, "short": 0, "flat": 0, "total": 0, "agree": 0, "top": []},
+        "ta_summary": None,
+    }
+    try:
+        sess = dashboard.session_split(track_record.DB_PATH) or {}
+        timing_tot = (sess.get("timing") or {}).get("total") or {}
+        if timing_tot.get("trade_hit") is not None:
+            live_lab["session_win_rate"] = float(timing_tot["trade_hit"]) * 100.0
+            live_lab["session_trades"] = timing_tot.get("trades")
+        oof = timing_tot.get("oof") or {}
+        if oof.get("trade_hit") is not None:
+            live_lab["session_oof_win_rate"] = float(oof["trade_hit"])
+        rec_tot = (sess.get("record") or {}).get("total") or {}
+        if rec_tot.get("acc") is not None:
+            live_lab["session_strong_acc"] = float(rec_tot["acc"])
+    except Exception:
+        pass
+
+    try:
+        live_lab["rl_status"] = dashboard.rl_status()
+        rl_recs = dashboard.rl_recommendations() or {}
+        rl_top = []
+        n_long = n_short = n_flat = n_agree = 0
+        for asset, r in rl_recs.items():
+            if not isinstance(r, dict):
+                continue
+            side = int(r.get("side") or 0)
+            act = "BUY" if side > 0 else ("SELL" if side < 0 else "FLAT")
+            sig_dir = str(r.get("raw_signal") or "WAIT").upper()
+            adv_bp = float((r.get("iql") or {}).get("adv_bp") or 0.0)
+            dpg_pos = float((r.get("dpg") or {}).get("pos") or 0.0)
+            if side > 0:
+                n_long += 1
+            elif side < 0:
+                n_short += 1
+            else:
+                n_flat += 1
+            agree = (act == sig_dir) and act in ("BUY", "SELL")
+            if agree:
+                n_agree += 1
+            if side != 0:
+                rl_top.append({
+                    "asset": asset,
+                    "rl_action": act,
+                    "consensus": r.get("consensus") or act,
+                    "rl_score": adv_bp,
+                    "dpg_pos": dpg_pos,
+                    "signal": sig_dir,
+                    "agree": agree,
+                })
+        rl_top.sort(key=lambda x: (x["agree"], abs(x["rl_score"])), reverse=True)
+        live_lab["rl_breakdown"] = {
+            "long": n_long,
+            "short": n_short,
+            "flat": n_flat,
+            "total": n_long + n_short + n_flat,
+            "agree": n_agree,
+            "top": rl_top[:12],
+        }
+    except Exception:
+        pass
+
+    try:
+        ta_raw = dashboard.ta_summary() or {}
+        sigs_list = ta_raw.get("signals") or []
+        lvls_list = ta_raw.get("levels") or []
+        pats_list = ta_raw.get("patterns") or []
+        trnd_list = ta_raw.get("trend") or []
+        proven_sigs = sum(1 for x in sigs_list if isinstance(x, dict) and x.get("proven"))
+        proven_pats = sum(1 for x in pats_list if isinstance(x, dict) and x.get("proven"))
+        live_lab["ta_summary"] = {
+            "scanned_at": ta_raw.get("scanned_at"),
+            "signals_total": len(sigs_list),
+            "proven_signals": proven_sigs,
+            "patterns_total": len(pats_list),
+            "proven_patterns": proven_pats,
+            "levels_total": len(lvls_list),
+            "trend_total": len(trnd_list),
+        }
+    except Exception:
+        pass
+
     return {"summary": summary, "rows": rows, "runs": len(recent),
             "progress": ar_progress.snapshot(), "cycle": cycle,
-            "director": director, "policies": policies}
+            "director": director, "policies": policies, "live_lab": live_lab}
 
 
 def _experience_snapshot(sig=None):
@@ -1821,6 +2097,47 @@ def api_portfolio():
     return _portfolio_snapshot()
 
 
+@app.post("/api/portfolio/capital")
+async def api_portfolio_capital(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        cap = float(body.get("capital"))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "capital must be a positive number")
+    if cap <= 0:
+        raise HTTPException(400, "capital must be > 0")
+    rm = RiskManager()
+    rm.set_capital(cap)
+    _clear_html_cache()
+    return _portfolio_snapshot()
+
+
+@app.post("/api/portfolio/position/{asset}")
+async def api_portfolio_update_position(asset: str, request: Request):
+    asset = asset.upper()
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    rm = RiskManager()
+    if asset not in rm.open_positions:
+        raise HTTPException(404, f"No open position for {asset}")
+    try:
+        rm.update_position(
+            asset,
+            size_usd=body.get("size_usd"),
+            stop_price=body.get("stop_price"),
+            entry_price=body.get("entry_price"),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    _clear_html_cache()
+    return _portfolio_snapshot()
+
+
 @app.get("/api/ticker")
 def api_ticker():
     return {"movers": dashboard.top_movers()}
@@ -1981,6 +2298,28 @@ def api_analyst_status():
 @app.get("/api/research")
 def api_research():
     return _research_snapshot()
+
+
+@app.post("/api/research/refresh")
+async def api_research_refresh():
+    """Recompute policy_status.json in a background thread and clear page cache."""
+    import subprocess
+    import sys
+    from starlette.concurrency import run_in_threadpool
+
+    def _run():
+        script = os.path.join(BASE_DIR, "policy_status.py")
+        res = subprocess.run(
+            [sys.executable, script],
+            cwd=BASE_DIR, capture_output=True, text=True, timeout=180,
+        )
+        return res.returncode, (res.stderr or res.stdout or "")[-300:]
+
+    rc, out = await run_in_threadpool(_run)
+    _clear_html_cache()
+    if rc != 0:
+        raise HTTPException(500, f"policy_status failed (rc={rc}): {out}")
+    return {"ok": True, "policies": _load_json(os.path.join(BASE_DIR, "policy_status.json"), None)}
 
 
 @app.get("/experience", response_class=HTMLResponse)
