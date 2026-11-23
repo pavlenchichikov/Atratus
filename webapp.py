@@ -1534,7 +1534,6 @@ def models_page(request: Request):
             "lstm_acc": q.get("LSTM_Acc"),
             "profit": q.get("Profit"),
             "trades": q.get("Trades"),
-            "status": q.get("Status"),
             "policy": q.get("Policy"),
             "mode": reg.get("ensemble_mode", "-"),
             "lookback": reg.get("lookback"),
@@ -1545,12 +1544,12 @@ def models_page(request: Request):
     rows.sort(key=lambda r: r["score"] or 0, reverse=True)
 
     n = len(rows)
-    stable = sum(1 for r in rows if r["status"] in ("TRUSTED", "STABLE"))
+    timing_mkts = (sessions_data.get("timing") or {}).get("markets") or []
     last_train = max((r["updated"] for r in rows if r["updated"]), default=None)
     summary = {
         "total": n,
-        "stable": stable,
-        "unstable": n - stable,
+        "policy_markets": len(timing_mkts),
+        "policy_markets_total": max(len(timing_mkts), 6),
         "avg_score": (sum(r["score"] or 0 for r in rows) / n) if n else None,
         "last_train": last_train,
     }

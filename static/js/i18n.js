@@ -130,9 +130,7 @@
       "Global Regime": "Глобальный режим",
       "Risk On": "Риск-аппетит",
       "Risk Off": "Защита от риска",
-      "Trusted / Unstable": "Проверенные / Нестабильные",
-      "TRUSTED": "ПРОВЕРЕНА",
-      "UNSTABLE": "НЕСТАБИЛЬНА",
+      "Policy Markets": "Рынки политики",
       "Status": "Статус",
       "Average score": "Средний скор",
       "Average model age": "Средний возраст моделей"

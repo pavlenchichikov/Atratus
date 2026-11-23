@@ -42,9 +42,9 @@
     <span class="stat-sub">{% if summary.last_train %}trained {{ summary.last_train }}{% else %}no report{% endif %}</span>
   </div>
   <div class="stat fade">
-    <span class="stat-label">Trusted / Unstable</span>
-    <span class="stat-value"><em class="t-buy">{{ summary.stable }}</em><span class="stat-sep">/</span><em class="t-sell">{{ summary.unstable }}</em></span>
-    <span class="stat-sub">walk-forward eval status</span>
+    <span class="stat-label">Policy Markets</span>
+    <span class="stat-value"><em class="t-buy">{{ summary.policy_markets or 0 }}</em><span class="stat-sep">/</span><em>{{ summary.policy_markets_total or 6 }}</em></span>
+    <span class="stat-sub">held-out gated session policies</span>
   </div>
   <div class="stat fade">
     <span class="stat-label">Average score</span>
@@ -66,7 +66,7 @@
   </div>
   <table class="grid">
     <thead>
-      <tr><th>Asset</th><th class="num">Age (d)</th><th class="num">Score</th><th>Status</th></tr>
+      <tr><th>Asset</th><th class="num">Age (d)</th><th class="num">Score</th></tr>
     </thead>
     <tbody>
       {% for s in stale %}
@@ -74,7 +74,6 @@
         <td><a class="asset-link" href="/asset/{{ s.asset }}">{{ s.asset }}</a></td>
         <td class="num mono">{{ "%.0f"|format(s.cb_age_days) }}</td>
         <td class="num mono">{{ "%.2f"|format(s.score) if s.score is not none else "-" }}</td>
-        <td><span class="chip chip-{{ 'BUY' if s.status in ('TRUSTED', 'STABLE') else 'WAIT' }}">{{ s.status }}</span></td>
       </tr>
       {% endfor %}
     </tbody>
@@ -97,7 +96,6 @@
         <th class="num" data-k="cb_acc">CB acc</th>
         <th class="num" data-k="lstm_acc">LSTM acc</th>
         <th class="num" data-k="profit">Profit (train)</th>
-        <th data-k="status">Status</th>
         <th data-k="mode">Ensemble</th>
         <th class="num" data-k="live">Live acc</th>
       </tr>
@@ -107,7 +105,7 @@
       <tr data-asset="{{ r.asset }}"
           data-score="{{ r.score or 0 }}" data-cb_acc="{{ r.cb_acc or 0 }}"
           data-lstm_acc="{{ r.lstm_acc or 0 }}" data-profit="{{ r.profit or 0 }}"
-          data-status="{{ r.status }}" data-mode="{{ r.mode }}"
+          data-mode="{{ r.mode }}"
           data-signal="{{ r.signal or 'ZZZ' }}"
           data-live="{{ r.live_acc.acc if r.live_acc and r.live_acc.acc is not none else -1 }}">
         <td><a class="asset-link" href="/asset/{{ r.asset }}">{{ r.asset }}</a></td>
@@ -117,7 +115,6 @@
         <td class="num mono">{{ "%.1f"|format(r.lstm_acc * 100) if r.lstm_acc is not none else "-" }}%</td>
         <td class="num mono {{ 't-buy' if r.profit and r.profit > 0 else ('t-sell' if r.profit and r.profit < 0 else '') }}">
           {{ "%+.1f"|format(r.profit * 100) if r.profit is not none else "-" }}%</td>
-        <td><span class="chip chip-{{ 'BUY' if r.status in ('TRUSTED', 'STABLE') else 'WAIT' }}">{{ r.status }}</span></td>
         <td class="dim mono">{{ r.mode }}</td>
         <td class="num">
           {% if r.live_acc and r.live_acc.n %}
