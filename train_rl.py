@@ -257,7 +257,6 @@ def train_step_dpg(train_set, val_set):
 
 def train_step_iql(train_set, val_set):
     from core import timing_iql as iql
-    from core import timing_policy as tp
     from core.backtesting import COMMISSION, FOREX_COMMISSION, FOREX_SLIPPAGE, SLIPPAGE
 
     t0 = time.time()

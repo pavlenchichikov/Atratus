@@ -23,7 +23,6 @@ from core import intraday_exec_rl as ier
 from core import timing_dpg as dpg
 from core import timing_fqi as fq
 from core import timing_iql as iql
-from core import timing_policy as tp
 from core.features import tail_rank_series
 from core.intraday import session_zone, sessionize
 from core.intraday_features import build_frame

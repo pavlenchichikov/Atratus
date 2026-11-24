@@ -696,7 +696,7 @@ def session_split(db_path=None):
             rec = ss.record_summary(path) or {}
             if not every.empty and "right" in every.columns:
                 rec = dict(rec)
-                rec["all_calls"] = int(len(every))
+                rec["all_calls"] = len(every)
                 rec["all_correct"] = int(every["right"].sum())
                 rec["all_missed"] = int(len(every) - every["right"].sum())
                 rec["all_acc"] = float(every["right"].mean())
@@ -705,9 +705,9 @@ def session_split(db_path=None):
                 rec["all_days"] = int(every["date"].nunique()) if "date" in every.columns else 0
                 ev_buy = every[every["side"] == "BUY"] if "side" in every.columns else every.iloc[0:0]
                 ev_sell = every[every["side"] == "SELL"] if "side" in every.columns else every.iloc[0:0]
-                rec["all_buy_calls"] = int(len(ev_buy))
+                rec["all_buy_calls"] = len(ev_buy)
                 rec["all_buy_acc"] = float(ev_buy["right"].mean()) if len(ev_buy) else None
-                rec["all_sell_calls"] = int(len(ev_sell))
+                rec["all_sell_calls"] = len(ev_sell)
                 rec["all_sell_acc"] = float(ev_sell["right"].mean()) if len(ev_sell) else None
             res = {"calls": ss.latest(path), "record": rec, "recent": recent, "meta": ss._meta(),
                    "assets": ss.by_asset(path, scored_df=every), "timing": session_timing.summary(path),

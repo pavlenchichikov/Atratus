@@ -50,9 +50,7 @@ def live_below_bar(rec_asset, rec_pooled, sig, bar, min_n=3, floor=0.60):
     req = max(float(bar) if bar is not None else 0.0, float(floor))
     if len(rec_asset) >= min_n and (sum(rec_asset) / len(rec_asset)) < req:
         return True
-    if bar is None and len(rec_pooled) >= min_n and (sum(rec_pooled) / len(rec_pooled)) < float(floor):
-        return True
-    return False
+    return bool(bar is None and len(rec_pooled) >= min_n and (sum(rec_pooled) / len(rec_pooled)) < float(floor))
 
 
 def _pooled_live_records(con, keys):

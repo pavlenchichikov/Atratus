@@ -519,6 +519,7 @@ def _portfolio_snapshot():
     volatility-target rebalance check, diversification, sector heat, held-asset
     correlation, and closed-trade performance + equity curve."""
     import math
+
     import numpy as np
 
     rm = RiskManager()
@@ -2321,13 +2322,14 @@ async def api_research_refresh():
     """Recompute policy_status.json in a background thread and clear page cache."""
     import subprocess
     import sys
+
     from starlette.concurrency import run_in_threadpool
 
     def _run():
         script = os.path.join(BASE_DIR, "policy_status.py")
         res = subprocess.run(
             [sys.executable, script],
-            cwd=BASE_DIR, capture_output=True, text=True, timeout=180,
+            cwd=BASE_DIR, capture_output=True, text=True, timeout=180, check=False,
         )
         return res.returncode, (res.stderr or res.stdout or "")[-300:]
 

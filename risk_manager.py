@@ -300,7 +300,7 @@ class RiskManager:
                 "direction":   str(f.get("side") or "BUY").upper(),
                 "entry_price": price,
                 "entry_ts":    str(f.get("entry_date") or ""),
-                "stop_price":  float(stops[asset]) if asset in stops and stops[asset] else None,
+                "stop_price":  float(stops[asset]) if stops.get(asset) else None,
                 "sector":      _infer_asset_sector(asset),
                 "source":      "fill",
             }
@@ -329,8 +329,7 @@ class RiskManager:
         self._mtm_prices = {k: float(v) for k, v in (prices or {}).items() if v is not None and v > 0}
         unreal = self.unrealized_pnl()
         eff_eq = self.effective_capital
-        if eff_eq > self.peak_capital:
-            self.peak_capital = eff_eq
+        self.peak_capital = max(self.peak_capital, eff_eq)
         return {
             "unrealized_pnl":    unreal,
             "effective_capital": eff_eq,
@@ -579,14 +578,14 @@ class RiskManager:
             return 0.0
         size *= dd_mult
 
-        # 3. Correlation penalty - each correlated open position reduces size
-        if n_correlated > 0:
-            size *= max(0.1, 1.0 - n_correlated * RISK_CONFIG["correlation_penalty"])
+        # 3. Correlation penalty - each correlated open position reduces size and single-name cap
+        corr_mult = max(0.1, 1.0 - n_correlated * RISK_CONFIG["correlation_penalty"]) if n_correlated > 0 else 1.0
+        size *= corr_mult
 
         # 4. Hard caps (exposure cap also tightens under systemic market stress)
         eff_max_exp = RISK_CONFIG["max_portfolio_exposure"] * stress_mult
         eff_rem = max(0.0, eff_max_exp - self.total_exposure)
-        cap = min(RISK_CONFIG["max_single_position"] * stress_mult, eff_rem)
+        cap = min(RISK_CONFIG["max_single_position"] * stress_mult * corr_mult, eff_rem)
 
         # 4b. Stop-risk & portfolio heat caps
         if stop_distance_pct is not None and stop_distance_pct > 0:
