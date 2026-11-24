@@ -468,26 +468,26 @@ def decide_council_verdict(
 
     - BUY requires strong consensus with Buffett quality and clean Munger risk.
     - Munger DANGER vetoes a BUY down to HOLD, or triggers AVOID otherwise.
-    - AVOID is reserved for real business/financial risk (Munger DANGER, or low
-      consensus combined with weak Buffett quality and Munger risk) — never
-      merely because a wonderful business is expensive for Graham/Lynch.
+    - AVOID is reserved strictly for missing data or Munger DANGER (`munger_score == 0`);
+      moderately priced or reinvesting firms with clean/minor Munger risk stay HOLD
+      instead of triggering false-bearish AVOID calls.
     """
     if not has_data:
         return "AVOID", "red", "AVOID", False
 
     vetoed = (munger_score == 0)
-    if consensus_pct >= 75:
-        if vetoed:
+    if vetoed:
+        if consensus_pct >= 75:
             return "HOLD", "orange", "HOLD (Munger veto: DANGER)", True
+        return "AVOID", "red", "AVOID", True
+
+    if consensus_pct >= 75:
         if buffett_score >= 1 and munger_score == 2:
             return "BUY", "green", "STRONG BUY", False
         return "HOLD", "orange", "HOLD", False
 
     if buffett_score == 2 and munger_score == 2 and consensus_pct >= 62.5:
         return "BUY", "green", "STRONG BUY", False
-
-    if vetoed or (consensus_pct < 50 and buffett_score == 0 and munger_score <= 1):
-        return "AVOID", "red", "AVOID", vetoed
 
     return "HOLD", "orange", "HOLD", False
 

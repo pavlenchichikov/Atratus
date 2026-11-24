@@ -156,6 +156,17 @@ body.page-radar .asset-link:hover {
       {% else %}live forward{% endif %}
     </span>
   </div>
+  <div class="stat fade">
+    <span class="stat-label">Session Accuracy (All)</span>
+    <span class="stat-value">
+      {% if session_record and session_record.get("all_acc") is not none %}<b class="{{ 't-buy' if session_record.all_acc >= 0.55 else '' }}">{{ "%.1f"|format(session_record.all_acc * 100) }}</b><small>%</small>
+      {% else %}<b class="dim">-</b>{% endif %}
+    </span>
+    <span class="stat-sub">
+      {% if session_record and session_record.get("all_calls") %}{{ session_record.get("all_correct", 0) }}/{{ session_record.all_calls }} ordinary{% if session_record.get("all_edge") is not none %} ({{ "%+.1f"|format(session_record.all_edge * 100) }} pp){% endif %}{% if session_record.get("all_buy_acc") is not none and session_record.get("all_sell_acc") is not none %} &middot; B {{ "%.1f"|format(session_record.all_buy_acc * 100) }}% / S {{ "%.1f"|format(session_record.all_sell_acc * 100) }}%{% endif %}
+      {% else %}all calls &middot; non-strong{% endif %}
+    </span>
+  </div>
 </div>
 
 {% if top %}
@@ -175,7 +186,7 @@ body.page-radar .asset-link:hover {
       {% if s.rl %}
       <span class="topcard-rl mono font-11"><b class="{{ 't-buy' if s.rl.side > 0 else 't-sell' if s.rl.side < 0 else 'dim' }}">RL {{ s.rl.consensus }}</b>{% if s.rl.dpg and s.rl.iql %} <span class="dim">({{ s.rl.dpg.action }} &middot; {{ s.rl.iql.action }}{% if s.rl.intraday and s.rl.intraday.available and s.rl.side != 0 %} &middot; 1H {{ s.rl.intraday.decision }}{% endif %})</span>{% endif %}</span>
       {% endif %}
-      <span class="topcard-acc">{% if s.session_calls %}accuracy {{ "%.0f"|format((s.session_acc or 0) * 100) }}% ({{ s.session_correct }}/{{ s.session_calls }}){% elif s.acc.n %}accuracy {{ "%.0f"|format(s.acc.acc * 100) }}% ({{ s.acc.correct }}/{{ s.acc.n }}){% else %}no stats{% endif %}</span>
+      <span class="topcard-acc">{% if s.session_all_calls %}all {{ "%.0f"|format((s.session_all_acc or 0) * 100) }}% ({{ s.session_all_correct }}/{{ s.session_all_calls }}){% if s.session_held %} &middot; pol {{ "%.0f"|format((s.session_hits / s.session_held) * 100) }}%{% elif s.session_strong_calls %} &middot; &#9733; {{ "%.0f"|format((s.session_strong_acc or 0) * 100) }}%{% endif %}{% elif s.session_calls %}accuracy {{ "%.0f"|format((s.session_acc or 0) * 100) }}% ({{ s.session_correct }}/{{ s.session_calls }}){% elif s.acc.n %}accuracy {{ "%.0f"|format(s.acc.acc * 100) }}% ({{ s.acc.correct }}/{{ s.acc.n }}){% else %}no stats{% endif %}</span>
     </a>
     {% endfor %}
   </div>
@@ -252,7 +263,11 @@ body.page-radar .asset-link:hover {
           <span class="probbar"><i class="probbar-fill {{ 'pb-buy' if s.signal == 'BUY' else ('pb-sell' if s.signal == 'SELL' else 'pb-wait') }}" style="--w: {{ ((s.probability - 0.5) * 2) | abs | round(3) }}"></i></span>
         </td>
         <td class="c-acc">
-          {% if s.session_calls %}
+          {% if s.session_all_calls %}
+          <span class="acc {% if (s.session_all_acc or 0) >= 0.55 %}good{% elif (s.session_all_acc or 0) < 0.45 %}bad{% endif %} mono" title="ordinary session accuracy (all calls)">{{ "%.0f"|format((s.session_all_acc or 0) * 100) }}%</span>
+          <span class="acc-n mono">{{ s.session_all_correct }}/{{ s.session_all_calls }}</span>
+          {% if s.session_held %}<div class="dim font-11 mono" title="held policy bars">pol {{ "%.0f"|format((s.session_hits / s.session_held) * 100) }}% ({{ s.session_hits }}/{{ s.session_held }})</div>{% elif s.session_strong_calls %}<div class="dim font-11 mono" title="strong rule calls">&#9733; {{ "%.0f"|format((s.session_strong_acc or 0) * 100) }}% ({{ s.session_strong_correct }}/{{ s.session_strong_calls }})</div>{% endif %}
+          {% elif s.session_calls %}
           <span class="acc {% if (s.session_acc or 0) >= 0.55 %}good{% elif (s.session_acc or 0) < 0.45 %}bad{% endif %} mono">{{ "%.0f"|format((s.session_acc or 0) * 100) }}%</span>
           <span class="acc-n mono">{{ s.session_correct }}/{{ s.session_calls }}</span>
           {% elif s.acc.n %}
@@ -400,7 +415,15 @@ async function refresh() {
     }
     const accEl = tr.querySelector('.c-acc');
     if (accEl) {
-      if (s.session_calls) {
+      if (s.session_all_calls) {
+        let h = fmtAcc({acc: s.session_all_acc, correct: s.session_all_correct, n: s.session_all_calls});
+        if (s.session_held) {
+          h += `<div class="dim font-11 mono">pol ${Math.round((s.session_hits / s.session_held) * 100)}% (${s.session_hits}/${s.session_held})</div>`;
+        } else if (s.session_strong_calls) {
+          h += `<div class="dim font-11 mono">&#9733; ${Math.round((s.session_strong_acc || 0) * 100)}% (${s.session_strong_correct}/${s.session_strong_calls})</div>`;
+        }
+        accEl.innerHTML = h;
+      } else if (s.session_calls) {
         accEl.innerHTML = fmtAcc({acc: s.session_acc, correct: s.session_correct, n: s.session_calls});
       } else if (s.acc) {
         accEl.innerHTML = fmtAcc(s.acc);

@@ -92,6 +92,42 @@ def last_closed_month(today=None):
     return pd.Period(today or dt.date.today(), "M") - 1
 
 
+def _load_rm_month_map(con):
+    """Causal month -> rel_model h=20/60 predictions map for (month, asset) -> {20: p, 60: p}."""
+    rm_rows = {}
+    for h_val in (20, 60):
+        for tbl in ("rel_model_hist", "rel_model_log"):
+            try:
+                for dt_s, a_s, p_s in con.execute(
+                    f"SELECT date, asset, prob FROM {tbl} WHERE h=? ORDER BY date", (h_val,)
+                ).fetchall():
+                    rm_rows.setdefault((str(dt_s)[:7], a_s), {})[h_val] = float(p_s)
+            except Exception:
+                pass
+    return rm_rows
+
+
+def _strength_rank_key(part, g, month_str, rm_rows):
+    """Cross-sectional Strength key combining skip-2m momentum, 1m reversal, and causal rel_model h20/h60."""
+    rk_12 = part.score.rank(pct=True).fillna(0.5)
+    rk_12_2 = part.r12_2.rank(pct=True).fillna(rk_12) if "r12_2" in part.columns else rk_12
+    rk_1m = 1.0 - part.r1m.rank(pct=True).fillna(0.5)
+    if rm_rows:
+        p20 = pd.Series([rm_rows.get((month_str, a), {}).get(20, np.nan) for a in part.asset], index=part.index)
+        p60 = pd.Series([rm_rows.get((month_str, a), {}).get(60, np.nan) for a in part.asset], index=part.index)
+        if p20.notna().sum() >= MIN_GROUP // 2 or p60.notna().sum() >= MIN_GROUP // 2:
+            rk_20 = p20.rank(pct=True).fillna(0.5)
+            rk_60 = p60.rank(pct=True).fillna(0.5)
+            key = 0.35 * rk_12_2 + 0.15 * rk_1m + 0.25 * rk_20 + 0.25 * rk_60
+        else:
+            key = 0.55 * rk_12_2 + 0.25 * rk_12 + 0.20 * rk_1m
+    else:
+        key = 0.55 * rk_12_2 + 0.25 * rk_12 + 0.20 * rk_1m
+    if g == "RUS" and part.value.notna().any():
+        key = 0.65 * key + 0.35 * part.value.astype(float).fillna(0.5)
+    return key
+
+
 def snapshot(month=None, con=None, members=None):
     """[{asset, grp, score, rank, n, third, close}] ranked as of the close of `month`."""
     month = pd.Period(month, "M") if month else last_closed_month()
@@ -103,24 +139,25 @@ def snapshot(month=None, con=None, members=None):
         rows, closes = [], {}
         for a, g in members.items():
             m = closes[a] = _month_closes(con, a, since)
-            p0, p1, p12 = (m.get(month - k) for k in (0, SKIP, LOOKBACK))
+            p0, p1, p2, p12 = (m.get(month - k) for k in (0, SKIP, 2, LOOKBACK))
             if p0 is None or p1 is None or p12 is None:
                 continue
-            rows.append({"asset": a, "grp": g, "score": p1 / p12 - 1,
+            r12_2 = (p2 / p12 - 1) if (p2 and p12 and p12 > 0) else (p1 / p12 - 1)
+            rows.append({"asset": a, "grp": g, "score": p1 / p12 - 1, "r12_2": r12_2,
                          "r1m": p0 / p1 - 1 if p1 > 0 else np.nan, "close": float(p0)})
         from core import ru_value
         cheap = ru_value.scores(con, month, {r["asset"]: closes[r["asset"]] for r in rows if r["grp"] == "RUS"})
+        rm_rows = _load_rm_month_map(con)
     finally:
         if own:
             con.close()
     out = []
+    m_str = str(month)
     for g, part in pd.DataFrame(rows).groupby("grp") if rows else ():
         if len(part) < MIN_GROUP:
             continue
         part = part.assign(value=[cheap.get(a) if g == "RUS" else None for a in part.asset])
-        key = 0.70 * part.score.rank(pct=True) + 0.30 * (1.0 - part.r1m.rank(pct=True).fillna(0.5))
-        if g == "RUS" and cheap:
-            key = (key + part.value.astype(float).fillna(0.5)) / 2
+        key = _strength_rank_key(part, g, m_str, rm_rows)
         part = part.assign(key=key).sort_values(["key", "score"], ascending=False).reset_index(drop=True)
         n, k = len(part), max(2, len(part) // 3)
         for i, r in part.iterrows():
@@ -202,30 +239,33 @@ def record(db_path=None, today=None, fetch=None):
 
 
 def rebuild_log(db_path=None, log=print):
-    """Recompute stored rel_strength ranks/thirds using 12-1m momentum + 1m pullback (and ru_value for RUS)."""
+    """Recompute stored rel_strength ranks/thirds using skip-2m momentum, 1m reversal, and causal rel_model."""
     db = db_path or DB_PATH
     with closing(sqlite3.connect(db)) as con:
         _ensure(con)
         snap = pd.read_sql_query(f"SELECT month, asset, grp, score, close, value FROM {TABLE}", con)
         if snap.empty:
             return 0
-        since = str((pd.Period(snap.month.min(), "M") - 2).start_time.date())
+        since = str((pd.Period(snap.month.min(), "M") - LOOKBACK - 1).start_time.date())
         closes = {a: _month_closes(con, a, since) for a in snap.asset.unique()}
-    r1m = []
+        rm_rows = _load_rm_month_map(con)
+    r1m, r12_2 = [], []
     for row in snap.itertuples():
         m = pd.Period(row.month, "M")
         c = closes.get(row.asset)
         p0 = c.get(m) if c is not None else None
         p1 = c.get(m - 1) if c is not None else None
+        p2 = c.get(m - 2) if c is not None else None
+        p12 = c.get(m - LOOKBACK) if c is not None else None
         r1m.append((p0 / p1 - 1) if (p0 and p1 and p1 > 0) else np.nan)
+        r12_2.append((p2 / p12 - 1) if (p2 and p12 and p12 > 0) else float(row.score))
     snap["r1m"] = r1m
+    snap["r12_2"] = r12_2
     updates = []
     for (m, g), part in snap.groupby(["month", "grp"]):
         if len(part) < MIN_GROUP:
             continue
-        key = 0.70 * part.score.rank(pct=True) + 0.30 * (1.0 - part.r1m.rank(pct=True).fillna(0.5))
-        if g == "RUS" and part.value.notna().any():
-            key = (key + part.value.astype(float).fillna(0.5)) / 2
+        key = _strength_rank_key(part, g, m, rm_rows)
         part = part.assign(key=key).sort_values(["key", "score"], ascending=False).reset_index(drop=True)
         n, k = len(part), max(2, len(part) // 3)
         for i, r in part.iterrows():

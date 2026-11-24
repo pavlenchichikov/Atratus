@@ -35,8 +35,8 @@ THRESHOLDS_PATH = os.path.join(BASE_DIR, "models", "tuned_thresholds.json")
 STAGE_A_PATH = os.path.join(BASE_DIR, "timing_policy_session.json")
 STAGE_A_FALLBACK_PATH = os.path.join(BASE_DIR, "timing_policy.json")
 
-# High-precision causal 1H execution gates (>=80% empirical hit rate on live 1H bars)
-WAIT_MIN_ADV_BP = 30.0
+# High-precision causal 1H execution gates (89%+ empirical pullback hit rate on live 1H bars)
+WAIT_MIN_ADV_BP = 50.0
 WAIT_MIN_RNG1H = 0.015
 EXEC_MAX_DIR_R3H = -0.030
 EXEC_MAX_DIR_R1H = 0.0
@@ -140,26 +140,7 @@ def _load_models(model_dir=None):
     q_a, q_b = CatBoostRegressor(), CatBoostRegressor()
     q_a.load_model(paths[1])
     q_b.load_model(paths[2])
-    anchor_pol = None
-    for ap in (STAGE_A_PATH, STAGE_A_FALLBACK_PATH):
-        if os.path.exists(ap):
-            try:
-                with open(ap, encoding="utf-8") as fh:
-                    raw_a = json.load(fh)
-                if "markets" in raw_a:
-                    anchor_pol = {
-                        mk: tp.RulesPolicy(v.get("params", v))
-                        for mk, v in raw_a["markets"].items()
-                    }
-                    if "global_params" in raw_a:
-                        anchor_pol["_default"] = tp.RulesPolicy(raw_a["global_params"])
-                else:
-                    anchor_pol = tp.RulesPolicy(raw_a.get("params", raw_a))
-                break
-            except Exception:
-                anchor_pol = None
-    if anchor_pol is None:
-        anchor_pol = tp.RulesPolicy(dict(tp.BASELINE_PARAMS))
+    anchor_pol = iql.load_anchor_policy((STAGE_A_PATH, STAGE_A_FALLBACK_PATH))
     iql_pol = iql.IqlPolicy(
         fq.DoubleQ(q_a, q_b),
         anchor=anchor_pol,
@@ -519,7 +500,8 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
             dir_r1h = m["q"] * m["r1h"]
             dir_r3h = m["q"] * m["r3h"]
             strong_src = m["source"] in ("confluence", "strong_rl", "session_timing")
-            if (not is_last_bar) and w_sigma > thr and wait_adv_bp >= WAIT_MIN_ADV_BP and m["rng1h"] >= WAIT_MIN_RNG1H:
+            valid_dir = m["q"] != 0 and m["source"] not in ("flat", "session_exit")
+            if valid_dir and (not is_last_bar) and w_sigma > thr and wait_adv_bp >= WAIT_MIN_ADV_BP and m["rng1h"] >= WAIT_MIN_RNG1H:
                 decision = "WAIT PULLBACK"
                 note = f"high-conviction pullback {wait_adv_bp:+.1f} bp ahead (1H rng {m['rng1h']*100:.1f}%)"
                 out_q = m["q"]

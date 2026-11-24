@@ -51,8 +51,11 @@ def get_high_conviction_confluence(db_path=None, sessions_data: dict | None = No
     market_storm = calm_frac < 0.40  # severe storm alert
 
     # 4. Fetch 1H Intraday Execution RL recommendations
-    rl_recs = dashboard.rl_recommendations(db_path)
-    rl_items = {r["asset"]: r for r in rl_recs.get("recommendations", [])}
+    rl_recs = dashboard.rl_recommendations(db_path) or {}
+    if isinstance(rl_recs, dict) and "recommendations" not in rl_recs:
+        rl_items = rl_recs
+    else:
+        rl_items = {r["asset"]: r for r in rl_recs.get("recommendations", [])}
 
     confluent_signals = []
 
@@ -88,8 +91,10 @@ def get_high_conviction_confluence(db_path=None, sessions_data: dict | None = No
             # Intraday 1H Execution advice
             rl_asset = rl_items.get(asset, {})
             rl_exec = rl_asset.get("intraday", {})
-            exec_action = rl_exec.get("action", "EXECUTE NOW")
-            wait_bp = rl_exec.get("wait_advantage_bp", 0.0)
+            exec_action = rl_exec.get("decision") or rl_exec.get("action") or "EXECUTE NOW"
+            wait_bp = rl_exec.get("wait_adv_bp")
+            if wait_bp is None:
+                wait_bp = rl_exec.get("wait_advantage_bp", 0.0)
 
             # Conviction score (0..100)
             conviction_score = round(conf * 100)

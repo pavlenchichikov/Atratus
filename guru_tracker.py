@@ -176,9 +176,11 @@ def update_actuals():
 
 
 def reclassify_log(log=print):
-    """Clean legacy non-equity rows, reapply authentic council verdicts, and refresh actuals."""
-    from core.guru import decide_council_verdict
+    """Clean legacy non-equity rows, apply calibrated council weights + verdicts, and refresh actuals."""
+    from core.guru import council_weights_from_log, decide_council_verdict
     non_eq = _non_equity_assets()
+    weights = council_weights_from_log(DB_PATH, horizon="60d")
+    w_sum = sum(weights.get(k, 1.0) for k in ("lynch", "buffett", "graham", "munger"))
     with _conn() as con:
         cur = con.cursor()
         _ensure_table(cur)
@@ -190,16 +192,29 @@ def reclassify_log(log=print):
         cur.execute("DELETE FROM guru_log WHERE data_source = 'backup'")
         removed += cur.rowcount
         rows = cur.execute(
-            "SELECT rowid, lynch_score, buffett_score, graham_score, munger_score, council_pct FROM guru_log"
+            "SELECT rowid, lynch_score, buffett_score, graham_score, munger_score, data_source FROM guru_log"
         ).fetchall()
         updates = []
-        for rowid, ls, bs, gs, ms, pct in rows:
+        for rowid, ls, bs, gs, ms, src in rows:
+            ls_i, bs_i, gs_i, ms_i = int(ls or 0), int(bs or 0), int(gs or 0), int(ms or 0)
+            if w_sum > 0:
+                weighted = (
+                    ls_i * weights.get("lynch", 1.0)
+                    + bs_i * weights.get("buffett", 1.0)
+                    + gs_i * weights.get("graham", 1.0)
+                    + ms_i * weights.get("munger", 1.0)
+                )
+                pct = weighted / (2.0 * w_sum) * 100.0
+            else:
+                pct = (ls_i + bs_i + gs_i + ms_i) / 8.0 * 100.0
+            if src == "technical":
+                pct *= 0.85
             verdict, _, _, _ = decide_council_verdict(
-                int(ls or 0), int(bs or 0), int(gs or 0), int(ms or 0), float(pct or 0.0), has_data=True
+                ls_i, bs_i, gs_i, ms_i, float(pct), has_data=True
             )
-            updates.append((verdict, rowid))
+            updates.append((round(float(pct), 2), verdict, rowid))
         cur.executemany(
-            "UPDATE guru_log SET council_verdict=?, ret_1d=NULL, ret_5d=NULL, ret_20d=NULL, ret_60d=NULL, "
+            "UPDATE guru_log SET council_pct=?, council_verdict=?, ret_1d=NULL, ret_5d=NULL, ret_20d=NULL, ret_60d=NULL, "
             "correct_1d=NULL, correct_5d=NULL, correct_20d=NULL, correct_60d=NULL WHERE rowid=?",
             updates,
         )

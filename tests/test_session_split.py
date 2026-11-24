@@ -331,3 +331,46 @@ def test_apply_rules_supports_causal_bar_filters_and_extra_rules(tmp_path, monke
     assert ("US", "overnight", "S19") in picked and ("US", "overnight", "S18") not in picked
     assert ("COMMOD", "overnight", "S18") in picked and ("COMMOD", "overnight", "S19") in picked
     assert ("US", "day", "S0") in picked and ("US", "day", "S1") not in picked
+
+
+def test_hitrate_group_and_calibrated_sides_are_causal_and_every_name(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(ss, "MODEL_DIR", str(tmp_path))
+    (tmp_path / "research_config.json").write_text(
+        json.dumps({"extra_groups": {"EU:day": ["RANGE", "HITRATE"]}, "rank_cutoffs": {"EU:day": 0.50}}),
+        encoding="utf-8",
+    )
+    eu_cols = [ss.columns("EU")[k] for k in ss.target_cols("EU", "day")]
+    assert set(ss.HITRATE) <= set(eu_cols)
+
+    idx = pd.bdate_range("2026-06-01", periods=70)
+    rng = np.random.default_rng(42)
+    rets = rng.normal(0.002, 0.01, size=(len(idx), 4))
+    C = pd.DataFrame(100.0 * np.exp(rets.cumsum(axis=0)), index=idx, columns=["A", "B", "C", "D"])
+    O = C.shift(1).bfill() * 0.999
+    H = np.maximum(C, O) * 1.005
+    L = np.minimum(C, O) * 0.995
+    V = pd.DataFrame(1e6, index=idx, columns=C.columns)
+    lr = lambda x: np.log(x)
+    panel = {"C": C, "O": O, "H": H, "L": L, "V": V, "on": lr(O / C.shift(1)), "id": lr(C / O),
+             "r": lr(C / C.shift(1)), "M": C.notna() & O.notna().shift(-1, fill_value=True), "market": "EU"}
+    ef = ss.extra_frames(panel)
+    assert "rup60" in ef and ef["rup60"].iloc[-1].notna().all()
+
+    cal = {"trained_before": "2026-08-01", "targets": {"EU:day": {"dn_mom": {"weight": 0.35, "band": 0.10}}}}
+    (tmp_path / "calibrator.json").write_text(json.dumps(cal), encoding="utf-8")
+    db = str(tmp_path / "empty_mac.db")
+    sqlite3.connect(db).close()
+
+    frame = pd.DataFrame({
+        "date": [str(idx[-1].date())] * 4,
+        "market": ["EU"] * 4,
+        "target": ["day"] * 4,
+        "asset": ["A", "B", "C", "D"],
+        "q": [0.10, 0.48, 0.52, 0.90],
+    })
+    sides = ss.calibrated_sides(frame, db_path=db, panels_map={"EU": panel})
+    assert len(sides) == 4 and set(sides) <= {"BUY", "SELL"}
+    assert sides[0] == "SELL" and sides[3] == "BUY"
+

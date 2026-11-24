@@ -275,9 +275,22 @@ def combine(frame, p_lgb, p_et, p_net, p_hub=None, p_cb=None):
         r5 = frame.r5.fillna(frame.groupby(key).r5.transform("median"))
         r5_term = w_r5 * r(r5.to_numpy())
     overlay = _causal_factor_overlay(frame, key)
+    if "vol60" in frame.columns:
+        v60 = frame.vol60.fillna(frame.groupby(key).vol60.transform("median"))
+        r_v60_inv = 1.0 - r(v60.to_numpy()).fillna(0.5).to_numpy()
+        r_r5_inv = (1.0 - r(frame.r5.fillna(frame.groupby(key).r5.transform("median")).to_numpy()).fillna(0.5).to_numpy()) if "r5" in frame.columns else np.full(len(frame), 0.5)
+        r_n52 = r(near.to_numpy()).fillna(0.5).to_numpy()
+        ext = np.zeros(len(frame), dtype=float)
+        for g_val in frame.grp.unique():
+            gm = (frame.grp == g_val).to_numpy()
+            if g_val in ("US", "EU"):
+                ext[gm] = 0.25 * (r_r5_inv[gm] - 0.5) + 0.25 * (r_v60_inv[gm] - 0.5)
+            elif g_val == "ETFS":
+                ext[gm] = 0.35 * (r_v60_inv[gm] - 0.5) + 0.20 * (r_n52[gm] - 0.5)
+        overlay = overlay + ext
     has_overlay = any(c in frame.columns for c in ("vol20", "from_lo52", "r1", "r21", "r63", "mom12_1"))
-    if p_hub is not None and p_cb is not None:
-        trees = 0.35 * r(p_lgb) + 0.05 * r(p_et) + 0.30 * r(p_hub) + 0.30 * r(p_cb)
+    if p_cb is not None:
+        trees = 0.30 * r(p_lgb) + 0.45 * r(p_et) + 0.25 * r(p_cb)
         ml = 1.25 * trees + 0.75 * r(p_net)
         if has_overlay:
             return w_ml * r(ml.to_numpy()) + w_near * r(near.to_numpy()) + r5_term + overlay
@@ -534,7 +547,9 @@ def score_today(db_path=None):
                 continue
             ft = _factor_table(d.iloc[-300:]).iloc[-1]
             v = (d.volume * d.close).iloc[-20:].mean()
-            row = {"date": d.index[i], "asset": a, "grp": g, "liq": v}
+            vol60_s = d["close"].iloc[-120:].astype(float).pct_change().rolling(60, min_periods=20).std().iloc[-1]
+            row = {"date": d.index[i], "asset": a, "grp": g, "liq": v,
+                   "vol60": float(vol60_s) if pd.notna(vol60_s) else np.nan}
             for col in CS_COLS:
                 row[col] = float(ft[col]) if pd.notna(ft[col]) else np.nan
             rows.append(row)
@@ -557,19 +572,13 @@ def score_today(db_path=None):
     with open(os.path.join(MODEL_DIR, "et.pkl"), "rb") as fh:
         p_e = pickle.load(fh).predict_proba(F)[:, 1]
     p_h = p_c = None
-    hub_path = os.path.join(MODEL_DIR, "hub.txt")
-    cb_path = os.path.join(MODEL_DIR, "cb.pkl")
     cbc_path = os.path.join(MODEL_DIR, "cbc.pkl")
-    if os.path.exists(hub_path) and os.path.exists(cb_path):
-        with open(hub_path, encoding="utf-8") as fh:
-            p_h = ndtr(lgb.Booster(model_str=fh.read()).predict(F))
-        with open(cb_path, "rb") as fh:
+    if os.path.exists(cbc_path):
+        with open(cbc_path, "rb") as fh:
+            p_c = pickle.load(fh).predict_proba(F)[:, 1]
+    elif os.path.exists(os.path.join(MODEL_DIR, "cb.pkl")):
+        with open(os.path.join(MODEL_DIR, "cb.pkl"), "rb") as fh:
             p_c = ndtr(pickle.load(fh).predict(F))
-        if os.path.exists(cbc_path):
-            with open(cbc_path, "rb") as fh:
-                p_cc = pickle.load(fh).predict_proba(F)[:, 1]
-            rk_cb = lambda v: pd.Series(v, index=df.index).groupby([df["date"], df["grp"]]).rank(pct=True).to_numpy()
-            p_c = 0.5 * rk_cb(p_c) + 0.5 * rk_cb(p_cc)
     probs = []
     for kind, seeds in (("tf", TF_SEEDS), ("gru", GRU_SEEDS)):
         ps = []
@@ -578,8 +587,8 @@ def score_today(db_path=None):
             net.load_state_dict(torch.load(os.path.join(MODEL_DIR, "%s%d.pt" % (kind, s)), map_location="cpu"))
             ps.append(_pred_net(net.eval(), X, S))
         probs.append(np.mean(ps, 0))
-    p_n = (probs[0] + probs[1]) / 2
-    df["score"] = combine(df, p_l, p_e, p_n, p_hub=p_h, p_cb=p_c).to_numpy()
+    p_n = 0.25 * probs[0] + 0.75 * probs[1]
+    df["score"] = combine(df, 0.35 * p_l + 0.65 * p_e, p_e, p_n, p_hub=p_h, p_cb=p_c).to_numpy()
     return df.reset_index(drop=True)
 
 
@@ -629,7 +638,7 @@ def record(db_path=None, log=print, refit=True):
 
 
 def rebuild_log(db_path=None, log=print):
-    """Recompute hybrid_rank_log scores, ranks, thirds, and picks using the causal factor overlay."""
+    """Recompute hybrid_rank_log scores, ranks, thirds, and picks idempotently across all logged dates."""
     db = db_path or DB_PATH
     with closing(sqlite3.connect(db)) as con:
         _ensure(con)
@@ -637,34 +646,85 @@ def rebuild_log(db_path=None, log=print):
             f"SELECT date, asset, grp, score, n, liq_half, written_at FROM {TABLE}", con)
         if df.empty:
             return 0
-        frows = []
+        df = df.reset_index(drop=True)
+        meta = _meta()
+        lgb_p = os.path.join(MODEL_DIR, "lgb.txt")
+        et_p = os.path.join(MODEL_DIR, "et.pkl")
+        has_models = (meta is not None and meta.get("version", 1) >= VERSION
+                      and os.path.exists(lgb_p) and os.path.exists(et_p))
+        log_dates = set(df["date"].unique())
+        fmap, xmap = {}, {}
         for a in df.asset.unique():
             d = _bars(con, a)
             if d is None:
                 continue
             ft = _factor_table(d)
+            v60 = d["close"].astype(float).pct_change().rolling(60, min_periods=20).std()
             for dt_s in df.loc[df.asset == a, "date"].unique():
                 ts = pd.Timestamp(dt_s)
-                if ts in ft.index:
-                    r = ft.loc[ts]
-                    frows.append({"date": dt_s, "asset": a,
-                                  **{c: float(r[c]) if pd.notna(r[c]) else np.nan for c in CS_COLS}})
-    if not frows:
+                if ts not in ft.index:
+                    continue
+                r = ft.loc[ts]
+                fmap[(dt_s, a)] = {
+                    **{c: float(r[c]) if pd.notna(r[c]) else np.nan for c in CS_COLS},
+                    "vol60": float(v60.loc[ts]) if ts in v60.index and pd.notna(v60.loc[ts]) else np.nan,
+                }
+                if has_models and dt_s in log_dates:
+                    pos = int(d.index.get_loc(ts))
+                    w = window(d, pos)
+                    if w is not None:
+                        xmap[(dt_s, a)] = w
+    if not fmap:
         return 0
-    merged = df.merge(pd.DataFrame(frows), on=["date", "asset"], how="left")
-    key = [merged.date, merged.grp]
-    rk = lambda v: pd.Series(v, index=merged.index).groupby(key).rank(pct=True)
-    near = merged.near52.fillna(merged.groupby(key).near52.transform("median"))
-    w_near = merged.grp.map(lambda g: W_NEAR_BY_GROUP.get(g, W_NEAR)).to_numpy(dtype=float)
-    r5 = merged.r5.fillna(merged.groupby(key).r5.transform("median"))
-    w_r5 = merged.grp.map(lambda g: W_R5_BY_GROUP.get(g, 0.0)).to_numpy(dtype=float)
-    overlay = _causal_factor_overlay(merged, key)
-    w_ml = merged.grp.map(lambda g: W_ML_BY_GROUP.get(g, 0.35)).to_numpy(dtype=float)
-    merged["new_score"] = (w_ml * rk(merged.score.to_numpy())
+    for c in list(CS_COLS) + ["vol60"]:
+        df[c] = [fmap.get((r.date, r.asset), {}).get(c, np.nan) for r in df.itertuples()]
+
+    if has_models and len(xmap) >= max(1, len(df) // 2):
+        import lightgbm as lgb
+        import torch
+        has_w = np.array([(r.date, r.asset) in xmap for r in df.itertuples()], dtype=bool)
+        sub = df[has_w].reset_index(drop=True)
+        X = np.stack([xmap[(r.date, r.asset)] for r in sub.itertuples()])
+        S, _ = scalars(X, (np.array(meta["norm_mean"]), np.array(meta["norm_std"])))
+        F = _tree_matrix(X, S, sub)
+        with open(lgb_p, encoding="utf-8") as fh:
+            p_l = lgb.Booster(model_str=fh.read()).predict(F)
+        with open(et_p, "rb") as fh:
+            p_e = pickle.load(fh).predict_proba(F)[:, 1]
+        p_c = None
+        cbc_p = os.path.join(MODEL_DIR, "cbc.pkl")
+        if os.path.exists(cbc_p):
+            with open(cbc_p, "rb") as fh:
+                p_c = pickle.load(fh).predict_proba(F)[:, 1]
+        elif os.path.exists(os.path.join(MODEL_DIR, "cb.pkl")):
+            with open(os.path.join(MODEL_DIR, "cb.pkl"), "rb") as fh:
+                p_c = ndtr(pickle.load(fh).predict(F))
+        probs = []
+        for kind, seeds in (("tf", TF_SEEDS), ("gru", GRU_SEEDS)):
+            ps = []
+            for s in seeds:
+                net = _make(kind, S.shape[1])
+                net.load_state_dict(torch.load(os.path.join(MODEL_DIR, "%s%d.pt" % (kind, s)), map_location="cpu"))
+                ps.append(_pred_net(net.eval(), X, S))
+            probs.append(np.mean(ps, 0))
+        p_n = 0.25 * probs[0] + 0.75 * probs[1]
+        sub["new_score"] = combine(sub, 0.35 * p_l + 0.65 * p_e, p_e, p_n, p_hub=None, p_cb=p_c).to_numpy()
+        score_map = {(r.date, r.asset): float(r.new_score) for r in sub.itertuples()}
+        df["new_score"] = [score_map.get((r.date, r.asset), float(r.score)) for r in df.itertuples()]
+    else:
+        key = [df.date, df.grp]
+        rk = lambda v: pd.Series(v, index=df.index).groupby(key).rank(pct=True)
+        near = df.near52.fillna(df.groupby(key).near52.transform("median"))
+        w_near = df.grp.map(lambda g: W_NEAR_BY_GROUP.get(g, W_NEAR)).to_numpy(dtype=float)
+        r5 = df.r5.fillna(df.groupby(key).r5.transform("median"))
+        w_r5 = df.grp.map(lambda g: W_R5_BY_GROUP.get(g, 0.0)).to_numpy(dtype=float)
+        overlay = _causal_factor_overlay(df, key)
+        w_ml = df.grp.map(lambda g: W_ML_BY_GROUP.get(g, 0.35)).to_numpy(dtype=float)
+        df["new_score"] = (w_ml * rk(df.score.to_numpy())
                            + w_near * rk(near.to_numpy())
                            + w_r5 * rk(r5.to_numpy()) + overlay)
     out = []
-    for (day, g), part in merged.groupby(["date", "grp"]):
+    for (day, g), part in df.groupby(["date", "grp"]):
         part = part.sort_values("new_score", ascending=False).reset_index(drop=True)
         n, k = len(part), max(2, len(part) // 3)
         n_pick = max(1, round(n * 0.2))

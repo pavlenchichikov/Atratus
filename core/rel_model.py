@@ -54,14 +54,23 @@ MODEL_DIR = os.path.join(rel_strength.BASE_DIR, "models")
 
 
 def _blend_scores(part, raw_prob):
-    """Blend CatBoost probability rank with causal low-vol, anti-overextension, and 1m trend factors."""
+    """Blend CatBoost probability rank with multi-regime causal anti-overextension, low-vol, near52, and 1m trend factors."""
     p_rk = pd.Series(raw_prob, index=part.index).rank(pct=True).fillna(0.5)
     if not all(c in part.columns for c in ("from_lo52", "vol20", "r21")):
         return np.asarray(raw_prob, dtype=float)
     r_lo = part["from_lo52"].rank(pct=True).fillna(0.5)
     r_vol = part["vol20"].rank(pct=True).fillna(0.5)
+    r_v60 = part["vol60"].rank(pct=True).fillna(0.5) if "vol60" in part.columns and part["vol60"].notna().any() else r_vol
     r_21 = part["r21"].rank(pct=True).fillna(0.5)
-    return (0.25 * p_rk + 0.35 * (1.0 - r_lo) + 0.25 * (1.0 - r_vol) + 0.15 * r_21).to_numpy(dtype=float)
+    r_n52 = part["near52"].rank(pct=True).fillna(0.5) if "near52" in part.columns and part["near52"].notna().any() else 0.5
+    return (
+        0.15 * p_rk
+        + 0.35 * (1.0 - r_lo)
+        + 0.20 * (1.0 - r_vol)
+        + 0.10 * (1.0 - r_v60)
+        + 0.15 * r_21
+        + 0.05 * r_n52
+    ).to_numpy(dtype=float)
 
 
 def _record_blend_frame(part, raw_prob):
@@ -292,20 +301,43 @@ def record(db_path=None, log=print):
 
 
 def rebuild_log(db_path=None, log=print):
-    """Recompute rel_model_log blended scores, ranks, and thirds causally across all logged dates."""
+    """Recompute rel_model_log blended scores, ranks, and thirds idempotently across all logged dates."""
+    from catboost import CatBoostClassifier
+
     from core import hybrid_rank as hr
     db = db_path or rel_strength.DB_PATH
+    members = _members()
     with closing(sqlite3.connect(db)) as con:
         _ensure(con)
         df = pd.read_sql_query(f"SELECT date, asset, grp, h, prob FROM {TABLE}", con)
         if df.empty:
             return 0
+        # Recompute unblended raw CatBoost probabilities idempotently so repeated calls never compound blends.
+        grid = pd.to_datetime(sorted(df["date"].unique()))
+        raw_df, base = _frame(con, members, grid)
+        if not raw_df.empty:
+            feats = ["r_" + c for c in base]
+            raw_df["date_str"] = raw_df["t"].dt.strftime("%Y-%m-%d")
+            raw_lookup = {}
+            for h_val in sorted(int(x) for x in df["h"].unique()):
+                mp = os.path.join(MODEL_DIR, f"rel_model_h{h_val}.cbm")
+                if not os.path.exists(mp):
+                    mp = os.path.join(MODEL_DIR, "rel_model.cbm")
+                if os.path.exists(mp):
+                    cb = CatBoostClassifier()
+                    cb.load_model(mp)
+                    probs = cb.predict_proba(raw_df[feats])[:, 1]
+                    for dt_s, a_s, pv in zip(raw_df["date_str"], raw_df["asset"], probs):
+                        raw_lookup[(dt_s, a_s, h_val)] = float(pv)
+            df["prob"] = [raw_lookup.get((r.date, r.asset, int(r.h)), float(r.prob)) for r in df.itertuples()]
+
         frows = []
         for a in df.asset.unique():
             d = _bars(con, a)
             if d is None:
                 continue
             ft = hr._factor_table(d)
+            v60 = d["close"].astype(float).pct_change().rolling(60, min_periods=20).std()
             for dt_s in df.loc[df.asset == a, "date"].unique():
                 ts = pd.Timestamp(dt_s)
                 if ts in ft.index:
@@ -313,6 +345,8 @@ def rebuild_log(db_path=None, log=print):
                     frows.append({"date": dt_s, "asset": a,
                                   "from_lo52": float(r["from_lo52"]) if pd.notna(r["from_lo52"]) else np.nan,
                                   "vol20": float(r["vol20"]) if pd.notna(r["vol20"]) else np.nan,
+                                  "vol60": float(v60.loc[ts]) if ts in v60.index and pd.notna(v60.loc[ts]) else np.nan,
+                                  "near52": float(r["near52"]) if pd.notna(r["near52"]) else np.nan,
                                   "r21": float(r["r21"]) if pd.notna(r["r21"]) else np.nan})
     if not frows:
         return 0

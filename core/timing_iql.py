@@ -21,6 +21,7 @@ Solves the two failure modes observed when applying standard Bellman FQI
 
 Opt-in only (`GTRADE_TIMING_STAGE=iql`); changes zero existing behavior by default.
 """
+import json
 import os
 import time
 
@@ -87,12 +88,45 @@ def iql_series_features(series):
 
 
 def resolve_anchor_rules(anchor, market=None):
-    """Extract the underlying RulesPolicy for `market` (supports PerMarketStageAPolicy or RulesPolicy)."""
+    """Extract the underlying RulesPolicy for `market` (supports PerMarketStageAPolicy, dict, or RulesPolicy)."""
     if anchor is None:
         return tp.RulesPolicy(dict(tp.DEFAULT_PARAMS))
     if hasattr(anchor, "for_market"):
         return anchor.for_market(market)
+    if isinstance(anchor, dict):
+        pol = anchor.get(market) or anchor.get("_default") or (next(iter(anchor.values())) if anchor else None)
+        if pol is None:
+            return tp.RulesPolicy(dict(tp.DEFAULT_PARAMS))
+        return tp.RulesPolicy({**tp.DEFAULT_PARAMS, **pol}) if isinstance(pol, dict) else pol
     return anchor
+
+
+def load_anchor_policy(paths):
+    """Load Stage-A per-market or global RulesPolicy anchor from candidate JSON paths."""
+    for p_full in paths:
+        if not os.path.exists(p_full):
+            continue
+        try:
+            with open(p_full, encoding="utf-8") as fh:
+                raw = json.load(fh)
+            mkt_dict = raw.get("markets") or raw.get("by_market")
+            if isinstance(mkt_dict, dict) and mkt_dict:
+                anchor_pol = {
+                    mk: tp.RulesPolicy({**tp.DEFAULT_PARAMS, **(v.get("params", v))})
+                    for mk, v in mkt_dict.items()
+                    if isinstance(v, dict)
+                }
+                if isinstance(raw.get("global_params"), dict):
+                    anchor_pol["_default"] = tp.RulesPolicy({**tp.DEFAULT_PARAMS, **raw["global_params"]})
+                elif anchor_pol:
+                    anchor_pol["_default"] = next(iter(anchor_pol.values()))
+                if anchor_pol:
+                    return anchor_pol
+            p_raw = raw.get("params") or raw
+            return tp.RulesPolicy({**tp.DEFAULT_PARAMS, **p_raw} if isinstance(p_raw, dict) else dict(tp.DEFAULT_PARAMS))
+        except Exception:
+            continue
+    return tp.RulesPolicy(dict(tp.BASELINE_PARAMS))
 
 
 def anchor_binary_action(rules_pol, feat, i, st):

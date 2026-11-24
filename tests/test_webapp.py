@@ -2376,3 +2376,55 @@ def test_html_page_cache_never_stores_gzipped_bytes(client, monkeypatch):
     assert r1.headers.get("content-encoding") == "gzip"
     assert r2.headers.get("content-encoding") == "gzip"
     assert "content-encoding" not in r3.headers
+
+
+def test_radar_shows_ordinary_session_split_accuracy_alongside_strong(client, monkeypatch):
+    from core import dashboard
+
+    dashboard.cache_clear()
+    rec_strong = {"calls": 20, "correct": 19, "missed": 1, "acc": 0.95, "base": 0.55, "days": 10}
+    monkeypatch.setattr(dashboard, "session_split", lambda db_path=None: {
+        "calls": [],
+        "record": {
+            "rules": [dict(market="CRYPTO", target="day", side="SELL", **rec_strong)],
+            "total": rec_strong,
+            "all_calls": 1000,
+            "all_correct": 612,
+            "all_missed": 388,
+            "all_acc": 0.612,
+            "all_base": 0.520,
+            "all_edge": 0.092,
+            "all_days": 20,
+            "all_buy_calls": 450,
+            "all_buy_acc": 0.600,
+            "all_sell_calls": 550,
+            "all_sell_acc": 0.622,
+        },
+        "recent": [],
+        "meta": {"trained": "2026-11-15"},
+        "assets": {
+            "BTC": {
+                "market": "CRYPTO",
+                "today": [{"date": "2026-06-10", "target": "day", "side": "BUY", "q": 0.96, "conf": 0.96, "strong": 1}],
+                "calls": 40,
+                "correct": 26,
+                "missed": 14,
+                "acc": 0.65,
+                "strong_calls": 4,
+                "strong_correct": 4,
+                "recent": [],
+            }
+        },
+        "timing": {},
+        "split": {},
+        "vs_old": [],
+        "confluence": {"signals": [], "high_conviction": [], "market_storm": False, "total": 0},
+    })
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "Session Strong Accuracy" in r.text
+    assert "Session Accuracy (All)" in r.text
+    assert "61.2" in r.text and "612/1000 ordinary" in r.text
+    assert "B 60.0% / S 62.2%" in r.text
+    assert "26/40" in r.text and "4/4" in r.text
+

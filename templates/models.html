@@ -23,9 +23,9 @@
       <span class="stat-sub">{% if _sr_tot and _sr_tot.acc is not none and _sr_tot.base is not none %}{{ _sr_tot.correct }}/{{ _sr_tot.calls }} strong calls &middot; edge {{ "%+.1f"|format((_sr_tot.acc - _sr_tot.base) * 100) }} pp{% else %}cross-sectional ranker{% endif %}</span>
     </div>
     <div class="stat">
-      <span class="stat-label">All session targets</span>
-      <span class="stat-value">{% if session_record and session_record.all_acc is not none %}{{ "%.1f"|format(session_record.all_acc * 100) }}<small>%</small>{% else %}-{% endif %}</span>
-      <span class="stat-sub">{% if session_record and session_record.all_calls %}{{ session_record.all_calls }} day / overnight / intraday{% else %}no scored calls{% endif %}</span>
+      <span class="stat-label">Session Split (all calls)</span>
+      <span class="stat-value">{% if session_record and session_record.get("all_acc") is not none %}<b class="{{ 't-buy' if session_record.all_acc >= 0.55 else '' }}">{{ "%.1f"|format(session_record.all_acc * 100) }}</b><small>%</small>{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if session_record and session_record.get("all_calls") %}{{ session_record.get("all_correct", 0) }}/{{ session_record.all_calls }} ordinary{% if session_record.get("all_edge") is not none %} ({{ "%+.1f"|format(session_record.all_edge * 100) }} pp){% endif %}{% if session_record.get("all_buy_acc") is not none and session_record.get("all_sell_acc") is not none %} &middot; B {{ "%.1f"|format(session_record.all_buy_acc * 100) }}% / S {{ "%.1f"|format(session_record.all_sell_acc * 100) }}%{% endif %}{% else %}no scored calls{% endif %}</span>
     </div>
     <div class="stat">
       <span class="stat-label">Universal RL Suite</span>

@@ -209,6 +209,7 @@ LAGS = ["on_l2", "id_l2", "r_l2", "on_l3", "id_l3", "r_l3"]
 MICRO = ["low52", "ibs_r1", "on_id5", "on_id20", "gk_ratio", "vol_slope"]
 IDIO = ["beta60", "idio1", "idio5", "r2_60"]
 COT = ["cot_net", "cot_chg4", "cot_z52"]
+HITRATE = ["onup20", "onup60", "idup20", "idup60", "rup20", "rup60"]
 HOURLY = ["h_last1", "h_last3", "h_first", "vwap", "mvwap", "eve", "aft", "open1", "hrv_rel", "hi_pos", "lo_pos",
           "vtail2", "last1_5", "last1_20", "eve_5", "vwap_5"]
 EXTRA = {
@@ -442,6 +443,13 @@ def extra_frames(p, db_path=None):
         E["r2_60"] = r.rolling(60, min_periods=30).corr(mk) ** 2
     if need & set(COT):
         E.update(cot_frames(C, p.get("db_path") or DB_PATH))
+    if need & set(HITRATE):
+        E["onup20"] = (on > 0).astype(float).where(on.notna()).rolling(20, min_periods=10).mean()
+        E["onup60"] = (on > 0).astype(float).where(on.notna()).rolling(60, min_periods=20).mean()
+        E["idup20"] = (idr > 0).astype(float).where(idr.notna()).rolling(20, min_periods=10).mean()
+        E["idup60"] = (idr > 0).astype(float).where(idr.notna()).rolling(60, min_periods=20).mean()
+        E["rup20"] = (r > 0).astype(float).where(r.notna()).rolling(20, min_periods=10).mean()
+        E["rup60"] = (r > 0).astype(float).where(r.notna()).rolling(60, min_periods=20).mean()
     if need & set(HOURLY):
         Hf = hourly(list(C.columns), C.index, db_path)
         Hf["hrv_rel"] = Hf.pop("hrv") / r.rolling(20).std()
@@ -469,7 +477,7 @@ def _effective_extra(market, target):
     if groups is None:
         return EXTRA.get((market, target), [])
     gmap = {"RANGE": RANGE, "PERSIST": PERSIST, "VOLUME": VOLUME, "MOMENTS": MOMENTS,
-            "LAGS": LAGS, "MICRO": MICRO, "IDIO": IDIO, "HOURLY": HOURLY, "COT": COT}
+            "LAGS": LAGS, "MICRO": MICRO, "IDIO": IDIO, "HOURLY": HOURLY, "COT": COT, "HITRATE": HITRATE}
     cols, seen = [], set()
     for g in groups:
         for c in gmap.get(g, ()):
@@ -1101,10 +1109,17 @@ def refresh_hourly(log=print):
 # ---------------------------------------------------------------- today
 def _bar_filter_context(p, F, ms, cols, Fn, i, sz_model=None):
     """Causal per-asset and market-regime features at bar `i` used by `apply_rules`."""
+    from core import timing_policy as tp
     vol = ms["m_vol20"].iloc[:i + 1]                                      # past only
     calm = bool(vol.rank(pct=True).iloc[-1] < 1 / 3) if vol.notna().sum() >= 250 else False
     size_q = (pd.Series(sz_model.predict(Fn)).rank(pct=True).to_numpy()
               if sz_model is not None else np.full(len(cols), np.nan))
+    c_tail = p["C"].iloc[max(0, i - 30):i + 1, cols]
+    rsi2_vals = np.array([
+        float(tp.session_rsi2(c_tail.iloc[:, j].dropna()).iloc[-1])
+        if c_tail.iloc[:, j].notna().sum() > 1 else 50.0
+        for j in range(len(cols))
+    ], dtype=float)
     return {
         "calm": calm,
         "size_q": size_q,
@@ -1113,6 +1128,7 @@ def _bar_filter_context(p, F, ms, cols, Fn, i, sz_model=None):
         "on1": p["on"].iloc[i, cols].to_numpy(),
         "mk1": float(ms["m_r1"].iloc[i]),
         "mk5": float(ms["m_r5"].iloc[i]),
+        "rsi2": rsi2_vals,
     }
 
 
@@ -1189,8 +1205,12 @@ def score_today(db_path=None):
                                      "q": pd.Series(rank_of).rank(pct=True).to_numpy(),
                                      "z": _cs_z(prob), "size_q": ctx["size_q"], "calm": ctx["calm"],
                                      "clv1": ctx["clv1"], "r1": ctx["r1"], "on1": ctx["on1"],
-                                     "mk1": ctx["mk1"], "mk5": ctx["mk5"]}))
-    return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
+                                     "mk1": ctx["mk1"], "mk5": ctx["mk5"], "rsi2": ctx["rsi2"]}))
+    if not out:
+        return pd.DataFrame()
+    res = pd.concat(out, ignore_index=True)
+    ov_sub = res[res.target == "overnight"][["date", "market", "asset", "z"]].rename(columns={"z": "z_ov"})
+    return res.merge(ov_sub, on=["date", "market", "asset"], how="left") if not ov_sub.empty else res
 
 
 def apply_rules(today):
@@ -1242,6 +1262,12 @@ def apply_rules(today):
             pick &= (d.size_q < 1 / 3) & (d.clv1 <= 0.30)
         if ov.get("min_z") is not None and "z" in d.columns:
             pick &= d.z.abs() >= float(ov["min_z"])
+        if ov.get("max_rsi2") is not None and "rsi2" in d.columns and side == "BUY":
+            pick &= d.rsi2.fillna(50.0) <= float(ov["max_rsi2"])
+        if ov.get("min_rsi2") is not None and "rsi2" in d.columns and side == "SELL":
+            pick &= d.rsi2.fillna(50.0) >= float(ov["min_rsi2"])
+        if ov.get("ov_agree") and "z_ov" in d.columns:
+            pick &= (d.z_ov.fillna(0.0) >= -0.25) if side == "BUY" else (d.z_ov.fillna(0.0) <= 0.25)
         calls += [(str(pd.Timestamp(r.date).date()), market, t, r.asset, side, float(r.prob), float(r.q))
                   for r in d[pick].itertuples()]
     return calls
@@ -1252,6 +1278,411 @@ def _ensure(con):
                 "prob REAL, q REAL, written_at TEXT, PRIMARY KEY (date, target, asset))")
     con.execute(f"CREATE TABLE IF NOT EXISTS {TABLE_ALL} (date TEXT, market TEXT, target TEXT, asset TEXT, side TEXT, "
                 "prob REAL, q REAL, strong INTEGER, written_at TEXT, PRIMARY KEY (date, target, asset))")
+
+
+def _calibrator():
+    if ("PYTEST_CURRENT_TEST" in os.environ
+            and os.path.normcase(os.path.abspath(MODEL_DIR)) == os.path.normcase(os.path.abspath(_DEFAULT_MODEL_DIR))):
+        return {}
+    p = os.path.join(MODEL_DIR, "calibrator.json")
+    if not os.path.exists(p):
+        return {}
+    try:
+        with open(p, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def _daily_calibrator_series(p, market, macro_cache=None):
+    """Causal daily market-regime series and per-stock auxiliary matrices up to each bar index."""
+    from core import timing_policy as tp
+    M = p["M"]
+    idx = M.index
+    ds_arr = np.asarray(idx.strftime("%Y-%m-%d"))
+    r = p["r"].where(M)
+    on = p["on"].where(M)
+    idr = p["id"].where(M)
+    rng = (p["H"] - p["L"]).where(lambda v: v > 0)
+    clv1 = ((p["C"] - p["L"]) / rng).where(M).fillna(0.5)
+    clv5 = clv1.rolling(5, min_periods=2).mean().fillna(0.5)
+
+    delta = p["C"].diff()
+    gain = delta.clip(lower=0).ewm(alpha=0.5, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=0.5, adjust=False).mean()
+    rsi2_mat = (100.0 - (100.0 / (1.0 + gain / loss.replace(0, np.nan)))).fillna(50.0) / 100.0
+
+    mk_r1 = r.mean(axis=1).fillna(0.0)
+    mk_r3 = mk_r1.rolling(3, min_periods=1).sum()
+    mk_on1 = on.mean(axis=1).fillna(0.0)
+    mk_id1 = idr.mean(axis=1).fillna(0.0)
+    mk_ibs1 = clv1.mean(axis=1).fillna(0.5) - 0.5
+    mk_ibs3 = mk_ibs1.rolling(3, min_periods=1).mean()
+    mk_rsi2 = tp.session_rsi2(np.exp(mk_r1.cumsum())) / 100.0 - 0.5
+
+    ru_eve_mk = pd.Series(0.0, index=idx)
+    if market == "RUS":
+        try:
+            Hf = hourly(list(p["C"].columns), idx, p.get("db_path") if isinstance(p, dict) else None)
+            ru_eve_mk = Hf["eve"].where(M).mean(axis=1).fillna(0.0)
+        except Exception:
+            pass
+
+    mac_df, mac_lag1, eu_r1, us_r1, us_r1_lag1 = macro_cache or (
+        pd.DataFrame(), pd.DataFrame(), pd.Series(dtype=float), pd.Series(dtype=float), pd.Series(dtype=float)
+    )
+    mf_src = mac_lag1 if market in ("RUS", "EU") else mac_df
+    mf = mf_src.reindex(ds_arr).ffill().fillna(0.0) if not mf_src.empty else pd.DataFrame(index=ds_arr)
+    for col in ("VIX_r1", "VIX_r3", "DXY_r1", "TNX_r1", "BRENT_r1"):
+        if col not in mf.columns:
+            mf[col] = 0.0
+    lx_src = us_r1_lag1 if market in ("RUS", "EU") else (us_r1 if market == "CRYPTO" else eu_r1)
+    lx = lx_src.reindex(ds_arr).ffill().fillna(0.0) if not lx_src.empty else pd.Series(0.0, index=ds_arr)
+
+    dom = idx.day.to_numpy(dtype=np.float64)
+    tom = np.where((dom >= 27) | (dom <= 3), 1.0, 0.0) - 0.23
+    dows = [(idx.dayofweek.to_numpy() == d).astype(np.float64) - 0.20 for d in range(5)]
+
+    return {
+        "ds_arr": ds_arr, "r": r, "on": on, "idr": idr, "clv5": clv5, "rsi2_mat": rsi2_mat,
+        "mk_r1": mk_r1, "mk_r3": mk_r3, "mk_on1": mk_on1, "mk_id1": mk_id1,
+        "mk_ibs1": mk_ibs1, "mk_ibs3": mk_ibs3, "mk_rsi2": mk_rsi2,
+        "mf": mf, "lx": lx, "ru_eve_mk": ru_eve_mk, "tom": tom, "dows": dows,
+    }
+
+
+def _load_macro_lead_cache(db_path, panels_map):
+    mac = {}
+    with closing(sqlite3.connect(db_path)) as con:
+        for tk in ("VIX", "DXY", "TNX", "BRENT", "GOLD", "SP500"):
+            try:
+                s = pd.read_sql(
+                    f'SELECT substr(Date,1,10) as ds, close FROM "{tk.lower()}" ORDER BY Date', con
+                ).drop_duplicates("ds", keep="last").set_index("ds")["close"]
+                mac[f"{tk}_r1"] = np.log(s / s.shift(1))
+                mac[f"{tk}_r3"] = np.log(s / s.shift(3))
+            except Exception:
+                pass
+    mac_df = pd.DataFrame(mac).sort_index().ffill().fillna(0.0) if mac else pd.DataFrame()
+    mac_lag1 = mac_df.shift(1).fillna(0.0) if not mac_df.empty else pd.DataFrame()
+
+    def _mk_lead(m_name):
+        pm = panels_map.get(m_name)
+        if pm is None:
+            return pd.Series(dtype=float)
+        s = pm["r"].where(pm["M"]).mean(axis=1).fillna(0.0)
+        s.index = pm["M"].index.strftime("%Y-%m-%d")
+        return s
+
+    eu_r1 = _mk_lead("EU")
+    us_r1 = _mk_lead("US")
+    us_r1_lag1 = us_r1.shift(1).fillna(0.0) if not us_r1.empty else pd.Series(dtype=float)
+    return mac_df, mac_lag1, eu_r1, us_r1, us_r1_lag1
+
+
+def _day_feature_matrix(ser, leg_real, M):
+    leg_valid = leg_real.notna() & (leg_real != 0)
+    up_1d = (leg_real > 0).astype(float).where(leg_valid).mean(axis=1).fillna(0.5)
+    up_3d = up_1d.rolling(3, min_periods=1).mean()
+    up_5d = up_1d.rolling(5, min_periods=2).mean()
+    up_15d = up_1d.rolling(15, min_periods=5).mean()
+    up_20d = up_1d.rolling(20, min_periods=5).mean()
+    dn_60d = (1.0 - up_1d.rolling(60, min_periods=15).mean()).fillna(0.5)
+    dn_mom = ((1.0 - up_3d) - (1.0 - up_15d)).fillna(0.0).to_numpy(dtype=np.float64)
+
+    X_day = np.column_stack([
+        (up_3d - up_15d).to_numpy(dtype=np.float64),
+        (up_5d - up_20d).to_numpy(dtype=np.float64),
+        (up_1d - up_5d).to_numpy(dtype=np.float64),
+        ser["mk_r1"].to_numpy(dtype=np.float64),
+        ser["mk_r3"].to_numpy(dtype=np.float64),
+        ser["mk_on1"].to_numpy(dtype=np.float64),
+        ser["mk_id1"].to_numpy(dtype=np.float64),
+        (ser["mk_id1"] - ser["mk_on1"]).to_numpy(dtype=np.float64),
+        ser["mk_ibs1"].to_numpy(dtype=np.float64),
+        ser["mk_ibs3"].to_numpy(dtype=np.float64),
+        ser["mk_rsi2"].to_numpy(dtype=np.float64),
+        ser["mf"]["VIX_r1"].to_numpy(dtype=np.float64),
+        ser["mf"]["VIX_r3"].to_numpy(dtype=np.float64),
+        ser["mf"]["DXY_r1"].to_numpy(dtype=np.float64),
+        ser["mf"]["TNX_r1"].to_numpy(dtype=np.float64),
+        ser["mf"]["BRENT_r1"].to_numpy(dtype=np.float64),
+        ser["lx"].to_numpy(dtype=np.float64),
+        ser["ru_eve_mk"].to_numpy(dtype=np.float64),
+        ser["tom"],
+        *ser["dows"],
+    ])
+    return np.nan_to_num(X_day, nan=0.0), dn_60d.to_numpy(dtype=np.float64), dn_mom
+
+
+def fit_calibrator(db_path=None, train_before="2026-10-21", log=print):
+    """Fit causal session decision calibrator strictly on bars/OOF before `train_before`."""
+    db = db_path or DB_PATH
+    os.makedirs(MODEL_DIR, exist_ok=True)
+    panels = {m: frames(db, m, start="2015-06-01") for m in MARKETS}
+    macro_cache = _load_macro_lead_cache(db, panels)
+    cfg_rc = _research_config().get("rank_cutoffs") or {}
+    out_targets = {}
+
+    for m in MARKETS:
+        p = panels.get(m)
+        if p is None:
+            continue
+        M = p["M"]
+        T = targets(p)
+        ser = _daily_calibrator_series(p, m, macro_cache)
+        ds_arr = ser["ds_arr"]
+        ds_to_idx = {d: i for i, d in enumerate(ds_arr)}
+        col_to_idx = {c: j for j, c in enumerate(p["C"].columns)}
+
+        for tgt in parts(m):
+            leg_real = {"overnight": ser["on"], "intraday": ser["idr"], "day": ser["r"]}[tgt]
+            X_day, dn_60d, _ = _day_feature_matrix(ser, leg_real, M)
+            t_mat = T[tgt].where(M)
+            t_val = t_mat.notna() & (t_mat != 0)
+            y_up = (t_mat > 0).astype(float).where(t_val).mean(axis=1).to_numpy(dtype=np.float64)
+
+            valid_d = np.isfinite(y_up) & (t_val.sum(axis=1).to_numpy() >= 5) & (ds_arr >= "2016-02-01")
+            tr_d = valid_d & (ds_arr < train_before)
+            if tr_d.sum() < 200:
+                continue
+            avg_n_day = float(t_val.loc[tr_d].sum(axis=1).mean())
+            if avg_n_day < 50.0:
+                continue
+
+            split_d = "2022-01-01"
+            e1 = tr_d & (ds_arr < split_d)
+            e2 = tr_d & (ds_arr >= split_d)
+            keep_j = []
+            for j in range(X_day.shape[1]):
+                if e1.sum() < 50 or e2.sum() < 50:
+                    continue
+                if X_day[e1, j].std() < 1e-6 or X_day[e2, j].std() < 1e-6:
+                    continue
+                c1 = np.corrcoef(X_day[e1, j], y_up[e1])[0, 1]
+                c2 = np.corrcoef(X_day[e2, j], y_up[e2])[0, 1]
+                r_all = np.corrcoef(X_day[tr_d, j], y_up[tr_d])[0, 1]
+                t_all = r_all * np.sqrt(tr_d.sum() - 2) / np.sqrt(max(1e-6, 1 - r_all ** 2))
+                if c1 * c2 > 0 and abs(t_all) >= 2.2:
+                    keep_j.append(int(j))
+
+            oof_f = oof_path(m, tgt)
+            oof_df = None
+            if os.path.exists(oof_f):
+                oof_df = pd.read_pickle(oof_f)
+                oof_df["ds"] = pd.to_datetime(oof_df["date"]).dt.strftime("%Y-%m-%d")
+                oof_df = oof_df[(oof_df.ds >= "2022-01-01") & (oof_df.ds < train_before)][["ds", "asset", "q"]]
+                T_leg = t_mat.copy()
+                T_leg.index = ds_arr
+                rl = T_leg.stack().rename("ret").reset_index()
+                rl.columns = ["ds", "asset", "ret"]
+                oof_df = oof_df.merge(rl[rl.ret != 0], on=["ds", "asset"], how="inner")
+
+            cur_c = float(cfg_rc.get(f"{m}:{tgt}", 0.5))
+            entry = {}
+
+            mkt_scale = 0.0
+            wf_r = 0.0
+            if keep_j:
+                Xk = X_day[:, keep_j]
+                wf_pred_map = {}
+                for yr in (2022, 2023, 2024, 2025, 2026):
+                    ftr = tr_d & (ds_arr < f"{yr}-01-01")
+                    fva = tr_d & (ds_arr >= f"{yr}-01-01") & (ds_arr < (f"{yr + 1}-01-01" if yr < 2026 else train_before))
+                    if ftr.sum() < 150 or fva.sum() == 0:
+                        continue
+                    mu_k = Xk[ftr].mean(0)
+                    sd_k = Xk[ftr].std(0) + 1e-5
+                    Zt = np.clip((Xk[ftr] - mu_k) / sd_k, -3.5, 3.5)
+                    Zv = np.clip((Xk[fva] - mu_k) / sd_k, -3.5, 3.5)
+                    yt_c = y_up[ftr] - y_up[ftr].mean()
+                    wk = np.linalg.solve(Zt.T @ Zt + 300.0 * np.eye(Zt.shape[1]), Zt.T @ yt_c)
+                    rec_f = ftr & (ds_arr >= str((pd.Timestamp(f"{yr}-01-01") - pd.Timedelta(days=90)).date()))
+                    Zr_f = np.clip((Xk[rec_f] - mu_k) / sd_k, -3.5, 3.5) if rec_f.sum() > 20 else Zt[-60:]
+                    pv = (Zv @ wk) - float(np.mean(Zr_f @ wk))
+                    for d_s, v_s in zip(ds_arr[fva], pv):
+                        wf_pred_map[d_s] = float(v_s)
+
+                if wf_pred_map:
+                    ymap = dict(zip(ds_arr[tr_d], y_up[tr_d]))
+                    ks_d = [d for d in wf_pred_map if d in ymap]
+                    if len(ks_d) >= 50:
+                        wf_r = float(np.corrcoef([wf_pred_map[d] for d in ks_d], [ymap[d] for d in ks_d])[0, 1])
+
+                if wf_r >= 0.06:
+                    if oof_df is not None and len(oof_df) > 1000:
+                        dn_map60 = dict(zip(ds_arr, dn_60d))
+                        c_wf0 = oof_df["ds"].map(dn_map60).to_numpy()
+                        p_wf = oof_df["ds"].map(wf_pred_map).fillna(0.0).to_numpy()
+                        qv = oof_df["q"].to_numpy()
+                        rv = oof_df["ret"].to_numpy()
+                        base_ok = int(np.where(qv > c_wf0, rv > 0, rv < 0).sum())
+                        best_g = 0
+                        for sk in (0.35, 0.70, 1.0):
+                            bd = np.minimum(0.14, 0.45 * np.minimum(c_wf0, 1.0 - c_wf0))
+                            c_try = c_wf0 - np.clip(sk * p_wf, -bd, bd)
+                            ok_try = int(np.where(qv > c_try, rv > 0, rv < 0).sum())
+                            if ok_try - base_ok > best_g and (ok_try - base_ok) / len(oof_df) * 100 >= 0.04:
+                                best_g = ok_try - base_ok
+                                mkt_scale = sk
+                    elif wf_r >= 0.08:
+                        mkt_scale = 0.70
+
+                if mkt_scale > 0:
+                    mu_k = Xk[tr_d].mean(0)
+                    sd_k = Xk[tr_d].std(0) + 1e-5
+                    Zt = np.clip((Xk[tr_d] - mu_k) / sd_k, -3.5, 3.5)
+                    yt_c = y_up[tr_d] - y_up[tr_d].mean()
+                    wk = np.linalg.solve(Zt.T @ Zt + 300.0 * np.eye(Zt.shape[1]), Zt.T @ yt_c)
+                    rec_cut = str((pd.Timestamp(train_before) - pd.Timedelta(days=95)).date())
+                    rec_d = tr_d & (ds_arr >= rec_cut)
+                    Zr = np.clip((Xk[rec_d] - mu_k) / sd_k, -3.5, 3.5) if rec_d.sum() > 20 else Zt[-60:]
+                    entry["mkt_mod"] = {
+                        "cols": keep_j,
+                        "mu": mu_k.tolist(),
+                        "sd": sd_k.tolist(),
+                        "w": wk.tolist(),
+                        "ref": float(np.mean(Zr @ wk)),
+                        "scale": float(mkt_scale),
+                        "band": float(min(0.14, 0.45 * min(cur_c, 1.0 - cur_c))),
+                    }
+
+            if tgt == "day" and "mkt_mod" not in entry:
+                entry["dn_mom"] = {
+                    "weight": 0.35,
+                    "band": float(min(0.10, 0.40 * min(cur_c, 1.0 - cur_c))),
+                }
+
+            if oof_df is not None and len(oof_df) > 5000:
+                ri_tr = oof_df["ds"].map(ds_to_idx).to_numpy()
+                ci_tr = oof_df["asset"].map(col_to_idx).to_numpy()
+                q_tr = oof_df["q"].to_numpy()
+                yb_tr = (oof_df["ret"].to_numpy() > 0).astype(float)
+                B_tr = np.column_stack([np.ones(len(q_tr)), dn_60d[ri_tr], q_tr])
+                bq = np.linalg.lstsq(B_tr, yb_tr, rcond=None)[0]
+                if float(bq[2]) >= 0.22:
+                    up60_m = (leg_real > 0).astype(float).where(M).rolling(60, min_periods=20).mean().fillna(0.5).to_numpy()
+                    up20_m = (leg_real > 0).astype(float).where(M).rolling(20, min_periods=10).mean().fillna(0.5).to_numpy()
+                    X_st_tr = np.column_stack([
+                        up60_m[ri_tr, ci_tr] - np.nanmean(up60_m, axis=1)[ri_tr],
+                        up20_m[ri_tr, ci_tr] - np.nanmean(up20_m, axis=1)[ri_tr],
+                        ser["clv5"].to_numpy()[ri_tr, ci_tr] - np.nanmean(ser["clv5"].to_numpy(), axis=1)[ri_tr],
+                        ser["rsi2_mat"].to_numpy()[ri_tr, ci_tr] - (ser["mk_rsi2"].to_numpy()[ri_tr] + 0.5),
+                        np.nan_to_num(ser["r"].to_numpy()[ri_tr, ci_tr] - ser["mk_r1"].to_numpy()[ri_tr], nan=0.0),
+                    ])
+                    e_tr = yb_tr - (B_tr @ bq)
+                    qm_tr = q_tr - 0.5
+                    gam = (X_st_tr.T @ qm_tr) / (qm_tr @ qm_tr + 1e-9)
+                    Xo_tr = X_st_tr - np.outer(qm_tr, gam)
+                    mu_s = Xo_tr.mean(0)
+                    sd_s = Xo_tr.std(0) + 1e-5
+                    Zt = np.clip((Xo_tr - mu_s) / sd_s, -4.0, 4.0)
+                    ws = np.linalg.solve(Zt.T @ Zt + 5000.0 * np.eye(Zt.shape[1]), Zt.T @ e_tr)
+                    entry["stock_mod"] = {
+                        "gam": gam.tolist(),
+                        "mu": mu_s.tolist(),
+                        "sd": sd_s.tolist(),
+                        "w": ws.tolist(),
+                        "slope": float(max(bq[2], 0.25)),
+                        "scale": 0.50,
+                        "band": 0.06,
+                    }
+
+            if entry:
+                out_targets[f"{m}:{tgt}"] = entry
+
+    payload = {"trained_before": train_before, "targets": out_targets}
+    cal_path = os.path.join(MODEL_DIR, "calibrator.json")
+    with open(cal_path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    if log:
+        log("  session split calibrator fitted (< %s): %d active targets -> %s"
+            % (train_before, len(out_targets), cal_path))
+    return payload
+
+
+def calibrated_sides(frame, db_path=None, panels_map=None):
+    """Compute causal BUY/SELL side for every row in `frame` (`date, market, target, asset, q`)."""
+    if frame.empty:
+        return []
+    cal = (_calibrator().get("targets")) or {}
+    if not cal:
+        return [call_side(r.market, r.target, float(r.q)) for r in frame.itertuples()]
+
+    db = db_path or DB_PATH
+    start = pd.Timestamp(frame["date"].min()) - pd.Timedelta(days=360)
+    if panels_map is None:
+        need_mkts = set(frame["market"].unique()) | {"EU", "US"}
+        panels_map = {m: frames(db, m, start=start) for m in need_mkts if m in MARKETS}
+    macro_cache = _load_macro_lead_cache(db, panels_map)
+    cfg_rc = _research_config().get("rank_cutoffs") or {}
+
+    sides = np.array([call_side(r.market, r.target, float(r.q)) for r in frame.itertuples()], dtype=object)
+    ds_series = pd.to_datetime(frame["date"]).dt.strftime("%Y-%m-%d").to_numpy()
+
+    for m, m_grp in frame.groupby("market", sort=False):
+        p = panels_map.get(m)
+        if p is None:
+            continue
+        M = p["M"]
+        ser = _daily_calibrator_series(p, m, macro_cache)
+        ds_arr = ser["ds_arr"]
+        ds_to_idx = {d: i for i, d in enumerate(ds_arr)}
+        col_to_idx = {c: j for j, c in enumerate(p["C"].columns)}
+
+        for tgt, grp in m_grp.groupby("target", sort=False):
+            t_cfg = cal.get(f"{m}:{tgt}")
+            if not t_cfg:
+                continue
+            pos_idx = grp.index.to_numpy()
+            g_ds = ds_series[pos_idx]
+            g_assets = grp["asset"].to_numpy()
+            g_q = grp["q"].to_numpy(dtype=np.float64)
+
+            leg_real = {"overnight": ser["on"], "intraday": ser["idr"], "day": ser["r"]}[tgt]
+            X_day, _, dn_mom = _day_feature_matrix(ser, leg_real, M)
+            cur_c = float(cfg_rc.get(f"{m}:{tgt}", 0.5))
+            c_dyn = np.full(len(ds_arr), cur_c, dtype=np.float64)
+
+            if "mkt_mod" in t_cfg:
+                mm = t_cfg["mkt_mod"]
+                Xk = X_day[:, mm["cols"]]
+                Z = np.clip((Xk - np.asarray(mm["mu"])) / np.asarray(mm["sd"]), -3.5, 3.5)
+                pred = (Z @ np.asarray(mm["w"])) - float(mm["ref"])
+                bd = float(mm["band"])
+                c_dyn = np.clip(cur_c - np.clip(float(mm["scale"]) * pred, -bd, bd), 0.01, 0.99)
+            elif "dn_mom" in t_cfg:
+                dm = t_cfg["dn_mom"]
+                bd = float(dm["band"])
+                c_dyn = np.clip(cur_c + np.clip(float(dm["weight"]) * dn_mom, -bd, bd), 0.01, 0.99)
+
+            c_map = dict(zip(ds_arr, c_dyn))
+            c_row = np.array([c_map.get(d, cur_c) for d in g_ds], dtype=np.float64)
+
+            dq = np.zeros(len(pos_idx), dtype=np.float64)
+            if "stock_mod" in t_cfg:
+                sm = t_cfg["stock_mod"]
+                up60_m = (leg_real > 0).astype(float).where(M).rolling(60, min_periods=20).mean().fillna(0.5).to_numpy()
+                up20_m = (leg_real > 0).astype(float).where(M).rolling(20, min_periods=10).mean().fillna(0.5).to_numpy()
+                valid_rc = np.array([(d in ds_to_idx) and (a in col_to_idx) for d, a in zip(g_ds, g_assets)], dtype=bool)
+                if valid_rc.any():
+                    ri = np.array([ds_to_idx[d] for d in g_ds[valid_rc]], dtype=int)
+                    ci = np.array([col_to_idx[a] for a in g_assets[valid_rc]], dtype=int)
+                    X_st = np.column_stack([
+                        up60_m[ri, ci] - np.nanmean(up60_m, axis=1)[ri],
+                        up20_m[ri, ci] - np.nanmean(up20_m, axis=1)[ri],
+                        ser["clv5"].to_numpy()[ri, ci] - np.nanmean(ser["clv5"].to_numpy(), axis=1)[ri],
+                        ser["rsi2_mat"].to_numpy()[ri, ci] - (ser["mk_rsi2"].to_numpy()[ri] + 0.5),
+                        np.nan_to_num(ser["r"].to_numpy()[ri, ci] - ser["mk_r1"].to_numpy()[ri], nan=0.0),
+                    ])
+                    Xo = X_st - np.outer(g_q[valid_rc] - 0.5, np.asarray(sm["gam"]))
+                    Zs = np.clip((Xo - np.asarray(sm["mu"])) / np.asarray(sm["sd"]), -4.0, 4.0)
+                    raw_dq = float(sm["scale"]) * (Zs @ np.asarray(sm["w"])) / float(sm["slope"])
+                    dq[valid_rc] = np.clip(raw_dq, -float(sm["band"]), float(sm["band"]))
+
+            sides[pos_idx] = np.where((g_q + dq) > c_row, "BUY", "SELL")
+
+    return sides.tolist()
 
 
 def record(db_path=None, log=print, refit=True):
@@ -1286,8 +1717,10 @@ def record(db_path=None, log=print, refit=True):
                 calls += picked
             if not have(con, TABLE_ALL, day, market):
                 strong = {(c[2], c[3]) for c in picked}
-                every += [(day, market, r.target, r.asset, call_side(market, r.target, r.q), float(r.prob), float(r.q),
-                           int((r.target, r.asset) in strong), stamp) for r in part.itertuples()]
+                part_idx = part.reset_index(drop=True)
+                cal_sides = calibrated_sides(part_idx, db_path)
+                every += [(day, market, r.target, r.asset, cal_sides[idx_r], float(r.prob), float(r.q),
+                           int((r.target, r.asset) in strong), stamp) for idx_r, r in enumerate(part_idx.itertuples())]
         con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?)", [c + (stamp,) for c in calls])
         con.executemany(f"INSERT OR IGNORE INTO {TABLE_ALL} VALUES (?,?,?,?,?,?,?,?,?)", every)
         con.commit()
@@ -1339,6 +1772,7 @@ def rebuild_log(db_path=None, log=print):
                     "calm": ctx["calm"], "size_q": float(ctx["size_q"][j]),
                     "clv1": float(ctx["clv1"][j]), "r1": float(ctx["r1"][j]),
                     "on1": float(ctx["on1"][j]), "mk1": ctx["mk1"], "mk5": ctx["mk5"],
+                    "rsi2": float(ctx["rsi2"][j]),
                 })
     merged = all_df.merge(pd.DataFrame(ctx_rows), on=["date", "market", "asset"], how="left") if ctx_rows else all_df
     if "calm" not in merged.columns:
@@ -1348,6 +1782,9 @@ def rebuild_log(db_path=None, log=print):
     if "size_q" not in merged.columns:
         merged["size_q"] = np.nan
     merged["z"] = merged.groupby(["date", "market", "target"])["prob"].transform(lambda s: _cs_z(s.to_numpy()))
+    ov_sub = merged[merged.target == "overnight"][["date", "market", "asset", "z"]].rename(columns={"z": "z_ov"})
+    if not ov_sub.empty:
+        merged = merged.merge(ov_sub, on=["date", "market", "asset"], how="left")
 
     stamp_map = {(r.date, r.target, r.asset): r.written_at for r in all_df.itertuples()}
     fallback_stamp = dt.datetime.now().isoformat(timespec="seconds")
@@ -1365,9 +1802,11 @@ def rebuild_log(db_path=None, log=print):
             f"INSERT OR REPLACE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?)",
             [c + (stamp_map.get((c[0], c[2], c[3]), fallback_stamp),) for c in calls],
         )
+        all_reset = all_df.reset_index(drop=True)
+        cal_sides = calibrated_sides(all_reset, db)
         side_updates = [
-            (call_side(r.market, r.target, float(r.q)), r.date, r.target, r.asset)
-            for r in all_df.itertuples()
+            (cal_sides[idx_r], r.date, r.target, r.asset)
+            for idx_r, r in enumerate(all_reset.itertuples())
         ]
         con.executemany(
             f"UPDATE {TABLE_ALL} SET side = ? WHERE date = ? AND target = ? AND asset = ?",

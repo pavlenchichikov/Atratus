@@ -308,7 +308,13 @@ def rebuild_hourly_precision_filter(db_path=None, intraday_db_path=None, log=pri
                 r3h = cl[i] / cl[i - 3] - 1.0 if cl[i - 3] > 0 else 0.0
                 s = int(side or 0)
                 w_bp = float(wait_adv or 0.0)
-                is_wp = dec == "WAIT PULLBACK" and w_bp >= rlr.WAIT_MIN_ADV_BP and rng1h >= rlr.WAIT_MIN_RNG1H
+                is_wp = (
+                    dec == "WAIT PULLBACK"
+                    and s != 0
+                    and cons not in ("CONFLICT", "FLAT", "EXIT")
+                    and w_bp >= rlr.WAIT_MIN_ADV_BP
+                    and rng1h >= rlr.WAIT_MIN_RNG1H
+                )
                 is_ex = (dec == "EXECUTE NOW" and cons in ("STRONG LONG", "STRONG SHORT")
                          and s != 0 and (s * r3h) <= rlr.EXEC_MAX_DIR_R3H and (s * r1h) <= rlr.EXEC_MAX_DIR_R1H)
                 if is_wp or is_ex:

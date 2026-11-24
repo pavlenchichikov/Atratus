@@ -207,12 +207,12 @@ def train_step_dpg(train_set, val_set):
         long_only=False,
         init_band=0.22,
         turn_penalty=0.15,
-        epochs=24,
+        epochs=32,
         batch_size=1536,
         lr=2.5e-3,
         seq_len=90,
         stride=40,
-        patience=6,
+        patience=8,
         device=dev,
         pre_train_features=pre_tr,
         pre_val_features=pre_va,
@@ -263,21 +263,9 @@ def train_step_iql(train_set, val_set):
     t0 = time.time()
     print(f"[train_rl] step 2/3 — Training Universal Offline CatBoost DoubleIQL on {len(train_set)} assets...", flush=True)
 
-    anchor_pol = None
-    for p_name in ("timing_policy_session.json", "timing_policy.json"):
-        p_full = os.path.join(ROOT, p_name)
-        if os.path.exists(p_full):
-            with open(p_full, encoding="utf-8") as fh:
-                raw = json.load(fh)
-            if "markets" in raw:
-                anchor_pol = {mk: tp.RulesPolicy(v.get("params", v)) for mk, v in raw["markets"].items()}
-                if "global_params" in raw:
-                    anchor_pol["_default"] = tp.RulesPolicy(raw["global_params"])
-            else:
-                anchor_pol = tp.RulesPolicy(raw.get("params", raw))
-            break
-    if anchor_pol is None:
-        anchor_pol = tp.RulesPolicy(dict(tp.BASELINE_PARAMS))
+    anchor_pol = iql.load_anchor_policy(
+        tuple(os.path.join(ROOT, p_name) for p_name in ("timing_policy_session.json", "timing_policy.json"))
+    )
 
     rng = np.random.default_rng(42)
     batches = []
@@ -316,7 +304,7 @@ def train_step_iql(train_set, val_set):
     best_delta = 0.0005
     best_score = -1e18
     best_metrics = None
-    for delta in (0.0, 0.0003, 0.0005, 0.0010):
+    for delta in (0.0, 0.0002, 0.0005, 0.0010, 0.0015):
         pol = iql.IqlPolicy(q_model, anchor=anchor_pol, margin_delta=delta)
         res = pol.apply_many(val_set, pre_feats=pre_va)
         sides_map = {a: res[a][0] for a in val_set}
@@ -420,7 +408,7 @@ def train_step_intraday(combined_daily):
 
     best_thr = 0.02
     best_bp = -1e18
-    for thr in (0.0, 0.02, 0.05, 0.08):
+    for thr in (0.0, 0.02, 0.04, 0.05, 0.07, 0.10):
         pol = ier.IntradayStoppingPolicy(fqi_model, wait_threshold=thr)
         bars_chosen = pol.choose_bars_batch(va_eps)
         ev = ier.evaluate_execution_arm(va_eps, chosen_bars=bars_chosen, mode="policy")

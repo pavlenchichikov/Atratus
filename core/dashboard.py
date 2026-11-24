@@ -327,18 +327,25 @@ def resolve_session_signal(asset, session_timing_map, session_assets_map,
     if act in ("ENTER:+1", "ENTER:-1", "HOLD", "EXIT") and day_call and day_call.get("conf") is not None:
         prob = float(day_call["conf"])
 
+    all_calls = int(sa.get("calls") or 0)
+    all_correct = int(sa.get("correct") or 0)
+    all_acc = sa.get("acc")
+    strong_calls = int(sa.get("strong_calls") or 0)
+    strong_correct = int(sa.get("strong_correct") or 0)
+    strong_acc = (strong_correct / strong_calls) if strong_calls else None
+
     if st.get("held"):
         s_calls = int(st["held"])
         s_correct = int(st.get("hits") or 0)
         s_acc = s_correct / s_calls
-    elif sa.get("strong_calls"):
-        s_calls = int(sa["strong_calls"])
-        s_correct = int(sa.get("strong_correct") or 0)
-        s_acc = s_correct / s_calls
+    elif strong_calls:
+        s_calls = strong_calls
+        s_correct = strong_correct
+        s_acc = strong_acc
     else:
-        s_calls = int(sa.get("calls") or 0)
-        s_correct = int(sa.get("correct") or 0)
-        s_acc = sa.get("acc")
+        s_calls = all_calls
+        s_correct = all_correct
+        s_acc = all_acc
 
     return {
         "primary_sig": primary_sig,
@@ -354,6 +361,12 @@ def resolve_session_signal(asset, session_timing_map, session_assets_map,
         "session_calls": s_calls,
         "session_correct": s_correct,
         "session_acc": s_acc,
+        "session_all_calls": all_calls,
+        "session_all_correct": all_correct,
+        "session_all_acc": all_acc,
+        "session_strong_calls": strong_calls,
+        "session_strong_correct": strong_correct,
+        "session_strong_acc": strong_acc,
         "day_call": day_call,
         "today_calls": today_calls,
     }
@@ -391,6 +404,12 @@ def resolved_signals(db_path=None):
         s["session_calls"] = res["session_calls"]
         s["session_correct"] = res["session_correct"]
         s["session_acc"] = res["session_acc"]
+        s["session_all_calls"] = res["session_all_calls"]
+        s["session_all_correct"] = res["session_all_correct"]
+        s["session_all_acc"] = res["session_all_acc"]
+        s["session_strong_calls"] = res["session_strong_calls"]
+        s["session_strong_correct"] = res["session_strong_correct"]
+        s["session_strong_acc"] = res["session_strong_acc"]
 
         s["signal"] = res["primary_sig"]
         s["action_badge"] = res["badge"]
@@ -677,8 +696,19 @@ def session_split(db_path=None):
             rec = ss.record_summary(path) or {}
             if not every.empty and "right" in every.columns:
                 rec = dict(rec)
+                rec["all_calls"] = int(len(every))
+                rec["all_correct"] = int(every["right"].sum())
+                rec["all_missed"] = int(len(every) - every["right"].sum())
                 rec["all_acc"] = float(every["right"].mean())
-                rec["all_calls"] = len(every)
+                rec["all_base"] = float(every["base"].mean()) if "base" in every.columns else 0.5
+                rec["all_edge"] = float(rec["all_acc"] - rec["all_base"])
+                rec["all_days"] = int(every["date"].nunique()) if "date" in every.columns else 0
+                ev_buy = every[every["side"] == "BUY"] if "side" in every.columns else every.iloc[0:0]
+                ev_sell = every[every["side"] == "SELL"] if "side" in every.columns else every.iloc[0:0]
+                rec["all_buy_calls"] = int(len(ev_buy))
+                rec["all_buy_acc"] = float(ev_buy["right"].mean()) if len(ev_buy) else None
+                rec["all_sell_calls"] = int(len(ev_sell))
+                rec["all_sell_acc"] = float(ev_sell["right"].mean()) if len(ev_sell) else None
             res = {"calls": ss.latest(path), "record": rec, "recent": recent, "meta": ss._meta(),
                    "assets": ss.by_asset(path, scored_df=every), "timing": session_timing.summary(path),
                    "split": session_timing.split(path), "vs_old": ss.vs_old(path, scored_df=every),

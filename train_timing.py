@@ -1056,9 +1056,10 @@ def fit_session_policy(train_by_asset, budget=90, seed=42, val_by_asset=None, pa
     tp_floor = 0.28 if is_forex else 0.45
     n_assets = len(train_by_asset)
     if n_assets >= 20:
-        min_tr = max(45, int(1.2 * n_assets))
-        min_va = max(16, int(0.45 * n_assets))
-        min_sub = max(12, min_tr // 4)
+        min_te_est = min(25, max(12, n_assets // 3))
+        min_tr = min(75, max(18, int(1.5 * min_te_est)))
+        min_va = min(25, max(5, int(0.45 * min_te_est)))
+        min_sub = max(8, min_tr // 4)
     else:
         min_tr = max(8, n_assets)
         min_va = max(4, n_assets // 2)
@@ -1125,10 +1126,16 @@ def fit_session_policy(train_by_asset, budget=90, seed=42, val_by_asset=None, pa
                 + 0.005 * math.log1p(st["closed_trades"] / max(1, min_t))
                 - 0.008 * max(0, n_flt - 4))
 
-    n_anchors = len(tp.SESSION_ANCHORS)
+    mkts_in_slice = {s.get("market") for s in train_by_asset.values() if s.get("market")}
+    mkt_only = next(iter(mkts_in_slice)) if len(mkts_in_slice) == 1 else None
+    anchors = (
+        getattr(tp, "SESSION_ANCHORS_BY_MARKET", {}).get(mkt_only)
+        or tp.SESSION_ANCHORS
+    )
+    n_anchors = len(anchors)
     for it in range(budget):
         if it < n_anchors:
-            cand = _P(dict(tp.SESSION_ANCHORS[it]))
+            cand = _P(dict(anchors[it]))
         else:
             if es is None:
                 refine_dims = _active_refine_dims(anchor_best, tight=True, tp_floor=tp_floor)

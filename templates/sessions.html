@@ -123,7 +123,12 @@
 </section>
 
 <section class="panel fade">
-  <div class="panel-head"><h2>Forward record</h2></div>
+  <div class="panel-head">
+    <h2>Forward record</h2>
+    {% if record and record.get("all_acc") is not none %}
+    <span class="mono dim">Ordinary (all calls): <b class="{{ 't-buy' if record.all_acc >= 0.55 else '' }}">{{ "%.2f"|format(record.all_acc * 100) }}%</b> ({{ record.get("all_correct", 0) }}/{{ record.get("all_calls", 0) }}{% if record.get("all_edge") is not none %}, {{ "%+.1f"|format(record.all_edge * 100) }} pp{% endif %}{% if record.get("all_buy_acc") is not none and record.get("all_sell_acc") is not none %} &middot; BUY {{ "%.1f"|format(record.all_buy_acc * 100) }}% / SELL {{ "%.1f"|format(record.all_sell_acc * 100) }}%{% endif %})</span>
+    {% endif %}
+  </div>
   {% if record and record.rules %}
   <table class="grid">
     <thead><tr><th>Market</th><th>Part</th><th>Call</th><th class="num">Scored</th><th class="num">Correct</th>
