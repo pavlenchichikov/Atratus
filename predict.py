@@ -77,6 +77,8 @@ def _fmt_price(p):
         return f"{p:>12,.2f}"
     if p >= 1:
         return f"{p:>12.3f}"
+    if 0 < p < 0.01:
+        return f"{p:>12.8f}"
     return f"{p:>12.5f}"
 
 
@@ -355,6 +357,13 @@ def run_sessions_radar(names=None):
     day_map = {r.asset: r for r in day_df.itertuples()}
     picked = ss.apply_rules(today_df)
     strong_map = {(c[3], c[2]): c[4] for c in picked}
+    strong_day_map = {(c[0], c[2], c[3]): c[4] for c in picked}
+    use_ord_rules = bool(ss._research_config().get("ordinary_rules"))
+    ord_side_map = {}
+    if use_ord_rules:
+        t_reset = today_df.reset_index(drop=True)
+        c_sides = ss.calibrated_sides(t_reset, strong_map=strong_day_map)
+        ord_side_map = {(r.asset, r.target): c_sides[idx_r] for idx_r, r in enumerate(t_reset.itertuples())}
     on_map = {r.asset: r for r in today_df[today_df.target == "overnight"].itertuples()}
     intra_map = {r.asset: r for r in today_df[today_df.target == "intraday"].itertuples()}
 
@@ -365,6 +374,7 @@ def run_sessions_radar(names=None):
 
     for name in target_names:
         row = day_map.get(name)
+        used_row = row
         st = timing_assets.get(name) or {}
         act = st.get("action") or ""
         pos = st.get("pos", 0)
@@ -383,38 +393,58 @@ def run_sessions_radar(names=None):
             display_sig = "EXIT"
         else:
             if row:
-                sig = ss.high_conviction_side(
-                    row.market,
-                    row.target,
-                    row.q,
-                    strong=int((name, "day") in strong_map),
-                    side=strong_map.get((name, "day")),
-                )
-                if sig == "WAIT" and name in on_map:
-                    on_r = on_map[name]
+                if use_ord_rules:
+                    sig = ord_side_map.get((name, row.target), "WAIT")
+                    if sig == "WAIT" and name in on_map:
+                        on_sig = ord_side_map.get((name, "overnight"), "WAIT")
+                        if on_sig in ("BUY", "SELL"):
+                            sig = on_sig
+                            used_row = on_map[name]
+                    if sig == "WAIT" and name in intra_map:
+                        in_sig = ord_side_map.get((name, "intraday"), "WAIT")
+                        if in_sig in ("BUY", "SELL"):
+                            sig = in_sig
+                            used_row = intra_map[name]
+                else:
                     sig = ss.high_conviction_side(
-                        on_r.market,
-                        "overnight",
-                        on_r.q,
-                        strong=int((name, "overnight") in strong_map),
-                        side=strong_map.get((name, "overnight")),
+                        row.market,
+                        row.target,
+                        row.q,
+                        strong=int((name, "day") in strong_map),
+                        side=strong_map.get((name, "day")),
                     )
-                if sig == "WAIT" and name in intra_map:
-                    in_r = intra_map[name]
-                    sig = ss.high_conviction_side(
-                        in_r.market,
-                        "intraday",
-                        in_r.q,
-                        strong=int((name, "intraday") in strong_map),
-                        side=strong_map.get((name, "intraday")),
-                    )
+                    if sig == "WAIT" and name in on_map:
+                        on_r = on_map[name]
+                        on_sig = ss.high_conviction_side(
+                            on_r.market,
+                            "overnight",
+                            on_r.q,
+                            strong=int((name, "overnight") in strong_map),
+                            side=strong_map.get((name, "overnight")),
+                        )
+                        if on_sig in ("BUY", "SELL"):
+                            sig = on_sig
+                            used_row = on_r
+                    if sig == "WAIT" and name in intra_map:
+                        in_r = intra_map[name]
+                        in_sig = ss.high_conviction_side(
+                            in_r.market,
+                            "intraday",
+                            in_r.q,
+                            strong=int((name, "intraday") in strong_map),
+                            side=strong_map.get((name, "intraday")),
+                        )
+                        if in_sig in ("BUY", "SELL"):
+                            sig = in_sig
+                            used_row = in_r
                 display_sig = sig
             else:
                 sig = "WAIT"
                 display_sig = "FLAT"
 
-        prob = float(row.prob) if row else 0.5
-        q = float(row.q) if row and hasattr(row, "q") else 0.5
+        prob = float(used_row.prob) if used_row else 0.5
+        raw_q = float(used_row.q) if used_row and hasattr(used_row, "q") else 0.5
+        q = raw_q if sig == "BUY" else ((1.0 - raw_q) if sig == "SELL" else raw_q)
         bar_date = pd.Timestamp(row.date).strftime("%Y-%m-%d") if row else datetime.now().strftime("%Y-%m-%d")
 
         price = 0.0

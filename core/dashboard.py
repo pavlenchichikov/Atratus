@@ -281,29 +281,42 @@ def resolve_session_signal(asset, session_timing_map, session_assets_map,
             if mkt and "q" in day_call:
                 from core import session_split as ss
 
-                hc_sig = ss.high_conviction_side(
-                    mkt,
-                    day_call.get("target", "day"),
-                    day_call["q"],
-                    strong=day_call.get("strong", 0),
-                    side=day_call.get("side"),
-                )
-                used_q = float(day_call["q"])
-                if hc_sig == "WAIT":
-                    for alt_c in today_calls:
-                        if alt_c is day_call or "q" not in alt_c:
-                            continue
-                        alt_sig = ss.high_conviction_side(
-                            mkt,
-                            alt_c.get("target", "day"),
-                            alt_c["q"],
-                            strong=alt_c.get("strong", 0),
-                            side=alt_c.get("side"),
-                        )
-                        if alt_sig in ("BUY", "SELL"):
-                            hc_sig = alt_sig
-                            used_q = float(alt_c["q"])
-                            break
+                use_ord_rules = bool(ss._research_config().get("ordinary_rules"))
+                if use_ord_rules:
+                    hc_sig = day_call["side"] if day_call.get("side") in ("BUY", "SELL") else "WAIT"
+                    used_q = float(day_call["q"])
+                    if hc_sig == "WAIT":
+                        for alt_c in today_calls:
+                            if alt_c is day_call or "q" not in alt_c:
+                                continue
+                            if alt_c.get("side") in ("BUY", "SELL"):
+                                hc_sig = alt_c["side"]
+                                used_q = float(alt_c["q"])
+                                break
+                else:
+                    hc_sig = ss.high_conviction_side(
+                        mkt,
+                        day_call.get("target", "day"),
+                        day_call["q"],
+                        strong=day_call.get("strong", 0),
+                        side=day_call.get("side"),
+                    )
+                    used_q = float(day_call["q"])
+                    if hc_sig == "WAIT":
+                        for alt_c in today_calls:
+                            if alt_c is day_call or "q" not in alt_c:
+                                continue
+                            alt_sig = ss.high_conviction_side(
+                                mkt,
+                                alt_c.get("target", "day"),
+                                alt_c["q"],
+                                strong=alt_c.get("strong", 0),
+                                side=alt_c.get("side"),
+                            )
+                            if alt_sig in ("BUY", "SELL"):
+                                hc_sig = alt_sig
+                                used_q = float(alt_c["q"])
+                                break
                 primary_sig = hc_sig
                 badge = hc_sig
                 actionable = hc_sig in ("BUY", "SELL")

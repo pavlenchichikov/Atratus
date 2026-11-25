@@ -71,7 +71,9 @@ def get_high_conviction_confluence(db_path=None, sessions_data: dict | None = No
         timing_pos = timing_info.get("pos", 0)
 
         for c in today_calls:
-            side = c.get("side")  # BUY or SELL
+            side = c.get("side")  # BUY, SELL, or WAIT
+            if side not in ("BUY", "SELL"):
+                continue
             conf = c.get("conf", 0.5)
             target = c.get("target")
             is_strong = c.get("strong", False)

@@ -188,6 +188,7 @@
       <button class="fbtn active" data-f="">All</button>
       <button class="fbtn" data-f="BUY">BUY</button>
       <button class="fbtn" data-f="SELL">SELL</button>
+      <button class="fbtn" data-f="WAIT">WAIT</button>
       <button class="fbtn" data-f="STRONG">&#9733; Strong</button>
     </div>
     <div class="filters" id="market-filters">
@@ -202,7 +203,7 @@
       {% for a, r in assets.items() %}
       <tr data-asset="{{ a }}" data-market="{{ r.market }}" data-sides="{{ r.today | map(attribute='side') | unique | join(' ') }}"
           data-strong="{{ 1 if r.today | selectattr('strong') | list else 0 }}"><td><a class="asset-link" href="/asset/{{ a }}">{{ a }}</a></td><td>{{ r.market }}</td>
-        <td>{% for c in r.today %}<span class="{{ 't-buy' if c.side == 'BUY' else 't-sell' }}">{{ c.side }}</span> {{ c.target }} <span class="dim mono">{{ "%.0f"|format(c.conf * 100) }}%</span>{% if c.strong %} <b title="strong call: the rule's top or bottom tenth">&#9733;</b>{% endif %}{{ ", " if not loop.last }}{% endfor %}</td>
+        <td>{% for c in r.today %}<span class="{{ 't-buy' if c.side == 'BUY' else ('t-sell' if c.side == 'SELL' else 'dim') }}">{{ c.side }}</span> {{ c.target }} <span class="dim mono">{{ "%.0f"|format(c.conf * 100) }}%</span>{% if c.strong %} <b title="strong call: the rule's top or bottom tenth">&#9733;</b>{% endif %}{{ ", " if not loop.last }}{% endfor %}</td>
         <td class="num mono t-buy">{{ r.correct }}</td>
         <td class="num mono t-sell">{{ r.missed }}</td>
         <td class="num mono">{% if r.calls %}<span class="{{ 't-buy' if r.acc > 0.5 else 't-sell' if r.acc < 0.5 else '' }}">{{ "%.0f"|format(r.acc * 100) }}%</span> <span class="acc-n">{{ r.correct }}/{{ r.calls }}</span>{% else %}<span class="dim">scored after the next bar</span>{% endif %}</td>

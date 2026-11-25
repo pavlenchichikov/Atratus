@@ -374,3 +374,59 @@ def test_hitrate_group_and_calibrated_sides_are_causal_and_every_name(tmp_path, 
     assert len(sides) == 4 and set(sides) <= {"BUY", "SELL"}
     assert sides[0] == "SELL" and sides[3] == "BUY"
 
+
+def test_ordinary_rules_gate_neutral_zone_to_wait_and_score_only_active_calls(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(ss, "MODEL_DIR", str(tmp_path))
+    (tmp_path / "research_config.json").write_text(
+        json.dumps({
+            "ordinary_rules": [
+                {"market": "RUS", "target": "overnight", "side": "BUY", "top": 0.30, "filter": "mkt_bull_52"},
+                {"market": "RUS", "target": "day", "side": "SELL", "top": 0.25, "filter": "mk1_neg"},
+            ]
+        }),
+        encoding="utf-8",
+    )
+    idx = pd.bdate_range("2026-06-01", periods=65)
+    # Positive overnight drift (>=52% up) and negative last day return (mk1 < 0)
+    C = pd.DataFrame({"A": np.linspace(100, 120, 65), "B": np.linspace(100, 118, 65),
+                      "C": np.linspace(100, 115, 65), "D": np.linspace(100, 125, 65)}, index=idx)
+    C.iloc[-1] = C.iloc[-2] * 0.98
+    O = C.shift(1).bfill() * 1.004
+    O.iloc[-1] = C.iloc[-2] * 1.002
+    H = np.maximum(C, O) * 1.005
+    L = np.minimum(C, O) * 0.995
+    V = pd.DataFrame(1e6, index=idx, columns=C.columns)
+    lr = lambda x: np.log(x)
+    panel = {"C": C, "O": O, "H": H, "L": L, "V": V, "on": lr(O / C.shift(1)), "id": lr(C / O),
+             "r": lr(C / C.shift(1)), "M": C.notna() & O.notna(), "market": "RUS"}
+    d_last = str(idx[-1].date())
+    frame = pd.DataFrame({
+        "date": [d_last] * 5,
+        "market": ["RUS"] * 5,
+        "target": ["overnight", "overnight", "day", "day", "day"],
+        "asset": ["A", "D", "A", "B", "C"],
+        "q": [0.50, 0.85, 0.10, 0.50, 0.60],
+    })
+    sides = ss.calibrated_sides(
+        frame,
+        panels_map={"RUS": panel},
+        strong_map={(d_last, "day", "C"): "BUY"},
+    )
+    assert sides == ["WAIT", "BUY", "SELL", "WAIT", "BUY"]
+
+    # score_rows skips WAIT abstentions and scores only directional BUY/SELL calls
+    log_df = pd.DataFrame({
+        "date": ["2026-10-20", "2026-10-20"],
+        "market": ["EU", "EU"],
+        "target": ["day", "day"],
+        "asset": ["A", "B"],
+        "side": ["WAIT", "SELL"],
+        "prob": [0.5, 0.1],
+        "q": [0.5, 0.1],
+    })
+    scored_df = ss.score_rows(log_df, {"EU": _panel()})
+    assert len(scored_df) == 1 and scored_df.iloc[0]["asset"] == "B" and scored_df.iloc[0]["right"] == 1
+
+

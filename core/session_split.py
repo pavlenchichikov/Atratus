@@ -1601,10 +1601,99 @@ def fit_calibrator(db_path=None, train_before="2026-10-21", log=print):
     return payload
 
 
-def calibrated_sides(frame, db_path=None, panels_map=None):
-    """Compute causal BUY/SELL side for every row in `frame` (`date, market, target, asset, q`)."""
+def _ordinary_rules_sides(frame, ord_rules, db_path=None, panels_map=None, strong_map=None):
+    """Assign causal BUY/SELL/WAIT sides using configured high-precision ordinary rules + strong calls."""
+    db = db_path or DB_PATH
+    start = pd.Timestamp(frame["date"].min()) - pd.Timedelta(days=360)
+    if panels_map is None:
+        need_mkts = set(frame["market"].unique())
+        panels_map = {m: frames(db, m, start=start) for m in need_mkts if m in MARKETS}
+
+    ds_series = pd.to_datetime(frame["date"]).dt.strftime("%Y-%m-%d").to_numpy()
+    sides = np.full(len(frame), "WAIT", dtype=object)
+
+    if strong_map:
+        for idx_r, (d_s, tgt_s, a_s) in enumerate(zip(ds_series, frame["target"], frame["asset"])):
+            st_side = strong_map.get((d_s, tgt_s, a_s))
+            if st_side in ("BUY", "SELL"):
+                sides[idx_r] = st_side
+
+    rules_by_mt = {}
+    for rule in ord_rules:
+        if isinstance(rule, dict) and rule.get("market") and rule.get("target") and rule.get("side") in ("BUY", "SELL"):
+            rules_by_mt.setdefault((rule["market"], rule["target"]), []).append(rule)
+
+    for m, m_grp in frame.groupby("market", sort=False):
+        p = panels_map.get(m)
+        if p is None:
+            continue
+        M = p["M"]
+        C, on_df, id_df, r_df = p["C"], p["on"], p["id"], p["r"]
+        ds_arr = M.index.strftime("%Y-%m-%d").to_numpy()
+        ds_to_idx = {d: i for i, d in enumerate(ds_arr)}
+        col_to_idx = {c: j for j, c in enumerate(C.columns)}
+
+        mk_s = r_df.where(M).mean(axis=1).fillna(0.0)
+        mk_vol = mk_s.rolling(20, min_periods=10).std()
+        calm_s = (mk_vol <= mk_vol.rolling(250, min_periods=60).median()).fillna(False).to_numpy(dtype=bool)
+        vq_m = r_df.where(M).rolling(20, min_periods=10).std().rank(axis=1, pct=True).fillna(0.5).to_numpy(dtype=np.float64)
+        xm_r1 = r_df.sub(mk_s, axis=0).fillna(0.0).to_numpy(dtype=np.float64)
+        mk1_np = mk_s.to_numpy(dtype=np.float64)
+
+        for tgt, grp in m_grp.groupby("target", sort=False):
+            mt_rules = rules_by_mt.get((m, tgt))
+            if not mt_rules:
+                continue
+            pos_idx = grp.index.to_numpy()
+            g_ds = ds_series[pos_idx]
+            g_assets = grp["asset"].to_numpy()
+            g_q = grp["q"].to_numpy(dtype=np.float64)
+            valid_rc = np.array([(d in ds_to_idx) and (a in col_to_idx) for d, a in zip(g_ds, g_assets)], dtype=bool)
+            if not valid_rc.any():
+                continue
+            p_ok = pos_idx[valid_rc]
+            q_ok = g_q[valid_rc]
+            ri = np.array([ds_to_idx[d] for d in g_ds[valid_rc]], dtype=int)
+            ci = np.array([col_to_idx[a] for a in g_assets[valid_rc]], dtype=int)
+
+            leg_df = {"overnight": on_df, "intraday": id_df, "day": r_df}[tgt].where(M)
+            leg_val = leg_df.notna() & (leg_df != 0)
+            up20_mkt = (leg_df > 0).astype(float).where(leg_val).mean(axis=1).rolling(20, min_periods=5).mean().fillna(0.5).to_numpy(dtype=np.float64)
+            up60_m = (leg_df > 0).astype(float).where(leg_val).rolling(60, min_periods=20).mean().fillna(0.5).to_numpy(dtype=np.float64)
+
+            for rule in mt_rules:
+                top = float(rule.get("top", 0.10))
+                r_side = rule["side"]
+                q_mask = (q_ok >= 1.0 - top) if r_side == "BUY" else (q_ok <= top)
+                flt = rule.get("filter") or "none"
+                if flt == "mkt_bull_52":
+                    f_mask = up20_mkt[ri] >= 0.52
+                elif flt == "up60_le_45":
+                    f_mask = up60_m[ri, ci] <= 0.45
+                elif flt == "mk1_neg":
+                    f_mask = mk1_np[ri] < 0.0
+                elif flt == "r1_neg":
+                    f_mask = xm_r1[ri, ci] < 0.0
+                elif flt == "calm_lowvol40":
+                    f_mask = calm_s[ri] & (vq_m[ri, ci] <= 0.40)
+                else:
+                    f_mask = np.ones(len(p_ok), dtype=bool)
+                hit = p_ok[q_mask & f_mask]
+                if len(hit):
+                    wait_mask = sides[hit] == "WAIT"
+                    sides[hit[wait_mask]] = r_side
+
+    return sides.tolist()
+
+
+def calibrated_sides(frame, db_path=None, panels_map=None, strong_map=None):
+    """Compute causal BUY/SELL (or BUY/SELL/WAIT when `ordinary_rules` is configured) side for `frame`."""
     if frame.empty:
         return []
+    ord_rules = _research_config().get("ordinary_rules")
+    if ord_rules:
+        return _ordinary_rules_sides(frame.reset_index(drop=True), ord_rules, db_path=db_path,
+                                     panels_map=panels_map, strong_map=strong_map)
     cal = (_calibrator().get("targets")) or {}
     if not cal:
         return [call_side(r.market, r.target, float(r.q)) for r in frame.itertuples()]
@@ -1717,8 +1806,9 @@ def record(db_path=None, log=print, refit=True):
                 calls += picked
             if not have(con, TABLE_ALL, day, market):
                 strong = {(c[2], c[3]) for c in picked}
+                strong_map = {(c[0], c[2], c[3]): c[4] for c in picked}
                 part_idx = part.reset_index(drop=True)
-                cal_sides = calibrated_sides(part_idx, db_path)
+                cal_sides = calibrated_sides(part_idx, db_path, strong_map=strong_map)
                 every += [(day, market, r.target, r.asset, cal_sides[idx_r], float(r.prob), float(r.q),
                            int((r.target, r.asset) in strong), stamp) for idx_r, r in enumerate(part_idx.itertuples())]
         con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?)", [c + (stamp,) for c in calls])
@@ -1788,12 +1878,13 @@ def rebuild_log(db_path=None, log=print):
 
     stamp_map = {(r.date, r.target, r.asset): r.written_at for r in all_df.itertuples()}
     fallback_stamp = dt.datetime.now().isoformat(timespec="seconds")
-    calls, strong_keys = [], set()
+    calls, strong_keys, strong_map = [], set(), {}
     for (_day, _mkt), part in merged.groupby(["date", "market"]):
         picked = apply_rules(part)
         calls += picked
         for c in picked:
             strong_keys.add((c[0], c[2], c[3]))
+            strong_map[(c[0], c[2], c[3])] = c[4]
 
     with closing(sqlite3.connect(db)) as con:
         _ensure(con)
@@ -1803,7 +1894,7 @@ def rebuild_log(db_path=None, log=print):
             [c + (stamp_map.get((c[0], c[2], c[3]), fallback_stamp),) for c in calls],
         )
         all_reset = all_df.reset_index(drop=True)
-        cal_sides = calibrated_sides(all_reset, db)
+        cal_sides = calibrated_sides(all_reset, db, strong_map=strong_map)
         side_updates = [
             (cal_sides[idx_r], r.date, r.target, r.asset)
             for idx_r, r in enumerate(all_reset.itertuples())
@@ -1831,9 +1922,15 @@ def rebuild_log(db_path=None, log=print):
 
 # ---------------------------------------------------------------- forward record
 def score_rows(log, panels):
-    """Score logged calls on the next bar. `panels` = {market: frames()}. Adds ret, right (BUY right when
-    ret > 0, SELL when < 0; flat moves are not scored) and base (share of the market's names moving the
-    call's way that night / session / day = the same side taken on every name)."""
+    """Score logged directional calls (BUY / SELL; WAIT rows are abstentions) on the next bar. `panels` =
+    {market: frames()}. Adds ret, right (BUY right when ret > 0, SELL when < 0; flat moves are not scored) and
+    base (share of the market's names moving the call's way that night / session / day = the same side taken on
+    every name)."""
+    if log.empty:
+        return log.assign(ret=pd.Series(dtype=float), base=pd.Series(dtype=float), right=pd.Series(dtype=int))
+    log = log[log.side.isin(["BUY", "SELL"])]
+    if log.empty:
+        return log.assign(ret=pd.Series(dtype=float), base=pd.Series(dtype=float), right=pd.Series(dtype=int))
     rets, bases = [], []
     tcache, rcache = {}, {}
     for r in log.itertuples():
@@ -1909,15 +2006,19 @@ def by_asset(db_path=None, scored_df=None):
         st = sa[sa.strong == 1] if len(sa) else sa
         n = len(sa)
         today = [{"date": r.date, "target": r.target, "side": r.side, "strong": int(r.strong),
-                  "q": float(r.q), "conf": float(r.q if r.side == "BUY" else 1 - r.q)}
+                  "q": float(r.q),
+                  "conf": float(r.q if r.side == "BUY" else (1 - r.q if r.side == "SELL" else r.q))}
                  for r in x.sort_values("target").itertuples()]
         out[a] = {"market": x.market.iloc[0], "today": today, "calls": n,
                   "correct": int(sa.right.sum()) if n else 0, "missed": int(n - sa.right.sum()) if n else 0,
                   "acc": float(sa.right.mean()) if n else None,
                   "strong_calls": len(st), "strong_correct": int(st.right.sum()) if len(st) else 0,
                   "recent": sa.head(10)[["date", "target", "side", "ret", "right"]].to_dict("records") if n else []}
-    key = lambda kv: (kv[1]["market"], -max(c["strong"] for c in kv[1]["today"]),
-                      -max(c["conf"] for c in kv[1]["today"]), kv[0])
+    key = lambda kv: (kv[1]["market"],
+                      -max(c["strong"] for c in kv[1]["today"]),
+                      -max(int(c["side"] in ("BUY", "SELL")) for c in kv[1]["today"]),
+                      -max(c["conf"] for c in kv[1]["today"]),
+                      kv[0])
     return dict(sorted(out.items(), key=key))
 
 
