@@ -28,17 +28,20 @@ def _drift(close, h, lo, hi):
     return float(np.mean(mv > 0)) if len(mv) else None
 
 
-def _part(close, events, side, h, cost, lo, hi, min_n, z=1.96):
+def _part(close, events, side, h, cost, lo, hi, min_n, z=1.96, base=None):
     ev = [e for e in events if lo <= e and e + h < hi]
     out = np.sign(close[[e + h for e in ev]] - close[ev]) if ev else np.array([])
     keep = (out != 0) & ~np.isnan(out)    # a missing close is no outcome, not a miss
     sides = side[ev][keep] if ev else np.array([])
     right = (out[keep] == sides) if ev else np.array([], dtype=bool)
     n, hits = len(right), int(np.sum(right))
-    up = _drift(close, h, lo, hi)
+    if base is None:
+        up = _drift(close, h, lo, hi)
+        need = acc_needed(cost, typical_move(list(close[lo:hi]), h, window=hi - lo))
+    else:
+        up, need = base
     drift = None if up is None or n == 0 else float(np.mean(np.where(sides > 0, up, 1 - up)))
     # the break-even of the whole part, not of its last 250 bars
-    need = acc_needed(cost, typical_move(list(close[lo:hi]), h, window=hi - lo))
     bar = max(x for x in (drift, need, 0.5) if x is not None)
     lower = wilson_lower(hits, n)
     eff_z = 1.96 if n >= 60 else z
@@ -47,15 +50,28 @@ def _part(close, events, side, h, cost, lo, hi, min_n, z=1.96):
             "pass": bool(n >= min_n and gate_lo is not None and gate_lo > bar)}
 
 
-def signal_stats(close, side, h, cost, split=0.7, min_n=30):
+def signal_bases(close, h, cost, split=0.7):
+    """Precompute (drift_up, breakeven_acc) once per (asset, h) for split halves and whole."""
+    close = np.asarray(close, dtype=float)
+    s = int(len(close) * split)
+    out = {}
+    for tag, lo, hi in (("0", 0, s), ("1", s, len(close)), ("w", 0, len(close))):
+        up = _drift(close, h, lo, hi)
+        need = acc_needed(cost, typical_move(list(close[lo:hi]), h, window=hi - lo))
+        out[tag] = (up, need)
+    return out
+
+
+def signal_stats(close, side, h, cost, split=0.7, min_n=30, bases=None):
     close = np.asarray(close, dtype=float)
     side = np.asarray(side, dtype=int)
     events = thin(list(np.flatnonzero(side)), h)
     s = int(len(close) * split)
     min_n1 = max(10, round(min_n * (1.0 - split)))
-    p0 = _part(close, events, side, h, cost, 0, s, min_n, z=1.96)
-    p1 = _part(close, events, side, h, cost, s, len(close), min_n1, z=1.0)
-    whole = _part(close, events, side, h, cost, 0, len(close), min_n, z=1.96)
+    bases = bases or {}
+    p0 = _part(close, events, side, h, cost, 0, s, min_n, z=1.96, base=bases.get("0"))
+    p1 = _part(close, events, side, h, cost, s, len(close), min_n1, z=1.0, base=bases.get("1"))
+    whole = _part(close, events, side, h, cost, 0, len(close), min_n, z=1.96, base=bases.get("w"))
     if not whole["pass"]:
         p1["pass"] = False
     p = float(binom.sf(whole["hits"] - 1, whole["n"], whole["bar"])) if whole["n"] else 1.0
@@ -120,18 +136,48 @@ def _samples(lo, hi, h, warm=60):
 
 def placebo_rates(H, L, C, A, h, lo, hi):
     """Held share for an arbitrary level at each distance bucket and side."""
-    held, touched = {}, {}
-    for t in _samples(lo, hi, h):
-        if np.isnan(A[t]):
-            continue
-        for b in range(1, N_BUCKETS + 1):
-            for side in (1, -1):
-                lvl = C[t] - side * (b - 0.5) * BUCKET * A[t]
-                tch, hld = level_outcome(side, lvl, A[t], H, L, C, t, h)
-                if tch:
-                    touched[(side, b)] = touched.get((side, b), 0) + 1
-                    held[(side, b)] = held.get((side, b), 0) + int(bool(hld))
-    return {k: held.get(k, 0) / v for k, v in touched.items() if v}
+    n = len(C)
+    h = int(h)
+    if h <= 0 or n <= 1:
+        return {}
+    idx = np.array([t for t in _samples(lo, min(hi, n), h) if not np.isnan(A[t]) and t + h < n], dtype=int)
+    if len(idx) == 0:
+        return {}
+    win = np.lib.stride_tricks.sliding_window_view
+    Hw = win(H[1:], h)[idx][:, None, :]
+    Lw = win(L[1:], h)[idx][:, None, :]
+    Cw = win(C[1:], h)[idx][:, None, :]
+    c_t = C[idx][:, None, None]
+    a_t = A[idx][:, None, None]
+    buckets = np.arange(1, N_BUCKETS + 1, dtype=float)[None, :, None]
+    offsets = (buckets - 0.5) * BUCKET * a_t
+    half_a = 0.5 * a_t
+    k_grid = np.arange(h, dtype=int)[None, None, :]
+    out = {}
+    for side in (1, -1):
+        lvl = c_t - side * offsets
+        if side > 0:
+            tch = Lw <= lvl
+            brk = Cw <= lvl - half_a
+            bnc = Hw >= lvl + half_a
+        else:
+            tch = Hw >= lvl
+            brk = Cw >= lvl + half_a
+            bnc = Lw <= lvl - half_a
+        has_tch = tch.any(axis=2)
+        j0 = tch.argmax(axis=2)[..., None]
+        after = k_grid >= j0
+        brk_a = brk & after
+        bnc_a = bnc & after
+        first_brk = np.where(brk_a.any(axis=2), brk_a.argmax(axis=2), h)
+        first_bnc = np.where(bnc_a.any(axis=2), bnc_a.argmax(axis=2), h)
+        hld = has_tch & (first_bnc < first_brk)
+        t_cnt = has_tch.sum(axis=0)
+        h_cnt = hld.sum(axis=0)
+        for b in range(N_BUCKETS):
+            if t_cnt[b]:
+                out[(side, b + 1)] = float(h_cnt[b] / t_cnt[b])
+    return out
 
 
 def _level_part(df_arrays, levels_per_bar, h, lo, hi, min_n, rates, z=1.96):

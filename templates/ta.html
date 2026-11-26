@@ -2,6 +2,31 @@
 {% block title %}Technical analysis - Atratus{% endblock %}
 {% block content %}
 <h1 class="fade">Technical analysis <span class="dim">{% if s.scanned_at %}scan {{ s.scanned_at }} UTC{% endif %}</span></h1>
+{% set _cat = catalog if catalog is defined else {'chart': 35, 'harmonic': 10, 'candle': 30, 'total': 75} %}
+{% set _pat_proven = (s.patterns or []) | selectattr('proven') | rejectattr('kind', 'equalto', 'sides') | list | length %}
+{% set _sig_proven = (s.signals or []) | selectattr('proven', 'gt', 0) | list | length %}
+<div class="statgrid fade">
+  <div class="stat">
+    <span class="stat-label">Pattern Catalog</span>
+    <span class="stat-value"><b>{{ _cat.total }}</b></span>
+    <span class="stat-sub">{{ _cat.chart }} chart &middot; {{ _cat.harmonic }} harmonic &middot; {{ _cat.candle }} candle/bar &middot; 1D &amp; 1H</span>
+  </div>
+  <div class="stat">
+    <span class="stat-label">Live Proven TA Accuracy</span>
+    <span class="stat-value">
+      {% if ta_live_kpi is defined and ta_live_kpi.hit is not none %}<b class="{{ 't-buy' if ta_live_kpi.hit >= 0.6 else '' }}">{{ "%.1f"|format(ta_live_kpi.hit * 100) }}</b><small>%</small>
+      {% else %}<b class="dim">-</b>{% endif %}
+    </span>
+    <span class="stat-sub">
+      {% if ta_live_kpi is defined and ta_live_kpi.n %}{{ ta_live_kpi.n }} matured proven signals{% else %}after live evaluation{% endif %}
+    </span>
+  </div>
+  <div class="stat">
+    <span class="stat-label">Proven Verdicts</span>
+    <span class="stat-value"><b>{{ _pat_proven + _sig_proven }}</b></span>
+    <span class="stat-sub">{{ _pat_proven }} pooled patterns &middot; {{ _sig_proven }} per-asset signals</span>
+  </div>
+</div>
 <section class="panel fade" id="ta-scan">
   <div class="panel-head"><h2>History check</h2><span class="dim mono">{% if s.scanned_at %}last scan {{ s.scanned_at }} UTC{% if s.scan_stale %}: older than 7 days, rescan{% endif %}{% else %}no scan yet{% endif %}</span></div>
   <div class="ta-bar"><button type="button" class="fbtn" id="ta-scan-btn">Rescan now</button>
@@ -15,9 +40,19 @@
 <section class="panel fade">
   <div class="panel-head"><h2>Found now</h2><span class="dim mono" id="ta-found-note"></span></div>
   <div class="ta-bar">
+    <div class="filters" id="found-tfs">
+      <button type="button" class="fbtn active" data-found-tf="d">1D</button>
+      <button type="button" class="fbtn" data-found-tf="1h">1H</button>
+    </div>
     <span class="dim">breakout within the last</span>
-    <div class="filters">{% for n in (1, 5, 20) %}<button type="button" class="fbtn{% if n == 5 %} active{% endif %}" data-found-days="{{ n }}">{{ n }} d</button>{% endfor %}</div>
+    <div class="filters" id="found-days">{% for n in (1, 5, 20) %}<button type="button" class="fbtn{% if n == 5 %} active{% endif %}" data-found-days="{{ n }}">{{ n }} d</button>{% endfor %}</div>
     <label class="dim"><input type="checkbox" id="found-proven" checked> proven only</label>
+    <select id="found-kind" class="fbtn">
+      <option value="">all types</option>
+      <option value="chart">chart</option>
+      <option value="harmonic">harmonic</option>
+      <option value="candle">candle / bar</option>
+    </select>
     <select id="found-class" class="fbtn"><option value="">all classes</option></select>
     <input type="search" id="found-asset" class="fbtn" list="found-assets" placeholder="asset, e.g. SBER" autocomplete="off" size="14">
     <datalist id="found-assets"></datalist>

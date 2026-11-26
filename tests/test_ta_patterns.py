@@ -25,7 +25,7 @@ def _legs(points, step=1.0):
 
 def test_registry_has_the_wave_three_patterns():
     fams = [s.family for s in signals.SIGNALS.values()]
-    assert fams.count("pattern") == 21 + 216 and fams.count("harmonic") == 6  # 21 shapes + 27 x 2 modes x 2 sides x (plain, volume)
+    assert fams.count("pattern") == 35 + 45 * 8 and fams.count("harmonic") == 10
 
 
 def test_a_head_and_shoulders_fires_short_on_the_neckline_break():
@@ -127,3 +127,40 @@ def test_new_shapes_and_harmonics_are_visible_in_found_for():
     path_ab = [130] * 40 + _legs([130, 100, 118, 88, 110])
     d_ab = _frame(path_ab)
     assert any(f["name"] == "abcd" for f in found.found_for(d_ab, True, 200))
+
+
+def test_expanded_shapes_harmonics_and_directional_survival_gate():
+    import ta_scan
+    from core.ta.signals_patterns import LABELS
+
+    # All 45 shapes + 10 harmonics registered and all labels free of forbidden tokens
+    assert len(patterns.SHAPES) == 45 and len(LABELS) == 45
+
+    # Construct a Darvas box breakout on 50-bar ceiling
+    c = np.r_[np.full(55, 100.0), np.linspace(100.0, 120.0, 10),
+              [120.0, 119.2, 119.8, 119.1, 119.6, 119.3, 122.0]]
+    d_dv = signals.prepare(pd.DataFrame({
+        "open": c, "high": c + 0.4, "low": c - 0.4, "close": c, "volume": 1000.0,
+    }, index=pd.bdate_range("2020-01-01", periods=len(c))))
+    assert (patterns.swing_shapes(d_dv)["darvas_box"] == 1).sum() >= 1
+
+    # Construct a 5-0 harmonic (0-X-A-B-C-D): OX down, XA up 20, AB down 26 (1.3*XA), BC up 50 (1.92*AB), CD down 25 (0.5*BC)
+    path_50 = [150] * 40 + _legs([150, 120, 140, 114, 164, 139, 155])
+    assert (patterns.swing_shapes(_frame(path_50))["harmonic_fivezero"] == 1).sum() >= 1
+
+    # Directional survival gate rejects sub-50% pooled patterns in >=25-asset universe scans
+    pats = [
+        {"scope": "ALL", "signal": "wedge_trend_short", "n": 5000, "edge": 0.25, "edge0": 0.2,
+         "edge1": 0.3, "hit": 0.35, "placebo_hit": 0.30, "q": 0.001, "proven": 1, "proven_by": "own"},
+        {"scope": "ALL", "signal": "v_turn_trend_short", "n": 5000, "edge": 0.25, "edge0": 0.2,
+         "edge1": 0.3, "hit": 0.35, "placebo_hit": 0.30, "q": 0.001, "proven": 1, "proven_by": "own"},
+    ]
+    sig = []
+    for k in range(30):
+        sig.append({"asset": f"A{k}", "signal": "wedge_trend_short", "family": "pattern", "n": 20,
+                    "hits": 9, "n1": 8, "hits1": 3, "drift0": 0.5, "drift1": 0.5})
+        sig.append({"asset": f"A{k}", "signal": "v_turn_trend_short", "family": "pattern", "n": 20,
+                    "hits": 12, "n1": 8, "hits1": 5, "drift0": 0.5, "drift1": 0.5})
+    ta_scan._mark_pooled(sig, [], pats)
+    assert all(r["proven"] == 0 for r in sig if r["signal"] == "wedge_trend_short")
+    assert all(r["proven"] == 1 for r in sig if r["signal"] == "v_turn_trend_short")

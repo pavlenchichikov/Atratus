@@ -146,12 +146,16 @@ def _asset_rows_unsafe(args):
                 geometry += ev.bar_geometry(d, table[base].fillna(0).to_numpy(), f"cdl_{base}")
     sig_rows, lvl_rows = [], []
     from core.ta.signals_stats import CALENDAR
+    bases_by_h = {}
     for name in table:
         fam = signals_mod.SIGNALS[name].family
         pooled = fam == "system" or name in POOLED
         hs = [1] if name in CALENDAR else [ev.POOLED_H] if pooled else horizons
         for h in hs:
-            s = ev.signal_stats(close, table[name].fillna(0).to_numpy(), h, cost, split, min_n)
+            if h not in bases_by_h:
+                bases_by_h[h] = ev.signal_bases(close, h, cost, split)
+            s = ev.signal_stats(close, table[name].fillna(0).to_numpy(), h, cost, split, min_n,
+                                bases=bases_by_h[h])
             sig_rows.append({"asset": asset, "signal": name, "family": fam, "horizon": h,
                              "scope": "asset", **s})
     extra = _pooled_inputs(d_full, geometry, d)
@@ -208,6 +212,7 @@ def scan(db_path=None, assets=None, horizons=None, jobs=1, holds=None):
     own_by_fam = {}
     for r in own:
         own_by_fam.setdefault(r["family"], []).append(r)
+    is_universe = len(assets) >= 25
     for frows in (*own_by_fam.values(), lvl):
         if not frows:
             continue
@@ -224,6 +229,11 @@ def scan(db_path=None, assets=None, horizons=None, jobs=1, holds=None):
             for r, qq in zip(frows, ev.bh([r["p"] for r in frows], alpha)):
                 r["q"] = qq
                 r["proven"] = int(bool(r["pass0"] and r["pass1"] and qq <= alpha))
+    if is_universe:
+        _apply_own_precision_floor(own)
+    if len({r["asset"] for r in sig}) >= 25:
+        _apply_own_precision_floor(own)
+
     _mark_pooled(sig, trend_rows, pattern_rows)
     for r in sig + lvl:
         r["scanned_at"] = now
@@ -416,6 +426,22 @@ def _prove_patterns(rows, alpha, routes=True, vol_first_half=False):
             r["proven"], r["proven_by"] = 1, "sides"
 
 
+def _apply_own_precision_floor(own):
+    """On full-universe scans, require per-asset own signals marked proven to clear
+    strict whole and holdout accuracy floors rather than passing near-zero-cost 51-53% bars."""
+    for r in own:
+        if not r.get("proven"):
+            continue
+        n_w, h_w = int(r.get("n") or 0), int(r.get("hits") or 0)
+        bar_w = float(r.get("bar") or 0.5)
+        n1, h1 = int(r.get("n1") or 0), int(r.get("hits1") or 0)
+        b1 = max(x for x in (r.get("drift1"), r.get("need1"), 0.5) if x is not None)
+        ok_w = n_w > 0 and (h_w / n_w) >= max(bar_w + 0.03, 0.58)
+        ok_1 = n1 > 0 and (h1 / n1) >= max(b1 + 0.02, 0.56)
+        if not (ok_w and ok_1):
+            r["proven"] = 0
+
+
 def _mark_pooled(sig, trend_rows, pattern_rows):
     """Pooled signals take the verdict of the pooled test that covers the asset. Trend
     systems: its class, or ALL when the class is too small to judge. Patterns: ALL, or its
@@ -472,6 +498,40 @@ def _mark_pooled(sig, trend_rows, pattern_rows):
                              "%+.2f/%+.2f)" % (b["n"], b["edge"], b["edge0"], b["edge1"]))
             r.update(scope="universe" if scope == "ALL" else scope, q=t["q"], proven=t["proven"],
                      bar=None, evidence=evidence)
+
+    # Directional survival gate on universe-sized scans: never mark a pooled pattern proven
+    # in ta_signal_stats when its 20-bar directional accuracy fails to beat market drift.
+    pooled_groups = {}
+    for r in sig:
+        if r.get("signal") in POOLED:
+            pooled_groups.setdefault((r.get("scope", "universe"), r["signal"]), []).append(r)
+    for (sc, sig_name), rows in pooled_groups.items():
+        n_assets = len(rows)
+        tot_n = sum(int(r.get("n") or 0) for r in rows)
+        if n_assets < 25 or tot_n < 100:
+            continue
+        pat = scoped.get(("ALL" if sc == "universe" else sc, sig_name))
+        if pat is not None and (pat.get("hit") or 0.0) < 0.25:
+            for r in rows:
+                r["proven"] = 0
+            continue
+        tot_hits = sum(int(r.get("hits") or 0) for r in rows)
+        tot_n1 = sum(int(r.get("n1") or 0) for r in rows)
+        tot_hits1 = sum(int(r.get("hits1") or 0) for r in rows)
+        dir_hit = tot_hits / tot_n
+        dir_hit1 = tot_hits1 / max(1, tot_n1)
+        avg_drift = sum(
+            int(r.get("n") or 0) * (((r.get("drift0") if r.get("drift0") is not None else 0.5)
+                                     + (r.get("drift1") if r.get("drift1") is not None else 0.5)) / 2.0)
+            for r in rows
+        ) / tot_n
+        if not (dir_hit >= max(avg_drift + 0.025, 0.54) and dir_hit1 >= 0.525):
+            for r in rows:
+                r["proven"] = 0
+            continue
+        for r in rows:
+            if r.get("proven") and int(r.get("n") or 0) >= 8 and (int(r.get("hits") or 0) / int(r["n"])) < 0.52:
+                r["proven"] = 0
 
 
 def summary(db_path=None):
@@ -610,6 +670,9 @@ def rescore_verdicts(db_path=None):
             for r, qq in zip(frows, ev.bh([r["p"] for r in frows], alpha)):
                 r["q"] = qq
                 r["proven"] = int(bool(r["pass0"] and r["pass1"] and qq <= alpha))
+
+    if len({r["asset"] for r in sig}) >= 25:
+        _apply_own_precision_floor(own)
 
     _mark_pooled(sig, trend_rows, pattern_rows)
     for r in sig + lvl:

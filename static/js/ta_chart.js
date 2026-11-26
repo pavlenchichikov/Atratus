@@ -21,21 +21,43 @@ function taNice(edge, v, dir) {
   return (dir < 0 ? Math.floor(x / step) : Math.ceil(x / step)) * step;
 }
 
+function taPivotTags(f) {
+  if (!f || !f.name) return null;
+  if (f.name === "harmonic_fivezero") return ["0", "X", "A", "B", "C", "D"];
+  if (f.name.indexOf("harmonic_") === 0) return ["X", "A", "B", "C", "D"];
+  if (f.name === "abcd") return ["A", "B", "C", "D"];
+  if (f.name === "wolfe") return ["1", "2", "3", "4", "5"];
+  if (f.name === "three_drives") return ["0", "D1", "C1", "D2", "C2", "D3"];
+  return null;
+}
+
 function taOverlay(f, dates) {
   // echarts series drawing one found pattern
   var col = f.proven ? (f.side > 0 ? TA_GREEN : TA_RED) : TA_GREY;
   var dash = f.proven ? "solid" : "dashed";
   var out = [];
-  var line = function (pts, smooth) {
-    out.push({ type: "line", data: pts.map(function (p) { return [p[0], p[1]]; }), smooth: !!smooth,
+  var tags = taPivotTags(f);
+  var line = function (pts, smooth, useTags) {
+    var ser = { type: "line", data: pts.map(function (p) { return [p[0], p[1]]; }), smooth: !!smooth,
       symbol: "circle", symbolSize: 6, z: 5, lineStyle: { color: col, width: 2, type: dash },
-      itemStyle: { color: col }, tooltip: { show: false } });
+      itemStyle: { color: col }, tooltip: { show: false } };
+    if (useTags && tags && pts.length === tags.length) {
+      ser.label = {
+        show: true,
+        color: col,
+        fontSize: 10,
+        fontWeight: "bold",
+        position: "top",
+        formatter: function (par) { return tags[par.dataIndex] || ""; }
+      };
+    }
+    out.push(ser);
   };
   if (f.draw === "rails") {
     line(f.points.filter(function (p) { return p[2] === "H"; }));
     line(f.points.filter(function (p) { return p[2] === "L"; }));
   } else if (f.points.length) {
-    line(f.points, f.draw === "curve");
+    line(f.points, f.draw === "curve", true);
   }
   var last = dates[dates.length - 1];
   var lv = function (y, name, c, type) {

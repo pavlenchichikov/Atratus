@@ -1363,7 +1363,19 @@ def ta_page(request: Request):
             datetime.now(UTC) - datetime.strptime(s["scanned_at"], "%Y-%m-%d %H:%M").replace(tzinfo=UTC)).days >= 7
     except (TypeError, ValueError):
         s["scan_stale"] = False
-    return templates.TemplateResponse(request, "ta.html", {"s": s})
+    try:
+        ta_live = dashboard.ta_live_summary() or {"rows": [], "n": 0}
+    except Exception:
+        ta_live = {"rows": [], "n": 0}
+    prov_n = sum(int(r.get("proven_n") or 0) for r in (ta_live.get("rows") or []))
+    prov_hits = sum((r.get("proven_hit") or 0.0) * int(r.get("proven_n") or 0)
+                    for r in (ta_live.get("rows") or []) if r.get("proven_hit") is not None)
+    ta_live_kpi = {"n": prov_n, "hit": (prov_hits / prov_n) if prov_n else None}
+    catalog = {"chart": 35, "harmonic": 10, "candle": 30, "total": 75}
+    return templates.TemplateResponse(
+        request, "ta.html",
+        {"s": s, "ta_live": ta_live, "ta_live_kpi": ta_live_kpi, "catalog": catalog},
+    )
 
 
 def _ta_tf(timeframe):

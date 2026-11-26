@@ -96,3 +96,23 @@ def test_the_placebo_is_matched_to_the_level_distance():
     lv = [[] if np.isnan(a[i]) else [float(c[i] - 0.30 * a[i])] for i in range(len(c))]
     s = ev.level_stats(df, lv, h=5)
     assert s["n"] > 300 and abs(s["held"] / s["n"] - s["placebo"]) < 0.04
+
+
+def test_vectorized_placebo_matches_scalar_level_outcome():
+    df = _ohlcv(n=400, seed=19)
+    H, L, C, A = ev.level_arrays(df)
+    for h in (1, 5, 20):
+        vec = ev.placebo_rates(H, L, C, A, h, 0, len(C))
+        held, touched = {}, {}
+        for t in ev._samples(0, len(C), h):
+            if np.isnan(A[t]):
+                continue
+            for b in range(1, ev.N_BUCKETS + 1):
+                for side in (1, -1):
+                    lvl = C[t] - side * (b - 0.5) * ev.BUCKET * A[t]
+                    tch, hld = ev.level_outcome(side, lvl, A[t], H, L, C, t, h)
+                    if tch:
+                        touched[(side, b)] = touched.get((side, b), 0) + 1
+                        held[(side, b)] = held.get((side, b), 0) + int(bool(hld))
+        ref = {k: held.get(k, 0) / v for k, v in touched.items() if v}
+        assert vec == ref

@@ -119,9 +119,19 @@ def _bars(rows):
 
 
 def test_candle_family_size():
+    from core.ta.signals_bars import BAR_BASES
     base = [n for n in _family("candle") if not n.startswith("cdl_")]
-    assert len(base) == 16                                   # 15 candles + gap and go
-    assert len(_family("candle")) == 16 + 18 * 8             # + 18 bases x 2 modes x 2 sides x (plain, volume)
+    assert len(base) == 28 and len(BAR_BASES) == 30
+    assert len(_family("candle")) == 28 + 30 * 8
+
+    # Construct a pin bar at a 15-bar low after a downtrend and an ID/NR4 breakout
+    fall = [(100 - i, 100.3 - i, 99.5 - i, 99.7 - i) for i in range(16)]
+    pin = fall + [(84.5, 84.7, 81.0, 84.4)]  # long lower wick >= 2.5x tiny body, >= 65% range
+    assert signals.SIGNALS["pin_bar"].fn(signals.prepare(_bars(pin))).iloc[-1] == 1
+
+    base_bars = [(100, 101.0, 99.0, 100.2), (100.2, 102.0, 98.0, 100.5),
+                 (100.5, 100.8, 100.2, 100.6), (100.7, 102.5, 100.5, 102.3)]
+    assert signals.SIGNALS["id_nr4"].fn(signals.prepare(_bars(base_bars))).iloc[-1] == 1
 
 
 def test_a_bullish_engulfing_after_a_fall_fires_long():

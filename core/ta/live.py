@@ -39,7 +39,7 @@ def pooled_suspended(record, sig, floor=0.48):
     return len(record) >= 30 and (sum(record) / len(record)) < floor
 
 
-def live_below_bar(rec_asset, rec_pooled, sig, bar, min_n=3, floor=0.60):
+def live_below_bar(rec_asset, rec_pooled, sig, bar, min_n=3, floor=0.62):
     """High-precision live quality gate for proven non-trend signals: suspend early once an
     asset's (or pooled family's) live hit drops below max(bar, floor) after `min_n` matured outcomes."""
     if not sig or str(sig).startswith("trend_"):

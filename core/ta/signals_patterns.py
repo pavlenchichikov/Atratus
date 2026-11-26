@@ -17,9 +17,25 @@ LABELS = {
     "pennant": "Pennant (converging impulse triangle)", "three_drives": "Three drives",
     "wolfe": "Wolfe wave", "quasimodo": "Quasimodo (over-and-under)",
     "abcd": "AB = CD",
+    "head_shoulders_complex": "Complex head and shoulders",
+    "vcp_coil": "VCP volatility contraction coil",
+    "dragon": "Dragon reversal",
+    "adam_eve": "Adam and Eve double bottom / top",
+    "measured_move": "Measured move continuation",
+    "ross_hook": "1-2-3 reversal / Ross hook",
+    "expanding_wedge": "Expanding broadening wedge",
+    "bump_run": "Bump and run reversal",
+    "scallop": "Ascending / descending J-scallop",
+    "wyckoff_spring": "Wyckoff spring / upthrust trap",
+    "darvas_box": "Darvas momentum box",
+    "tower": "Tower top / bottom",
+    "pipe_reversal": "Pipe top / bottom",
+    "gap_runaway": "Runaway / measuring gap",
     "harmonic_gartley": "Gartley", "harmonic_bat": "Bat",
     "harmonic_butterfly": "Butterfly", "harmonic_crab": "Crab",
     "harmonic_shark": "Shark", "harmonic_cypher": "Cypher",
+    "harmonic_deepcrab": "Deep Crab", "harmonic_altbat": "Alternate Bat",
+    "harmonic_nenstar": "Nen Star", "harmonic_fivezero": "5-0 harmonic",
 }
 
 
@@ -27,7 +43,7 @@ _MEMO = (None, None)       # one (key, value) tuple: replaced whole, so threads 
 
 
 def _computed(d):
-    """(shapes, tradable breakout bars) of this frame, once for all its pattern signals."""
+    """(shapes, ok_by_name, ok_vol_by_name, trend) of this frame, cached once for all pattern signals."""
     global _MEMO
     key = (id(d), len(d), d.index[-1] if len(d) else None, float(d.close.sum()),
            float(d.high.sum()), float(d.low.sum()),
@@ -42,10 +58,16 @@ def _computed(d):
     a = atr(d.high, d.low, d.close).to_numpy()
     close = d.close.to_numpy(dtype=float)
     vol = d["volume"].to_numpy(dtype=float) if "volume" in d else np.zeros(len(d))
-    ok = {(g["name"], g["bar"]) for g in geo if tradable(g, close[g["bar"]], a[g["bar"]]) is not None}
-    ok_vol = {(g["name"], g["bar"]) for g in geo
-              if (g["name"], g["bar"]) in ok and confirmed(g, vol, a[g["bar"]])}
-    val = (shapes, ok, ok_vol)
+    ok_by, ok_vol_by = {}, {}
+    for g in geo:
+        i = g["bar"]
+        if tradable(g, close[i], a[i]) is not None:
+            nm = g["name"]
+            ok_by.setdefault(nm, set()).add(i)
+            if confirmed(g, vol, a[i]):
+                ok_vol_by.setdefault(nm, set()).add(i)
+    trend = np.sign((d.close - sma(d.close, 200)).to_numpy())
+    val = (shapes, ok_by, ok_vol_by, trend)
     _MEMO = (key, val)
     return val
 
@@ -73,12 +95,16 @@ def with_trend(events, close, side, counter=False):
 
 def _with_trend(name, side, vol=False, counter=False):
     def rule(d):
-        shapes, ok, ok_vol = _computed(d)
-        ok = ok_vol if vol else ok
-        ev = with_trend(shapes[name], d.close.to_numpy(), side, counter)
-        # only breakouts the pooled test takes (stop and target at sane distances)
-        keep = np.array([(name, i) in ok for i in range(len(ev))]) if ev.any() else False
-        return pd.Series(np.where(keep, ev, 0), index=d.index)
+        shapes, ok_by, ok_vol_by, trend = _computed(d)
+        keep_set = (ok_vol_by if vol else ok_by).get(name)
+        out = np.zeros(len(trend), dtype="int8")
+        if keep_set:
+            want_tr = -side if counter else side
+            nz = np.flatnonzero((shapes[name] == side) & (trend == want_tr))
+            hits = [int(i) for i in nz if int(i) in keep_set]
+            if hits:
+                out[hits] = side
+        return pd.Series(out, index=d.index)
     return rule
 
 

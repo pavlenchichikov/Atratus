@@ -8,9 +8,16 @@
   var rows = [], timer = null, loaded = false, ready = false;
   var tbody = table.querySelector("tbody"), note = document.getElementById("ta-found-note");
   var only = document.getElementById("found-proven"), cls = document.getElementById("found-class");
+  var kindSel = document.getElementById("found-kind");
   // the asset search: part of a name filters the table; a whole known name also draws that
   // asset's chart below, so an asset with nothing in the window still shows its patterns
   var search = document.getElementById("found-asset"), known = {}, drawn = null;
+  function kindOf(r) {
+    if (!r || !r.name) return "chart";
+    if (r.name.indexOf("cdl_") === 0) return "candle";
+    if (r.name.indexOf("harmonic_") === 0) return "harmonic";
+    return "chart";
+  }
   try { search.value = new URLSearchParams(location.search).get("asset") || ""; } catch (e) { /* old browser */ }
   fetch("/api/palette").then(function (r) { return r.json(); }).then(function (d) {
     var dl = document.getElementById("found-assets");
@@ -29,6 +36,7 @@
     var q = query(), whole = known[q] ? q : null;
     var show = rows.filter(function (r) {
       return (!only.checked || r.proven) && (!cls.value || r["class"] === cls.value) &&
+        (!kindSel || !kindSel.value || kindOf(r) === kindSel.value) &&
         (!q || (whole ? r.asset === whole : r.asset.indexOf(q) >= 0));
     });
     show.sort(function (x, y) {       // proven first, then the newest breakout
@@ -74,10 +82,34 @@
       }
     }).catch(function () { tbody.innerHTML = '<tr><td colspan="10" class="empty">Failed to load.</td></tr>'; });
   }
-  document.querySelectorAll("[data-found-days]").forEach(function (b) {
+  var TF_WINDOWS = { d: [1, 5, 20], "1h": [1, 8, 24] };
+  function syncWindowButtons() {
+    var box = document.getElementById("found-days");
+    if (box) {
+      var list = TF_WINDOWS[tf] || [1, 5, 20];
+      box.innerHTML = list.map(function (n) {
+        return '<button type="button" class="fbtn' + (n === days ? " active" : "") + '" data-found-days="' + n + '">' +
+          n + (tf === "1h" ? " h" : " d") + "</button>";
+      }).join("");
+    }
+    document.querySelectorAll("[data-found-days]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        days = +b.getAttribute("data-found-days");
+        document.querySelectorAll("[data-found-days]").forEach(function (x) { x.classList.toggle("active", x === b); });
+        load();
+      });
+    });
+  }
+  syncWindowButtons();
+  document.querySelectorAll("[data-found-tf]").forEach(function (b) {
     b.addEventListener("click", function () {
-      days = +b.getAttribute("data-found-days");
-      document.querySelectorAll("[data-found-days]").forEach(function (x) { x.classList.toggle("active", x === b); });
+      var nextTf = b.getAttribute("data-found-tf");
+      if (!nextTf || nextTf === tf) return;
+      tf = nextTf;
+      table.setAttribute("data-tf", tf);
+      days = (TF_WINDOWS[tf] || [1, 5, 20])[1];
+      document.querySelectorAll("[data-found-tf]").forEach(function (x) { x.classList.toggle("active", x === b); });
+      syncWindowButtons();
       load();
     });
   });
@@ -101,6 +133,7 @@
   });
   only.addEventListener("change", render);
   cls.addEventListener("change", render);
+  if (kindSel) kindSel.addEventListener("change", render);
   search.addEventListener("input", function () {
     var q = query();
     if (!known[q]) drawn = null;          // a new whole name draws again

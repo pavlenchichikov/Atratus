@@ -261,6 +261,58 @@ def _journal_ta_events(bar_dates, events):
         logger.warning("Log TA events failed: %s", e)
 
 
+def _journal_proven_ta_sessions(bar_dates):
+    """Fast daily journaling of proven non-system TA signals for run_sessions_radar."""
+    try:
+        import sqlite3
+        from contextlib import closing
+
+        import performance_tracker
+        import ta_scan
+        from core.ta import signals as ta_signals
+        from core.ta.live import TAIL
+        from core.track_record import DB_PATH
+
+        by_asset = {}
+        with closing(sqlite3.connect(DB_PATH)) as con:
+            try:
+                rows = con.execute(
+                    "SELECT asset, signal, horizon FROM ta_signal_stats "
+                    "WHERE proven = 1 AND family != 'system'"
+                ).fetchall()
+            except sqlite3.Error:
+                return
+            for asset, sig_name, horizon in rows:
+                if asset in bar_dates and sig_name in ta_signals.SIGNALS:
+                    by_asset.setdefault(asset, {}).setdefault(sig_name, set()).add(int(horizon))
+            if not by_asset:
+                return
+            journal_rows = []
+            for asset, sig_map in by_asset.items():
+                day = bar_dates[asset]
+                df = ta_scan._load_with_bench(con, asset) if "rs_index" in sig_map else ta_scan._load(con, asset)
+                if df is None or df.empty or str(df.index[-1].date()) != day:
+                    continue
+                d = ta_signals.prepare(df.tail(TAIL))
+                has_vol = float((d["volume"] > 0).mean()) >= 0.9
+                for sig_name, hs in sig_map.items():
+                    s_obj = ta_signals.SIGNALS[sig_name]
+                    if s_obj.needs_volume and not has_vol:
+                        continue
+                    try:
+                        side = int(s_obj.fn(d).iloc[-1])
+                    except Exception:
+                        side = 0
+                    if side:
+                        for h in sorted(hs):
+                            journal_rows.append({"date": day, "asset": asset, "signal": sig_name,
+                                                 "side": side, "horizon": h})
+        if journal_rows:
+            performance_tracker.log_ta_events(journal_rows)
+    except Exception as e:
+        logger.debug("Fast TA journaling failed: %s", e)
+
+
 _SCAN_STATE = {}
 
 
@@ -489,6 +541,7 @@ def run_sessions_radar(names=None):
             logger.debug("Pending session_v4 update failed: %s", e)
 
     if _do_log and bar_dates:
+        _journal_proven_ta_sessions(bar_dates)
         _journal_recommendations(bar_dates)
 
     counts = {"BUY": 0, "SELL": 0, "WAIT": 0}
