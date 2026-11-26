@@ -248,3 +248,38 @@ def test_fill_chance_counts_how_often_the_next_bar_reached_the_price():
     assert fill_chance(bars, 1, 100.5) == 1.0, "a buy limit above the close"
     assert fill_chance(bars, -1, 102.0) == 0.0, "highs never pass 101"
     assert fill_chance(bars[:25], 1, 99.0) is None
+
+
+def test_asymmetric_chase_cap_and_target_from_fitted_policy(monkeypatch):
+    from core import levels as lm
+    pol = dict(lm.POLICY_DEFAULTS, k_entry=0.6, k_chase=0.2, k_stop=3.0,
+               k_tp=6.0, k_trail=2.0, k_trail_arm=3.0, k_be=2.0, max_wait=3)
+    monkeypatch.setattr(lm, "load_policy", lambda path=None: pol)
+    b_long = levels(_bars(), "BUY")
+    assert b_long["entry_low"] == pytest.approx(100.0 - 0.6 * 2.0)
+    assert b_long["entry_high"] == pytest.approx(100.0 + 0.2 * 2.0)
+    assert b_long["stop"] == pytest.approx(100.0 - 3.0 * 2.0)
+    assert b_long["target"] == pytest.approx(100.0 + 6.0 * 2.0)
+    assert b_long["rr"] == pytest.approx(2.0)
+    assert b_long["max_wait"] == 3
+
+    b_short = levels(_bars(), "SELL")
+    assert b_short["entry_low"] == pytest.approx(100.0 - 0.2 * 2.0)
+    assert b_short["entry_high"] == pytest.approx(100.0 + 0.6 * 2.0)
+    assert b_short["stop"] == pytest.approx(100.0 + 3.0 * 2.0)
+    assert b_short["target"] == pytest.approx(100.0 - 6.0 * 2.0)
+
+
+def test_sniper80_qualification_and_cost_guards(monkeypatch):
+    from core import levels as lm
+    pol = dict(lm.POLICY_DEFAULTS, k_entry=0.75, k_chase=-0.30, k_stop=7.0,
+               k_tp=0.85, max_wait=3, min_hold_bars=14, min_atr_cost=3.0,
+               _qualified={"NVDA"})
+    monkeypatch.setattr(lm, "load_policy", lambda path=None: pol)
+    assert levels(_bars(), "BUY", asset="AAPL")["status"] == "unqualified_80"
+    # Open positions still keep their protective stop even if not in fresh whitelist
+    seg = {"side": 1, "start_date": "d05", "end_date": "d19", "open": True, "bars": 5}
+    assert levels(_bars(), "BUY", segment=seg, asset="AAPL")["status"] == "ok"
+    # Qualified asset with sufficient ATR passes; tiny ATR relative to leg_cost is refused
+    assert levels(_bars(close=100.0, rng=2.0), "BUY", asset="NVDA", leg_cost=0.0025)["status"] == "ok"
+    assert levels(_bars(close=100.0, rng=0.4), "BUY", asset="NVDA", leg_cost=0.0025)["status"] == "low_vol_cost"

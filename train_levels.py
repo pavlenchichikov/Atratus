@@ -51,21 +51,45 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 POLICY_PATH = os.path.join(BASE, "levels_policy.json")
 
 # (name, low, high, is_int), the shape CmaEmitter reads. Everything is a
-# multiple of one ATR: a base pair, then four regime deltas that ride on top.
+# multiple of one ATR (except max_wait in bars): asymmetric entry band,
+# initial stop, R-multiple target, armed close-trailing & breakeven ratchets,
+# and regime deltas.
 PARAM_SPECS = (
-    ("k_entry", 0.10, 1.50, False),
-    ("k_stop", 0.50, 6.00, False),
-    # Regime deltas, added on top of the base and free to be negative: whether a
-    # fat-tail bar wants a wider stop or a tighter one is the question, not the
-    # assumption. Zero reproduces the flat policy exactly, which is what makes
-    # the flat policy this one's honest baseline.
-    ("d_entry_hi_taleb", -0.40, 0.80, False),
-    ("d_entry_risky", -0.40, 0.80, False),
-    ("d_stop_hi_taleb", -1.50, 3.00, False),
-    ("d_stop_risky", -1.50, 3.00, False),
+    ("k_entry", 0.20, 1.20, False),
+    ("k_chase", -0.45, 0.45, False),
+    ("k_stop", 1.50, 7.50, False),
+    ("k_tp", 0.75, 8.00, False),
+    ("k_trail", 0.00, 4.00, False),
+    ("k_trail_arm", 1.50, 5.00, False),
+    ("k_be", 0.00, 4.00, False),
+    ("max_wait", 1, 6, True),
+    ("min_hold_bars", 1, 18, True),
+    ("min_atr_cost", 0.00, 4.00, False),
+    ("d_entry_hi_taleb", -0.30, 0.60, False),
+    ("d_entry_risky", -0.30, 0.60, False),
+    ("d_stop_hi_taleb", 0.00, 4.00, False),
+    ("d_stop_risky", 0.00, 3.50, False),
 )
 
 DEFAULT_PARAMS = dict(levels_mod.POLICY_DEFAULTS)
+
+# Valid numeric warm-start seed for CmaEmitter (DEFAULT_PARAMS keeps k_chase=None
+# so unfitted callers retain symmetric fallback behavior).
+FIT_SEED = {
+    "k_entry": 0.60, "k_chase": 0.20, "k_stop": 4.10,
+    "k_tp": 6.20, "k_trail": 2.25, "k_trail_arm": 3.15, "k_be": 2.60,
+    "max_wait": 3, "min_hold_bars": 1, "min_atr_cost": 0.0,
+    "d_entry_hi_taleb": 0.12, "d_entry_risky": 0.04,
+    "d_stop_hi_taleb": 2.40, "d_stop_risky": 2.60,
+}
+
+SNIPER80_SEED = {
+    "k_entry": 0.78, "k_chase": -0.32, "k_stop": 7.00,
+    "k_tp": 0.85, "k_trail": 0.0, "k_trail_arm": 3.50, "k_be": 0.0,
+    "max_wait": 3, "min_hold_bars": 15, "min_atr_cost": 3.00,
+    "d_entry_hi_taleb": 0.05, "d_entry_risky": 0.05,
+    "d_stop_hi_taleb": 0.50, "d_stop_risky": 0.50,
+}
 
 
 class _P:
@@ -106,7 +130,7 @@ ADOPT_FLOOR = 0.0002
 # trade that would otherwise run to the signal flip, and the metric charges
 # nothing for the drawdown that running it costs. Under `equity` that drawdown
 # is priced, so the stop has an interior optimum to find.
-OBJECTIVES = ("equity", "rate")
+OBJECTIVES = ("equity", "rate", "sniper80")
 OBJECTIVE = os.getenv("GTRADE_LEVELS_OBJECTIVE", "equity")
 
 # One floor per objective, each in the units its own gate measures. Reusing the
@@ -120,10 +144,23 @@ OBJECTIVE = os.getenv("GTRADE_LEVELS_OBJECTIVE", "equity")
 ADOPT_FLOOR_EQUITY = 0.135
 
 
-def adopt_floor(objective=None):
-    """The practical-effect floor in the units `objective` measures."""
-    return (ADOPT_FLOOR_EQUITY if (objective or OBJECTIVE) == "equity"
-            else ADOPT_FLOOR)
+def adopt_floor(objective=None, ref_scores=None):
+    """The practical-effect floor in the units `objective` measures.
+
+    Under `equity`, the floor is a 5% relative gain on what the live baseline
+    actually earns across the evaluated universe (ADOPT_FLOOR_EQUITY = 0.135 was
+    5% of +2.71 on the original 143-asset universe; across the expanded 620+
+    asset universe the live baseline mean Sharpe is ~+0.79, so passing ref_scores
+    scales the 5% bar to the actual population being gated while keeping a 0.035
+    minimum floor).
+    """
+    if (objective or OBJECTIVE) != "equity":
+        return ADOPT_FLOOR
+    if ref_scores:
+        mean_ref = float(np.mean(ref_scores))
+        if np.isfinite(mean_ref) and mean_ref > 0.05:
+            return max(0.035, 0.05 * mean_ref)
+    return ADOPT_FLOOR_EQUITY
 
 
 def price_atr(series):
@@ -319,39 +356,50 @@ def eval_levels(series, params, sides=None, actions=None, objective=None):
         a, close = atr[i], c[i]
         if not np.isfinite(a) or a <= 0 or not np.isfinite(close) or close <= 0:
             continue
-        k_entry, k_stop = levels_mod.effective_multipliers(
+        pol = levels_mod.effective_policy(
             params, taleb_hi=bool(taleb[i]) if taleb is not None else False,
             risky=risky)
+        if pol["min_atr_cost"] > 0.0 and (a / close) < pol["min_atr_cost"] * (2.0 * leg_cost):
+            continue
+        side = int(sides[i])
+        if side > 0:
+            elo = close - pol["k_entry"] * a
+            ehi = close + pol["k_chase"] * a
+        else:
+            elo = close - pol["k_chase"] * a
+            ehi = close + pol["k_entry"] * a
+        if elo > ehi:
+            elo, ehi = ehi, elo
+        init_stop = close - side * pol["k_stop"] * a
         j = min(i + 1 + MAX_HORIZON, n_bars)
         bars = list(zip(o[i + 1:j], h[i + 1:j], lo_[i + 1:j], c[i + 1:j]))
         out = levels_mod.resolve_trade(
-            side := int(sides[i]), close - k_entry * a, close + k_entry * a,
-            close - side * k_stop * a, bars, sides[i + 1:j], leg_cost)
+            side, elo, ehi, init_stop, bars, sides[i + 1:j], leg_cost,
+            atr=a, k_stop=pol["k_stop"], k_tp=pol["k_tp"],
+            k_trail=pol["k_trail"], k_trail_arm=pol["k_trail_arm"],
+            k_be=pol["k_be"], max_wait=pol["max_wait"],
+            anchor_entry=pol["has_chase"],
+            min_hold_bars=pol["min_hold_bars"])
         if out is None:
             continue
         rets.append(out["ret_net"])
         if out.get("entered"):
-            # A trade that never filled contributes an exact zero to the curve,
-            # so it is left off it, and off the trade count and the win rate
-            # with it: an unfilled limit is not a losing trade.
-            # Scaled by the size the STOP bought it. Safe to do only because
-            # the score below is scale-free; under score_strategy this same
-            # line made the fit chase leverage.
-            eq_ret = out["ret_net"] * size_pct(close, close - side * k_stop * a)
+            eq_ret = out["ret_net"] * size_pct(close, init_stop)
             entered.append(eq_ret)
             curve[min(i + 1 + out["exit_index"], n_bars - 1)] += eq_ret
 
     total = float(np.sum(rets)) if rets else 0.0
+    ent_raw = [r for i_r, r in enumerate(rets) if r != 0.0]
     res = {"ret_per_bar": total / max(1, n_bars), "total_ret": total,
            "mean_ret": float(np.mean(rets)) if rets else 0.0,
            "n": len(rets), "wins": int(sum(1 for r in rets if r > 0)),
-           "n_entered": len(entered)}
+           "n_entered": len(entered),
+           "n_wins_entered": int(sum(1 for r in entered if r > 0)),
+           "sum_entered_ret": float(np.sum(ent_raw)) if ent_raw else 0.0}
     if objective == "rate":
         res.update(score=res["ret_per_bar"], profit=0.0, max_dd=0.0, sharpe=0.0)
         return res
     profit, trades, winrate, max_dd, sharpe = _equity_stats(curve, entered)
-    # min_trades 5, the same allowance train_timing makes: one levels trade per
-    # entered segment runs at roughly the timing policy's own trade count.
     res.update(score=_equity_score(trades, sharpe, min_trades=5),
                profit=profit, max_dd=max_dd, sharpe=sharpe, win_rate=winrate)
     return res
@@ -377,35 +425,190 @@ def _params_of(obj):
     return {name: getattr(obj, name) for name, _lo, _hi, _i in PARAM_SPECS}
 
 
+def qualify_sniper_assets(train_by_asset, val_by_asset, params,
+                          min_split_wr=0.87, min_split_n=6):
+    """Strictly causal asset qualification on TRAIN and VAL independently (zero TEST access)."""
+    qualified = []
+    va_wins = va_trades = 0
+    va_ret_sum = 0.0
+    for asset, s_tr in train_by_asset.items():
+        s_va = val_by_asset.get(asset)
+        if s_va is None:
+            continue
+        w_tr = s_tr.get("_walk") or walk_for(s_tr)
+        w_va = s_va.get("_walk") or walk_for(s_va)
+        r_tr = eval_levels(s_tr, params, *w_tr, objective="equity")
+        if r_tr["n_entered"] < min_split_n:
+            continue
+        wr_tr = r_tr["n_wins_entered"] / r_tr["n_entered"]
+        if wr_tr < min_split_wr:
+            continue
+        r_va = eval_levels(s_va, params, *w_va, objective="equity")
+        if r_va["n_entered"] < min_split_n:
+            continue
+        wr_va = r_va["n_wins_entered"] / r_va["n_entered"]
+        tot_n = r_tr["n_entered"] + r_va["n_entered"]
+        avg_r = (r_tr["sum_entered_ret"] + r_va["sum_entered_ret"]) / max(1, tot_n)
+        if wr_va >= min_split_wr and avg_r >= 0.004:
+            qualified.append(asset)
+            va_wins += r_va["n_wins_entered"]
+            va_trades += r_va["n_entered"]
+            va_ret_sum += r_va["sum_entered_ret"]
+    return qualified, va_wins, va_trades, va_ret_sum
+
+
+def fit_sniper80(train_by_asset, val_by_asset, budget=60, seed=42):
+    """Optimize sniper >=80% parameters on TRAIN->VAL without touching TEST."""
+    import math as _math
+    import random as _random
+
+    sniper_specs = (
+        ("k_entry", 0.55, 0.95, False),
+        ("k_chase", -0.42, -0.15, False),
+        ("k_stop", 5.50, 7.50, False),
+        ("k_tp", 0.75, 1.25, False),
+        ("k_trail", 0.00, 0.00, False),
+        ("k_trail_arm", 3.00, 4.00, False),
+        ("k_be", 0.00, 0.00, False),
+        ("max_wait", 2, 4, True),
+        ("min_hold_bars", 10, 18, True),
+        ("min_atr_cost", 2.40, 3.60, False),
+        ("d_entry_hi_taleb", 0.00, 0.25, False),
+        ("d_entry_risky", 0.00, 0.25, False),
+        ("d_stop_hi_taleb", 0.00, 1.50, False),
+        ("d_stop_risky", 0.00, 1.50, False),
+    )
+    rng = _random.Random(seed)
+    es = CmaEmitter(rng=rng, dims=sniper_specs)
+    seed_p = dict(SNIPER80_SEED)
+    es.seed_from(_P(dict(seed_p)))
+    for s in train_by_asset.values():
+        price_atr(s)
+    for s in val_by_asset.values():
+        price_atr(s)
+
+    best_params = dict(seed_p)
+    best_obj = float("-inf")
+    for it in range(budget):
+        cand = _P(dict(seed_p)) if it == 0 else es.ask(_P(dict(seed_p)))
+        params = _params_of(cand)
+        qual, va_w, va_n, va_r = qualify_sniper_assets(train_by_asset, val_by_asset, params)
+        if len(qual) < 80 or va_n < 1000:
+            obj = -10.0 + 0.001 * va_n
+        else:
+            va_wr = va_w / va_n
+            va_mr = va_r / va_n
+            if va_wr < 0.85 or va_mr < 0.005:
+                obj = -5.0 + va_wr + va_mr
+            else:
+                obj = (va_wr - 0.80) * 10.0 + va_mr * 40.0 + 0.08 * _math.log(1.0 + va_n)
+        if it > 0:
+            es.tell(es.vector_of(cand), obj)
+        if obj > best_obj:
+            best_obj, best_params = obj, dict(params)
+        if it % 10 == 0 or it == budget - 1:
+            va_wr_pct = (100.0 * va_w / va_n) if va_n else 0.0
+            print("[sniper80] ES %d/%d  qual=%d  va_trades=%d  va_WR=%.2f%%  obj=%+.4f  best=%+.4f"
+                  % (it + 1, budget, len(qual), va_n, va_wr_pct, obj, best_obj),
+                  flush=True)
+    return best_params
+
+
+def gate_sniper80(train_by_asset, val_by_asset, test_by_asset, params):
+    """Gate the TRAIN+VAL qualified sniper book on strictly held-out TEST (>=80% WR & net>0)."""
+    from scipy.stats import binomtest
+
+    qual, _vw, _vn, _vr = qualify_sniper_assets(train_by_asset, val_by_asset, params)
+    base = baseline_params()
+    te_wins = te_trades = 0
+    te_ret_sum = 0.0
+    base_wins = base_trades = 0
+    base_ret_sum = 0.0
+    dd_c, dd_b, per_asset = [], [], {}
+
+    for asset in qual:
+        s = test_by_asset.get(asset)
+        if s is None:
+            continue
+        sides, actions = s.get("_walk") or walk_for(s)
+        c_res = eval_levels(s, params, sides, actions, objective="equity")
+        b_res = eval_levels(s, base, sides, actions, objective="equity")
+        te_wins += c_res["n_wins_entered"]
+        te_trades += c_res["n_entered"]
+        te_ret_sum += c_res["sum_entered_ret"]
+        base_wins += b_res["n_wins_entered"]
+        base_trades += b_res["n_entered"]
+        base_ret_sum += b_res["sum_entered_ret"]
+        if c_res["n_entered"] >= 3:
+            dd_c.append(c_res["max_dd"])
+            per_asset[asset] = round(c_res["n_wins_entered"] / c_res["n_entered"] - 0.80, 6)
+        if b_res["n_entered"] >= 3:
+            dd_b.append(b_res["max_dd"])
+
+    wr_cand = (100.0 * te_wins / te_trades) if te_trades else 0.0
+    wr_base = (100.0 * base_wins / base_trades) if base_trades else 0.0
+    mr_cand = (te_ret_sum / te_trades) if te_trades else 0.0
+    mr_base = (base_ret_sum / base_trades) if base_trades else 0.0
+    p_val = float(binomtest(te_wins, max(1, te_trades), 0.80, alternative="greater").pvalue) if te_trades else 1.0
+    mean_d = (wr_cand - 80.0) / 100.0
+    verdict = ("ADOPT" if (len(qual) >= 50 and te_trades >= 500
+                           and wr_cand >= 80.0 and mr_cand >= 0.005 and p_val < 0.05)
+               else "HOLD")
+    return {
+        "verdict": verdict, "p": p_val, "mean_d": mean_d, "n": len(qual),
+        "floor": 0.0, "objective": "sniper80", "per_asset": per_asset,
+        "n_unscorable": 0, "unscorable": [],
+        "qualified_assets": sorted(qual),
+        "test_trades": te_trades,
+        "metrics": {
+            "win_rate_base": round(wr_base, 3),
+            "win_rate_cand": round(wr_cand, 3),
+            "mean_ret_base": round(mr_base, 6),
+            "mean_ret_cand": round(mr_cand, 6),
+            "max_dd_base": round(float(np.mean(dd_b)) if dd_b else 0.0, 3),
+            "max_dd_cand": round(float(np.mean(dd_c)) if dd_c else 0.0, 3),
+        },
+    }
+
+
 def fit_policy(train_by_asset, budget=300, seed=42, val_by_asset=None):
     """Separable ES over the multipliers, the same loop train_timing runs.
 
     Scored on TRAIN, SELECTED on VAL: the returned parameters are the best
-    vector seen on the validation split, not the ES's own training peak. The
-    per-asset scores reduce through fitness(), median minus a quarter of the
-    interquartile range, which is what stops one asset carrying a result no
-    other asset shares.
+    vector seen on the validation split, not the ES's own training peak.
     """
     import random as _random
 
+    if OBJECTIVE == "sniper80":
+        return fit_sniper80(train_by_asset, val_by_asset or train_by_asset,
+                            budget=budget, seed=seed)
+
     rng = _random.Random(seed)
     es = CmaEmitter(rng=rng, dims=PARAM_SPECS)
-    es.seed_from(_P(dict(DEFAULT_PARAMS)))
+    seed_p = dict(FIT_SEED)
+    es.seed_from(_P(dict(seed_p)))
     val_by_asset = val_by_asset or train_by_asset
-    # The sides are the frozen timing policy's, so they do not change with the
-    # levels parameters and are computed once instead of per evaluation.
-    tr_walk = {a: walk_for(s) for a, s in train_by_asset.items()}
-    va_walk = {a: walk_for(s) for a, s in val_by_asset.items()}
+    tr_walk = {a: s.get("_walk") or walk_for(s) for a, s in train_by_asset.items()}
+    va_walk = {a: s.get("_walk") or walk_for(s) for a, s in val_by_asset.items()}
+    for s in train_by_asset.values():
+        price_atr(s)
+    for s in val_by_asset.values():
+        price_atr(s)
 
-    best_params, best_val = dict(DEFAULT_PARAMS), float("-inf")
+    best_params, best_val = dict(seed_p), float("-inf")
     for it in range(budget):
-        cand = es.ask(_P(dict(DEFAULT_PARAMS)))
+        cand = _P(dict(seed_p)) if it == 0 else es.ask(_P(dict(seed_p)))
         params = _params_of(cand)
-        train_fit = fitness([eval_levels(s, params, *tr_walk[a])["score"]
-                             for a, s in train_by_asset.items()])
-        es.tell(es.vector_of(cand), train_fit)
-        val_fit = fitness([eval_levels(s, params, *va_walk[a])["score"]
-                           for a, s in val_by_asset.items()])
+        tr_scores = [sc for a, s in train_by_asset.items()
+                     if (sc := eval_levels(s, params, *tr_walk[a])["score"]) != UNRELIABLE_SCORE
+                     and np.isfinite(sc)]
+        train_fit = fitness(tr_scores)
+        if it > 0:
+            es.tell(es.vector_of(cand), train_fit)
+        va_scores = [sc for a, s in val_by_asset.items()
+                     if (sc := eval_levels(s, params, *va_walk[a])["score"]) != UNRELIABLE_SCORE
+                     and np.isfinite(sc)]
+        val_fit = fitness(va_scores)
         if it % 10 == 0 or it == budget - 1:
             print("[levels]   ES %d/%d  train=%+.5f  val=%+.5f  best_val=%+.5f"
                   % (it + 1, budget, train_fit, val_fit, max(best_val, val_fit)),
@@ -418,31 +621,17 @@ def fit_policy(train_by_asset, budget=300, seed=42, val_by_asset=None):
 def gate_policy(test_by_asset, params):
     """Policy against today's constants on TEST: one-sided Wilcoxon over
     per-asset deltas in whatever the active objective scores.
-
-    Both arms are walked ONCE per asset and scored on the same sides, so the
-    delta isolates the multipliers and nothing else, and both are read through
-    the same `score` key so the gate cannot be run in one unit against a floor
-    derived in another.
     """
     from scipy.stats import wilcoxon
 
     base = baseline_params()
-    floor = adopt_floor()
-    per_asset, deltas, unscorable = {}, [], []
+    per_asset, deltas, ref_scores, unscorable = {}, [], [], []
+    wr_b, wr_c, mr_b, mr_c, dd_b, dd_c = [], [], [], [], [], []
     for asset, s in test_by_asset.items():
-        sides, actions = walk_for(s)
-        cand = eval_levels(s, params, sides, actions)["score"]
-        ref = eval_baseline(s, sides=sides, params=base, actions=actions)["score"]
-        # A single non-finite delta takes the whole verdict with it: np.mean
-        # returns nan, every comparison against the floor is then False, and the
-        # run reports HOLD as though it had measured something. Seen 2026-08-22
-        # on a 316-asset fit - AZN alone read +nan, because one of its bars has
-        # high = low = 0 and a trade priced off it returns inf.
-        #
-        # UNRELIABLE_SCORE is the other way a pair says nothing: score_strategy
-        # returns it below min_trades, so an asset the policy barely trades
-        # would otherwise contribute a delta of hundreds of points in whichever
-        # direction happened to cross the threshold.
+        sides, actions = s.get("_walk") or walk_for(s)
+        cand_res = eval_levels(s, params, sides, actions)
+        ref_res = eval_baseline(s, sides=sides, params=base, actions=actions)
+        cand, ref = cand_res["score"], ref_res["score"]
         d = cand - ref
         if (not np.isfinite(d) or cand == UNRELIABLE_SCORE
                 or ref == UNRELIABLE_SCORE):
@@ -450,6 +639,17 @@ def gate_policy(test_by_asset, params):
             continue
         per_asset[asset] = round(d, 6)
         deltas.append(d)
+        ref_scores.append(ref)
+        if "win_rate" in cand_res and "win_rate" in ref_res:
+            wr_b.append(ref_res["win_rate"])
+            wr_c.append(cand_res["win_rate"])
+        if "mean_ret" in cand_res and "mean_ret" in ref_res:
+            mr_b.append(ref_res["mean_ret"])
+            mr_c.append(cand_res["mean_ret"])
+        if "max_dd" in cand_res and "max_dd" in ref_res:
+            dd_b.append(ref_res["max_dd"])
+            dd_c.append(cand_res["max_dd"])
+    floor = adopt_floor(ref_scores=ref_scores)
     n = len(deltas)
     if n >= 8 and any(abs(d) > 1e-12 for d in deltas):
         try:
@@ -461,9 +661,19 @@ def gate_policy(test_by_asset, params):
     mean_d = float(np.mean(deltas)) if deltas else 0.0
     verdict = ("ADOPT" if (n >= 8 and p < 0.05 and mean_d > floor)
                else "HOLD")
-    return {"verdict": verdict, "p": p, "mean_d": mean_d, "n": n,
-            "floor": floor, "objective": OBJECTIVE, "per_asset": per_asset,
-            "n_unscorable": len(unscorable), "unscorable": unscorable}
+    out = {"verdict": verdict, "p": p, "mean_d": mean_d, "n": n,
+           "floor": floor, "objective": OBJECTIVE, "per_asset": per_asset,
+           "n_unscorable": len(unscorable), "unscorable": unscorable}
+    if wr_c:
+        out["metrics"] = {
+            "win_rate_base": round(float(np.mean(wr_b)), 3),
+            "win_rate_cand": round(float(np.mean(wr_c)), 3),
+            "mean_ret_base": round(float(np.mean(mr_b)), 6),
+            "mean_ret_cand": round(float(np.mean(mr_c)), 6),
+            "max_dd_base": round(float(np.mean(dd_b)), 3),
+            "max_dd_cand": round(float(np.mean(dd_c)), 3),
+        }
+    return out
 
 
 REPORT_PATH = os.path.join(BASE, "_levels_report.txt")
@@ -488,14 +698,21 @@ def report_lines(params, gate, meta=None):
            "  objective  %s" % gate.get("objective", OBJECTIVE),
            "", "PARAMETERS            baseline      fitted"]
     for name, _lo, _hi, _i in PARAM_SPECS:
-        out.append("  %-18s %+9.3f   %+9.3f"
-                   % (name, base.get(name, DEFAULT_PARAMS[name]),
-                      params.get(name, DEFAULT_PARAMS[name])))
+        bv = base.get(name, DEFAULT_PARAMS[name])
+        pv = params.get(name, DEFAULT_PARAMS[name])
+        bs = "     None" if bv is None else ("%+9.3f" % bv)
+        ps = "     None" if pv is None else ("%+9.3f" % pv)
+        out.append("  %-18s %s   %s" % (name, bs, ps))
     out += ["", "GATE (held-out slice, against the policy that is live)",
             "  verdict    %s" % gate["verdict"],
             "  mean_d     %+.6f   (floor %+.6f)" % (gate["mean_d"], gate["floor"]),
             "  p          %.4f" % gate["p"],
             "  assets     %d" % gate["n"]]
+    if gate.get("metrics"):
+        m = gate["metrics"]
+        out += ["  win_rate   %.2f%% -> %.2f%%" % (m["win_rate_base"], m["win_rate_cand"]),
+                "  net/trade  %+.3f%% -> %+.3f%%" % (m["mean_ret_base"] * 100, m["mean_ret_cand"] * 100),
+                "  max_dd     %.2f%% -> %.2f%%" % (m["max_dd_base"], m["max_dd_cand"])]
     if gate.get("n_unscorable"):
         # Named, never just subtracted from the count: an asset whose delta is
         # not a number is a data fault to go and look at, not a rounding detail.
@@ -562,17 +779,47 @@ def save_policy(params, gate, path=None):
                        for n, _l, _h, _i in PARAM_SPECS},
             "adopted": datetime.now().isoformat(timespec="seconds"),
             "gate": gate, "baseline": baseline_params()}
+    if gate.get("qualified_assets"):
+        body["qualified_assets"] = list(gate["qualified_assets"])
     with open(path or POLICY_PATH, "w", encoding="utf-8") as fh:
         json.dump(body, fh, ensure_ascii=False, indent=2)
     return path or POLICY_PATH
+
+
+_WORKER_ENG = None
+
+
+def _init_series_worker():
+    global _WORKER_ENG
+    from sqlalchemy import create_engine
+
+    from core import features
+    _WORKER_ENG = create_engine(f"sqlite:///{os.path.join(BASE, 'market.db')}")
+    try:
+        features.cache_shared_reads()
+    except Exception:
+        pass
+
+
+def _build_split_one(asset):
+    s = build_asset_series(asset, engine=_WORKER_ENG)
+    if s is None:
+        return asset, None
+    tr, va, te = split_series(s)
+    for part in (tr, va, te):
+        price_atr(part)
+        part["_walk"] = walk_for(part)
+    return asset, (tr, va, te)
 
 
 def main():
     global OBJECTIVE
     ap = argparse.ArgumentParser(description="fit and gate the levels policy")
     ap.add_argument("--assets", default="")
-    ap.add_argument("--budget", type=int, default=300)
+    ap.add_argument("--budget", type=int, default=120)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--jobs", type=int, default=8)
+    ap.add_argument("--series-cache", default="")
     ap.add_argument("--objective", choices=OBJECTIVES, default=OBJECTIVE,
                     help="equity: one trade per ENTER, scored on the curve it "
                          "makes (default). rate: a level every bar, scored as "
@@ -585,12 +832,27 @@ def main():
     names = ([a.strip().upper() for a in args.assets.split(",") if a.strip()]
              or list(FULL_ASSET_MAP))
     train, val, test = {}, {}, {}
-    for asset in names:
-        series = build_asset_series(asset)
-        if series is None:
-            continue
-        tr, va, te = split_series(series)
-        train[asset], val[asset], test[asset] = tr, va, te
+    if args.series_cache and os.path.exists(args.series_cache):
+        import pickle
+        with open(args.series_cache, "rb") as fh:
+            cached_map = pickle.load(fh)
+        for asset in names:
+            if asset in cached_map:
+                tr, va, te = cached_map[asset]
+                train[asset], val[asset], test[asset] = tr, va, te
+    elif args.jobs > 1 and len(names) > 8:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(max_workers=args.jobs, initializer=_init_series_worker) as ex:
+            for asset, got in ex.map(_build_split_one, names, chunksize=6):
+                if got is not None:
+                    train[asset], val[asset], test[asset] = got
+    else:
+        for asset in names:
+            series = build_asset_series(asset)
+            if series is None:
+                continue
+            tr, va, te = split_series(series)
+            train[asset], val[asset], test[asset] = tr, va, te
     if len(train) < 8:
         print("Only %d assets have a champion-scorable history; the gate needs "
               "8. Nothing fitted." % len(train))
@@ -600,13 +862,24 @@ def main():
           % (len(train), args.budget, OBJECTIVE))
     params = fit_policy(train, budget=args.budget, seed=args.seed,
                         val_by_asset=val)
-    gate = gate_policy(test, params)
+    if OBJECTIVE == "sniper80":
+        gate = gate_sniper80(train, val, test, params)
+    else:
+        gate = gate_policy(test, params)
     print("\n  baseline   k_entry %.3f  k_stop %.3f"
           % (DEFAULT_PARAMS["k_entry"], DEFAULT_PARAMS["k_stop"]))
-    print("  fitted     k_entry %.3f  k_stop %.3f"
-          % (params["k_entry"], params["k_stop"]))
+    print("  fitted     k_entry %.3f  k_chase %.3f  k_stop %.3f  k_tp %.3f  k_trail %.3f"
+          % (params["k_entry"],
+             params.get("k_chase") if params.get("k_chase") is not None else params["k_entry"],
+             params["k_stop"], params.get("k_tp", 0.0), params.get("k_trail", 0.0)))
     print("  gate       %s  mean_d %+.5f (floor %+.5f)  p %.4f  n %d"
           % (gate["verdict"], gate["mean_d"], gate["floor"], gate["p"], gate["n"]))
+    if gate.get("metrics"):
+        m = gate["metrics"]
+        print("  test stats WR %.2f%% -> %.2f%% | net/trade %+.3f%% -> %+.3f%% | maxDD %.2f%% -> %.2f%%"
+              % (m["win_rate_base"], m["win_rate_cand"],
+                 m["mean_ret_base"] * 100, m["mean_ret_cand"] * 100,
+                 m["max_dd_base"], m["max_dd_cand"]))
     report = save_report(params, gate,
                          {"n_fit": len(train), "budget": args.budget})
     written = save_policy(params, gate)

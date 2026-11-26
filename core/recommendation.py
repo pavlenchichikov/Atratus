@@ -179,8 +179,13 @@ def _default_levels(asset, row, segment, con=None, tail_map=None):
             except Exception:
                 taleb = None
         taleb_hi, risky = dashboard.regime_flags(asset, taleb, side=side)
+    from config import FULL_ASSET_MAP
+    from core.backtesting import COMMISSION, FOREX_COMMISSION, FOREX_SLIPPAGE, SLIPPAGE
+    is_fx = "=X" in str(FULL_ASSET_MAP.get(asset, ""))
+    lc = (FOREX_COMMISSION + FOREX_SLIPPAGE) if is_fx else (COMMISSION + SLIPPAGE)
     return levels_mod.levels(track_record.ohlc_series(asset, days=60, con=con), side,
-                             segment=segment, taleb_hi=taleb_hi, risky=risky)
+                             segment=segment, taleb_hi=taleb_hi, risky=risky,
+                             asset=asset, leg_cost=lc)
 
 
 def _journal(con):

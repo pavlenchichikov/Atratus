@@ -674,9 +674,16 @@ def _ensure_level_table(cur):
             exit_price REAL,
             exit_reason TEXT,
             bars_held INTEGER,
-            ret_net REAL
+            ret_net REAL,
+            target REAL,
+            policy_json TEXT
         )
     """)
+    cols = {r[1] for r in cur.execute("PRAGMA table_info(level_log)").fetchall()}
+    if "target" not in cols:
+        cur.execute("ALTER TABLE level_log ADD COLUMN target REAL")
+    if "policy_json" not in cols:
+        cur.execute("ALTER TABLE level_log ADD COLUMN policy_json TEXT")
     cur.execute("CREATE INDEX IF NOT EXISTS ix_level_log_asset_date "
                 "ON level_log (asset, date)")
 
@@ -693,26 +700,35 @@ def _issued_levels(asset, signal):
         segs = positions_mod.build_positions(list(reversed(track)))["segments"]
         if segs and segs[-1]["open"]:
             segment = segs[-1]
+    from config import FULL_ASSET_MAP
     from core import dashboard
+    from core.backtesting import COMMISSION, FOREX_COMMISSION, FOREX_SLIPPAGE, SLIPPAGE
 
     taleb_hi, risky = dashboard.regime_flags(asset)
-    return levels_mod.levels(track_record.ohlc_series(asset, days=60), signal,
-                             segment=segment, taleb_hi=taleb_hi, risky=risky)
+    is_fx = "=X" in str(FULL_ASSET_MAP.get(asset, ""))
+    leg_cost = (FOREX_COMMISSION + FOREX_SLIPPAGE) if is_fx else (COMMISSION + SLIPPAGE)
+    out = levels_mod.levels(track_record.ohlc_series(asset, days=60), signal,
+                            segment=segment, taleb_hi=taleb_hi, risky=risky,
+                            asset=asset, leg_cost=leg_cost)
+    pol = levels_mod.effective_policy(levels_mod.load_policy(),
+                                      taleb_hi=taleb_hi, risky=risky)
+    pol_clean = {k: v for k, v in pol.items() if k != "qualified"}
+    if pol.get("qualified"):
+        pol_clean["sniper80"] = True
+    if pol["has_chase"] or pol["k_tp"] > 0 or pol["k_trail"] > 0 or pol["k_be"] > 0 or pol.get("qualified"):
+        out["_policy"] = pol_clean
+    return out
 
 
 def log_levels(asset, signal, date=None, row=None):
-    """Record the levels issued for `asset` today. One row per asset per day.
+    """Record the levels issued for `asset` today. One row per asset per day."""
+    import json as _json
 
-    Same guards as log_prediction and for the same reasons: a day with no real
-    bar for this asset can never be reconciled, and a second call on one day
-    must not create a second row. Only an actionable row is stored - WAIT has no
-    side, so it has no entry zone and no stop, and a row of nulls would only
-    dilute the outcome table.
-    """
     today = str(date)[:10] if date is not None else datetime.utcnow().strftime("%Y-%m-%d")
     lv = row if row is not None else _issued_levels(asset, signal)
     if not lv or lv.get("status") != "ok":
         return False
+    pol_str = _json.dumps(lv["_policy"]) if lv.get("_policy") else None
     with _conn() as con:
         cur = con.cursor()
         _ensure_level_table(cur)
@@ -725,10 +741,11 @@ def log_levels(asset, signal, date=None, row=None):
             """INSERT INTO level_log
                (date, asset, signal, close, atr, entry_low, entry_high, stop,
                 trailing, entered, entry_date, entry_price, exit_date,
-                exit_price, exit_reason, bars_held, ret_net)
-               VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)""",
+                exit_price, exit_reason, bars_held, ret_net, target, policy_json)
+               VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,?,?)""",
             (today, asset, signal, lv["close"], lv["atr"], lv["entry_low"],
-             lv["entry_high"], lv["stop"], 1 if lv["trailing"] else 0))
+             lv["entry_high"], lv["stop"], 1 if lv["trailing"] else 0,
+             lv.get("target"), pol_str))
         con.commit()
     return True
 
@@ -775,12 +792,14 @@ def _shown_signals(cur, asset):
     return out
 
 
-def _resolve_level_row(row, df, shown, leg_cost):
+def _resolve_level_row(row, df, shown, leg_cost, extra=None):
     """Adapter: one level_log row plus this asset's bars -> core.levels.resolve_trade.
 
     The rule itself lives in core/levels.py so the fitter in train_levels.py
     optimises exactly what this journal scores.
     """
+    import json as _json
+
     from core.levels import resolve_trade
 
     date_str, signal, entry_low, entry_high, stop = row
@@ -794,15 +813,34 @@ def _resolve_level_row(row, df, shown, leg_cost):
         return None
     bars = list(zip(after["open"], after["high"], after["low"], after["close"]))
     days = [d.strftime("%Y-%m-%d") for d in after.index]
-    # The side in force on each later bar. A day with no logged prediction is
-    # not a flip: absence of a row is absence of an instruction, and treating it
-    # as one would close trades on days the pipeline simply did not run.
     sides = []
     for day in days:
         sig = shown.get(day)
         sides.append(side if sig is None else
                      (1 if sig == "BUY" else -1 if sig == "SELL" else 0))
-    out = resolve_trade(side, entry_low, entry_high, stop, bars, sides, leg_cost)
+    kw = {}
+    if extra:
+        atr_val, target_val, pol_json = extra
+        if target_val is not None:
+            kw["target"] = float(target_val)
+        if atr_val is not None:
+            kw["atr"] = float(atr_val)
+        if pol_json:
+            try:
+                pol = _json.loads(pol_json) if isinstance(pol_json, str) else pol_json
+                kw.update(
+                    k_stop=pol.get("k_stop"),
+                    k_tp=float(pol.get("k_tp") or 0.0),
+                    k_trail=float(pol.get("k_trail") or 0.0),
+                    k_trail_arm=float(pol.get("k_trail_arm") or 0.0),
+                    k_be=float(pol.get("k_be") or 0.0),
+                    max_wait=int(pol.get("max_wait") or 60),
+                    anchor_entry=bool(pol.get("has_chase")),
+                    min_hold_bars=int(pol.get("min_hold_bars") or 1),
+                )
+            except Exception:
+                pass
+    out = resolve_trade(side, entry_low, entry_high, stop, bars, sides, leg_cost, **kw)
     if out is None:
         return None
     if out.get("entered"):
@@ -1055,34 +1093,51 @@ def level_summary(days=None):
     Everything is None when nothing has resolved yet, which is the truthful
     answer on a young journal rather than a zero that reads as a flat result.
     """
+    from core import levels as levels_mod
+    ev = levels_mod.policy_evidence()
+    sniper_active = bool(ev and ev.get("objective") == "sniper80")
     with _conn() as con:
         cur = con.cursor()
         _ensure_level_table(cur)
-        where, args = "", []
+        clauses, args = [], []
         if days:
             cutoff = (datetime.utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
-            where, args = " WHERE date >= ?", [cutoff]
+            clauses.append("date >= ?")
+            args.append(cutoff)
+        if sniper_active:
+            clauses.append("policy_json LIKE '%\"sniper80\": true%'")
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         row = cur.execute(
             "SELECT COUNT(*), "
             "       SUM(exit_reason IS NOT NULL), "
             "       SUM(entered = 1), "
             "       SUM(exit_reason = 'stop'), "
+            "       SUM(exit_reason = 'tp'), "
             "       SUM(exit_reason = 'signal'), "
             "       SUM(exit_reason = 'no_entry'), "
             "       AVG(CASE WHEN entered = 1 THEN ret_net END), "
             "       SUM(CASE WHEN entered = 1 AND ret_net > 0 THEN 1 ELSE 0 END), "
             "       MIN(date), MAX(date) "
             "FROM level_log" + where, args).fetchone()
-        issued, resolved, entered, stopped, flipped, no_entry, avg_ret, wins, d0, d1 = row
+        issued, resolved, entered, stopped, targets, flipped, no_entry, avg_ret, wins, d0, d1 = row
     entered = entered or 0
-    return {
+    out_sum = {
         "issued": issued or 0, "resolved": resolved or 0, "entered": entered,
         "pending": (issued or 0) - (resolved or 0),
-        "stopped": stopped or 0, "flipped": flipped or 0, "no_entry": no_entry or 0,
+        "stopped": stopped or 0, "targets": targets or 0,
+        "flipped": flipped or 0, "no_entry": no_entry or 0,
         "avg_ret": float(avg_ret) if avg_ret is not None else None,
         "win_pct": (100.0 * (wins or 0) / entered) if entered else None,
         "first": d0, "last": d1,
     }
+    if sniper_active and ev:
+        out_sum.update(
+            sniper_wr=ev.get("test_win_rate"),
+            sniper_ret=ev.get("test_mean_ret"),
+            sniper_trades=ev.get("test_trades"),
+            sniper_assets=ev.get("n_qualified"),
+        )
+    return out_sum
 
 
 def level_summary_lines(s=None):
@@ -1099,10 +1154,11 @@ def level_summary_lines(s=None):
         out.append("Nothing has resolved yet, so there is no outcome to report. "
                    "A trade resolves when the stop is hit or the signal turns away.")
         return out
+    tp_part = (", %d at target" % s["targets"]) if s.get("targets") else ""
     out += ["Filled   : %d of %d resolved (%d never reached the entry zone)"
             % (s["entered"], s["resolved"], s["no_entry"]),
-            "Exits    : %d on the stop, %d on the signal turning"
-            % (s["stopped"], s["flipped"])]
+            "Exits    : %d on the stop%s, %d on the signal turning"
+            % (s["stopped"], tp_part, s["flipped"])]
     if s["entered"]:
         out += ["Net/trade: %+.4f  (both legs charged)" % s["avg_ret"],
                 "Winners  : %.1f%% of filled trades" % s["win_pct"]]
@@ -1111,9 +1167,17 @@ def level_summary_lines(s=None):
 
 def update_level_outcomes():
     """Score every issued level that has since resolved. Idempotent."""
-    from core.backtesting import COMMISSION, SLIPPAGE
+    from config import FULL_ASSET_MAP
+    from core.backtesting import (
+        COMMISSION,
+        FOREX_COMMISSION,
+        FOREX_SLIPPAGE,
+        SLIPPAGE,
+    )
 
-    leg_cost = COMMISSION + SLIPPAGE
+    leg_std = COMMISSION + SLIPPAGE
+    leg_fx = FOREX_COMMISSION + FOREX_SLIPPAGE
+    fx_assets = {k for k, v in FULL_ASSET_MAP.items() if "=X" in str(v)}
     cache, shown_cache = {}, {}
     resolved = 0
     with _conn() as con:
@@ -1122,21 +1186,12 @@ def update_level_outcomes():
         _ensure_table(cur)
         rows = cur.execute(
             "SELECT rowid, date, asset, signal, entry_low, entry_high, stop, "
-            "trailing FROM level_log WHERE exit_reason IS NULL").fetchall()
+            "trailing, atr, target, policy_json "
+            "FROM level_log WHERE exit_reason IS NULL").fetchall()
         pending = len(rows)
         skipped = 0
-        for rowid, date_str, asset, signal, lo, hi, stop, trailing in rows:
-            # A trailing row is not a setup. Its stop belongs to a position
-            # opened days ago at a different price and has since ratcheted to
-            # sit close to today's close - that is what a trailing stop is FOR.
-            # Replaying it as "enter at the zone edge today, exit at that stop"
-            # invents a trade nobody could take, with a stop a fraction of the
-            # width the policy asks for. Measured 2026-08-22 on the first twelve
-            # resolutions: all twelve were trailing rows, median distance from
-            # entry to stop 0.56 ATR against the 2.99 the policy specifies, and
-            # all twelve "lost" on bar one. The fitter scores fresh setups, so
-            # the journal must score fresh setups, or the two numbers are not
-            # the same number.
+        for (rowid, date_str, asset, signal, lo, hi, stop,
+             trailing, atr_val, target_val, pol_json) in rows:
             if trailing:
                 cur.execute(
                     "UPDATE level_log SET exit_reason=? WHERE rowid=?",
@@ -1145,9 +1200,11 @@ def update_level_outcomes():
                 continue
             if asset not in shown_cache:
                 shown_cache[asset] = _shown_signals(cur, asset)
-            out = _resolve_level_row((date_str, signal, lo, hi, stop),
-                                     _load_ohlc(asset, cache), shown_cache[asset],
-                                     leg_cost)
+            leg_cost = leg_fx if asset in fx_assets else leg_std
+            out = _resolve_level_row(
+                (date_str, signal, lo, hi, stop),
+                _load_ohlc(asset, cache), shown_cache[asset], leg_cost,
+                extra=(atr_val, target_val, pol_json))
             if out is None:
                 continue
             cur.execute(
@@ -1624,14 +1681,11 @@ def accuracy_by_asset(db_path=None):
 
 
 def level_outcomes(db_path=None):
-    """The per-trade rows behind the resolved levels, newest first.
-
-    Counts belong to level_summary, the one place "resolved" (exit_reason IS
-    NOT NULL) and "entered" are defined. This returns only what
-    level_summary does not carry: the row list itself. An aggregate here
-    under the same names but a different WHERE clause (ret_net IS NOT NULL)
-    is a second, disagreeing definition of "resolved" on the same page.
-    """
+    """The per-trade rows behind the resolved levels, newest first."""
+    from core import levels as levels_mod
+    ev = levels_mod.policy_evidence()
+    sniper_clause = (" AND policy_json LIKE '%\"sniper80\": true%'"
+                     if (ev and ev.get("objective") == "sniper80") else "")
     try:
         con = sqlite3.connect("file:%s?mode=ro" % (db_path or DB_PATH), uri=True)
     except sqlite3.Error:
@@ -1639,8 +1693,8 @@ def level_outcomes(db_path=None):
     try:
         rows = con.execute(
             "SELECT date, asset, signal, exit_reason, bars_held, ret_net "
-            "FROM level_log WHERE ret_net IS NOT NULL "
-            "ORDER BY date DESC").fetchall()
+            "FROM level_log WHERE ret_net IS NOT NULL" + sniper_clause +
+            " ORDER BY date DESC").fetchall()
     except sqlite3.Error:
         return {"rows": []}
     finally:

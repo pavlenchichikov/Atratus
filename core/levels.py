@@ -41,11 +41,16 @@ POLICY_PATH = os.path.join(
 # so fitted policies match live serving.
 TALEB_HI = 0.80
 
-# The policy's genes. The four deltas default to zero, so a policy that carries
-# only k_entry and k_stop behaves exactly like one that never heard of regimes,
-# and the regime-conditioned form has the flat form as its own baseline.
+# The policy's genes. All deltas and lifecycle extensions default to neutral
+# values, so a policy that carries only k_entry and k_stop (or an unfitted
+# install) behaves identically to the classic symmetric constants.
 POLICY_DEFAULTS = {
     "k_entry": K_ENTRY, "k_stop": K_STOP,
+    "k_chase": None,
+    "k_tp": 0.0, "k_trail": 0.0, "k_trail_arm": 0.0, "k_be": 0.0,
+    "max_wait": 60,
+    "min_hold_bars": 1,
+    "min_atr_cost": 0.0,
     "d_entry_hi_taleb": 0.0, "d_entry_risky": 0.0,
     "d_stop_hi_taleb": 0.0, "d_stop_risky": 0.0,
 }
@@ -70,6 +75,31 @@ def effective_multipliers(params, taleb_hi=False, risky=False):
         k_entry += p["d_entry_risky"]
         k_stop += p["d_stop_risky"]
     return max(0.01, float(k_entry)), max(0.01, float(k_stop))
+
+
+def effective_policy(params, taleb_hi=False, risky=False):
+    """Full resolved trade-lifecycle policy for one bar's regime."""
+    k_entry, k_stop = effective_multipliers(params, taleb_hi=taleb_hi, risky=risky)
+    p = dict(POLICY_DEFAULTS)
+    p.update(params or {})
+    de = ((float(p.get("d_entry_hi_taleb") or 0.0) if taleb_hi else 0.0)
+          + (float(p.get("d_entry_risky") or 0.0) if risky else 0.0))
+    has_chase = p.get("k_chase") is not None
+    k_chase = (float(p["k_chase"]) + de) if has_chase else k_entry
+    return {
+        "k_entry": k_entry,
+        "k_chase": k_chase,
+        "has_chase": has_chase,
+        "k_stop": k_stop,
+        "k_tp": max(0.0, float(p.get("k_tp") or 0.0)),
+        "k_trail": max(0.0, float(p.get("k_trail") or 0.0)),
+        "k_trail_arm": max(0.0, float(p.get("k_trail_arm") or 0.0)),
+        "k_be": max(0.0, float(p.get("k_be") or 0.0)),
+        "max_wait": max(1, round(float(p.get("max_wait") or 60))),
+        "min_hold_bars": max(1, round(float(p.get("min_hold_bars") or 1))),
+        "min_atr_cost": max(0.0, float(p.get("min_atr_cost") or 0.0)),
+        "qualified": p.get("_qualified"),
+    }
 
 
 def _side(signal):
@@ -238,13 +268,21 @@ def atr_abs(bars, period=ATR_PERIOD):
     return atr_series(bars, period)[-1]
 
 
-def _trailing_stop(bars, atrs, segment, side, k_stop):
-    """The best stop over an open segment: for a long, the highest
-    close - k_stop * atr seen since entry (mirrored for a short). Derived from
-    bar history, so nothing has to be persisted between runs."""
+def _trailing_stop(bars, atrs, segment, side, k_stop, k_trail=0.0,
+                   k_trail_arm=0.0, k_be=0.0):
+    """The best stop over an open segment, derived causally from bar history.
+
+    When k_trail and k_be are zero (unfitted fallback), ratchets close - k_stop * atr
+    from the entry bar onward. When an armed trail or breakeven gene is active,
+    starts at entry_ref - side * k_stop * atr and ratchets only once the favorable
+    close excursion reaches k_be / k_trail_arm ATRs, matching resolve_trade().
+    """
     start, end = segment.get("start_date"), segment.get("end_date")
     best = None
+    entry_ref = segment.get("entry_price")
+    best_cl = None
     seen = False
+    armed_mode = (k_trail > 0.0) or (k_be > 0.0)
     for bar, atr in zip(bars, atrs):
         date = bar["date"]
         if start and date < start:
@@ -254,13 +292,30 @@ def _trailing_stop(bars, atrs, segment, side, k_stop):
         if atr is None or atr <= 0:
             continue
         seen = True
-        level = bar["close"] - side * k_stop * atr
+        cl = bar["close"]
+        if not armed_mode:
+            level = cl - side * k_stop * atr
+            if best is None:
+                best = level
+            elif side > 0:
+                best = max(best, level)
+            else:
+                best = min(best, level)
+            continue
+        if entry_ref is None:
+            entry_ref = cl
         if best is None:
-            best = level
-        elif side > 0:
-            best = max(best, level)
-        else:
-            best = min(best, level)
+            best = entry_ref - side * k_stop * atr
+            best_cl = cl
+            continue
+        best_cl = max(best_cl, cl) if side > 0 else min(best_cl, cl)
+        fav = side * (best_cl - entry_ref)
+        if k_be > 0.0 and fav >= k_be * atr:
+            be_lvl = entry_ref * (1.0 + side * 0.0055)
+            best = max(best, be_lvl) if side > 0 else min(best, be_lvl)
+        if k_trail > 0.0 and fav >= k_trail_arm * atr:
+            tr_lvl = best_cl - side * k_trail * atr
+            best = max(best, tr_lvl) if side > 0 else min(best, tr_lvl)
     return best if seen else None
 
 
@@ -277,9 +332,21 @@ def load_policy(path=None):
     path = path or POLICY_PATH
     try:
         with open(path, encoding="utf-8") as fh:
-            stored = (json.load(fh) or {}).get("params") or {}
+            body = json.load(fh) or {}
+        stored = body.get("params") or {}
         params = dict(POLICY_DEFAULTS)
-        params.update({k: float(stored[k]) for k in POLICY_DEFAULTS if k in stored})
+        for k in POLICY_DEFAULTS:
+            if k not in stored:
+                continue
+            if stored[k] is None:
+                params[k] = None
+            elif k in ("max_wait", "min_hold_bars"):
+                params[k] = round(float(stored[k]))
+            else:
+                params[k] = float(stored[k])
+        q_assets = body.get("qualified_assets")
+        if isinstance(q_assets, list) and q_assets:
+            params["_qualified"] = {str(a).upper() for a in q_assets}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
     if params["k_entry"] <= 0 or params["k_stop"] <= 0:
@@ -288,13 +355,7 @@ def load_policy(path=None):
 
 
 def policy_evidence(path=None):
-    """What a reader needs to know about the levels on screen, or None.
-
-    Levels change silently otherwise: a fitted policy moves every entry zone and
-    every stop in the product with nothing saying so, which is the shape of
-    change that cannot be checked. Returns the adoption date and the held-out
-    evidence the fit was accepted on.
-    """
+    """What a reader needs to know about the levels on screen, or None."""
     import json
 
     path = path or POLICY_PATH
@@ -302,8 +363,19 @@ def policy_evidence(path=None):
         with open(path, encoding="utf-8") as fh:
             body = json.load(fh) or {}
         gate = body.get("gate") or {}
-        return {"adopted": body.get("adopted"), "p": gate.get("p"),
-                "n": gate.get("n"), "mean_d": gate.get("mean_d")}
+        metrics = gate.get("metrics") or {}
+        q_assets = body.get("qualified_assets") or []
+        return {
+            "adopted": body.get("adopted"),
+            "p": gate.get("p"),
+            "n": gate.get("n"),
+            "mean_d": gate.get("mean_d"),
+            "objective": gate.get("objective"),
+            "test_win_rate": metrics.get("win_rate_cand"),
+            "test_mean_ret": metrics.get("mean_ret_cand"),
+            "test_trades": gate.get("test_trades"),
+            "n_qualified": len(q_assets),
+        }
     except (OSError, ValueError, TypeError, AttributeError):
         return None
 
@@ -366,27 +438,28 @@ def issues_levels(timing_action):
 
 
 def levels(bars, signal, segment=None, k_entry=None, k_stop=None,
-           taleb_hi=False, risky=False):
+           taleb_hi=False, risky=False, asset=None, leg_cost=None):
     """One sheet row for one asset.
 
     `bars`: oldest-first OHLC dicts with `date`, `high`, `low`, `close`.
     `signal`: the DISPLAY signal (already live-gated by track_record).
     `segment`: the open position segment from core.positions.build_positions,
     or None for a fresh setup.
-
-    Returns `side`, `close`, `atr`, `entry_low`, `entry_high`, `stop`,
-    `trailing`, `status`. Every failure is a `status`, never an exception and
-    never a silently dropped row: a sheet with a gap in it is worse than a sheet
-    that says why.
     """
     # An explicit multiplier is an experiment and always wins; otherwise the
     # adopted policy decides, resolved for THIS bar's regime.
     policy = load_policy()
-    fit_entry, fit_stop = effective_multipliers(policy, taleb_hi, risky)
-    k_entry = fit_entry if k_entry is None else k_entry
-    k_stop = fit_stop if k_stop is None else k_stop
+    pol = effective_policy(policy, taleb_hi, risky)
+    explicit = (k_entry is not None) or (k_stop is not None)
+    if k_entry is not None:
+        k_dip = k_chase = float(k_entry)
+    else:
+        k_dip = pol["k_entry"]
+        k_chase = pol["k_chase"]
+    k_stop = pol["k_stop"] if k_stop is None else float(k_stop)
     row = {"side": 0, "close": None, "atr": None, "entry_low": None,
-           "entry_high": None, "stop": None, "trailing": False, "status": "ok"}
+           "entry_high": None, "stop": None, "target": None, "rr": None,
+           "max_wait": pol["max_wait"], "trailing": False, "status": "ok"}
     side = _side(signal)
     row["side"] = side
     if side == 0:
@@ -406,11 +479,36 @@ def levels(bars, signal, segment=None, k_entry=None, k_stop=None,
         return row
     row["atr"] = atr
     close = row["close"]
-    row["entry_low"] = close - k_entry * atr
-    row["entry_high"] = close + k_entry * atr
+    is_open = bool(segment and segment.get("open"))
+    if not is_open and not explicit:
+        qual = pol.get("qualified")
+        if asset and qual and str(asset).upper() not in qual:
+            row["status"] = "unqualified_80"
+            return row
+        if pol["min_atr_cost"] > 0.0 and close > 0:
+            lc = float(leg_cost) if leg_cost is not None else 0.0025
+            if (atr / close) < pol["min_atr_cost"] * (2.0 * lc):
+                row["status"] = "low_vol_cost"
+                return row
+    if side > 0:
+        elo = close - k_dip * atr
+        ehi = close + k_chase * atr
+    else:
+        elo = close - k_chase * atr
+        ehi = close + k_dip * atr
+    if elo > ehi:
+        elo, ehi = ehi, elo
+    row["entry_low"] = elo
+    row["entry_high"] = ehi
     stop = close - side * k_stop * atr
+    if pol["k_tp"] > 0.0:
+        row["target"] = close + side * pol["k_tp"] * atr
+        row["rr"] = (pol["k_tp"] / k_stop) if k_stop > 0 else None
     if segment and segment.get("open") and segment.get("bars", 0) > 1:
-        trailed = _trailing_stop(bars, atrs, segment, side, k_stop)
+        trailed = _trailing_stop(
+            bars, atrs, segment, side, k_stop,
+            k_trail=pol["k_trail"], k_trail_arm=pol["k_trail_arm"],
+            k_be=pol["k_be"])
         if trailed is not None:
             stop = trailed
             row["trailing"] = True
@@ -471,7 +569,10 @@ def size_for(close, stop, equity, risk_per_trade, max_single_position,
     return out
 
 
-def resolve_trade(side, entry_low, entry_high, stop, bars, sides, leg_cost):
+def resolve_trade(side, entry_low, entry_high, stop, bars, sides, leg_cost,
+                  target=None, atr=None, k_stop=None, k_tp=0.0,
+                  k_trail=0.0, k_trail_arm=0.0, k_be=0.0, max_wait=60,
+                  anchor_entry=False, min_hold_bars=1):
     """What became of one issued set of levels, or None while it is undecided.
 
     ONE definition, shared by the live scorer (performance_tracker) and the
@@ -479,41 +580,65 @@ def resolve_trade(side, entry_low, entry_high, stop, bars, sides, leg_cost):
     fitter optimise a rule that the journal does not score, which is the same
     class of mistake as optimising a basis nobody checked against the target.
 
-    `bars` are the (open, high, low, close) bars AFTER the bar the levels were
-    computed from; `sides` is the signal side in force on each of those bars
-    (+1 long, -1 short, 0 flat), same length. The trade ends on the stop or on
-    the side turning away from the one it was issued for, which is what the
-    asset card tells a person to do and what core/positions.py calls a segment.
-
-    Fills are limit-order conventions taken at the WORSE edge of the zone, and a
-    gap through the stop fills at the gap, so nothing here flatters a result.
+    Fills are limit-order conventions taken at the WORSE edge of the zone, a
+    gap through the stop fills at the gap, and if a single bar touches both the
+    stop and the target, the stop wins (no intrabar lookahead optimism).
     """
     if side not in (1, -1):
         return None
     entry_price = None
     entry_index = None
+    cur_stop = stop
+    tp_price = target
+    best_cl = None
     held = 0
     for i, (op, hi, lo, cl) in enumerate(bars):
         flipped = i < len(sides) and sides[i] != side
         if entry_price is None:
+            if i >= max_wait:
+                return {"entered": 0, "exit_reason": "no_entry", "ret_net": 0.0,
+                        "bars_held": 0}
             touched = (lo <= entry_high) if side > 0 else (hi >= entry_low)
             if touched:
                 entry_price = min(op, entry_high) if side > 0 else max(op, entry_low)
                 entry_index = i
+                if anchor_entry and atr is not None and atr > 0 and k_stop is not None:
+                    cur_stop = entry_price - side * k_stop * atr
+                if k_tp > 0.0 and atr is not None and atr > 0:
+                    ref = entry_price if anchor_entry else (entry_low + entry_high) * 0.5
+                    tp_price = ref + side * k_tp * atr
+                best_cl = cl
                 continue          # costs and stops are judged from the next bar
             if flipped:
                 return {"entered": 0, "exit_reason": "no_entry", "ret_net": 0.0,
                         "bars_held": 0}
             continue
         held += 1
-        hit = (lo <= stop) if side > 0 else (hi >= stop)
-        if hit:
-            exit_price = min(op, stop) if side > 0 else max(op, stop)
+        hit_stop = (lo <= cur_stop) if side > 0 else (hi >= cur_stop)
+        hit_tp = (tp_price is not None) and (
+            (hi >= tp_price) if side > 0 else (lo <= tp_price))
+        if hit_stop:
+            exit_price = min(op, cur_stop) if side > 0 else max(op, cur_stop)
             reason = "stop"
-        elif flipped:
+        elif hit_tp:
+            exit_price = max(op, tp_price) if side > 0 else min(op, tp_price)
+            reason = "tp"
+        elif flipped and held >= min_hold_bars:
             exit_price = cl
             reason = "signal"
         else:
+            if best_cl is None:
+                best_cl = cl
+            else:
+                best_cl = max(best_cl, cl) if side > 0 else min(best_cl, cl)
+            if atr is not None and atr > 0:
+                fav = side * (best_cl - entry_price)
+                if k_be > 0.0 and fav >= k_be * atr:
+                    be_lvl = entry_price * (1.0 + side * 2.2 * leg_cost)
+                    cur_stop = max(cur_stop, be_lvl) if side > 0 else min(cur_stop, be_lvl)
+                if k_trail > 0.0 and fav >= k_trail_arm * atr:
+                    tr_lvl = best_cl - side * k_trail * atr
+                    cur_stop = max(cur_stop, tr_lvl) if side > 0 else min(cur_stop, tr_lvl)
             continue
         gross = side * (exit_price - entry_price) / entry_price
         return {"entered": 1, "entry_index": entry_index,

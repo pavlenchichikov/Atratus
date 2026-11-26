@@ -285,9 +285,13 @@
   <div class="stat fade">
     <span class="stat-label">Entry zone</span>
     <span class="stat-value">{{ "%.4g"|format(levels.entry_low) }}<span class="stat-sep">..</span>{{ "%.4g"|format(levels.entry_high) }}</span>
+    {% if ((levels.close - levels.entry_low) - (levels.entry_high - levels.close)) | abs < 1e-6 %}
     <span class="stat-sub">{{ "%.2g"|format((levels.entry_high - levels.close) / levels.atr) }} ATR either side of the close</span>
+    {% else %}
+    <span class="stat-sub">{{ "%+.2f"|format((levels.entry_low - levels.close) / levels.atr) }}..{{ "%+.2f"|format((levels.entry_high - levels.close) / levels.atr) }} ATR vs close{% if levels.get("max_wait") and levels.max_wait < 60 %} &middot; {{ levels.max_wait }}d valid{% endif %}</span>
+    {% endif %}
     {% if levels.get("fill") is not none %}<span class="stat-sub">a limit at {{ "%.4g"|format(levels.entry_low if levels.side > 0 else levels.entry_high) }} filled next day on {{ "%.0f"|format(levels.fill * 100) }}% of past days</span>{% endif %}
-    <span class="help">Where to place the entry: a limit order inside this band. The fill share: how often the next session reached the band's best edge, counting each past day in its own expected range. ATR is the average daily range of the last 14 days, so the band scales with how much this asset usually moves.</span>
+    <span class="help">Where to place the entry: a limit order inside this band, capped on the adverse side so runaway gaps are not chased.</span>
   </div>
   <div class="stat fade">
     <span class="stat-label">{{ 'Trailing stop' if levels.trailing else 'Stop' }}</span>
@@ -295,6 +299,14 @@
     <span class="stat-sub">{% if levels.trailing %}trailed to the best level since entry{% else %}{{ "%.2g"|format((levels.close - levels.stop) | abs / levels.atr) }} ATR against the position{% endif %}</span>
     <span class="help">Exit if the price reaches this level against you. Measured in ATR so it is equally far, in this asset's own terms, on a quiet and on a wild name.</span>
   </div>
+  {% if levels.get("target") is not none %}
+  <div class="stat fade">
+    <span class="stat-label">Target</span>
+    <span class="stat-value">{{ "%.4g"|format(levels.target) }}</span>
+    <span class="stat-sub">{{ "%.2g"|format((levels.target - levels.close) | abs / levels.atr) }} ATR objective{% if levels.get("rr") %} ({{ "%.1f"|format(levels.rr) }}R){% endif %}</span>
+    <span class="help">Take-profit objective scaled to this asset's ATR; stop ratchets to breakeven and trails once the move arms.</span>
+  </div>
+  {% endif %}
   <div class="stat fade">
     <span class="stat-label">Last close</span>
     <span class="stat-value">{{ "%.4g"|format(levels.close) }}</span>
@@ -336,6 +348,8 @@
     <span class="stat-value">-</span>
     <span class="stat-sub">
       {%- if not levels or levels.status == 'no_signal' %}no side while the signal is WAIT, so no entry zone and no stop
+      {%- elif levels.status == 'unqualified_80' %}filtered out by the 80%+ Sniper precision gate (asset below historical pullback-target threshold)
+      {%- elif levels.status == 'low_vol_cost' %}filtered out by the 80%+ Sniper cost guard (ATR too narrow relative to round-trip costs)
       {%- elif levels.status == 'no_bars' %}no price history loaded for this asset yet
       {%- elif levels.status == 'short_history' %}fewer than 14 bars, not enough for an ATR
       {%- elif levels.status == 'flat_atr' %}the ATR is zero here, every level would sit on the close

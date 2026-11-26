@@ -1651,11 +1651,12 @@ def levels_sheet(equity=0.0, db_path=None):
     shows percentages instead of money.
     Persisted to disk cache keyed on market.db modification time for instant startup.
     """
-    from config import MOEX_ASSETS
+    from config import FULL_ASSET_MAP, MOEX_ASSETS
     from core import fills as fills_mod
     from core import levels as levels_mod
     from core import positions as positions_mod
     from core import timing_policy, track_record
+    from core.backtesting import COMMISSION, FOREX_COMMISSION, FOREX_SLIPPAGE, SLIPPAGE
     from risk_manager import RISK_CONFIG, RiskManager
 
     path = db_path or track_record.DB_PATH
@@ -1725,8 +1726,13 @@ def levels_sheet(equity=0.0, db_path=None):
             segment = filled
             held = filled["bars"]
         taleb_hi, risky = regime_flags(asset)
+        is_fx = "=X" in str(FULL_ASSET_MAP.get(asset, ""))
+        leg_cost = (FOREX_COMMISSION + FOREX_SLIPPAGE) if is_fx else (COMMISSION + SLIPPAGE)
         lv = levels_mod.levels(bars, side, segment=segment,
-                               taleb_hi=taleb_hi, risky=risky)
+                               taleb_hi=taleb_hi, risky=risky,
+                               asset=asset, leg_cost=leg_cost)
+        if lv["status"] in ("unqualified_80", "low_vol_cost"):
+            continue
         if lv["status"] == "ok" and lv.get("side"):
             lv["fill"] = levels_mod.fill_chance(
                 history, lv["side"], lv["entry_low"] if lv["side"] > 0 else lv["entry_high"],

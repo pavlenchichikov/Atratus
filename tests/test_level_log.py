@@ -232,3 +232,29 @@ def test_an_issue_that_never_filled_is_not_counted_as_a_losing_trade(tmp_path, m
     assert s["win_pct"] == pytest.approx(50.0)      # not 33.3 over all three
     text = " ".join(pt.level_summary_lines(s))
     assert "-0.0100" in text and "50.0%" in text
+
+
+def test_target_exit_stop_tiebreak_and_max_wait():
+    from core.levels import resolve_trade
+    # 1. Target hit cleanly
+    bars_tp = [(100.0, 100.5, 99.5, 100.0), (101.0, 106.5, 100.5, 105.0)]
+    out_tp = resolve_trade(1, 99.0, 100.4, 96.0, bars_tp, [1, 1], LEG,
+                           target=106.0, atr=2.0, k_stop=2.0, k_tp=3.0,
+                           anchor_entry=True)
+    assert out_tp["entered"] == 1 and out_tp["exit_reason"] == "tp"
+    assert out_tp["exit_price"] == pytest.approx(106.0)
+
+    # 2. Same-bar stop + target tie-break: stop must win conservatively
+    bars_both = [(100.0, 100.5, 99.5, 100.0), (100.0, 108.0, 95.0, 102.0)]
+    out_both = resolve_trade(1, 99.0, 100.4, 96.0, bars_both, [1, 1], LEG,
+                             target=106.0, atr=2.0, k_stop=2.0, k_tp=3.0,
+                             anchor_entry=True)
+    assert out_both["exit_reason"] == "stop"
+    assert out_both["exit_price"] == pytest.approx(96.0)
+
+    # 3. max_wait expires stale limit setup before late touch
+    bars_late = [(103.0, 104.0, 102.0, 103.0), (103.0, 104.0, 102.0, 103.0),
+                 (100.0, 101.0, 99.0, 100.0)]
+    out_exp = resolve_trade(1, 99.0, 100.4, 96.0, bars_late, [1, 1, 1], LEG,
+                            max_wait=2)
+    assert out_exp["entered"] == 0 and out_exp["exit_reason"] == "no_entry"

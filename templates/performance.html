@@ -190,8 +190,16 @@
     card actually did. A trade fills at the worse edge of its zone and ends on the stop
     or on the signal turning away, both legs charged. Returns are over FILLED trades:
     an issue that never reached its zone is not a losing trade, it is no trade.</p>
+  {% if levels.get("sniper_wr") %}
+  <p class="mono" style="padding: 0 16px;">
+    <b>Sniper 80%+ benchmark (held-out TEST):</b>
+    <b class="t-buy">{{ "%.2f"|format(levels.sniper_wr) }}%</b> winners &middot;
+    <b class="t-buy">{{ "%+.2f"|format((levels.sniper_ret or 0) * 100) }}%</b> net/trade &middot;
+    {{ levels.sniper_trades or 0 }} trades across {{ levels.sniper_assets or 0 }} qualified assets
+  </p>
+  {% endif %}
   {% if not levels.issued %}
-  <p class="empty">No levels issued yet - predict.py writes one row per actionable asset per day.</p>
+  <p class="empty">No live Sniper 80%+ levels issued yet - predict.py writes one row per qualified setup.</p>
   {% elif not levels.resolved %}
   <div class="statgrid">
     <div class="stat"><span class="stat-label">Issued</span>
@@ -212,6 +220,7 @@
       <span class="stat-value mono {% if levels.avg_ret is not none %}{{ 't-buy' if levels.avg_ret > 0 else 't-sell' }}{% endif %}">{% if levels.avg_ret is not none %}{{ "%+.2f%%"|format(levels.avg_ret * 100) }}{% else %}-{% endif %}</span></div>
   </div>
   <p class="mono" style="padding: 0 16px;">Exits: {{ levels.stopped }} on the stop
+    {% if levels.get("targets") %}&middot; {{ levels.targets }} at target{% endif %}
     &middot; {{ levels.flipped }} on the signal turning
     &middot; {{ levels.no_entry }} never filled
     {% if levels.pending %}&middot; <span class="dim">{{ levels.pending }} still open</span>{% endif %}</p>

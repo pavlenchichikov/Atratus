@@ -1622,10 +1622,14 @@ def asset_page(request: Request, name: str):
     history = track_record.ohlc_series(name, days=500)
     bars60 = history[-60:]
     acting_signal = "BUY" if acting_side > 0 else ("SELL" if acting_side < 0 else "WAIT")
+    is_fx_asset = "=X" in str(FULL_ASSET_MAP.get(name, ""))
+    from core.backtesting import COMMISSION, FOREX_COMMISSION, FOREX_SLIPPAGE, SLIPPAGE
+    asset_leg_cost = (FOREX_COMMISSION + FOREX_SLIPPAGE) if is_fx_asset else (COMMISSION + SLIPPAGE)
     asset_levels = levels_mod.levels(
         bars60,
         acting_signal,
-        segment=open_segment, taleb_hi=taleb_hi, risky=risky)
+        segment=open_segment, taleb_hi=taleb_hi, risky=risky,
+        asset=name, leg_cost=asset_leg_cost)
     moex = name in MOEX_ASSETS
     analyst_all = _analyst_judgments(name)
     horizons = {1, 5, 20} | {j.get("horizon") or 1 for j in analyst_all}

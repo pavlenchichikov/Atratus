@@ -428,7 +428,7 @@ def _prove_patterns(rows, alpha, routes=True, vol_first_half=False):
 
 def _apply_own_precision_floor(own):
     """On full-universe scans, require per-asset own signals marked proven to clear
-    strict whole and holdout accuracy floors rather than passing near-zero-cost 51-53% bars."""
+    high-precision (>=72% whole, >=70% holdout) directional floors."""
     for r in own:
         if not r.get("proven"):
             continue
@@ -436,8 +436,8 @@ def _apply_own_precision_floor(own):
         bar_w = float(r.get("bar") or 0.5)
         n1, h1 = int(r.get("n1") or 0), int(r.get("hits1") or 0)
         b1 = max(x for x in (r.get("drift1"), r.get("need1"), 0.5) if x is not None)
-        ok_w = n_w > 0 and (h_w / n_w) >= max(bar_w + 0.03, 0.58)
-        ok_1 = n1 > 0 and (h1 / n1) >= max(b1 + 0.02, 0.56)
+        ok_w = n_w > 0 and (h_w / n_w) >= max(bar_w + 0.05, 0.72)
+        ok_1 = n1 > 0 and (h1 / n1) >= max(b1 + 0.04, 0.70)
         if not (ok_w and ok_1):
             r["proven"] = 0
 
@@ -494,8 +494,10 @@ def _mark_pooled(sig, trend_rows, pattern_rows):
                              "%+.2f ATR" % (f["n"], f["edge"], t["shrunk"]))
             b = pats.get(ev._both_of(r["signal"]) or "")
             if t.get("proven_by") == "sides" and b is not None:
+                be0 = b["edge0"] if b["edge0"] is not None else float("nan")
+                be1 = b["edge1"] if b["edge1"] is not None else float("nan")
                 evidence += ("; proven with both sides of the shape (%d signals, %+.2f ATR, halves "
-                             "%+.2f/%+.2f)" % (b["n"], b["edge"], b["edge0"], b["edge1"]))
+                             "%+.2f/%+.2f)" % (b["n"], b["edge"] or 0.0, be0, be1))
             r.update(scope="universe" if scope == "ALL" else scope, q=t["q"], proven=t["proven"],
                      bar=None, evidence=evidence)
 
@@ -530,7 +532,16 @@ def _mark_pooled(sig, trend_rows, pattern_rows):
                 r["proven"] = 0
             continue
         for r in rows:
-            if r.get("proven") and int(r.get("n") or 0) >= 8 and (int(r.get("hits") or 0) / int(r["n"])) < 0.52:
+            if not r.get("proven"):
+                continue
+            nw, hw = int(r.get("n") or 0), int(r.get("hits") or 0)
+            n1, h1 = int(r.get("n1") or 0), int(r.get("hits1") or 0)
+            if (
+                nw <= 0
+                or (hw / nw) < 0.72
+                or (n1 > 0 and (h1 / n1) < 0.70)
+                or (n1 == 0 and (nw < 2 or (hw / nw) < 0.75))
+            ):
                 r["proven"] = 0
 
 

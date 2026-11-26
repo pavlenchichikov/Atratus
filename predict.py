@@ -423,6 +423,19 @@ def run_sessions_radar(names=None):
     logged = 0
     bar_dates = {}
     pending_updates = []
+    prev_sigs = {}
+    if _do_log:
+        try:
+            with engine.connect() as conn:
+                rows_prev = conn.exec_driver_sql(
+                    "SELECT p.asset, COALESCE(p.sig_shown, p.signal) "
+                    "FROM prediction_log p "
+                    "JOIN (SELECT asset, MAX(date) AS md FROM prediction_log GROUP BY asset) m "
+                    "ON p.asset = m.asset AND p.date = m.md"
+                ).fetchall()
+                prev_sigs = {r[0]: r[1] for r in rows_prev}
+        except Exception:
+            prev_sigs = {}
 
     for name in target_names:
         row = day_map.get(name)
@@ -521,7 +534,7 @@ def run_sessions_radar(names=None):
                 pending_updates.append((sig, prob, sig, act or None, st.get("label"), bar_date, name))
                 logged += 1
                 bar_dates[name] = bar_date
-                if issues_levels(act):
+                if issues_levels(act) and (act or prev_sigs.get(name) != sig):
                     log_levels(name, acting_side(sig, name, act), date=bar_date)
                 log_intraday_reach(name)
             except Exception as e:
