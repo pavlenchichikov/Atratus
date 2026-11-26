@@ -21,6 +21,9 @@ def _connect(path):
     con = sqlite3.connect(path, timeout=60.0)
     con.execute("PRAGMA journal_mode = WAL")
     con.execute("PRAGMA synchronous = NORMAL")
+    con.execute("PRAGMA cache_size = -64000")
+    con.execute("PRAGMA temp_store = MEMORY")
+    con.execute("PRAGMA mmap_size = 268435456")
     return con
 
 YAHOO_URL = ("https://query1.finance.yahoo.com/v8/finance/chart/"
@@ -192,27 +195,44 @@ def last_bars(db_path=None):
         con.close()
 
 
-def load(asset, db_path=None):
-    """Every stored bar for one asset, oldest first, or [] when there is none.
+def load(asset, db_path=None, since=None, con=None):
+    """Stored bars for one asset, oldest first, or [] when there is none.
 
-    Deliberately does NOT create the database: a reader that runs CREATE TABLE
-    conjures a store wherever it is imported, which is how the test suite once
-    grew a stub market.db.
+    `since`: optional ISO timestamp/date lower bound (uses the (asset, ts) PK index).
+    `con`: optional shared sqlite3 connection (caller owns lifecycle).
     """
     path = db_path or DB_PATH
-    if not os.path.exists(path):
+    if con is None and not os.path.exists(path):
         return []
-    con = sqlite3.connect(path)
+    own = con is None
+    if own:
+        con = sqlite3.connect(path, timeout=30.0)
+        try:
+            con.execute("PRAGMA cache_size = -64000")
+            con.execute("PRAGMA temp_store = MEMORY")
+        except sqlite3.Error:
+            pass
     try:
-        if not con.execute("SELECT name FROM sqlite_master WHERE type='table' "
-                           "AND name='bars_1h'").fetchone():
+        if own and not con.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                                   "AND name='bars_1h'").fetchone():
             return []
-        con.row_factory = sqlite3.Row
-        rows = con.execute("SELECT ts, open, high, low, close, volume FROM bars_1h "
-                           "WHERE asset = ? ORDER BY ts", (asset,)).fetchall()
-        return [dict(r) for r in rows]
+        if since:
+            cur = con.execute(
+                "SELECT ts, open, high, low, close, volume FROM bars_1h "
+                "WHERE asset = ? AND ts >= ? ORDER BY ts", (asset, str(since)))
+        else:
+            cur = con.execute(
+                "SELECT ts, open, high, low, close, volume FROM bars_1h "
+                "WHERE asset = ? ORDER BY ts", (asset,))
+        return [
+            {"ts": r[0], "open": r[1], "high": r[2], "low": r[3], "close": r[4], "volume": r[5]}
+            for r in cur.fetchall()
+        ]
+    except sqlite3.OperationalError:
+        return []
     finally:
-        con.close()
+        if own:
+            con.close()
 
 
 def load_latest(asset, db_path=None):
@@ -396,21 +416,26 @@ def store_tz(asset, tz, db_path=None):
             con.close()
 
 
-def load_tz(asset, db_path=None):
+def load_tz(asset, db_path=None, con=None):
     """The stored zone, or None. Never a default: a wrong zone is worse than a
     missing one, because it produces plausible sessions that are quietly off."""
     path = db_path or DB_PATH
-    if not os.path.exists(path):
+    if con is None and not os.path.exists(path):
         return None
-    con = sqlite3.connect(path)
+    own = con is None
+    if own:
+        con = sqlite3.connect(path, timeout=30.0)
     try:
-        if not con.execute("SELECT name FROM sqlite_master WHERE type='table' "
-                           "AND name='asset_tz'").fetchone():
+        if own and not con.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                                   "AND name='asset_tz'").fetchone():
             return None
         row = con.execute("SELECT tz FROM asset_tz WHERE asset = ?", (asset,)).fetchone()
         return row[0] if row else None
+    except sqlite3.OperationalError:
+        return None
     finally:
-        con.close()
+        if own:
+            con.close()
 
 
 def main(argv=None):

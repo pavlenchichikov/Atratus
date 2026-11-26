@@ -607,6 +607,7 @@ def gauge_zone(score):
 
 
 @ttl_cache(900, stale_ok=True)
+@ttl_cache(1800, stale_ok=True)
 def sector_momentum(weeks=4, db_path=None):
     """Per-sector momentum records (score, trend, best/worst); empty on failure.
     Persisted to disk cache keyed on market.db modification time for instant startup."""
@@ -1210,9 +1211,16 @@ def intraday_quotes(asset):
     cached row from a different call would be stored under today's date.
     """
     try:
+        from datetime import UTC, datetime, timedelta
+
         from core import intraday_card
         from intraday_fetch import load, load_tz
-        return intraday_card.reach_quotes(asset, load(asset), load_tz(asset))
+        since = (datetime.now(UTC) - timedelta(days=90)).strftime("%Y-%m-%d")
+        try:
+            bars = load(asset, since=since)
+        except TypeError:
+            bars = load(asset)
+        return intraday_card.reach_quotes(asset, bars, load_tz(asset))
     except Exception:
         return []
 
@@ -1221,16 +1229,20 @@ def intraday_quotes(asset):
 def intraday_for_asset(asset):
     """Today's intraday levels and the odds of reaching them, or a status.
 
-    Cached like the other per-asset panels: the odds are recomputed from two
-    months of hourly bars and live.js polls the card every 20 seconds. The
-    hourly bars live in their own store, topped up by intraday_fetch, so a
-    store that has fallen behind shows as an old session date on the card
-    rather than as silence.
+    Loads only the last 90 days of hourly bars (uses the (asset, ts) PK index)
+    instead of scanning two full years from intraday.db.
     """
     try:
+        from datetime import UTC, datetime, timedelta
+
         from core import intraday_card
         from intraday_fetch import load, load_tz
-        return intraday_card.intraday_for_asset(asset, load(asset), load_tz(asset))
+        since = (datetime.now(UTC) - timedelta(days=90)).strftime("%Y-%m-%d")
+        try:
+            bars = load(asset, since=since)
+        except TypeError:
+            bars = load(asset)
+        return intraday_card.intraday_for_asset(asset, bars, load_tz(asset))
     except Exception:
         return {"status": "unavailable", "session": None, "upper": None,
                 "lower": None, "cutoff": None}

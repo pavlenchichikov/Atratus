@@ -54,8 +54,8 @@ def _env_int(name, default):
 
 
 # Everything is configurable via the environment, no hardcoded constants.
-DAILY_WORKERS = _env_int("GTRADE_DAILY_WORKERS", 16)
-WEEKLY_WORKERS = _env_int("GTRADE_WEEKLY_WORKERS", 14)
+DAILY_WORKERS = _env_int("GTRADE_DAILY_WORKERS", 32)
+WEEKLY_WORKERS = _env_int("GTRADE_WEEKLY_WORKERS", 28)
 RETRY_SWEEPS = _env_int("GTRADE_RETRY_SWEEPS", 2)   # extra passes over assets with ERROR
 MOEX_RETRIES = _env_int("GTRADE_MOEX_RETRIES", 5)   # attempts per request within a single pass
 
@@ -76,19 +76,41 @@ MOEX_START_STR = (datetime.now() - timedelta(days=HISTORY_DAYS)).strftime('%Y-%m
 # forgotten here was fetched from Yahoo, returned nothing and stayed stale.
 MOEX_TARGETS = list(MOEX_ASSETS)
 
+_LAST_DATE_CACHE = None
+
+
+def _preload_last_dates(tables):
+    """Read MAX(Date) for all requested tables in ONE raw sqlite3 connection."""
+    import sqlite3
+    out = {}
+    try:
+        con = sqlite3.connect(os.path.join(BASE_DIR, "market.db"), timeout=30.0)
+        try:
+            con.execute("PRAGMA cache_size = -64000")
+            con.execute("PRAGMA temp_store = MEMORY")
+            existing = {r[0] for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            for t in tables:
+                if t not in existing:
+                    out[t] = None
+                    continue
+                row = con.execute(f'SELECT MAX(Date) FROM "{t}"').fetchone()
+                out[t] = pd.to_datetime(row[0]) if row and row[0] else None
+        finally:
+            con.close()
+    except Exception:
+        return None
+    return out
+
+
 def get_last_date(table_name):
     """Find the date of the most recent bar in the database."""
+    if _LAST_DATE_CACHE is not None and table_name in _LAST_DATE_CACHE:
+        return _LAST_DATE_CACHE[table_name]
     try:
         with engine.connect() as conn:
-            # Check whether the table exists
             check = conn.execute(text(f"SELECT name FROM sqlite_master WHERE type='table' AND name='{table_name}'"))
             if not check.fetchone(): return None
-
-            # Get the most recent date
-            # Quoted: a ticker whose table name is a SQL keyword, ALL for
-            # Allstate, made this a syntax error. The except below then
-            # returned None, which reads as "no table", so the whole history
-            # was refetched and appended on every run.
             res = conn.execute(text(f'SELECT MAX(Date) FROM "{table_name}"'))
             last_date_str = res.fetchone()[0]
             if last_date_str:
@@ -100,19 +122,25 @@ def get_last_date(table_name):
 
 def _drop_existing_dates(df, table_name):
     """Remove dates from df that are already in the DB - guards against duplicates."""
+    if df is None or df.empty:
+        return df
     try:
+        min_d = str(df.index.min())[:10]
         with engine.connect() as conn:
             check = conn.execute(text(f"SELECT name FROM sqlite_master WHERE type='table' AND name='{table_name}'"))
             if not check.fetchone():
-                return df  # table doesn't exist - everything is new
-            existing = pd.read_sql(f'SELECT DISTINCT Date FROM "{table_name}"', conn)
-            if existing.empty:
                 return df
-            existing_set = set(existing['Date'].astype(str).str[:10])
+            rows = conn.execute(
+                text(f'SELECT Date FROM "{table_name}" WHERE Date >= :d'),
+                {"d": min_d},
+            ).fetchall()
+            if not rows:
+                return df
+            existing_set = {str(r[0])[:10] for r in rows}
             mask = ~df.index.astype(str).str[:10].isin(existing_set)
             return df[mask]
     except Exception:
-        return df  # on error - write as-is
+        return df
 
 def _has_weekend_bars(table_name, last=60):
     """Whether the table's last `last` bars include a Saturday or Sunday:
@@ -582,10 +610,13 @@ def fetch_moex_weekly(symbol, last_date):
     clean = symbol.split('.')[0]
     print(f"   - [WEEKLY RU] {clean:<12}", end=" ", flush=True)
 
-    # Already up to date: skip the request instead of hitting the unstable route.
-    if last_date is not None and last_date.date() >= datetime.now().date():
-        print("[OK] (Up to date)")
-        return None
+    # A completed weekly bar is >=7 days old (stamped at week start), so if
+    # last_date is within 13 days of now, no newer completed week can exist yet.
+    if not BACKFILL and last_date is not None:
+        cutoff_day = (pd.Timestamp(datetime.now()) - pd.Timedelta(days=13)).normalize()
+        if pd.Timestamp(last_date).normalize() >= cutoff_day:
+            print("[OK] (Up to date)")
+            return None
 
     start_str = (last_date + timedelta(days=1)).strftime('%Y-%m-%d') if last_date else MOEX_START_STR
 
@@ -654,14 +685,14 @@ def fetch_yahoo_weekly(symbol, last_date):
     now_ts = int(datetime.now().timestamp())
     _orig_last_date = last_date  # saved for filtering
 
-    # A long window even for a one-day top-up: a three-day window returns a
-    # single bar and nothing to align it against, so the partial-bar rule below
-    # would have no previous stamp to measure. _orig_last_date still decides
-    # what gets written, so this costs one call and no duplicate rows.
-    start_ts = now_ts - HISTORY_DAYS * 86400
-    if last_date is not None and int(last_date.timestamp()) + 86400 >= now_ts:
-        print(f"   - [WEEKLY] {y_sym:<12} [OK] (UP_TO_DATE)")
-        return None
+    if not BACKFILL and last_date is not None:
+        cutoff_day = (pd.Timestamp(datetime.fromtimestamp(now_ts)) - pd.Timedelta(days=13)).normalize()
+        if pd.Timestamp(last_date).normalize() >= cutoff_day:
+            print(f"   - [WEEKLY] {y_sym:<12} [OK] (UP_TO_DATE)")
+            return None
+        start_ts = int((pd.Timestamp(last_date) - pd.Timedelta(days=14)).timestamp())
+    else:
+        start_ts = now_ts - HISTORY_DAYS * 86400
 
     base_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{y_sym}?interval=1wk"
     url = f"{base_url}&period1={start_ts}&period2={now_ts}"
@@ -1187,6 +1218,10 @@ def main():
     assets = list(FULL_ASSET_MAP.items())
     total = len(assets)
 
+    global _LAST_DATE_CACHE
+    all_tbls = [_daily_table(n) for n, _ in assets] + [_daily_table(n) + "_weekly" for n, _ in assets]
+    _LAST_DATE_CACHE = _preload_last_dates(all_tbls)
+
     # -- DAILY --------------------------------------------------------------
     print()
     print('  DAILY BARS')
@@ -1304,7 +1339,9 @@ def main():
         for line in heal_splits(SPLITS_SEEN):
             print(line)
 
-    last_by_asset = {n: get_last_date(_daily_table(n)) for n, _ in assets}
+    _LAST_DATE_CACHE = None
+    fresh_daily = _preload_last_dates([_daily_table(n) for n, _ in assets]) or {}
+    last_by_asset = {n: fresh_daily.get(_daily_table(n)) for n, _ in assets}
     behind_lines = behind_report(last_by_asset)
     gap_lines = vendor_gap_report(VENDOR_GAPS, datetime.now())
     if behind_lines or gap_lines:
@@ -1317,6 +1354,7 @@ def main():
     # -- WEEKLY -------------------------------------------------------------
     weekly_assets = list(assets)  # all assets including MOEX
     total_w = len(weekly_assets)
+    _LAST_DATE_CACHE = _preload_last_dates([_daily_table(n) + "_weekly" for n, _ in weekly_assets])
 
     print()
     print()
@@ -1373,102 +1411,85 @@ def main():
             parts.append(f"{w_err} errors")
         print(f"  >> {' | '.join(parts)}")
 
-    # market_breadth is a model feature derived from these closes. Nothing else
-    # rebuilds it, and add_breadth_features forward-fills without a limit, so a
-    # stale table fed the 09-10 reading into every prediction until 09-24.
+    _LAST_DATE_CACHE = None
     print()
-    print('  BREADTH')
+    print('  BREADTH / FINRA / MOEX GAUGES (parallel)')
     print('  ' + '-' * (W - 2))
-    try:
+
+    def _run_breadth():
         import build_breadth
         frame = build_breadth.breadth(build_breadth.close_panel())
         if frame.empty:
-            print('  nothing to store')
-        else:
-            build_breadth.store(frame)
-            print(f'  >> rebuilt through {frame.index.max().date()}')
-    except Exception as exc:
-        print(f'  !! breadth not rebuilt: {exc} - run build_breadth.py by hand')
+            return '  Breadth : nothing to store'
+        build_breadth.store(frame)
+        return f'  Breadth : rebuilt through {frame.index.max().date()}'
 
-    # FINRA short volume for the US names (finra_fetch.py). Not a model input
-    # (its A/B held on 2026-10-01), but raw material the analyst reads through
-    # its short_volume tool, so it is collected every day.
-    print()
-    print('  FINRA SHORT VOLUME')
-    print('  ' + '-' * (W - 2))
-    try:
+    def _run_finra():
         import finra_fetch
         finra_fetch.update()
-    except Exception as exc:
-        print(f'  !! FINRA not fetched: {exc} - run finra_fetch.py by hand')
+        return '  FINRA   : updated'
 
-    # RVI, sector indices, government bonds, the yuan (moex_macro_fetch.py): raw
-    # material for the analyst, a model input only through an A/B.
-    print()
-    print('  MOEX GAUGES')
-    print('  ' + '-' * (W - 2))
-    try:
+    def _run_moex_gauges():
         import moex_macro_fetch
         moex_macro_fetch.update()
-    except Exception as exc:
-        print(f'  !! MOEX gauges not fetched: {exc} - run moex_macro_fetch.py by hand')
+        return '  MOEX    : gauges updated'
 
-    # once a month has closed, its relative-strength ranking is stored for the
-    # forward paper record (core/rel_strength.py); a later run of the month is a no-op
+    with ThreadPoolExecutor(max_workers=3) as ex_p1:
+        f_p1 = {
+            ex_p1.submit(_run_breadth): 'Breadth',
+            ex_p1.submit(_run_finra): 'FINRA',
+            ex_p1.submit(_run_moex_gauges): 'MOEX gauges',
+        }
+        for fut in as_completed(f_p1):
+            lbl = f_p1[fut]
+            try:
+                print(fut.result())
+            except Exception as exc:
+                print(f'  !! {lbl} failed: {exc}')
+
     print()
-    print('  RELATIVE STRENGTH')
+    print('  ANALYTICS & FORWARD RECORDS (parallel)')
     print('  ' + '-' * (W - 2))
-    try:
+
+    def _run_rel_strength():
         from core import rel_strength
-        # first run of a month: Smart-Lab IFRS pages for the RUS cheapness (~20 min)
         month, n = rel_strength.record()
-        print(f'  {month}: ' + (f'{n} assets ranked' if n else 'already stored'))
-    except Exception as exc:
-        print(f'  !! ranking not stored: {exc} - run python -m core.rel_strength --record')
+        return f'  Relative strength ({month}): ' + (f'{n} assets ranked' if n else 'already stored')
 
-    print()
-    print('  MODEL RANK (beats its group over 5..250 days: US, EU, RU, ETFs)')
-    print('  ' + '-' * (W - 2))
-    try:
+    def _run_rel_model():
         from core import rel_model
-        # refits once a month (~10 min), otherwise only today's ranking (~1 min)
         day, n = rel_model.record()
-        print(f'  {day}: {n} rows logged' if n else '  today already logged')
-    except Exception as exc:
-        print(f'  !! model rank not logged: {exc} - run python -m core.rel_model')
+        return f'  Model rank ({day}): {n} rows logged' if n else '  Model rank: today already logged'
 
-    print()
-    print('  HYBRID RANK (trees + nets assembly, next 5 days, every group: forward record only)')
-    print('  ' + '-' * (W - 2))
-    try:
+    def _run_hybrid():
         from core import hybrid_rank
-        # only today's ranking (~1 min); the monthly refit runs from menu [HY] on the GPU
         day, n = hybrid_rank.record(refit=False)
-        print(f'  {day}: {n} rows logged' if n else '  today already logged')
-    except Exception as exc:
-        print(f'  !! hybrid rank not logged: {exc} - run python -m core.hybrid_rank --record')
+        return f'  Hybrid rank ({day}): {n} rows logged' if n else '  Hybrid rank: today already logged'
 
-    print()
-    print('  VOLATILITY REGIME (next 5 days rougher than the usual year: sizing and stops, not direction)')
-    print('  ' + '-' * (W - 2))
-    try:
+    def _run_vol_regime():
         from core import vol_regime
-        # refits once a month (a few minutes on the CPU), otherwise ~1 min
         day, n = vol_regime.record()
-        print(f'  {day}: {n} rows logged' if n else '  today already logged')
-    except Exception as exc:
-        print(f'  !! volatility regime not logged: {exc} - run python -m core.vol_regime --record')
+        return f'  Volatility regime ({day}): {n} rows logged' if n else '  Volatility regime: today already logged'
 
-    print()
-    print('  SESSION SPLIT (overnight / intraday calls on RU, EU, US: forward record only)')
-    print('  ' + '-' * (W - 2))
-    try:
+    def _run_session_split():
         from core import session_split
-        # only today's calls (~1 min); the monthly refit runs from menu [SS] on the GPU
         day, n = session_split.record(refit=False)
-        print(f'  {day}: {n} calls logged' if n else '  today already logged (or no calls)')
-    except Exception as exc:
-        print(f'  !! session split not logged: {exc} - run python -m core.session_split --record')
+        return f'  Session split ({day}): {n} calls logged' if n else '  Session split: today already logged (or no calls)'
+
+    with ThreadPoolExecutor(max_workers=3) as ex_p2:
+        f_p2 = {
+            ex_p2.submit(_run_rel_strength): 'Relative strength',
+            ex_p2.submit(_run_vol_regime): 'Volatility regime',
+            ex_p2.submit(_run_rel_model): 'Model rank',
+            ex_p2.submit(_run_hybrid): 'Hybrid rank',
+            ex_p2.submit(_run_session_split): 'Session split',
+        }
+        for fut in as_completed(f_p2):
+            lbl = f_p2[fut]
+            try:
+                print(fut.result())
+            except Exception as exc:
+                print(f'  !! {lbl} failed: {exc}')
 
     # -- SUMMARY ------------------------------------------------------------
     elapsed = time.time() - t_start

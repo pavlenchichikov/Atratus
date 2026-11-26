@@ -110,6 +110,9 @@ def _warm_heavy_pages():
         lambda: dashboard.rel_strength(track_record.DB_PATH),
         lambda: dashboard.rel_model(track_record.DB_PATH),
         lambda: dashboard.sector_momentum(db_path=track_record.DB_PATH),
+        dashboard.sector_heatmap,
+        dashboard.correlation_stress,
+        dashboard.correlation_heatmap,
         dashboard.intraday_last_bars,
         dashboard.ta_summary,
         lambda: dashboard.ta_live_summary(track_record.DB_PATH),
@@ -124,6 +127,40 @@ def _warm_heavy_pages():
     ]
     for fn in tier2:
         safe_call(fn)
+
+    # Tier 2.5: Pre-render & gzip-cache all primary HTML tabs in-process so every first click is instant.
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        async def _warm_html_all():
+            for path in (
+                "/", "/radar", "/today", "/sessions", "/rl", "/hybrid", "/sectors",
+                "/levels", "/ta", "/performance", "/models", "/portfolio",
+                "/strength", "/correlations", "/market", "/guru", "/news",
+                "/intraday", "/analyst", "/risk", "/research", "/experience", "/whatif",
+            ):
+                scope = {
+                    "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                    "method": "GET", "scheme": "http", "path": path,
+                    "raw_path": path.encode("ascii"), "query_string": b"", "root_path": "",
+                    "headers": [(b"accept-encoding", b"gzip"), (b"host", b"127.0.0.1")],
+                    "client": ("127.0.0.1", 0), "server": ("127.0.0.1", 8000),
+                }
+
+                async def _recv():
+                    return {"type": "http.request", "body": b"", "more_body": False}
+
+                async def _send(_msg):
+                    pass
+
+                try:
+                    await app(scope, _recv, _send)
+                except Exception:
+                    pass
+
+        try:
+            import asyncio
+            asyncio.run(_warm_html_all())
+        except Exception:
+            pass
 
     # Tier 3: Pre-warm top actionable asset cards in the background so clicks open immediately.
     try:
@@ -165,8 +202,8 @@ _CACHED_HTML_PATHS = frozenset({
     "/experience", "/sectors", "/correlations", "/whatif",
 })
 _HTML_CACHE: dict[tuple, tuple[float, bytes, bytes | None]] = {}
-_HTML_CACHE_TTL = 900.0
-_HTML_ASSET_TTL = 120.0
+_HTML_CACHE_TTL = 3600.0
+_HTML_ASSET_TTL = 900.0
 
 
 def _clear_html_cache():

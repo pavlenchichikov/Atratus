@@ -25,7 +25,14 @@ def _table_name(asset: str) -> str:
 
 
 def _connect(db_path=None):
-    return sqlite3.connect(db_path or DB_PATH)
+    con = sqlite3.connect(db_path or DB_PATH, timeout=30.0)
+    try:
+        con.execute("PRAGMA cache_size = -64000")
+        con.execute("PRAGMA temp_store = MEMORY")
+        con.execute("PRAGMA mmap_size = 268435456")
+    except sqlite3.Error:
+        pass
+    return con
 
 
 def _plog_cols(con):

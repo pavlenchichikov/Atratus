@@ -12,17 +12,27 @@ import warnings
 from datetime import datetime
 
 import pandas as pd
-import tensorflow as tf
 from sqlalchemy import create_engine
 
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
-tf.get_logger().setLevel('ERROR')
 warnings.filterwarnings('ignore')
 
-try:
-    tf.keras.config.enable_unsafe_deserialization()
-except Exception:
-    pass
+_TF_MOD = None
+
+
+def _get_tf():
+    """Lazy TensorFlow import: only needed by legacy neural radar, not run_sessions_radar."""
+    global _TF_MOD
+    if _TF_MOD is None:
+        import tensorflow as tf
+        tf.get_logger().setLevel('ERROR')
+        try:
+            tf.keras.config.enable_unsafe_deserialization()
+        except Exception:
+            pass
+        _TF_MOD = tf
+    return _TF_MOD
+
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
@@ -33,9 +43,7 @@ try:
 except ImportError:
     sys.exit("config.py not found!")
 
-from core.features import build_features
 from core.logger import get_logger
-from core.scoring import score_asset, thr_scale
 
 logger = get_logger("predict")
 
@@ -107,6 +115,9 @@ def _predict_asset(name, registry, thresholds):
         _adopted.apply_for(name, _ADOPT_RECORD, _SERVE_KEYS)
 
     try:
+        from core.features import build_features
+        from core.scoring import score_asset
+
         df_raw = pd.read_sql(f"SELECT * FROM {table}", engine,
                              index_col="Date", parse_dates=["Date"])
         df_raw.index = pd.to_datetime(df_raw.index).normalize()
@@ -327,6 +338,7 @@ def _worker_init():
     """One TensorFlow thread a worker: the processes are the parallelism, and N workers
     each spreading over every core only fight for them."""
     try:
+        tf = _get_tf()
         tf.config.threading.set_intra_op_parallelism_threads(1)
         tf.config.threading.set_inter_op_parallelism_threads(1)
     except RuntimeError:        # the runtime already started: keep its threads
@@ -343,7 +355,7 @@ def _scan_one(name):
     if res:
         res["ta_events"] = _ta_events(name, res["bar_date"])
     # three networks an asset stay in the Keras session otherwise: 3 GB by the last asset
-    tf.keras.backend.clear_session()
+    _get_tf().keras.backend.clear_session()
     return name, res
 
 
@@ -365,9 +377,9 @@ def run_sessions_radar(names=None):
     try:
         from core.levels import acting_side, issues_levels
         from performance_tracker import (
-            log_intraday_reach,
+            log_intraday_reach_batch,
             log_levels,
-            log_prediction,
+            log_predictions_batch,
             update_actuals,
             update_intraday_reach,
             update_level_outcomes,
@@ -423,19 +435,36 @@ def run_sessions_radar(names=None):
     logged = 0
     bar_dates = {}
     pending_updates = []
+    pred_batch = []
+    level_candidates = []
     prev_sigs = {}
-    if _do_log:
-        try:
-            with engine.connect() as conn:
-                rows_prev = conn.exec_driver_sql(
+    latest_prices = {}
+    try:
+        import sqlite3
+        with sqlite3.connect(DB_PATH, timeout=30.0) as _pcon:
+            _pcon.execute("PRAGMA cache_size = -64000")
+            _pcon.execute("PRAGMA temp_store = MEMORY")
+            _existing_tbls = {
+                r[0] for r in _pcon.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            for _nm in target_names:
+                _tbl = _nm.lower().replace("^", "").replace(".", "").replace("-", "")
+                if _tbl in _existing_tbls:
+                    _r = _pcon.execute(f'SELECT close FROM "{_tbl}" ORDER BY date DESC LIMIT 1').fetchone()
+                    if _r and _r[0] is not None:
+                        latest_prices[_nm] = float(_r[0])
+            if _do_log and "prediction_log" in _existing_tbls:
+                rows_prev = _pcon.execute(
                     "SELECT p.asset, COALESCE(p.sig_shown, p.signal) "
                     "FROM prediction_log p "
                     "JOIN (SELECT asset, MAX(date) AS md FROM prediction_log GROUP BY asset) m "
                     "ON p.asset = m.asset AND p.date = m.md"
                 ).fetchall()
                 prev_sigs = {r[0]: r[1] for r in rows_prev}
-        except Exception:
-            prev_sigs = {}
+    except Exception:
+        pass
 
     for name in target_names:
         row = day_map.get(name)
@@ -512,33 +541,36 @@ def run_sessions_radar(names=None):
         q = raw_q if sig == "BUY" else ((1.0 - raw_q) if sig == "SELL" else raw_q)
         bar_date = pd.Timestamp(row.date).strftime("%Y-%m-%d") if row else datetime.now().strftime("%Y-%m-%d")
 
-        price = 0.0
-        try:
-            table = name.lower().replace("^", "").replace(".", "").replace("-", "")
-            pr_row = pd.read_sql(f'SELECT close FROM "{table}" ORDER BY date DESC LIMIT 1', engine)
-            if not pr_row.empty:
-                price = float(pr_row.iloc[0, 0])
-        except Exception:
-            pass
+        price = latest_prices.get(name, 0.0)
 
         results[name] = (display_sig, q, price, "session_v4", prob, act, pos)
 
         if _do_log and row:
+            pred_batch.append({
+                "asset": name, "signal": sig, "probability": prob,
+                "sig_shown": sig, "timing_action": act or None,
+                "timing_reason": st.get("label"), "model_version": "session_v4",
+                "date": bar_date,
+            })
+            pending_updates.append((sig, prob, sig, act or None, st.get("label"), bar_date, name))
+            bar_dates[name] = bar_date
+            if issues_levels(act) and (act or prev_sigs.get(name) != sig):
+                level_candidates.append((name, acting_side(sig, name, act), bar_date))
+
+    if _do_log and pred_batch:
+        try:
+            logged = log_predictions_batch(pred_batch)
+        except Exception as e:
+            logger.debug("Batch prediction logging failed: %s", e)
+        for _nm, _sd, _bd in level_candidates:
             try:
-                log_prediction(name, sig, prob,
-                               sig_shown=sig,
-                               timing_action=act or None,
-                               timing_reason=st.get("label"),
-                               model_version="session_v4",
-                               date=bar_date)
-                pending_updates.append((sig, prob, sig, act or None, st.get("label"), bar_date, name))
-                logged += 1
-                bar_dates[name] = bar_date
-                if issues_levels(act) and (act or prev_sigs.get(name) != sig):
-                    log_levels(name, acting_side(sig, name, act), date=bar_date)
-                log_intraday_reach(name)
-            except Exception as e:
-                logger.debug("Log prediction failed for %s: %s", name, e)
+                log_levels(_nm, _sd, date=_bd)
+            except Exception:
+                pass
+        try:
+            log_intraday_reach_batch(list(bar_dates.keys()))
+        except Exception as e:
+            logger.debug("Batch intraday reach logging failed: %s", e)
 
     if _do_log and pending_updates:
         try:
@@ -657,6 +689,7 @@ def run_legacy_radar(names=None, jobs=None):
             # display tuple keeps the OLD shape so the print section is untouched;
             # sig is the GATED signal (what the user acts on). When model_scale is
             # active (GTRADE_THR_SCALE=model), display the model's true probability.
+            from core.scoring import thr_scale
             model_scale = thr_scale() == "model"
             p_display = res.get("prob_model") if (model_scale and res.get("prob_model") is not None) else res["prob"]
             results[name] = (res["sig"], p_display, res["price"], res["mode"],

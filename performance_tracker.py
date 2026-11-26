@@ -22,7 +22,14 @@ def _engine():
 
 
 def _conn():
-    return sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=30.0)
+    try:
+        con.execute("PRAGMA cache_size = -64000")
+        con.execute("PRAGMA temp_store = MEMORY")
+        con.execute("PRAGMA mmap_size = 268435456")
+    except sqlite3.Error:
+        pass
+    return con
 
 
 def current_model_version() -> str:
@@ -211,6 +218,76 @@ def log_prediction(asset, signal, probability, cb_prob=None, lstm_prob=None,
         con.commit()
 
 
+def log_predictions_batch(rows):
+    """Batch-insert prediction_log rows in ONE transaction (used by run_sessions_radar)."""
+    if not rows:
+        return 0
+    written = 0
+    with _conn() as con:
+        cur = con.cursor()
+        _ensure_table(cur)
+        existing_tables = {
+            r[0] for r in cur.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        dates_needed = sorted({str(r["date"])[:10] for r in rows})
+        existing_pairs = set()
+        if dates_needed:
+            placeholders = ",".join("?" * len(dates_needed))
+            for d, a in cur.execute(
+                f"SELECT date, asset FROM prediction_log WHERE date IN ({placeholders})",
+                dates_needed,
+            ).fetchall():
+                existing_pairs.add((d, a))
+        to_insert = []
+        bar_cache = {}
+        for r in rows:
+            day = str(r["date"])[:10]
+            asset = r["asset"]
+            if (day, asset) in existing_pairs:
+                continue
+            tbl = _price_table(asset)
+            if tbl not in existing_tables:
+                continue
+            has_b = bar_cache.get((tbl, day))
+            if has_b is None:
+                try:
+                    has_b = cur.execute(
+                        f'SELECT 1 FROM "{tbl}" WHERE substr(Date, 1, 10) = ? LIMIT 1',
+                        (day,),
+                    ).fetchone() is not None
+                except sqlite3.OperationalError:
+                    has_b = False
+                bar_cache[(tbl, day)] = has_b
+            if not has_b:
+                continue
+            existing_pairs.add((day, asset))
+            to_insert.append((
+                day, asset, r["signal"], r["probability"],
+                r.get("cb_prob"), r.get("lstm_prob"),
+                r.get("model_version") or feature_version(),
+                r.get("meta_prob"), r.get("sig_shown"), r.get("gate_reason"),
+                r.get("timing_action"), r.get("timing_reason"),
+                r.get("timing_stage"), r.get("shadow_action"),
+                r.get("tf_prob"), r.get("tcn_prob"), r.get("model_prob"),
+                r.get("har_typical"), r.get("har_q90"), r.get("har_ratio"),
+            ))
+        if to_insert:
+            cur.executemany(
+                """INSERT INTO prediction_log
+                   (date, asset, signal, probability, actual_next_ret, correct,
+                    cb_prob, lstm_prob, model_version, meta_prob, sig_shown, gate_reason,
+                    timing_action, timing_reason, timing_stage, shadow_action,
+                    tf_prob, tcn_prob, model_prob, har_typical, har_q90, har_ratio)
+                   VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                to_insert,
+            )
+            written = len(to_insert)
+        con.commit()
+    return written
+
+
 def last_logged_prob(asset, db_path=None, column="probability"):
     """Yesterday's champion probability for `asset`, or None.
 
@@ -385,6 +462,7 @@ def update_actuals():
     reconciled = 0
     excluded = 0
     cache = {}
+    date_sets = {}
     with _conn() as con:
         cur = con.cursor()
         _ensure_table(cur)
@@ -392,13 +470,125 @@ def update_actuals():
             "SELECT COUNT(*) FROM prediction_log WHERE actual_next_ret IS NULL"
         ).fetchone()[0]
 
+        existing_tables = {
+            r[0] for r in cur.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+
         # Scan every row (not just pending) so historical phantom rows already
         # scored on a closed-market day get purged too - one reconcile self-heals.
         rows = cur.execute(
             "SELECT rowid, date, asset, signal, actual_next_ret FROM prediction_log"
         ).fetchall()
 
+        to_delete = []
+        to_update = []
+        min_pend_by_asset = {}
+        for _rid, d_str, asset, _sig, anr in rows:
+            if anr is None:
+                d10 = str(d_str)[:10]
+                prev = min_pend_by_asset.get(asset)
+                if prev is None or d10 < prev:
+                    min_pend_by_asset[asset] = d10
+
+        pend_bars_cache = {}
         for rowid, date_str, asset, signal, anr in rows:
+            day = str(date_str)[:10]
+            if anr is not None:
+                dset = date_sets.get(asset)
+                if dset is None:
+                    tbl = _price_table(asset)
+                    if tbl in existing_tables:
+                        try:
+                            dset = {
+                                str(r[0])[:10] for r in cur.execute(
+                                    f'SELECT Date FROM "{tbl}"'
+                                ).fetchall() if r[0]
+                            }
+                        except sqlite3.OperationalError:
+                            dset = set()
+                    else:
+                        dset = set()
+                    date_sets[asset] = dset
+                if day in dset:
+                    continue
+
+            # Fast bounded raw-sqlite load for pending rows (avoids 15y pd.read_sql per asset)
+            if anr is None and asset in min_pend_by_asset:
+                pb = pend_bars_cache.get(asset)
+                if pb is None:
+                    tbl = _price_table(asset)
+                    if tbl not in existing_tables:
+                        pb = ([], [], [], [])
+                    else:
+                        try:
+                            tcols = {
+                                c[1].lower(): c[1] for c in cur.execute(
+                                    f'PRAGMA table_info("{tbl}")'
+                                ).fetchall()
+                            }
+                            c_col = tcols.get("close", "Close")
+                            h_sel = f'"{tcols["high"]}"' if "high" in tcols else "NULL"
+                            l_sel = f'"{tcols["low"]}"' if "low" in tcols else "NULL"
+                            raw = cur.execute(
+                                f'SELECT substr(Date, 1, 10), {h_sel}, {l_sel}, "{c_col}" '
+                                f'FROM "{tbl}" WHERE Date >= ? ORDER BY Date',
+                                (min_pend_by_asset[asset],),
+                            ).fetchall()
+                            dedup = {}
+                            for dk, hv, lv, cv in raw:
+                                if dk and cv is not None:
+                                    dedup[dk] = (
+                                        float(hv) if hv is not None else None,
+                                        float(lv) if lv is not None else None,
+                                        float(cv),
+                                    )
+                            ds = sorted(dedup.keys())
+                            pb = (
+                                ds,
+                                [dedup[k][0] for k in ds],
+                                [dedup[k][1] for k in ds],
+                                [dedup[k][2] for k in ds],
+                            )
+                        except sqlite3.OperationalError:
+                            pb = ([], [], [], [])
+                    pend_bars_cache[asset] = pb
+                ds, hs, ls, cs = pb
+                if not ds:
+                    continue
+                import bisect
+                pos = bisect.bisect_right(ds, day) - 1
+                exact = pos >= 0 and ds[pos] == day
+                has_future = pos + 1 < len(ds)
+                if not exact:
+                    if has_future:
+                        to_delete.append((rowid,))
+                        excluded += 1
+                    continue
+                if not has_future:
+                    continue
+                today_close = cs[pos]
+                next_close = cs[pos + 1]
+                if today_close == 0:
+                    continue
+                ret = (next_close - today_close) / today_close
+                if signal == "WAIT":
+                    correct = None
+                elif signal == "BUY":
+                    correct = 1 if ret > 0 else 0
+                else:
+                    correct = 1 if ret < 0 else 0
+                nh, nl = hs[pos + 1], ls[pos + 1]
+                if nh is not None and nl is not None:
+                    tr = max(nh - nl, abs(nh - today_close), abs(nl - today_close))
+                    act_rng = tr / today_close if today_close > 0 else None
+                else:
+                    act_rng = None
+                to_update.append((ret, correct, act_rng, rowid))
+                reconciled += 1
+                continue
+
             df = _load_bars(asset, cache)
             if df is None or len(df) == 0:
                 continue
@@ -409,17 +599,14 @@ def update_actuals():
 
             if not exact:
                 if has_future:
-                    # Non-trading day for this asset (market was closed), yet it has
-                    # since traded: unverifiable stale duplicate - remove it.
-                    cur.execute("DELETE FROM prediction_log WHERE rowid=?", (rowid,))
+                    to_delete.append((rowid,))
                     excluded += 1
-                # else: bar simply not fetched yet - leave pending, never delete.
                 continue
 
             if anr is not None:
-                continue  # already scored on a real bar
+                continue
             if not has_future:
-                continue  # exact bar but latest - outcome not formed yet
+                continue
 
             today_close = df["close"].iloc[pos]
             next_close = df["close"].iloc[pos + 1]
@@ -434,13 +621,17 @@ def update_actuals():
             else:  # SELL
                 correct = 1 if ret < 0 else 0
 
-            cur.execute(
-                "UPDATE prediction_log SET actual_next_ret=?, correct=?, actual_range=? "
-                "WHERE rowid=?",
-                (ret, correct, _next_range(df, pos, asset), rowid),
-            )
+            to_update.append((ret, correct, _next_range(df, pos, asset), rowid))
             reconciled += 1
 
+        if to_delete:
+            cur.executemany("DELETE FROM prediction_log WHERE rowid=?", to_delete)
+        if to_update:
+            cur.executemany(
+                "UPDATE prediction_log SET actual_next_ret=?, correct=?, actual_range=? "
+                "WHERE rowid=?",
+                to_update,
+            )
         con.commit()
     return {"pending": pending, "reconciled": reconciled, "excluded": excluded}
 
@@ -909,13 +1100,75 @@ def log_intraday_reach(asset, rows=None):
     return written
 
 
+def log_intraday_reach_batch(assets):
+    """Store today's reach quotes for many assets using ONE intraday.db and ONE market.db connection."""
+    import intraday_fetch
+    from core import intraday_card
+
+    if not assets or not os.path.exists(intraday_fetch.DB_PATH):
+        return 0
+    since_iso = (datetime.utcnow() - timedelta(days=80)).strftime("%Y-%m-%d")
+    to_insert = []
+    icon = sqlite3.connect(intraday_fetch.DB_PATH, timeout=30.0)
+    try:
+        try:
+            icon.execute("PRAGMA cache_size = -64000")
+            icon.execute("PRAGMA temp_store = MEMORY")
+            icon.execute("PRAGMA mmap_size = 268435456")
+        except sqlite3.Error:
+            pass
+        has_bars = icon.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bars_1h'"
+        ).fetchone() is not None
+        if not has_bars:
+            return 0
+        tz_map = {}
+        try:
+            for a, z in icon.execute("SELECT asset, tz FROM asset_tz").fetchall():
+                tz_map[a] = z
+        except sqlite3.Error:
+            pass
+        for asset in assets:
+            tz = tz_map.get(asset)
+            if not tz:
+                continue
+            try:
+                bars = intraday_fetch.load(asset, since=since_iso, con=icon)
+                if not bars:
+                    continue
+                got = intraday_card.reach_quotes(asset, bars, tz) or []
+                for r in got:
+                    to_insert.append((
+                        r["session"], asset, r["side"], r["level"], r["k"],
+                        r["dist"], r["probability"], r.get("cutoff"),
+                    ))
+            except Exception:
+                continue
+    finally:
+        icon.close()
+    if not to_insert:
+        return 0
+    with _conn() as con:
+        cur = con.cursor()
+        _ensure_reach_table(cur)
+        before = con.total_changes
+        cur.executemany(
+            "INSERT OR IGNORE INTO intraday_reach_log "
+            "(session, asset, side, level, k, dist, probability, cutoff, reached) "
+            "VALUES (?,?,?,?,?,?,?,?,NULL)",
+            to_insert,
+        )
+        con.commit()
+        return con.total_changes - before
+
+
 def update_intraday_reach():
     """Score quotes whose session has since closed. Idempotent.
 
-    A session counts as closed only when the hourly store holds a LATER one.
-    Judging the running session would record every not-yet-touched level as a
-    miss and drag the measured calibration below the truth.
+    Loads only hourly bars from (min_pending_session - 5 days) over ONE shared
+    intraday.db connection instead of scanning 2 years of hourly bars per asset.
     """
+    import intraday_fetch
     from core.intraday import session_table, session_zone, sessionize
     from intraday_fetch import load, load_tz
 
@@ -926,32 +1179,68 @@ def update_intraday_reach():
         rows = cur.execute(
             "SELECT session, asset, side, level FROM intraday_reach_log "
             "WHERE reached IS NULL ORDER BY asset").fetchall()
+        if not rows:
+            return {"scored": 0, "pending": 0}
+        min_sess_by_asset = {}
+        for session, asset, _side, _level in rows:
+            prev = min_sess_by_asset.get(asset)
+            if prev is None or session < prev:
+                min_sess_by_asset[asset] = session
+
+        icon = None
+        if os.path.exists(intraday_fetch.DB_PATH):
+            icon = sqlite3.connect(intraday_fetch.DB_PATH, timeout=30.0)
+            try:
+                icon.execute("PRAGMA cache_size = -64000")
+                icon.execute("PRAGMA temp_store = MEMORY")
+                icon.execute("PRAGMA mmap_size = 268435456")
+            except sqlite3.Error:
+                pass
         cache = {}
-        for session, asset, side, level in rows:
-            if asset not in cache:
-                bars = load(asset)
-                tz = load_tz(asset)
-                if not bars or not tz:
-                    cache[asset] = None
-                else:
-                    df = sessionize(bars, session_zone(asset, tz))
-                    cache[asset] = session_table(df) if len(df) else None
-            st = cache[asset]
-            if st is None or session not in st.index:
-                pending += 1
-                continue
-            later = [s for s in st.index if s > session]
-            if not later:
-                pending += 1          # the session is still running
-                continue
-            row = st.loc[session]
-            hit = (float(row["high"]) >= level if side == "upper"
-                   else float(row["low"]) <= level)
-            cur.execute(
+        updates = []
+        try:
+            for session, asset, side, level in rows:
+                if asset not in cache:
+                    try:
+                        ms = min_sess_by_asset[asset]
+                        since_dt = (pd.Timestamp(ms) - pd.Timedelta(days=5)).strftime("%Y-%m-%d")
+                    except Exception:
+                        since_dt = None
+                    try:
+                        bars = load(asset, since=since_dt, con=icon)
+                    except TypeError:
+                        bars = load(asset)
+                    try:
+                        tz = load_tz(asset, con=icon)
+                    except TypeError:
+                        tz = load_tz(asset)
+                    if not bars or not tz:
+                        cache[asset] = None
+                    else:
+                        df = sessionize(bars, session_zone(asset, tz))
+                        cache[asset] = session_table(df) if len(df) else None
+                st = cache[asset]
+                if st is None or session not in st.index:
+                    pending += 1
+                    continue
+                later = [s for s in st.index if s > session]
+                if not later:
+                    pending += 1
+                    continue
+                row = st.loc[session]
+                hit = (float(row["high"]) >= level if side == "upper"
+                       else float(row["low"]) <= level)
+                updates.append((1 if hit else 0, session, asset, side))
+                scored += 1
+        finally:
+            if icon is not None:
+                icon.close()
+        if updates:
+            cur.executemany(
                 "UPDATE intraday_reach_log SET reached=? "
                 "WHERE session=? AND asset=? AND side=?",
-                (1 if hit else 0, session, asset, side))
-            scored += 1
+                updates,
+            )
         con.commit()
     return {"scored": scored, "pending": pending}
 
@@ -1555,25 +1844,70 @@ def log_ta_events(rows):
 
 def update_ta_outcomes():
     """Score TA events whose horizon has elapsed; returns rows resolved."""
-    done, cache = 0, {}
+    done = 0
     with _conn() as con:
-        con.row_factory = sqlite3.Row
         cur = con.cursor()
         _ensure_ta_log(cur)
-        rows = cur.execute("SELECT rowid, * FROM ta_signal_log WHERE actual_ret IS NULL").fetchall()
-        for r in rows:
-            df = _load_ohlc(r["asset"], cache)
-            day = pd.Timestamp(r["date"]).normalize()
-            if df is None or day not in df.index:
+        rows = cur.execute(
+            "SELECT rowid, asset, date, side, horizon FROM ta_signal_log "
+            "WHERE actual_ret IS NULL ORDER BY asset"
+        ).fetchall()
+        if not rows:
+            return 0
+        min_date = {}
+        for _rid, asset, d_str, _side, _h in rows:
+            d10 = str(d_str)[:10]
+            prev = min_date.get(asset)
+            if prev is None or d10 < prev:
+                min_date[asset] = d10
+        existing_tables = {
+            r[0] for r in cur.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        series_cache = {}
+        updates = []
+        for rowid, asset, d_str, side, horizon in rows:
+            entry = series_cache.get(asset)
+            if entry is None:
+                tbl = _price_table(asset)
+                if tbl not in existing_tables:
+                    entry = ({}, [])
+                else:
+                    try:
+                        raw = cur.execute(
+                            f'SELECT substr(Date, 1, 10), Close FROM "{tbl}" '
+                            f'WHERE Date >= ? ORDER BY Date',
+                            (min_date[asset],),
+                        ).fetchall()
+                        # Deduplicate keeping last close per calendar day (matches _load_ohlc)
+                        dedup = {}
+                        for d_k, c_v in raw:
+                            if d_k and c_v is not None:
+                                dedup[d_k] = float(c_v)
+                        days_s = sorted(dedup.keys())
+                        closes_s = [dedup[k] for k in days_s]
+                        idx_map = {k: i for i, k in enumerate(days_s)}
+                        entry = (idx_map, closes_s)
+                    except sqlite3.OperationalError:
+                        entry = ({}, [])
+                series_cache[asset] = entry
+            idx_map, closes_s = entry
+            i = idx_map.get(str(d_str)[:10])
+            if i is None or i + horizon >= len(closes_s):
                 continue
-            i = df.index.get_loc(day)
-            if i + r["horizon"] >= len(df):
+            c0 = closes_s[i]
+            if not c0:
                 continue
-            ret = float(df["close"].iloc[i + r["horizon"]]) / float(df["close"].iloc[i]) - 1
-            correct = None if ret == 0 else int((ret > 0) == (r["side"] > 0))
-            cur.execute("UPDATE ta_signal_log SET actual_ret=?, correct=? WHERE rowid=?",
-                        (ret, correct, r["rowid"]))
+            ret = closes_s[i + horizon] / c0 - 1.0
+            correct = None if ret == 0 else int((ret > 0) == (side > 0))
+            updates.append((ret, correct, rowid))
             done += 1
+        if updates:
+            cur.executemany(
+                "UPDATE ta_signal_log SET actual_ret=?, correct=? WHERE rowid=?",
+                updates,
+            )
         con.commit()
     return done
 
