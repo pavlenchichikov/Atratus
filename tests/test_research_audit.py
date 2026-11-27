@@ -189,3 +189,39 @@ def test_research_page_renders_80_stack_panels(tmp_path, monkeypatch):
     assert "Multi-Layer Confluence Matrix" in page.text
     assert "Asset-Class Calibration" in page.text
     assert "SNIPER-ONLY" in page.text
+
+
+def test_asset_signal_journal_shows_stood_aside_for_resolved_wait(tmp_path, monkeypatch):
+    from core import signal_noise
+
+    db_file = str(tmp_path / "mtss_j.db")
+    conn = sqlite3.connect(db_file)
+    conn.execute("CREATE TABLE mtss (Date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL)")
+    for i in range(70):
+        d = f"2026-09-{(i % 28) + 1:02d}" if i < 28 else (
+            f"2026-10-{((i - 28) % 28) + 1:02d}" if i < 56 else f"2026-11-{(i - 56) + 1:02d}"
+        )
+        px = 170.0 + (i % 5) * 2.5
+        conn.execute("INSERT INTO mtss VALUES (?, ?, ?, ?, ?, 1000)", (d, px, px + 1.5, px - 1.5, px))
+    conn.execute(
+        """CREATE TABLE prediction_log (
+            date TEXT, asset TEXT, signal TEXT, probability REAL,
+            actual_next_ret REAL, correct INTEGER, cb_prob REAL, lstm_prob REAL, sig_shown TEXT
+        )"""
+    )
+    # Resolved WAIT row (actual_next_ret known, correct is None) + Pending WAIT row (actual_next_ret is None)
+    conn.execute("INSERT INTO prediction_log VALUES ('2026-11-13', 'MTSS', 'WAIT', 0.52, -0.025, NULL, 0.52, 0.52, 'WAIT')")
+    conn.execute("INSERT INTO prediction_log VALUES ('2026-11-14', 'MTSS', 'WAIT', 0.51, NULL, NULL, 0.51, 0.51, 'WAIT')")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(track_record, "DB_PATH", db_file)
+    monkeypatch.setattr(signal_noise, "DB_PATH", db_file)
+    client = TestClient(webapp.app)
+    r = client.get("/asset/MTSS")
+    assert r.status_code == 200
+    assert "Move vs band" in r.text
+    assert "clean move" in r.text
+    assert "stood aside" in r.text
+    assert r.text.count("awaiting check") == 1
+

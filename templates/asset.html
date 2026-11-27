@@ -62,10 +62,10 @@
   closes higher: above the BUY threshold it says BUY, below the SELL threshold
   SELL, in between WAIT. How far p sits from 0.5 has not predicted accuracy on
   the live log, so do not read a bigger p as a surer call.
-  {% if track and track[0].noise_band %}<br><b>Signal or noise:</b> on this asset a
+  {% if track and track[0].noise_band %}<br><b>Move vs noise band:</b> on this asset a
   move smaller than &plusmn;{{ "%.2f"|format(track[0].noise_band * 100) }}% (half its median
-  daily move over 60 bars) is noise. If the session moves less than that, the
-  call is scored neither right nor wrong; only a bigger move tests it.{% endif %}</p>
+  daily move over 60 bars) is within ordinary market noise; a move beyond it is marked
+  <b>clean move</b>.{% endif %}</p>
 {% endif %}
 <p class="dim"><button class="fbtn" id="help-toggle" type="button">Hide how-to-read notes</button></p>
 
@@ -930,7 +930,7 @@ fetch("/api/ohlc/{{ asset }}?days=120")
   {% if track %}
   <table class="grid">
     <thead>
-      <tr><th>From close</th><th>For</th><th>Signal</th><th class="num">p</th><th class="num">Day q</th><th class="num">Night q</th><th class="num">Intra q</th><th>Timing</th><th class="num">Actual (next bar)</th><th>Signal or noise</th><th>Result</th></tr>
+      <tr><th>From close</th><th>For</th><th>Signal</th><th class="num">p</th><th class="num">Day q</th><th class="num">Night q</th><th class="num">Intra q</th><th>Timing</th><th class="num">Actual (next bar)</th><th>Move vs band</th><th>Result</th></tr>
     </thead>
     <tbody>
       {% for t in track %}
@@ -948,13 +948,14 @@ fetch("/api/ohlc/{{ asset }}?days=120")
           {% if t.actual_next_ret is not none %}{{ "%+.2f"|format(t.actual_next_ret * 100) }}%{% else %}-{% endif %}
         </td>
         <td>
-          {% if t.outcome_kind == 'signal' %}<span class="acc good" title="the move beat the noise band">signal</span>
-          {% elif t.outcome_kind == 'noise' %}<span class="dim" title="the move stayed inside the noise band">noise</span>
+          {% if t.outcome_kind == 'signal' %}<span class="acc good" title="the realized price move exceeded the 60-day noise band">clean move</span>
+          {% elif t.outcome_kind == 'noise' %}<span class="dim" title="the realized price move stayed inside the 60-day noise band">noise</span>
           {% else %}<span class="dim">-</span>{% endif %}
           {% if t.noise_band %}<span class="dim mono">band &plusmn;{{ "%.2f"|format(t.noise_band * 100) }}%</span>{% endif %}
         </td>
         <td>
-          {% if t.correct is none %}<span class="dim">awaiting check</span>
+          {% if t.actual_next_ret is none %}<span class="dim">awaiting check</span>
+          {% elif t.correct is none %}<span class="dim" title="WAIT / flat call — no directional prediction made">stood aside</span>
           {% elif t.correct %}<span class="acc good">correct</span>
           {% else %}<span class="acc bad">missed</span>{% endif %}
         </td>
@@ -966,10 +967,9 @@ fetch("/api/ohlc/{{ asset }}?days=120")
     For: the session it forecasts. p: probability of an up session. Day q /
     Night q / Intra q: cross-sectional session ranks (0..1) across the market
     for the day, overnight, and intraday targets. Timing: session timing policy
-    action for that date. Actual: what that
-    session then did. Signal or noise: whether the move was bigger than this
-    asset's noise band (shown beside it). On a noise day the Result says little:
-    the move was too small to tell a right call from a lucky one.</p>
+    action for that date. Actual: what that session then did. Move vs band:
+    whether the realized price move exceeded this asset's 60-day noise band
+    (<b>clean move</b>) or stayed inside ordinary daily noise (<b>noise</b>).</p>
   {% else %}
   <p class="empty">No history - run <code>python predict.py</code>.</p>
   {% endif %}
