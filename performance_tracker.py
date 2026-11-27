@@ -1939,41 +1939,53 @@ def ta_live_summary():
         cur = con.cursor()
         if not (_has_table(cur, "ta_signal_log") and _has_table(cur, "ta_signal_stats")):
             return {"rows": [], "n": 0}
-        rows = cur.execute(
-            "SELECT l.asset, l.signal, l.horizon, s.family, l.correct, "
-            "(s.drift0 + s.drift1) / 2.0, s.proven, s.bar "
-            "FROM ta_signal_log l JOIN ta_signal_stats s ON s.asset = l.asset AND s.signal = l.signal "
-            "AND s.horizon = l.horizon WHERE l.correct IS NOT NULL ORDER BY l.date").fetchall()
+        fam_rows = cur.execute(
+            "SELECT s.family, COUNT(*), SUM(CASE WHEN l.correct = 1 THEN 1 ELSE 0 END), "
+            "COUNT((s.drift0 + s.drift1) / 2.0), SUM((s.drift0 + s.drift1) / 2.0) "
+            "FROM ta_signal_log l JOIN ta_signal_stats s "
+            "ON s.asset = l.asset AND s.signal = l.signal AND s.horizon = l.horizon "
+            "WHERE l.correct IS NOT NULL GROUP BY s.family"
+        ).fetchall()
+        prov_rows = cur.execute(
+            "SELECT l.asset, l.signal, l.horizon, s.family, l.correct, s.bar "
+            "FROM ta_signal_log l JOIN ta_signal_stats s "
+            "ON s.asset = l.asset AND s.signal = l.signal AND s.horizon = l.horizon "
+            "WHERE l.correct IS NOT NULL AND s.proven = 1 ORDER BY l.date"
+        ).fetchall()
     per_asset_rec = {}
     pooled_rec = {}
-    for asset, sig, h, _fam, corr, _drift, proven, bar in rows:
-        if proven:
-            bval = bool(corr)
-            per_asset_rec.setdefault((asset, sig, h), []).append(bval)
-            if bar is None and not str(sig).startswith("trend_"):
-                pooled_rec.setdefault((sig, h), []).append(bval)
-    by = {}
-    for asset, sig, h, fam, corr, drift, proven, bar in rows:
-        b = by.setdefault(fam, {"family": fam, "c": [], "d": [], "pc": []})
-        b["c"].append(int(corr))
-        if drift is not None:
-            b["d"].append(drift)
-        if proven:
-            rec_a = per_asset_rec.get((asset, sig, h), [])
-            rec_p = pooled_rec.get((sig, h), [])
-            is_susp = (ta_live.suspended(rec_a, bar)
-                       or (bar is None and ta_live.pooled_suspended(rec_p, str(sig)))
-                       or ta_live.live_below_bar(rec_a, rec_p, str(sig), bar))
-            if not is_susp:
-                b["pc"].append(int(corr))
+    for asset, sig, h, _fam, corr, bar in prov_rows:
+        bval = bool(corr)
+        per_asset_rec.setdefault((asset, sig, h), []).append(bval)
+        if bar is None and not str(sig).startswith("trend_"):
+            pooled_rec.setdefault((sig, h), []).append(bval)
+    prov_by_fam = {}
+    for asset, sig, h, fam, corr, bar in prov_rows:
+        rec_a = per_asset_rec.get((asset, sig, h), [])
+        rec_p = pooled_rec.get((sig, h), [])
+        is_susp = (ta_live.suspended(rec_a, bar)
+                   or (bar is None and ta_live.pooled_suspended(rec_p, str(sig)))
+                   or ta_live.live_below_bar(rec_a, rec_p, str(sig), bar))
+        if not is_susp:
+            prov_by_fam.setdefault(fam, []).append(int(corr))
     out = []
-    for b in by.values():
-        out.append({"family": b["family"], "n": len(b["c"]), "hit": sum(b["c"]) / len(b["c"]),
-                    "drift": sum(b["d"]) / len(b["d"]) if b["d"] else None,
-                    "proven_n": len(b["pc"]),
-                    "proven_hit": sum(b["pc"]) / len(b["pc"]) if b["pc"] else None})
+    tot_n = 0
+    for fam, cnt, sum_c, cnt_d, sum_d in fam_rows:
+        cnt = int(cnt or 0)
+        if cnt == 0:
+            continue
+        tot_n += cnt
+        pc = prov_by_fam.get(fam, [])
+        out.append({
+            "family": fam,
+            "n": cnt,
+            "hit": float(sum_c or 0) / cnt,
+            "drift": (float(sum_d) / int(cnt_d)) if cnt_d else None,
+            "proven_n": len(pc),
+            "proven_hit": (sum(pc) / len(pc)) if pc else None,
+        })
     out.sort(key=lambda r: -r["n"])
-    return {"rows": out, "n": len(rows)}
+    return {"rows": out, "n": tot_n}
 
 
 def calibration(buckets=None, db_path=None):

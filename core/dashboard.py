@@ -8,6 +8,7 @@ heavy or network work reads precomputed artifacts.
 
 import json
 import os
+import queue
 import threading
 import time
 from functools import wraps
@@ -19,6 +20,35 @@ _KEY_LOCKS: dict[tuple, threading.RLock] = {}
 _KEY_LOCKS_GUARD = threading.Lock()
 _NO_WARM_LOCK = frozenset({"news_digest"})
 _CLEAR_HOOKS = []                # callbacks notified on cache_clear() (e.g. HTML response cache)
+_TLS = threading.local()
+_LAST_HTTP_TS = 0.0
+_SWR_QUEUE: queue.SimpleQueue = queue.SimpleQueue()
+_SWR_WORKER_STARTED = False
+_SWR_WORKER_LOCK = threading.Lock()
+
+
+def _swr_worker_loop():
+    while True:
+        job = _SWR_QUEUE.get()
+        try:
+            job()
+        except Exception:
+            pass
+
+
+def _submit_swr(job):
+    global _SWR_WORKER_STARTED
+    with _SWR_WORKER_LOCK:
+        if not _SWR_WORKER_STARTED:
+            threading.Thread(target=_swr_worker_loop, name="disk-swr", daemon=True).start()
+            _SWR_WORKER_STARTED = True
+    _SWR_QUEUE.put(job)
+
+
+def touch_http():
+    """Record user HTTP activity so background SWR yields the GIL during navigation."""
+    global _LAST_HTTP_TS
+    _LAST_HTTP_TS = time.monotonic()
 
 
 def _lock_for(key):
@@ -119,7 +149,12 @@ def ttl_cache(ttl_seconds, stale_ok=False, db_keyed=False):
                 hit = _CACHE.get(key)
                 if hit is not None and (stale_ok or time.time() - hit[0] < ttl_seconds):
                     return hit[1]
-                value = fn(*args, **kwargs)
+                prev_call = getattr(_TLS, "current_call", None)
+                _TLS.current_call = (fn, args, kwargs, fn.__name__)
+                try:
+                    value = fn(*args, **kwargs)
+                finally:
+                    _TLS.current_call = prev_call
                 if db_keyed:
                     for old_k in [k for k in _CACHE if k[:3] == base and k != key]:
                         _CACHE.pop(old_k, None)
@@ -180,44 +215,134 @@ def _disk_cache_mtime(db_path):
     return max(mtimes) if mtimes else 0
 
 
-def _load_disk_cache(cache_file, db_path):
-    if "PYTEST_CURRENT_TEST" in os.environ:
+_DISK_REFRESHING: set[str] = set()
+_DISK_REFRESH_LOCK = threading.Lock()
+
+
+def _notify_clear_hooks():
+    for fn in _CLEAR_HOOKS:
+        try:
+            fn()
+        except Exception:
+            pass
+
+
+def _evict_fn_cache(*fn_names):
+    targets = set(fn_names)
+    for k in [ck for ck in _CACHE if ck and ck[0] in targets]:
+        _CACHE.pop(k, None)
+
+
+def _ta_stats_sig(db_path):
+    """Lightweight 0.2ms signature for `ta_signal_stats` (changes only on `ta_scan.py`)."""
+    import sqlite3
+    try:
+        con = sqlite3.connect(db_path)
+        try:
+            row = con.execute("SELECT max(scanned_at), count(*) FROM ta_signal_stats").fetchone()
+            return f"{row[0]}:{row[1]}" if row else "empty"
+        finally:
+            con.close()
+    except Exception:
+        return None
+
+
+def _ta_live_sig(db_path):
+    """Lightweight 1ms signature for `ta_signal_stats` + matured `ta_signal_log`."""
+    import sqlite3
+    try:
+        con = sqlite3.connect(db_path)
+        try:
+            r1 = con.execute("SELECT max(scanned_at) FROM ta_signal_stats").fetchone()
+            r2 = con.execute("SELECT max(rowid), count(correct) FROM ta_signal_log").fetchone()
+            return f"{r1[0] if r1 else ''}:{r2[0] if r2 else 0}:{r2[1] if r2 else 0}"
+        finally:
+            con.close()
+    except Exception:
+        return None
+
+
+def _load_disk_cache(cache_file, db_path, *, sig=None, refresh_fn=None, fn_name=None):
+    """Load persisted JSON cache with universal non-blocking stale-while-revalidate.
+
+    When `sig` is provided, validity is checked against `sig` instead of raw DB `mtime`
+    so unrelated writes to `market.db` never invalidate static scan summaries.
+    When a previous snapshot exists on disk with an older `mtime`/`sig`, returns the
+    snapshot immediately (<5ms) and schedules a serialized, idle-aware background
+    refresh (`max_workers=1`) so HTTP requests never contend for the Python GIL.
+    """
+    if "PYTEST_CURRENT_TEST" in os.environ or getattr(_TLS, "recomputing_disk", False):
         return None
     try:
         if not os.path.exists(cache_file) or not os.path.exists(db_path):
             return None
-        mtime = _disk_cache_mtime(db_path)
         with open(cache_file, "r", encoding="utf-8") as f:
             data = json.load(f)
-        if data.get("mtime") == mtime and "payload" in data:
+        if "payload" not in data:
+            return None
+        want = sig if sig is not None else _disk_cache_mtime(db_path)
+        have = data.get("sig") if sig is not None else data.get("mtime")
+        if have == want:
+            return data["payload"]
+
+        call_ctx = getattr(_TLS, "current_call", None)
+        eff_fn = refresh_fn
+        eff_name = fn_name or (call_ctx[3] if call_ctx else None)
+        if eff_fn is None and call_ctx is not None:
+            raw_fn, c_args, c_kwargs, _ = call_ctx
+            eff_fn = lambda: raw_fn(*c_args, **c_kwargs)
+
+        if eff_fn is not None:
+            norm = os.path.normcase(os.path.abspath(cache_file))
+            with _DISK_REFRESH_LOCK:
+                should_start = norm not in _DISK_REFRESHING
+                if should_start:
+                    _DISK_REFRESHING.add(norm)
+            if should_start:
+                def _bg():
+                    try:
+                        # Yield GIL while the user is actively clicking pages
+                        for _ in range(10):
+                            gap = time.monotonic() - _LAST_HTTP_TS
+                            if gap >= 1.2:
+                                break
+                            time.sleep(max(0.15, 1.2 - gap))
+                        _TLS.recomputing_disk = True
+                        try:
+                            fresh = eff_fn()
+                        finally:
+                            _TLS.recomputing_disk = False
+                        if fresh is not None:
+                            if eff_name:
+                                _evict_fn_cache(eff_name, "resolved_signals")
+                            _notify_clear_hooks()
+                    except Exception:
+                        pass
+                    finally:
+                        with _DISK_REFRESH_LOCK:
+                            _DISK_REFRESHING.discard(norm)
+                _submit_swr(_bg)
             return data["payload"]
     except Exception:
         pass
     return None
 
 
-def _save_disk_cache(cache_file, db_path, payload):
+def _save_disk_cache(cache_file, db_path, payload, *, sig=None):
     try:
         mtime = _disk_cache_mtime(db_path) if os.path.exists(db_path) else 0
-        tmp_file = cache_file + ".tmp"
+        tmp_file = f"{cache_file}.{threading.get_ident()}.tmp"
+        rec = {"mtime": mtime, "payload": payload}
+        if sig is not None:
+            rec["sig"] = sig
         with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump({"mtime": mtime, "payload": payload}, f)
+            json.dump(rec, f)
         os.replace(tmp_file, cache_file)
     except Exception:
         pass
 
 
-@ttl_cache(300, stale_ok=True)
-def global_regime(db_path=None):
-    """Global market regime dict; safe default on any failure.
-    Persisted to disk cache keyed on market.db modification time for instant startup."""
-    from core import track_record
-    path = db_path or track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_global_regime_cache.json")
-    cached = _load_disk_cache(cache_file, path)
-    if cached is not None:
-        return cached
-
+def _compute_global_regime(path, cache_file):
     try:
         from regime_detector import get_global_regime
         res = get_global_regime()
@@ -227,20 +352,39 @@ def global_regime(db_path=None):
     return res
 
 
-@ttl_cache(30, stale_ok=True, db_keyed=True)
-def latest_signals(db_path=None):
-    """Cached latest signals for web pages, updated in background.
-    Persisted to disk cache keyed on market.db modification time for instant startup."""
+@ttl_cache(300, stale_ok=True)
+def global_regime(db_path=None):
+    """Global market regime dict; safe default on any failure."""
     from core import track_record
     path = db_path or track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_latest_signals_cache.json")
-    cached = _load_disk_cache(cache_file, path)
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_global_regime_cache.json")
+    cached = _load_disk_cache(
+        cache_file, path, refresh_fn=lambda: _compute_global_regime(path, cache_file), fn_name="global_regime"
+    )
     if cached is not None:
         return cached
+    return _compute_global_regime(path, cache_file)
 
+
+def _compute_latest_signals(path, cache_file):
+    from core import track_record
     res = track_record.latest_signals(db_path=path)
     _save_disk_cache(cache_file, path, res)
     return res
+
+
+@ttl_cache(30, stale_ok=True, db_keyed=True)
+def latest_signals(db_path=None):
+    """Cached latest signals for web pages with non-blocking disk SWR."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_latest_signals_cache.json")
+    cached = _load_disk_cache(
+        cache_file, path, refresh_fn=lambda: _compute_latest_signals(path, cache_file), fn_name="latest_signals"
+    )
+    if cached is not None:
+        return cached
+    return _compute_latest_signals(path, cache_file)
 
 
 def resolve_session_signal(asset, session_timing_map, session_assets_map,
@@ -433,36 +577,52 @@ def resolved_signals(db_path=None):
     return raw
 
 
+def _compute_price_sparks(assets_tuple, days, path, cache_file):
+    from core import track_record
+    res = track_record.price_series_many(list(assets_tuple), days=days, db_path=path)
+    _save_disk_cache(cache_file, path, res)
+    return res
+
+
 @ttl_cache(1800, stale_ok=True)
 def price_sparks(assets_tuple, days=30, db_path=None):
-    """Cached price series for sparklines.
-    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    """Cached price series for sparklines with non-blocking disk SWR."""
     from core import track_record
     path = db_path or track_record.DB_PATH
     cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), f"_price_sparks_{days}_cache.json")
-    cached = _load_disk_cache(cache_file, path)
+    cached = _load_disk_cache(
+        cache_file,
+        path,
+        refresh_fn=lambda: _compute_price_sparks(assets_tuple, days, path, cache_file),
+        fn_name="price_sparks",
+    )
     if cached is not None and isinstance(cached, dict) and len(cached) >= len(assets_tuple):
         return cached
+    return _compute_price_sparks(assets_tuple, days, path, cache_file)
 
-    res = track_record.price_series_many(list(assets_tuple), days=days, db_path=path)
+
+def _compute_stale_assets(max_age_days, path, cache_file):
+    from core import track_record
+    res = track_record.stale_assets(max_age_days=max_age_days, db_path=path)
     _save_disk_cache(cache_file, path, res)
     return res
 
 
 @ttl_cache(300, stale_ok=True)
 def stale_assets(max_age_days: int = 7, db_path=None):
-    """Cached stale assets list for web pages, updated in background.
-    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    """Cached stale assets list for web pages with non-blocking disk SWR."""
     from core import track_record
     path = db_path or track_record.DB_PATH
     cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_stale_assets_cache.json")
-    cached = _load_disk_cache(cache_file, path)
+    cached = _load_disk_cache(
+        cache_file,
+        path,
+        refresh_fn=lambda: _compute_stale_assets(max_age_days, path, cache_file),
+        fn_name="stale_assets",
+    )
     if cached is not None:
         return cached
-
-    res = track_record.stale_assets(max_age_days=max_age_days, db_path=path)
-    _save_disk_cache(cache_file, path, res)
-    return res
+    return _compute_stale_assets(max_age_days, path, cache_file)
 
 
 # status to the part of the gauge it may occupy; the inputs move the needle inside
@@ -675,18 +835,7 @@ def hybrid_rank(db_path=None):
     return res
 
 
-@ttl_cache(1800, stale_ok=True, db_keyed=True)
-def session_split(db_path=None):
-    """{"calls": newest calls per rule, "record": forward record, "recent": last scored calls,
-    "assets": {asset: per-asset calls and correct / missed}}; empty on failure.
-    Persisted to disk cache keyed on market.db modification time for instant startup."""
-    from core import track_record
-    path = db_path or track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_session_split_cache.json")
-    cached = _load_disk_cache(cache_file, path)
-    if cached is not None:
-        return cached
-
+def _compute_session_split(path, cache_file):
     try:
         import sqlite3
         from contextlib import closing
@@ -707,7 +856,7 @@ def session_split(db_path=None):
             s = ss.scored(path)
             recent = [] if s.empty else s.sort_values("date").tail(60).iloc[::-1].to_dict("records")
             every = ss.scored(path, table=ss.TABLE_ALL)
-            rec = ss.record_summary(path) or {}
+            rec = ss.record_summary(path, scored_df=s) or {}
             if not every.empty and "right" in every.columns:
                 rec = dict(rec)
                 rec["all_calls"] = len(every)
@@ -738,6 +887,22 @@ def session_split(db_path=None):
                "vs_old": [], "confluence": {"signals": [], "high_conviction": [], "market_storm": False, "total": 0}}
     _save_disk_cache(cache_file, path, res)
     return res
+
+
+@ttl_cache(1800, stale_ok=True, db_keyed=True)
+def session_split(db_path=None):
+    """{"calls": newest calls per rule, "record": forward record, "recent": last scored calls,
+    "assets": {asset: per-asset calls and correct / missed}}; empty on failure.
+    Persisted to disk cache with stale-while-revalidate for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_session_split_cache.json")
+    cached = _load_disk_cache(
+        cache_file, path, refresh_fn=lambda: _compute_session_split(path, cache_file), fn_name="session_split"
+    )
+    if cached is not None:
+        return cached
+    return _compute_session_split(path, cache_file)
 
 
 @ttl_cache(1800, stale_ok=True)
@@ -1103,19 +1268,20 @@ def intraday_last_bars():
         return {}
 
 
-@ttl_cache(1800, stale_ok=True, db_keyed=True)
+@ttl_cache(1800, stale_ok=True)
 def ta_today_counts(dates_key):
-    """Cached TA signal counts for /today. Persisted to disk keyed on market.db mtime + dates digest."""
+    """Cached TA signal counts for /today. Keyed on `(ta_stats_sig, dates_digest)`."""
     import hashlib
 
     from core import track_record
     path = track_record.DB_PATH
-    sig = hashlib.sha1(repr(dates_key).encode("utf-8")).hexdigest()[:12]
+    digest = hashlib.sha1(repr(dates_key).encode("utf-8")).hexdigest()[:12]
     cache_file = os.path.join(
         os.path.dirname(os.path.abspath(path)),
-        f"_ta_today_counts_{sig}_cache.json",
+        f"_ta_today_counts_{digest}_cache.json",
     )
-    cached = _load_disk_cache(cache_file, path)
+    sig = f"{_ta_stats_sig(path)}:{digest}"
+    cached = _load_disk_cache(cache_file, path, sig=sig, fn_name="ta_today_counts")
     if cached is not None:
         return cached
     try:
@@ -1123,7 +1289,7 @@ def ta_today_counts(dates_key):
         res = ta_live.today_counts(dates=dict(dates_key))
     except Exception:
         res = {}
-    _save_disk_cache(cache_file, path, res)
+    _save_disk_cache(cache_file, path, res, sig=sig)
     return res
 
 
@@ -1380,20 +1546,9 @@ def range_of(bars, moex=False):
     return {"typical": f["typical"], "q90": f["q90"], "ratio": ratio, "regime": regime}
 
 
-@ttl_cache(1800, stale_ok=True)
-def range_index(db_path=None):
-    """{asset: range_of(...)} for every asset, over ONE connection (a connection
-    per asset costs ~13 ms of schema parse each). Daily data: 30 min is fresh.
-    Persisted to disk cache keyed on market.db modification time for instant startup."""
+def _compute_range_index(path, cache_file):
     from config import FULL_ASSET_MAP, MOEX_ASSETS
     from core import track_record
-
-    path = db_path or track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_range_index_cache.json")
-    cached = _load_disk_cache(cache_file, path)
-    if cached is not None:
-        return cached
-
     out = {}
     con = track_record._connect(path)
     try:
@@ -1409,25 +1564,23 @@ def range_index(db_path=None):
 
 
 @ttl_cache(1800, stale_ok=True)
-def tail_index(db_path=None):
-    """Tail rank per asset: {asset: float|None}.
-
-    One DB read per asset, cached 30 min so the radar, market and risk pages do
-    not recompute every asset's rank on every request. Persisted to disk cache
-    keyed on market.db modification time for instant startup.
-    """
-    try:
-        from config import FULL_ASSET_MAP
-        from core import features, track_record
-    except Exception:
-        return {}
+def range_index(db_path=None):
+    """{asset: range_of(...)} for every asset with non-blocking disk SWR."""
+    from core import track_record
 
     path = db_path or track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_tail_index_cache.json")
-    cached = _load_disk_cache(cache_file, path)
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_range_index_cache.json")
+    cached = _load_disk_cache(
+        cache_file, path, refresh_fn=lambda: _compute_range_index(path, cache_file), fn_name="range_index"
+    )
     if cached is not None:
         return cached
+    return _compute_range_index(path, cache_file)
 
+
+def _compute_tail_index(path, cache_file):
+    from config import FULL_ASSET_MAP
+    from core import features, track_record
     out = {}
     series = track_record.price_series_many(list(FULL_ASSET_MAP),
                                             days=TAIL_HISTORY_BARS,
@@ -1440,6 +1593,24 @@ def tail_index(db_path=None):
             out[asset] = None
     _save_disk_cache(cache_file, path, out)
     return out
+
+
+@ttl_cache(1800, stale_ok=True)
+def tail_index(db_path=None):
+    """Tail rank per asset: {asset: float|None} with non-blocking disk SWR."""
+    try:
+        from core import track_record
+    except Exception:
+        return {}
+
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_tail_index_cache.json")
+    cached = _load_disk_cache(
+        cache_file, path, refresh_fn=lambda: _compute_tail_index(path, cache_file), fn_name="tail_index"
+    )
+    if cached is not None:
+        return cached
+    return _compute_tail_index(path, cache_file)
 
 
 @ttl_cache(1800, stale_ok=True)
@@ -1564,19 +1735,7 @@ def signal_noise(db_path=None):
         return None
 
 
-@ttl_cache(1800, stale_ok=True)
-def recommendations(db_path=None):
-    """Every asset's recommendation ticket (core.recommendation). Heavy: it reads
-    the whole journal and computes levels per asset, so it is cached, warmed at
-    web startup, and dropped by predict.py after a new day is journaled.
-    Persisted to disk cache keyed on market.db modification time for instant startup."""
-    from core import track_record
-    path = db_path or track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_recommendations_cache.json")
-    cached = _load_disk_cache(cache_file, path)
-    if cached is not None:
-        return cached
-
+def _compute_recommendations(path, cache_file):
     try:
         import performance_tracker
         from core import recommendation
@@ -1593,6 +1752,22 @@ def recommendations(db_path=None):
         res = {}
     _save_disk_cache(cache_file, path, res)
     return res
+
+
+@ttl_cache(1800, stale_ok=True)
+def recommendations(db_path=None):
+    """Every asset's recommendation ticket (core.recommendation). Heavy: it reads
+    the whole journal and computes levels per asset, so it is cached, warmed at
+    web startup, and refreshed asynchronously via stale-while-revalidate."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_recommendations_cache.json")
+    cached = _load_disk_cache(
+        cache_file, path, refresh_fn=lambda: _compute_recommendations(path, cache_file), fn_name="recommendations"
+    )
+    if cached is not None:
+        return cached
+    return _compute_recommendations(path, cache_file)
 
 
 @ttl_cache(300, stale_ok=True)
@@ -1796,25 +1971,34 @@ def levels_sheet(equity=0.0, db_path=None):
     return rows
 
 
-@ttl_cache(1800, stale_ok=True)
-def ta_live_summary(db_path=None):
-    """The Performance page's live TA hit by family (a join over the whole journal, ~1.5 s);
-    the journal only grows once a day.
-    Persisted to disk cache keyed on market.db modification time for instant startup."""
-    from core import track_record
-    path = db_path or track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_ta_live_summary_cache.json")
-    cached = _load_disk_cache(cache_file, path)
-    if cached is not None:
-        return cached
-
+def _compute_ta_live_summary(path, cache_file, sig):
     try:
         import performance_tracker
         res = performance_tracker.ta_live_summary()
-        _save_disk_cache(cache_file, path, res)
+        _save_disk_cache(cache_file, path, res, sig=sig)
         return res
     except Exception:
         return []
+
+
+@ttl_cache(1800, stale_ok=True)
+def ta_live_summary(db_path=None):
+    """The Performance/TA page's live TA hit by family.
+    Keyed on `(max_scanned_at, ta_signal_log count)` so unrelated DB writes do not invalidate it."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_ta_live_summary_cache.json")
+    sig = _ta_live_sig(path)
+    cached = _load_disk_cache(
+        cache_file,
+        path,
+        sig=sig,
+        refresh_fn=lambda: _compute_ta_live_summary(path, cache_file, sig),
+        fn_name="ta_live_summary",
+    )
+    if cached is not None:
+        return cached
+    return _compute_ta_live_summary(path, cache_file, sig)
 
 
 @ttl_cache(600, stale_ok=True)
@@ -1827,35 +2011,35 @@ def ta_asset_panel(asset, db_path=None):
         return None
 
 
-@ttl_cache(1800, stale_ok=True, db_keyed=True)
-def ta_summary():
-    from core import track_record
-    path = track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_ta_summary_cache.json")
-    cached = _load_disk_cache(cache_file, path)
-    if cached is not None:
-        return cached
+def _compute_ta_summary(path, cache_file, sig):
     try:
         from core.ta import live as ta_live
         res = ta_live.universe_summary()
     except Exception:
         res = {"signals": [], "levels": [], "scanned_at": None}
-    _save_disk_cache(cache_file, path, res)
+    _save_disk_cache(cache_file, path, res, sig=sig)
     return res
 
 
 @ttl_cache(1800, stale_ok=True)
-def rl_recommendations(db_path=None):
-    """Universal RL recommendations (DPG + Offline IQL + Intraday 1H Stopping)
-    across EVERY asset in the project.
-    Persisted to disk cache keyed on market.db modification time for instant startup."""
+def ta_summary():
     from core import track_record
-    path = db_path or track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_rl_recommendations_cache.json")
-    cached = _load_disk_cache(cache_file, path)
+    path = track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_ta_summary_cache.json")
+    sig = _ta_stats_sig(path)
+    cached = _load_disk_cache(
+        cache_file,
+        path,
+        sig=sig,
+        refresh_fn=lambda: _compute_ta_summary(path, cache_file, sig),
+        fn_name="ta_summary",
+    )
     if cached is not None:
         return cached
+    return _compute_ta_summary(path, cache_file, sig)
 
+
+def _compute_rl_recommendations(path, cache_file):
     try:
         from core import rl_recommendations as rlr
         res = rlr.build_live_rl_recommendations()
@@ -1865,20 +2049,56 @@ def rl_recommendations(db_path=None):
     return res
 
 
+@ttl_cache(1800, stale_ok=True)
+def rl_recommendations(db_path=None):
+    """Universal RL recommendations (DPG + Offline IQL + Intraday 1H Stopping)
+    across EVERY asset in the project.
+    Persisted to disk cache with stale-while-revalidate for instant startup."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_rl_recommendations_cache.json")
+    cached = _load_disk_cache(
+        cache_file,
+        path,
+        refresh_fn=lambda: _compute_rl_recommendations(path, cache_file),
+        fn_name="rl_recommendations",
+    )
+    if cached is not None:
+        return cached
+    return _compute_rl_recommendations(path, cache_file)
+
+
 def rl_for_asset(asset):
     """Universal RL recommendation dict for a single asset, or None."""
     return (rl_recommendations() or {}).get(asset)
 
 
-@ttl_cache(60)
-def rl_status():
-    """Freshness, readiness, and OOS metrics of the universal RL model suite."""
+def _compute_rl_status(path, cache_file):
     try:
         from core import rl_recommendations as rlr
-        return rlr.rl_status()
+        res = rlr.rl_status()
     except Exception:
-        return {"ready": False, "models": {"dpg": False, "iql": False, "intraday": False},
-                "trained_at": None, "age_days": None, "stale": False, "meta": {}}
+        res = {"ready": False, "models": {"dpg": False, "iql": False, "intraday": False},
+               "trained_at": None, "age_days": None, "stale": False, "meta": {}}
+    _save_disk_cache(cache_file, path, res)
+    return res
+
+
+@ttl_cache(600, stale_ok=True)
+def rl_status():
+    """Freshness, readiness, and OOS metrics of the universal RL model suite."""
+    from core import track_record
+    path = track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_rl_status_cache.json")
+    cached = _load_disk_cache(
+        cache_file,
+        path,
+        refresh_fn=lambda: _compute_rl_status(path, cache_file),
+        fn_name="rl_status",
+    )
+    if cached is not None:
+        return cached
+    return _compute_rl_status(path, cache_file)
 
 
 @ttl_cache(60, stale_ok=True)

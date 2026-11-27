@@ -1973,10 +1973,10 @@ def scored(db_path=None, table=TABLE):
     return score_rows(log, panels)
 
 
-def record_summary(db_path=None):
+def record_summary(db_path=None, scored_df=None):
     """{"rules": [per market / target / side], "total": {...}} or {} before any call is scored."""
-    s = scored(db_path)
-    if s.empty:
+    s = scored(db_path) if scored_df is None else scored_df
+    if s is None or s.empty:
         return {}
 
     def one(x):
@@ -1999,10 +1999,16 @@ def by_asset(db_path=None, scored_df=None):
     if log.empty:
         return {}
     s = scored(db_path, TABLE_ALL) if scored_df is None else scored_df
+    s_by_asset = (
+        {a_k: grp.sort_values("date", ascending=False) for a_k, grp in s.groupby("asset", sort=False)}
+        if (s is not None and len(s))
+        else {}
+    )
+    empty_s = s.iloc[0:0] if (s is not None and len(s)) else pd.DataFrame()
     log = log[log.date == log.groupby("market").date.transform("max")]
     out = {}
     for a, x in log.groupby("asset"):
-        sa = s[s.asset == a].sort_values("date", ascending=False) if len(s) else s
+        sa = s_by_asset.get(a, empty_s)
         st = sa[sa.strong == 1] if len(sa) else sa
         n = len(sa)
         today = [{"date": r.date, "target": r.target, "side": r.side, "strong": int(r.strong),

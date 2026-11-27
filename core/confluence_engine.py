@@ -24,9 +24,9 @@ def get_high_conviction_confluence(db_path=None, sessions_data: dict | None = No
     timing_data = sessions_data.get("timing", {})
     assets_dict = sessions_data.get("assets", {})
 
-    # 2. Fetch Hybrid Rank data
-    hybrid_data = dashboard.hybrid_rank(db_path)
-    hr_groups = hybrid_data.get("groups", {})
+    # 2. Fetch Hybrid Rank latest groups directly (avoids full historical walk-forward rescoring)
+    from core import hybrid_rank as hr_mod
+    hr_groups = hr_mod.latest(db_path) or {}
 
     # Map assets to hybrid rank deciles
     hr_ranks = {}
@@ -41,9 +41,9 @@ def get_high_conviction_confluence(db_path=None, sessions_data: dict | None = No
             pct = 1.0 - (rank / max(1, n))
             hr_ranks[asset] = {"grp": grp, "pct": pct, "score": r.get("score", 0.0)}
 
-    # 3. Fetch Vol Regime data
-    vol_data = dashboard.vol_regime(db_path)
-    vol_latest = vol_data.get("latest", {})
+    # 3. Fetch Vol Regime latest counts directly (avoids full historical record_summary rescoring)
+    from core import vol_regime as vr_mod
+    vol_latest = vr_mod.latest(db_path) or {}
     vol_counts = vol_latest.get("counts", {})
     # Check if market is under general storm
     total_vol = sum(vol_counts.values()) or 1

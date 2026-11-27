@@ -76,26 +76,27 @@ def _warm_heavy_pages():
             dates_key = tuple(sorted((t["asset"], t["date"]) for t in recs.values()))
             safe_call(lambda: dashboard.ta_today_counts(dates_key))
 
-    # Tier 1: Radar & core navigation essentials in parallel
+    # Tier 1: Fast radar essentials first so `/` renders immediately, then heavier caches
     tier1 = [
         lambda: dashboard.latest_signals(track_record.DB_PATH),
-        lambda: dashboard.session_split(track_record.DB_PATH),
+        dashboard.global_regime,
+        dashboard.market_breadth,
+        dashboard.market_sentiment,
+        dashboard.top_movers,
+        _warm_radar,
         lambda: dashboard.resolved_signals(track_record.DB_PATH),
-        lambda: dashboard.rl_recommendations(track_record.DB_PATH),
         lambda: dashboard.range_index(track_record.DB_PATH),
         lambda: dashboard.tail_index(track_record.DB_PATH),
-        dashboard.global_regime,
-        _warm_radar,
-        dashboard.top_movers,
-        dashboard.market_sentiment,
-        dashboard.market_breadth,
         dashboard.top_leaderboard,
         dashboard.leaderboard_chance,
+        lambda: dashboard.rl_recommendations(track_record.DB_PATH),
+        lambda: dashboard.session_split(track_record.DB_PATH),
     ]
-    # Warm sequentially on the background daemon thread to avoid Windows C-extension
-    # import-lock contention (torch / catboost) across concurrent warmup workers.
+    # Warm sequentially on the background daemon thread with brief yields so incoming
+    # HTTP requests are never starved by GIL contention.
     for fn in tier1:
         safe_call(fn)
+        time.sleep(0.015)
 
     # Independent background thread for RSS news (does not hold per-key locks)
     threading.Thread(target=lambda: safe_call(dashboard.news_digest), name="warm-news", daemon=True).start()
@@ -127,40 +128,7 @@ def _warm_heavy_pages():
     ]
     for fn in tier2:
         safe_call(fn)
-
-    # Tier 2.5: Pre-render & gzip-cache all primary HTML tabs in-process so every first click is instant.
-    if "PYTEST_CURRENT_TEST" not in os.environ:
-        async def _warm_html_all():
-            for path in (
-                "/", "/radar", "/today", "/sessions", "/rl", "/hybrid", "/sectors",
-                "/levels", "/ta", "/performance", "/models", "/portfolio",
-                "/strength", "/correlations", "/market", "/guru", "/news",
-                "/intraday", "/analyst", "/risk", "/research", "/experience", "/whatif",
-            ):
-                scope = {
-                    "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
-                    "method": "GET", "scheme": "http", "path": path,
-                    "raw_path": path.encode("ascii"), "query_string": b"", "root_path": "",
-                    "headers": [(b"accept-encoding", b"gzip"), (b"host", b"127.0.0.1")],
-                    "client": ("127.0.0.1", 0), "server": ("127.0.0.1", 8000),
-                }
-
-                async def _recv():
-                    return {"type": "http.request", "body": b"", "more_body": False}
-
-                async def _send(_msg):
-                    pass
-
-                try:
-                    await app(scope, _recv, _send)
-                except Exception:
-                    pass
-
-        try:
-            import asyncio
-            asyncio.run(_warm_html_all())
-        except Exception:
-            pass
+        time.sleep(0.015)
 
     # Tier 3: Pre-warm top actionable asset cards in the background so clicks open immediately.
     try:
@@ -176,6 +144,38 @@ def _warm_heavy_pages():
         pass
 
 
+async def _warm_html_on_loop(ready_flag: threading.Event):
+    """Pre-render HTML cache safely on uvicorn's own asyncio loop (avoids cross-loop AnyIO deadlocks)."""
+    import asyncio
+    while not ready_flag.is_set():
+        await asyncio.sleep(0.2)
+    for path in (
+        "/", "/radar", "/today", "/sessions", "/rl", "/hybrid", "/sectors",
+        "/levels", "/ta", "/performance", "/models", "/portfolio",
+        "/strength", "/correlations", "/market", "/guru", "/news",
+        "/intraday", "/analyst", "/risk", "/research", "/experience", "/whatif",
+    ):
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+            "method": "GET", "scheme": "http", "path": path,
+            "raw_path": path.encode("ascii"), "query_string": b"", "root_path": "",
+            "headers": [(b"accept-encoding", b"gzip"), (b"host", b"127.0.0.1")],
+            "client": ("127.0.0.1", 0), "server": ("127.0.0.1", 8000),
+        }
+
+        async def _recv():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def _send(_msg):
+            pass
+
+        try:
+            await app(scope, _recv, _send)
+        except Exception:
+            pass
+        await asyncio.sleep(0.03)
+
+
 _ASSET_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="asset-panel")
 
 
@@ -189,8 +189,24 @@ def _safe_future(fut, default=None):
 
 @asynccontextmanager
 async def _lifespan(_app):
-    threading.Thread(target=_warm_heavy_pages, name="warm-pages", daemon=True).start()
-    yield
+    import asyncio
+    data_warm_done = threading.Event()
+
+    def _run_warm():
+        try:
+            _warm_heavy_pages()
+        finally:
+            data_warm_done.set()
+
+    threading.Thread(target=_run_warm, name="warm-pages", daemon=True).start()
+    warm_task = None
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        warm_task = asyncio.create_task(_warm_html_on_loop(data_warm_done))
+    try:
+        yield
+    finally:
+        if warm_task is not None and not warm_task.done():
+            warm_task.cancel()
 
 
 app = FastAPI(title="Atratus", lifespan=_lifespan)
@@ -217,6 +233,8 @@ dashboard.register_clear_hook(_clear_html_cache)
 async def _html_page_cache_middleware(request: Request, call_next):
     if "PYTEST_CURRENT_TEST" in os.environ:
         return await call_next(request)
+    if request.client and request.client.port != 0:
+        dashboard.touch_http()
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
         resp = await call_next(request)
         _HTML_CACHE.clear()

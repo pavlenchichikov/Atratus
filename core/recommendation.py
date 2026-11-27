@@ -206,16 +206,24 @@ def _journal(con):
     return by
 
 
-def _closes(con, asset):
+def _closes(con, asset, min_date=None):
     """(dates, {date: close}) of an asset's daily bars, empty when it has none."""
     from core.track_record import _table_name
     try:
-        rows = con.execute(f'SELECT Date, close FROM "{_table_name(asset)}" '
-                           f"ORDER BY Date").fetchall()
+        if min_date:
+            rows = con.execute(
+                f'SELECT substr(Date, 1, 10), close FROM "{_table_name(asset)}" '
+                f"WHERE Date >= ? ORDER BY Date",
+                (min_date,),
+            ).fetchall()
+        else:
+            rows = con.execute(
+                f'SELECT substr(Date, 1, 10), close FROM "{_table_name(asset)}" ORDER BY Date'
+            ).fetchall()
     except sqlite3.Error:
         return [], {}
-    dates = [str(d)[:10] for d, _ in rows]
-    return dates, {d: c for d, (_, c) in zip(dates, rows)}
+    dates = [d for d, _ in rows if d]
+    return dates, {d: c for d, c in rows if d}
 
 
 def build_tickets(db_path=None, assets=None, levels_fn=None, forex=(),
@@ -255,7 +263,16 @@ def _build_tickets(db_path, assets, levels_fn, forex, journal_record, ta_fn,
     from core import positions as positions_mod
     with closing(sqlite3.connect(db_path)) as con:
         journal = _journal(con)
-        prices = {a: _closes(con, a) for a in journal}
+        min_j_date = None
+        if journal:
+            try:
+                from datetime import datetime as _dt
+                from datetime import timedelta as _td
+                earliest = min(rows[0]["date"] for rows in journal.values() if rows)
+                min_j_date = (_dt.strptime(str(earliest)[:10], "%Y-%m-%d") - _td(days=450)).strftime("%Y-%m-%d")
+            except Exception:
+                min_j_date = None
+        prices = {a: _closes(con, a, min_date=min_j_date) for a in journal}
     per = {}
     for asset, rows in journal.items():
         bars = [{"date": r["date"], "signal": r["signal"], "sig_shown": r["sig_shown"],
@@ -477,9 +494,8 @@ def _load_multi_context(db_path):
     except Exception:
         pass
     try:
-        from core import dashboard
-        hr = dashboard.hybrid_rank(db_path) or {}
-        raw_groups = hr.get("groups") or (hr.get("latest") or {}).get("groups") or {}
+        from core import hybrid_rank as hr_mod
+        raw_groups = hr_mod.latest(db_path) or {}
         if isinstance(raw_groups, dict):
             for rows in raw_groups.values():
                 if not isinstance(rows, list) or not rows:

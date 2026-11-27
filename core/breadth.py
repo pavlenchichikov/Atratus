@@ -42,15 +42,38 @@ def class_of(asset):
 
 @lru_cache(maxsize=2)
 def _breadth(day, db_path):
-    from core import rel_model, rel_strength
+    from core import rel_strength, track_record
     out = {}
     with closing(sqlite3.connect(db_path or rel_strength.DB_PATH)) as con:
+        existing = {
+            r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
         for g, assets in _classes().items():
             votes = []
             for a in assets:
-                d = rel_model._bars(con, a)
-                if d is not None and len(d) >= 200:
-                    votes.append((d.index[-1], d.close.iloc[-1] > d.close.tail(200).mean()))
+                tbl = track_record._table_name(a)
+                if tbl not in existing:
+                    continue
+                try:
+                    # Fetch newest 230 rows only (dedup by YYYY-MM-DD keeping last) instead of 15y full table
+                    raw = con.execute(
+                        f'SELECT substr(Date, 1, 10), close FROM "{tbl}" '
+                        f"WHERE close IS NOT NULL ORDER BY Date DESC LIMIT 230"
+                    ).fetchall()
+                except sqlite3.Error:
+                    continue
+                if len(raw) < 200:
+                    continue
+                dedup = {}
+                for d_str, cl_v in reversed(raw):
+                    if d_str:
+                        dedup[d_str] = float(cl_v)
+                if len(dedup) < 200:
+                    continue
+                dates_s = sorted(dedup.keys())
+                tail_200 = [dedup[k] for k in dates_s[-200:]]
+                last_dt = dt.date.fromisoformat(dates_s[-1])
+                votes.append((last_dt, tail_200[-1] > (sum(tail_200) / 200.0)))
             if not votes:
                 continue
             # stale tables (delisted, vendor gaps) would vote with an old close
@@ -58,32 +81,42 @@ def _breadth(day, db_path):
             above = [v for t, v in votes if (last - t).days <= 7]
             if above:
                 out[g] = {"share": sum(above) / len(above), "n": len(above),
-                          "date": last.date().isoformat()}
+                          "date": last.isoformat()}
     return out
+
+
+def _compute_breadth(path, db_path, cache_file):
+    _breadth.cache_clear()
+    res = _breadth(dt.date.today().isoformat(), db_path)
+    if cache_file:
+        try:
+            from core.dashboard import _save_disk_cache
+            _save_disk_cache(cache_file, path, res)
+        except Exception:
+            pass
+    return res
 
 
 def breadth(db_path=None):
     """{class: {"share", "n", "date"}}, rebuilt once a day per process.
-    Persisted to disk cache keyed on market.db modification time for instant startup."""
+    Persisted to disk cache with non-blocking SWR for instant startup."""
     from core import rel_strength
     path = db_path or rel_strength.DB_PATH
     cache_file = None
     try:
-        from core.dashboard import _load_disk_cache, _save_disk_cache
+        from core.dashboard import _load_disk_cache
         cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_breadth_cache.json")
-        cached = _load_disk_cache(cache_file, path)
+        cached = _load_disk_cache(
+            cache_file,
+            path,
+            refresh_fn=lambda: _compute_breadth(path, db_path, cache_file),
+        )
         if cached is not None:
             return cached
     except Exception:
         pass
 
-    res = _breadth(dt.date.today().isoformat(), db_path)
-    if cache_file:
-        try:
-            _save_disk_cache(cache_file, path, res)
-        except Exception:
-            pass
-    return res
+    return _compute_breadth(path, db_path, cache_file)
 
 
 def short_blocked(asset, db_path=None):
