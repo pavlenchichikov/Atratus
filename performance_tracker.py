@@ -579,7 +579,15 @@ def update_actuals():
                     correct = 1 if ret > 0 else 0
                 else:
                     correct = 1 if ret < 0 else 0
-                nh, nl = hs[pos + 1], ls[pos + 1]
+                from config import MOEX_ASSETS
+                j = pos + 1
+                if asset in MOEX_ASSETS:
+                    while j < len(ds) and datetime.strptime(ds[j], "%Y-%m-%d").weekday() >= 5:
+                        j += 1
+                if j < len(ds):
+                    nh, nl = hs[j], ls[j]
+                else:
+                    nh, nl = None, None
                 if nh is not None and nl is not None:
                     tr = max(nh - nl, abs(nh - today_close), abs(nl - today_close))
                     act_rng = tr / today_close if today_close > 0 else None

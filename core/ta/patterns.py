@@ -91,7 +91,7 @@ def swing_shapes(d, geometry=None):
                 continue
             tol = 0.5 * A[conf]
             start = conf + 1
-            if start >= len(close):
+            if conf >= len(close):
                 continue
             s = pts[max(0, k - 6):k + 1]
             p = [x["price"] for x in s]

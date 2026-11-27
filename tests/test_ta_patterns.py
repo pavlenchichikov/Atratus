@@ -160,7 +160,7 @@ def test_expanded_shapes_harmonics_and_directional_survival_gate():
         sig.append({"asset": f"A{k}", "signal": "wedge_trend_short", "family": "pattern", "n": 20,
                     "hits": 9, "n1": 8, "hits1": 3, "drift0": 0.5, "drift1": 0.5})
         sig.append({"asset": f"A{k}", "signal": "v_turn_trend_short", "family": "pattern", "n": 20,
-                    "hits": 12, "n1": 8, "hits1": 5, "drift0": 0.5, "drift1": 0.5})
+                    "hits": 16, "n1": 8, "hits1": 6, "drift0": 0.5, "drift1": 0.5})
     ta_scan._mark_pooled(sig, [], pats)
     assert all(r["proven"] == 0 for r in sig if r["signal"] == "wedge_trend_short")
     assert all(r["proven"] == 1 for r in sig if r["signal"] == "v_turn_trend_short")
