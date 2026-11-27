@@ -5,11 +5,24 @@
 {% set lab = live_lab or {} %}
 {% set rl_b = lab.get('rl_breakdown') or {} %}
 {% set ta_s = lab.get('ta_summary') or {} %}
+{% set s80 = stack_80 or (policies.get('stack_80') if policies else None) or {} %}
+{% set pillars = s80.get('pillars_80') or [] %}
+{% set conf_rows = s80.get('confluence_matrix') or [] %}
+{% set cal_h = s80.get('calibration') or {} %}
+{% set drift = s80.get('drift_quarantine') or {} %}
+
+{% set p_map = {} %}
+{% for p in pillars %}
+  {% set _ = p_map.update({p.id: p}) %}
+{% endfor %}
+{% set p_sniper = p_map.get('sniper_levels') or {} %}
+{% set p_ta = p_map.get('proven_ta') or {} %}
+{% set p_rl = p_map.get('universal_rl_1h') or {} %}
 
 <div style="display:flex; justify-content:space-between; align-items:flex-end; gap:12px; flex-wrap:wrap;">
   <div>
-    <h1 class="fade" style="margin-bottom:4px;">Research &amp; Policy Lab</h1>
-    <p class="lead fade" style="margin-top:0;">Live evaluation of active quantitative research pillars: Policy Layers (backtest vs live signals), Universal RL (DPG &middot; IQL &middot; 1H), and Proven TA Discovery.</p>
+    <h1 class="fade" style="margin-bottom:4px;">Research &amp; 80%+ Policy Lab</h1>
+    <p class="lead fade" style="margin-top:0;">Out-of-sample vs live reconciliation across Sniper 80%+ Levels, Stage-2 BH-FDR Technical Patterns, 1H Universal RL (DPG &middot; IQL), Session Timing, and Asset-Class Calibration Drift.</p>
   </div>
   <div style="margin-bottom:14px;">
     <button class="fbtn" id="res-refresh-btn">Refresh Policy Snapshot</button>
@@ -19,24 +32,64 @@
 
 <div class="statgrid">
   <div class="stat fade">
+    <span class="stat-label">Sniper Trade Levels</span>
+    <span class="stat-value mono {% if (p_sniper.live_wr or p_sniper.holdout_wr or 0) >= 80 %}t-buy{% endif %}">
+      {% if p_sniper.live_wr is not none %}{{ "%.1f"|format(p_sniper.live_wr) }}<small>% live</small>
+      {% elif p_sniper.holdout_wr is not none %}{{ "%.1f"|format(p_sniper.holdout_wr) }}<small>% OOF</small>
+      {% else %}-{% endif %}
+    </span>
+    <span class="stat-sub mono">
+      {% if p_sniper.qualified_assets %}{{ p_sniper.qualified_assets }} sniper assets{% endif %}
+      {% if p_sniper.holdout_n %} &middot; {{ p_sniper.holdout_n }} OOF trades{% endif %}
+    </span>
+  </div>
+
+  <div class="stat fade">
+    <span class="stat-label">Proven TA (BH-FDR)</span>
+    <span class="stat-value mono {% if (p_ta.live_wr or p_ta.holdout_wr or 0) >= 80 %}t-buy{% endif %}">
+      {% if p_ta.live_wr is not none %}{{ "%.1f"|format(p_ta.live_wr) }}<small>% live</small>
+      {% elif p_ta.holdout_wr is not none %}{{ "%.1f"|format(p_ta.holdout_wr) }}<small>% OOF</small>
+      {% else %}{{ ta_s.get('signals_total', 0) }}<small> active</small>{% endif %}
+    </span>
+    <span class="stat-sub mono">
+      {% if p_ta.holdout_wr is not none %}Stage-2 {{ "%.1f"|format(p_ta.holdout_wr) }}% &middot; {% endif %}
+      {{ p_ta.proven_rules or ta_s.get('proven_signals', 0) }} proven rules
+    </span>
+  </div>
+
+  <div class="stat fade">
+    <span class="stat-label">Universal RL (DPG &middot; IQL)</span>
+    <span class="stat-value mono {% if (p_rl.live_wr or 0) >= 80 %}t-buy{% endif %}">
+      {% if p_rl.live_wr is not none %}{{ "%.1f"|format(p_rl.live_wr) }}<small>% live</small>
+      {% else %}{{ rl_b.get('long', 0) + rl_b.get('short', 0) }}<small> active</small>{% endif %}
+    </span>
+    <span class="stat-sub mono">
+      {% if p_rl.live_n %}n={{ p_rl.live_n }} ({{ "%+.0f"|format(p_rl.mean_bp or 0) }} bp) &middot; {% endif %}
+      Active {{ rl_b.get('long', 0) + rl_b.get('short', 0) }} (Agree {{ rl_b.get('agree', 0) }})
+    </span>
+  </div>
+
+  <div class="stat fade">
     <span class="stat-label">Session Policy Win Rate</span>
-    <span class="stat-value mono">{% if lab.session_win_rate is not none %}{{ "%.1f"|format(lab.session_win_rate) }}<small>%</small>{% elif lab.session_oof_win_rate is not none %}{{ "%.1f"|format(lab.session_oof_win_rate * 100) }}<small>%</small>{% else %}-{% endif %}</span>
-    <span class="stat-sub">
+    <span class="stat-value mono {% if (lab.session_win_rate or 0) >= 80 %}t-buy{% endif %}">
+      {% if lab.session_win_rate is not none %}{{ "%.1f"|format(lab.session_win_rate) }}<small>%</small>
+      {% elif lab.session_oof_win_rate is not none %}{{ "%.1f"|format(lab.session_oof_win_rate * 100) }}<small>%</small>
+      {% else %}-{% endif %}
+    </span>
+    <span class="stat-sub mono">
       {% if lab.session_oof_win_rate is not none %}OOF {{ "%.1f"|format(lab.session_oof_win_rate * 100) }}%{% endif %}
       {% if lab.session_strong_acc is not none %} &middot; Strong {{ "%.1f"|format(lab.session_strong_acc * 100) }}%{% endif %}
     </span>
   </div>
 
   <div class="stat fade">
-    <span class="stat-label">Universal RL (DPG &middot; IQL)</span>
-    <span class="stat-value mono">{{ rl_b.get('long', 0) + rl_b.get('short', 0) }}<small> active</small></span>
-    <span class="stat-sub mono">Long {{ rl_b.get('long', 0) }} &middot; Short {{ rl_b.get('short', 0) }} &middot; Agree {{ rl_b.get('agree', 0) }}</span>
-  </div>
-
-  <div class="stat fade">
-    <span class="stat-label">Proven TA Discovery</span>
-    <span class="stat-value mono">{{ ta_s.get('signals_total', 0) }}<small> signals</small></span>
-    <span class="stat-sub mono">{{ ta_s.get('patterns_total', 0) }} patterns &middot; {{ ta_s.get('levels_total', 0) }} S/R</span>
+    <span class="stat-label">Calibration &amp; Drift Gate</span>
+    <span class="stat-value mono {% if cal_h.status == 'MONOTONIC' %}t-buy{% elif cal_h.status == 'INVERTED' %}t-sell{% endif %}" style="font-size:20px;">
+      {{ cal_h.status or "NO DATA" }}
+    </span>
+    <span class="stat-sub mono">
+      {{ drift.get('quarantine_groups', 0) }} sniper-only &middot; {{ drift.get('inverted_groups', 0) }} inverted
+    </span>
   </div>
 
   <div class="stat fade">
@@ -46,9 +99,149 @@
   </div>
 </div>
 
+{% if pillars %}
 <section class="panel fade">
   <div class="panel-head">
-    <h2>Policy Layers</h2>
+    <h2>80%+ Precision Stack &mdash; Holdout vs Live Reconciliation</h2>
+    <span class="dim mono">Target &ge; 80.0% win rate &middot; Wilson 95% lower bound</span>
+  </div>
+  <p class="dim" style="padding: 0 16px;">Direct comparison of unfiltered baseline noise against each high-precision execution pillar on out-of-sample holdouts and resolved live database records.</p>
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>Pillar</th>
+        <th>Verdict</th>
+        <th class="num">Holdout WR</th>
+        <th class="num">Unfiltered Base</th>
+        <th class="num">Live WR</th>
+        <th class="num">Wilson 95% LB</th>
+        <th class="num">Lift</th>
+        <th class="num">Mean Edge</th>
+        <th>Scope &amp; Evidence</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in pillars %}
+      <tr>
+        <td class="mono"><b>{{ p.name }}</b></td>
+        <td class="mono {% if 'PASS' in p.verdict or 'ADOPTED' in p.verdict %}t-buy{% elif 'DRIFT' in p.verdict %}t-sell{% else %}dim{% endif %}">{{ p.verdict }}</td>
+        <td class="num mono {% if (p.holdout_wr or 0) >= 80 %}t-buy{% endif %}">
+          {% if p.holdout_wr is not none %}{{ "%.1f"|format(p.holdout_wr) }}%{% if p.holdout_n %} <span class="dim">({{ p.holdout_n }})</span>{% endif %}{% else %}-{% endif %}
+        </td>
+        <td class="num mono dim">
+          {% if p.baseline_wr is not none %}{{ "%.1f"|format(p.baseline_wr) }}%{% else %}-{% endif %}
+        </td>
+        <td class="num mono {% if (p.live_wr or 0) >= 80 %}t-buy{% elif p.live_wr is not none and p.live_wr < 55 %}t-sell{% endif %}">
+          {% if p.live_wr is not none %}{{ "%.1f"|format(p.live_wr) }}% <span class="dim">({{ p.live_n }})</span>{% else %}<span class="dim">pending (0)</span>{% endif %}
+        </td>
+        <td class="num mono">{% if p.wilson_lb is not none %}{{ "%.1f"|format(p.wilson_lb) }}%{% else %}-{% endif %}</td>
+        <td class="num mono {% if (p.lift_pp or 0) > 0 %}t-buy{% elif (p.lift_pp or 0) < 0 %}t-sell{% endif %}">
+          {% if p.lift_pp is not none %}{{ "%+.1f"|format(p.lift_pp) }} pp{% else %}-{% endif %}
+        </td>
+        <td class="num mono {% if (p.mean_bp or 0) > 0 %}t-buy{% elif (p.mean_bp or 0) < 0 %}t-sell{% endif %}">
+          {% if p.mean_bp is not none %}{{ "%+.1f"|format(p.mean_bp) }} bp{% else %}-{% endif %}
+        </td>
+        <td class="dim" style="font-size:12px;">{{ p.note }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if conf_rows %}
+<section class="panel fade">
+  <div class="panel-head">
+    <h2>Multi-Layer Confluence Matrix</h2>
+    <span class="dim mono">Attribution from raw daily signals to 80%+ sniper execution</span>
+  </div>
+  <p class="dim" style="padding: 0 16px;">How realized win rate and per-trade expectancy scale as independent confirmation layers (Session Timing, Stage-2 BH-FDR TA, 1H Universal RL, and Sniper Level Qualification) filter the raw daily ensemble.</p>
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>Signal / Confluence Layer</th>
+        <th class="num">Resolved Trades</th>
+        <th class="num">Win Rate</th>
+        <th class="num">Wilson 95% LB</th>
+        <th class="num">Lift vs Raw</th>
+        <th class="num">Mean PnL</th>
+        <th>Gate Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for c in conf_rows %}
+      <tr>
+        <td class="mono">{{ c.layer }}</td>
+        <td class="num mono">{{ c.trades }}</td>
+        <td class="num mono {% if c.win_rate >= 80 %}t-buy{% elif c.win_rate < 52 %}dim{% endif %}"><b>{{ "%.1f"|format(c.win_rate) }}%</b></td>
+        <td class="num mono">{{ "%.1f"|format(c.wilson_lb) }}%</td>
+        <td class="num mono {% if c.lift_pp >= 15 %}t-buy{% elif c.lift_pp < 0 %}t-sell{% else %}dim{% endif %}">{{ "%+.1f"|format(c.lift_pp) }} pp</td>
+        <td class="num mono {% if (c.mean_bp or 0) > 0 %}t-buy{% elif (c.mean_bp or 0) < 0 %}t-sell{% endif %}">
+          {% if c.mean_bp is not none %}{{ "%+.1f"|format(c.mean_bp) }} bp{% else %}-{% endif %}
+        </td>
+        <td class="mono {% if 'PASS' in c.status %}t-buy{% else %}dim{% endif %}">{{ c.status }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if drift.get('groups') %}
+<section class="panel fade">
+  <div class="panel-head">
+    <h2>Asset-Class Calibration &amp; Regime Quarantine</h2>
+    <span class="dim mono">Rolling {{ drift.window_days }} trading days &middot; {{ drift.healthy_groups }} healthy &middot; {{ drift.inverted_groups }} inverted &middot; {{ drift.quarantine_groups }} sniper-only</span>
+  </div>
+  <p class="dim" style="padding: 0 16px;">Detects live directional degradation and confidence inversion (<span class="mono">|prob - 0.5| &ge; 0.15</span> vs <span class="mono">&lt; 0.10</span>) across asset classes so raw daily signals are quarantined before causing drawdown.</p>
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>Asset Class</th>
+        <th class="num">Assets</th>
+        <th class="num">Signals</th>
+        <th class="num">Live WR</th>
+        <th class="num">High-Conf WR</th>
+        <th class="num">Conf Slope</th>
+        <th class="num">Mean Ret</th>
+        <th>Regime</th>
+        <th>Policy Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for g in drift.get('groups', []) %}
+      <tr>
+        <td class="mono">{{ g.group }}</td>
+        <td class="num mono">{{ g.assets }}</td>
+        <td class="num mono">{{ g.rows }}</td>
+        <td class="num mono {% if g.win_rate >= 55 %}t-buy{% elif g.win_rate < 46 %}t-sell{% endif %}">{{ "%.1f"|format(g.win_rate) }}%</td>
+        <td class="num mono {% if g.high_conf_wr is not none and g.high_conf_wr >= 58 %}t-buy{% elif g.high_conf_wr is not none and g.high_conf_wr < 46 %}t-sell{% endif %}">
+          {% if g.high_conf_wr is not none %}{{ "%.1f"|format(g.high_conf_wr) }}%{% else %}-{% endif %}
+        </td>
+        <td class="num mono {% if (g.conf_slope_pp or 0) > 2 %}t-buy{% elif (g.conf_slope_pp or 0) < -4 %}t-sell{% else %}dim{% endif %}">
+          {% if g.conf_slope_pp is not none %}{{ "%+.1f"|format(g.conf_slope_pp) }} pp{% else %}-{% endif %}
+        </td>
+        <td class="num mono {% if g.mean_bp > 0 %}t-buy{% elif g.mean_bp < 0 %}t-sell{% endif %}">{{ "%+.1f"|format(g.mean_bp) }} bp</td>
+        <td class="mono {% if g.status == 'HEALTHY' %}t-buy{% elif g.status == 'SNIPER-ONLY' %}t-sell{% else %}dim{% endif %}">{{ g.status }}</td>
+        <td class="dim" style="font-size:12px;">{{ g.action }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if drift.get('quarantine_assets') %}
+  <div style="padding: 10px 16px 14px; font-size:12px;">
+    <span class="dim"><b>Ticker-level quarantine candidates</b> (WR &lt; 38%, n &ge; 20 in rolling window):</span>
+    {% for qa in drift.get('quarantine_assets', []) %}
+      <a class="asset-link mono" href="/asset/{{ qa.asset }}" style="margin-left:8px;">{{ qa.asset }} ({{ "%.0f"|format(qa.win_rate) }}% / {{ qa.trades }})</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="panel fade">
+  <div class="panel-head">
+    <h2>Policy Layers (Execution &amp; Sizing History)</h2>
     {% if policies %}<span class="dim mono">as of {{ policies.computed[:16].replace('T', ' ') }} &middot; {{ policies.days }} trading days</span>
     {% else %}<span class="dim mono">never computed</span>{% endif %}
   </div>

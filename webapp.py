@@ -860,6 +860,7 @@ def _research_snapshot():
     # snapshot policy_status.py writes, never recomputed here: the live sizing
     # arm reads every asset's bars, which is not something a page request does.
     policies = _load_json(os.path.join(BASE_DIR, "policy_status.json"), None)
+    stack_80 = (policies or {}).get("stack_80") if isinstance(policies, dict) else None
 
     # Live production research pillars: Session Policy, Universal RL (DPG/IQL), Proven TA
     live_lab = {
@@ -877,9 +878,11 @@ def _research_snapshot():
         == os.path.normcase(os.path.abspath(os.path.join(BASE_DIR, "market.db")))
     )
     if not skip_real_db_in_test:
+        sess_timing = None
         try:
             sess = dashboard.session_split(track_record.DB_PATH) or {}
-            timing_tot = (sess.get("timing") or {}).get("total") or {}
+            sess_timing = sess.get("timing")
+            timing_tot = (sess_timing or {}).get("total") or {}
             if timing_tot.get("trade_hit") is not None:
                 live_lab["session_win_rate"] = float(timing_tot["trade_hit"]) * 100.0
                 live_lab["session_trades"] = timing_tot.get("trades")
@@ -889,6 +892,16 @@ def _research_snapshot():
             rec_tot = (sess.get("record") or {}).get("total") or {}
             if rec_tot.get("acc") is not None:
                 live_lab["session_strong_acc"] = float(rec_tot["acc"])
+        except Exception:
+            pass
+
+        try:
+            from core import research_audit
+            live_stack = research_audit.compute_stack_audit_cached(
+                track_record.DB_PATH, base=BASE_DIR, session_summary=sess_timing
+            )
+            if live_stack is not None:
+                stack_80 = live_stack
         except Exception:
             pass
 
@@ -958,7 +971,8 @@ def _research_snapshot():
 
     return {"summary": summary, "rows": rows, "runs": len(recent),
             "progress": ar_progress.snapshot(), "cycle": cycle,
-            "director": director, "policies": policies, "live_lab": live_lab}
+            "director": director, "policies": policies, "live_lab": live_lab,
+            "stack_80": stack_80}
 
 
 def _experience_snapshot(sig=None):
@@ -2387,6 +2401,11 @@ async def api_research_refresh():
         return res.returncode, (res.stderr or res.stdout or "")[-300:]
 
     rc, out = await run_in_threadpool(_run)
+    try:
+        from core import research_audit
+        research_audit._AUDIT_CACHE.clear()
+    except Exception:
+        pass
     _clear_html_cache()
     if rc != 0:
         raise HTTPException(500, f"policy_status failed (rc={rc}): {out}")
