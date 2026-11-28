@@ -343,6 +343,87 @@ def cot_frames(C, db_path=None):
     }
 
 
+_COT_ENDPOINT = "https://publicreporting.cftc.gov/resource/6dca-aqww.csv?"
+_COT_LAG_DAYS = 3
+_COT_FIELDS = (
+    "report_date_as_yyyy_mm_dd",
+    "open_interest_all",
+    "noncomm_positions_long_all",
+    "noncomm_positions_short_all",
+    "comm_positions_long_all",
+    "comm_positions_short_all",
+)
+_COT_CONTRACTS = {
+    "GOLD": "GOLD",
+    "SILVER": "SILVER",
+    "COPPER": "COPPER",
+    "OIL": "CRUDE OIL, LIGHT SWEET",
+    "GAS": "NATURAL GAS",
+    "WHEAT": "WHEAT-SRW",
+    "CORN": "CORN",
+    "SOYBEAN": "SOYBEANS",
+    "COFFEE": "COFFEE C",
+    "SUGAR": "SUGAR NO. 11",
+    "COCOA": "COCOA",
+    "SP500": "E-MINI S&P 500",
+    "NASDAQ": "NASDAQ-100",
+    "RUSSELL": "RUSSELL 2000",
+    "DOW": "DJIA",
+    "VIX": "VIX FUTURES",
+    "EURUSD": "EURO FX",
+    "GBPUSD": "BRITISH POUND",
+    "USDJPY": "JAPANESE YEN",
+    "USDCHF": "SWISS FRANC",
+    "AUDUSD": "AUSTRALIAN DOLLAR",
+    "USDCAD": "CANADIAN DOLLAR",
+    "NZDUSD": "NEW ZEALAND DOLLAR",
+    "USDRUB": "RUSSIAN RUBLE",
+    "BTC": "BITCOIN",
+    "PALLADIUM": "PALLADIUM",
+    "PLATINUM": "PLATINUM",
+}
+_COT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS cot (
+    asset          TEXT NOT NULL,
+    report_date    TEXT NOT NULL,
+    available_date TEXT NOT NULL,
+    open_interest  REAL,
+    noncomm_long   REAL,
+    noncomm_short  REAL,
+    comm_long      REAL,
+    comm_short     REAL,
+    PRIMARY KEY (asset, report_date)
+)
+"""
+
+
+def _store_cot(asset, frame, db_path):
+    if frame.empty:
+        return 0
+    rows = [
+        (
+            asset,
+            pd.Timestamp(r.report_date).strftime("%Y-%m-%d"),
+            pd.Timestamp(r.available_date).strftime("%Y-%m-%d"),
+            float(r.open_interest_all),
+            float(r.noncomm_positions_long_all),
+            float(r.noncomm_positions_short_all),
+            float(r.comm_positions_long_all),
+            float(r.comm_positions_short_all),
+        )
+        for r in frame.itertuples(index=False)
+    ]
+    with closing(sqlite3.connect(db_path)) as con:
+        con.executescript(_COT_SCHEMA)
+        con.executemany(
+            "INSERT OR REPLACE INTO cot (asset, report_date, available_date, open_interest, "
+            "noncomm_long, noncomm_short, comm_long, comm_short) VALUES (?,?,?,?,?,?,?,?)",
+            rows,
+        )
+        con.commit()
+    return len(rows)
+
+
 def refresh_cot(db_path=None, log=print):
     """Top up table cot from the CFTC public endpoint for recent weeks when stale (>7 days). A missing table in
     a custom db_path or a failed network fetch leaves the database untouched."""
@@ -364,28 +445,27 @@ def refresh_cot(db_path=None, log=print):
         import importlib
         import urllib.parse
 
-        cot_fetch = importlib.import_module("cot_fetch")
         net = importlib.import_module("net")
 
         total = 0
-        for asset, prefix in cot_fetch.CONTRACTS.items():
+        for asset, prefix in _COT_CONTRACTS.items():
             q = urllib.parse.urlencode({
-                "$select": ",".join(cot_fetch.FIELDS),
+                "$select": ",".join(_COT_FIELDS),
                 "$where": "starts_with(market_and_exchange_names, '%s') AND report_date_as_yyyy_mm_dd >= '%s'"
                           % (prefix, start),
                 "$order": "report_date_as_yyyy_mm_dd",
                 "$limit": 5000,
             })
-            r = net.http_get(cot_fetch.ENDPOINT + q, route="auto", retries=1, timeout=(10, 45))
+            r = net.http_get(_COT_ENDPOINT + q, route="auto", retries=1, timeout=(10, 45))
             if getattr(r, "status_code", 200) != 200 or not r.text.strip():
                 continue
             df = pd.read_csv(io.StringIO(r.text))
-            if df.empty or cot_fetch.FIELDS[0] not in df.columns:
+            if df.empty or _COT_FIELDS[0] not in df.columns:
                 continue
-            df["report_date"] = pd.to_datetime(df[cot_fetch.FIELDS[0]]).dt.normalize()
-            agg = df.groupby("report_date")[list(cot_fetch.FIELDS[1:])].sum().reset_index()
-            agg["available_date"] = agg["report_date"] + pd.Timedelta(days=cot_fetch.LAG_DAYS)
-            total += cot_fetch.store(asset, agg, target_db)
+            df["report_date"] = pd.to_datetime(df[_COT_FIELDS[0]]).dt.normalize()
+            agg = df.groupby("report_date")[list(_COT_FIELDS[1:])].sum().reset_index()
+            agg["available_date"] = agg["report_date"] + pd.Timedelta(days=_COT_LAG_DAYS)
+            total += _store_cot(asset, agg, target_db)
         if log and total:
             log("  session split: COT topped up (%d weekly rows from %s)" % (total, start))
     except Exception as exc:

@@ -352,6 +352,14 @@ def _yahoo_chart_ok(r) -> bool:
     return not chart.get('error') and bool(chart.get('result'))
 
 
+# Recycled Yahoo tickers whose earlier history belongs to a different security.
+# GRAM-USD carries Toncoin from 2026-06-12 onward; bars before that are an old
+# unrelated token (~$0.001) and must never enter the table on a backfill.
+SYMBOL_MIN_DATE = {
+    "GRAM-USD": pd.Timestamp("2026-06-12"),
+}
+
+
 def fetch_yahoo_smart(symbol, last_date):
     y_sym = FULL_ASSET_MAP.get(symbol, symbol)
     if symbol in ['SOL', 'BNB', 'DOGE', 'XRP', 'TON', 'BTC', 'ETH'] and '-USD' not in y_sym:
@@ -359,6 +367,7 @@ def fetch_yahoo_smart(symbol, last_date):
 
     now_ts = int(datetime.now().timestamp())
     _orig_last_date = last_date
+    min_dt = SYMBOL_MIN_DATE.get(y_sym)
 
     if last_date is not None:
         next_open = int(last_date.timestamp()) + 86400
@@ -386,6 +395,8 @@ def fetch_yahoo_smart(symbol, last_date):
         # range=max with interval=1d returns quarterly data for long histories;
         # an explicit window does not, so this stays clean daily even at 15y.
         start_ts = now_ts - HISTORY_DAYS * 86400
+    if min_dt is not None:
+        start_ts = max(start_ts, int(min_dt.timestamp()))
 
     base_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{y_sym}?interval=1d"
     end_ts = max(now_ts - 300, start_ts + 1)
@@ -435,6 +446,8 @@ def fetch_yahoo_smart(symbol, last_date):
         if y_sym.endswith("=X"):
             df = _fx_real_close(df, res.get('meta'))
         df = _drop_unfinished_session(df, res.get('meta'), now_ts)
+        if min_dt is not None:
+            df = df[df['Date'].dt.normalize() >= min_dt]
         if _orig_last_date is not None:
             df = df[df['Date'] > _orig_last_date]
         # After the session and date filters, so a bar still being written or
@@ -684,6 +697,7 @@ def fetch_yahoo_weekly(symbol, last_date):
 
     now_ts = int(datetime.now().timestamp())
     _orig_last_date = last_date  # saved for filtering
+    min_dt = SYMBOL_MIN_DATE.get(y_sym)
 
     if not BACKFILL and last_date is not None:
         cutoff_day = (pd.Timestamp(datetime.fromtimestamp(now_ts)) - pd.Timedelta(days=13)).normalize()
@@ -693,6 +707,8 @@ def fetch_yahoo_weekly(symbol, last_date):
         start_ts = int((pd.Timestamp(last_date) - pd.Timedelta(days=14)).timestamp())
     else:
         start_ts = now_ts - HISTORY_DAYS * 86400
+    if min_dt is not None:
+        start_ts = max(start_ts, int(min_dt.timestamp()))
 
     base_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{y_sym}?interval=1wk"
     url = f"{base_url}&period1={start_ts}&period2={now_ts}"
@@ -749,6 +765,8 @@ def fetch_yahoo_weekly(symbol, last_date):
     # passed. Anything younger is still being written.
     cutoff = pd.Timestamp(datetime.fromtimestamp(now_ts)) - pd.Timedelta(days=7)
     df = df[df['Date'] <= cutoff]
+    if min_dt is not None:
+        df = df[df['Date'].dt.normalize() >= min_dt]
     if df.empty:
         print("[OK] (no completed week yet)")
         return None

@@ -173,3 +173,30 @@ def test_a_closed_day_stamped_after_its_session_end_is_kept():
     now_ts = int(dt.datetime(2026, 9, 28, 23, 3).timestamp())
     got = de._drop_unfinished_session(df, meta, now_ts)
     assert list(got["Date"].dt.day) == [28]
+
+
+def test_recycled_ticker_drops_bars_before_symbol_min_date(monkeypatch):
+    """GRAM-USD carries an unrelated penny token prior to 2026-06-12 and Toncoin
+    from 2026-06-12 onward; a backfill must never admit pre-migration bars."""
+    import importlib
+    import importlib.util
+    import warnings
+
+    now = dt.datetime.now().replace(microsecond=0)
+    closed = (now - dt.timedelta(hours=14), now - dt.timedelta(hours=8))
+    stamps = [dt.datetime(2025, 5, 1, 12, 0), dt.datetime(2026, 6, 12, 12, 0)]
+    payload = _daily_payload(stamps, [0.0013, 1.6795], closed)
+    monkeypatch.setattr(net, "http_get", lambda url, **kw: _Resp(payload))
+    got = de.fetch_yahoo_smart("TON", None)
+    assert list(got.index.strftime("%Y-%m-%d")) == ["2026-06-12"]
+    assert got["Close"].iloc[0] == 1.6795
+
+    if importlib.util.find_spec("build_breadth") is not None:
+        bb = importlib.import_module("build_breadth")
+        idx = pd.date_range("2026-01-01", periods=80, freq="D")
+        panel = pd.DataFrame({f"A{i}": 100.0 + i + (idx.dayofyear * 0.1) for i in range(35)}, index=idx)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", FutureWarning)
+            out = bb.breadth(panel)
+        assert not out.empty
+

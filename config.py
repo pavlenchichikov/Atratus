@@ -163,7 +163,9 @@ FULL_ASSET_MAP = {
 
     # CRYPTO
     'BTC': 'BTC-USD', 'ETH': 'ETH-USD', 'SOL': 'SOL-USD',
-    'XRP': 'XRP-USD', 'TON': 'TON11419-USD', 'DOGE': 'DOGE-USD', 'BNB': 'BNB-USD',
+    # TON: Yahoo moved Toncoin from TON11419-USD (stale OHLCV after 2026-06-15,
+    # stopped 2026-09-10) to GRAM-USD, matching pre-move bars from 2026-06-12 on.
+    'XRP': 'XRP-USD', 'TON': 'GRAM-USD', 'DOGE': 'DOGE-USD', 'BNB': 'BNB-USD',
     'ADA': 'ADA-USD', 'AVAX': 'AVAX-USD', 'DOT': 'DOT-USD', 'LINK': 'LINK-USD',
     'SHIB': 'SHIB-USD', 'ATOM': 'ATOM-USD', 'UNI': 'UNI7083-USD', 'NEAR': 'NEAR-USD',  # UNI-USD is empty on Yahoo, Uniswap trades under UNI7083-USD
     'LTC': 'LTC-USD', 'BCH': 'BCH-USD', 'TRX': 'TRX-USD', 'XLM': 'XLM-USD',
