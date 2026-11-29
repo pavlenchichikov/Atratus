@@ -6,9 +6,10 @@
   <title>{% block title %}Atratus{% endblock %}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Martian+Mono:wght@400;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-  <noscript><link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Martian+Mono:wght@400;600;700&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="/static/style.css?v=20261123">
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Martian+Mono:wght@400;600;700&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Martian+Mono:wght@400;600;700&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet"></noscript>
+  <link rel="stylesheet" href="/static/style.css?v=20261129">
+  <script>(function(){try{var l=localStorage.getItem("atratus_lang");if(l!=="ru"&&l!=="en"){var m=document.cookie.match(/atratus_lang=(ru|en)/);l=m?m[1]:"en";}document.documentElement.lang=l;}catch(e){}})();</script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
   <div id="boot" aria-hidden="true">
@@ -28,55 +29,55 @@
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="/"><span class="brand-mark">A</span><span class="brand-word">TRATUS</span><span class="brand-dot"></span></a>
-      <nav>
-        <a href="/today" {% if request.url.path == '/today' %}class="active"{% endif %}>Today</a>
+      <nav aria-label="Primary">
+        <a href="/today" {% if request.url.path == '/today' %}class="active" aria-current="page"{% endif %}>Today</a>
 
         <details class="nav-more">
           <summary {% if request.url.path in ['/', '/sessions', '/ta'] %}class="active"{% endif %}>Signals</summary>
           <div class="nav-menu">
-            <a href="/sessions" {% if request.url.path == '/sessions' %}class="active"{% endif %}>Sessions & Confluence</a>
-            <a href="/" {% if request.url.path == '/' %}class="active"{% endif %}>Radar (All Assets)</a>
-            <a href="/ta" {% if request.url.path == '/ta' %}class="active"{% endif %}>TA Scanner</a>
+            <a href="/sessions" {% if request.url.path == '/sessions' %}class="active" aria-current="page"{% endif %}>Sessions & Confluence</a>
+            <a href="/" {% if request.url.path == '/' %}class="active" aria-current="page"{% endif %}>Radar (All Assets)</a>
+            <a href="/ta" {% if request.url.path == '/ta' %}class="active" aria-current="page"{% endif %}>TA Scanner</a>
           </div>
         </details>
 
         <details class="nav-more">
           <summary {% if request.url.path in ['/rl', '/intraday'] %}class="active"{% endif %}>Execution</summary>
           <div class="nav-menu">
-            <a href="/rl" {% if request.url.path == '/rl' %}class="active"{% endif %}>Universal RL</a>
-            <a href="/intraday" {% if request.url.path == '/intraday' %}class="active"{% endif %}>Intraday (1H)</a>
+            <a href="/rl" {% if request.url.path == '/rl' %}class="active" aria-current="page"{% endif %}>Universal RL</a>
+            <a href="/intraday" {% if request.url.path == '/intraday' %}class="active" aria-current="page"{% endif %}>Intraday (1H)</a>
           </div>
         </details>
 
         <details class="nav-more">
           <summary {% if request.url.path in ['/strength', '/hybrid', '/market', '/sectors', '/correlations'] %}class="active"{% endif %}>Alpha & Markets</summary>
           <div class="nav-menu">
-            <a href="/strength" {% if request.url.path == '/strength' %}class="active"{% endif %}>Relative Strength</a>
-            <a href="/hybrid" {% if request.url.path == '/hybrid' %}class="active"{% endif %}>Hybrid Rank</a>
-            <a href="/market" {% if request.url.path == '/market' %}class="active"{% endif %}>Market Overview</a>
-            <a href="/sectors" {% if request.url.path == '/sectors' %}class="active"{% endif %}>Sectors</a>
-            <a href="/correlations" {% if request.url.path == '/correlations' %}class="active"{% endif %}>Correlations</a>
+            <a href="/strength" {% if request.url.path == '/strength' %}class="active" aria-current="page"{% endif %}>Relative Strength</a>
+            <a href="/hybrid" {% if request.url.path == '/hybrid' %}class="active" aria-current="page"{% endif %}>Hybrid Rank</a>
+            <a href="/market" {% if request.url.path == '/market' %}class="active" aria-current="page"{% endif %}>Market Overview</a>
+            <a href="/sectors" {% if request.url.path == '/sectors' %}class="active" aria-current="page"{% endif %}>Sectors</a>
+            <a href="/correlations" {% if request.url.path == '/correlations' %}class="active" aria-current="page"{% endif %}>Correlations</a>
           </div>
         </details>
 
         <details class="nav-more">
           <summary {% if request.url.path in ['/portfolio', '/risk', '/levels', '/performance'] %}class="active"{% endif %}>Portfolio</summary>
           <div class="nav-menu">
-            <a href="/portfolio" {% if request.url.path == '/portfolio' %}class="active"{% endif %}>Portfolio</a>
-            <a href="/risk" {% if request.url.path == '/risk' %}class="active"{% endif %}>Risk Management</a>
-            <a href="/levels" {% if request.url.path == '/levels' %}class="active"{% endif %}>Price Levels</a>
-            <a href="/performance" {% if request.url.path == '/performance' %}class="active"{% endif %}>Track Record / Accuracy</a>
+            <a href="/portfolio" {% if request.url.path == '/portfolio' %}class="active" aria-current="page"{% endif %}>Portfolio</a>
+            <a href="/risk" {% if request.url.path == '/risk' %}class="active" aria-current="page"{% endif %}>Risk Management</a>
+            <a href="/levels" {% if request.url.path == '/levels' %}class="active" aria-current="page"{% endif %}>Price Levels</a>
+            <a href="/performance" {% if request.url.path == '/performance' %}class="active" aria-current="page"{% endif %}>Track Record / Accuracy</a>
           </div>
         </details>
 
         <details class="nav-more">
           <summary {% if request.url.path in ['/models', '/news', '/guru', '/whatif', '/analyst'] %}class="active"{% endif %}>Research</summary>
           <div class="nav-menu">
-            <a href="/models" {% if request.url.path == '/models' %}class="active"{% endif %}>Models & Drift</a>
-            <a href="/news" {% if request.url.path == '/news' %}class="active"{% endif %}>News & Sentiment</a>
-            <a href="/guru" {% if request.url.path == '/guru' %}class="active"{% endif %}>Guru Analysis</a>
-            <a href="/whatif" {% if request.url.path == '/whatif' %}class="active"{% endif %}>What-If Simulator</a>
-            <a href="/analyst" {% if request.url.path == '/analyst' %}class="active"{% endif %}>Analyst Dossier</a>
+            <a href="/models" {% if request.url.path == '/models' %}class="active" aria-current="page"{% endif %}>Models & Drift</a>
+            <a href="/news" {% if request.url.path == '/news' %}class="active" aria-current="page"{% endif %}>News & Sentiment</a>
+            <a href="/guru" {% if request.url.path == '/guru' %}class="active" aria-current="page"{% endif %}>Guru Analysis</a>
+            <a href="/whatif" {% if request.url.path == '/whatif' %}class="active" aria-current="page"{% endif %}>What-If Simulator</a>
+            <a href="/analyst" {% if request.url.path == '/analyst' %}class="active" aria-current="page"{% endif %}>Analyst Dossier</a>
           </div>
         </details>
       </nav>
@@ -87,13 +88,10 @@
           <span class="led on" data-led="live"><i></i>LIVE</span>
         </span>
         <span class="live"><span class="live-dot"></span>{% block topright %}terminal{% endblock %}</span>
-        <button id="lang-btn" class="lang-switch-btn" title="Toggle Language / Сменить язык (EN / RU)" type="button">
-          <svg class="lang-icon" viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="10"></circle>
-            <line x1="2" y1="12" x2="22" y2="12"></line>
-            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1 4-10z"></path>
-          </svg>
-          <span id="lang-text" class="lang-badge">EN</span>
+        <button id="lang-btn" class="lang-switch-btn" title="Toggle Language / Сменить язык (EN / RU)" type="button" aria-label="Switch language">
+          <span class="lang-opt" data-lang-opt="en">EN</span>
+          <span class="lang-sep" aria-hidden="true">/</span>
+          <span class="lang-opt" data-lang-opt="ru">RU</span>
         </button>
       </div>
     </div>
@@ -113,8 +111,8 @@
       <div class="palette-hint mono">enter to open<span>esc to close</span></div>
     </div>
   </div>
-  <script defer src="/static/js/fx.js?v=20261123"></script>
-  <script defer src="/static/js/i18n.js?v=20261123"></script>
+  <script defer src="/static/js/fx.js?v=20261129"></script>
+  <script defer src="/static/js/i18n.js?v=20261129"></script>
   <script>document.addEventListener("click", function (e) {
     document.querySelectorAll(".nav-more[open]").forEach(function (d) { if (!d.contains(e.target)) d.open = false; });
   });
