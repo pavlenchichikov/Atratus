@@ -150,20 +150,29 @@
   function job(btnId, stateId, url, unit, doneText) {
     var btn = document.getElementById(btnId), st = document.getElementById(stateId);
     if (!btn || !st) return;
+    var wasRunning = false;
     function show(s) {
       btn.disabled = s.running;
       if (s.running) {
+        wasRunning = true;
         st.textContent = "running since " + s.started + (s.stage === "verdicts"
           ? ": all " + s.total + " " + unit + " read, now testing the patterns over them (no counter for this step)"
           : s.total ? ": " + s.done + " / " + s.total + " " + unit : ": starting");
         setTimeout(poll, 10000);
       } else if (s.why) {
+        wasRunning = false;
         st.textContent = "not started: " + s.why;
       } else if (s.error) {
+        wasRunning = false;
         st.textContent = "last run failed: " + s.error + " (log: " + s.log + ")";
       } else if (s.finished) {
         st.textContent = doneText;
+        if (wasRunning) {
+          wasRunning = false;
+          setTimeout(function () { location.reload(); }, 400);
+        }
       } else if (s.stopped) {
+        wasRunning = false;
         st.textContent = "last run did not finish (stopped at " + (s.done || 0) + " / " + (s.total || "?") + "): run it again";
       } else {
         st.textContent = "";
@@ -172,6 +181,7 @@
     function poll() { fetch(url).then(function (r) { return r.json(); }).then(show); }
     btn.addEventListener("click", function () {
       btn.disabled = true;
+      wasRunning = true;
       fetch(url, { method: "POST" }).then(function (r) { return r.json(); }).then(show);
     });
     poll();

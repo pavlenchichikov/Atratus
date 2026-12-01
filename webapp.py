@@ -243,7 +243,11 @@ async def _html_page_cache_middleware(request: Request, call_next):
     is_asset_card = path.startswith("/asset/")
     if request.method == "GET" and (path in _CACHED_HTML_PATHS or is_asset_card):
         db_mt = dashboard._disk_cache_mtime(track_record.DB_PATH)
-        key = (path, request.url.query, db_mt)
+        if path == "/intraday":
+            intra_mt = dashboard._disk_cache_mtime(os.path.join(BASE_DIR, "intraday.db"))
+            key = (path, request.url.query, db_mt, intra_mt)
+        else:
+            key = (path, request.url.query, db_mt)
         ttl = _HTML_ASSET_TTL if is_asset_card else _HTML_CACHE_TTL
         accepts_gzip = "gzip" in (request.headers.get("accept-encoding") or "").lower()
         now = time.time()

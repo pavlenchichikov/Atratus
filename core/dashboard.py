@@ -262,7 +262,7 @@ def _ta_live_sig(db_path):
         return None
 
 
-def _load_disk_cache(cache_file, db_path, *, sig=None, refresh_fn=None, fn_name=None):
+def _load_disk_cache(cache_file, db_path, *, sig=None, refresh_fn=None, fn_name=None, allow_stale=True):
     """Load persisted JSON cache with universal non-blocking stale-while-revalidate.
 
     When `sig` is provided, validity is checked against `sig` instead of raw DB `mtime`
@@ -270,6 +270,8 @@ def _load_disk_cache(cache_file, db_path, *, sig=None, refresh_fn=None, fn_name=
     When a previous snapshot exists on disk with an older `mtime`/`sig`, returns the
     snapshot immediately (<5ms) and schedules a serialized, idle-aware background
     refresh (`max_workers=1`) so HTTP requests never contend for the Python GIL.
+    Pass `allow_stale=False` when the signature changes rarely (e.g. weekly TA scans)
+    and callers must see the updated timestamp immediately on the first load.
     """
     if "PYTEST_CURRENT_TEST" in os.environ or getattr(_TLS, "recomputing_disk", False):
         return None
@@ -284,6 +286,8 @@ def _load_disk_cache(cache_file, db_path, *, sig=None, refresh_fn=None, fn_name=
         have = data.get("sig") if sig is not None else data.get("mtime")
         if have == want:
             return data["payload"]
+        if not allow_stale:
+            return None
 
         call_ctx = getattr(_TLS, "current_call", None)
         eff_fn = refresh_fn
@@ -2021,7 +2025,7 @@ def _compute_ta_summary(path, cache_file, sig):
     return res
 
 
-@ttl_cache(1800, stale_ok=True)
+@ttl_cache(1800, stale_ok=False)
 def ta_summary():
     from core import track_record
     path = track_record.DB_PATH
@@ -2031,8 +2035,8 @@ def ta_summary():
         cache_file,
         path,
         sig=sig,
-        refresh_fn=lambda: _compute_ta_summary(path, cache_file, sig),
         fn_name="ta_summary",
+        allow_stale=False,
     )
     if cached is not None:
         return cached
