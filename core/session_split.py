@@ -144,43 +144,41 @@ def high_conviction_side(market, target, q, strong=0, side=None):
         return side
     if market == "RUS":
         if target == "day":
-            if q >= 0.85:
-                return "BUY"
-            if q <= 0.15:
-                return "SELL"
-            return "WAIT"
-        if target == "overnight":
-            return "BUY" if q >= 0.85 else "WAIT"
-        if target == "intraday":
-            return "SELL" if q <= 0.15 else "WAIT"
-    elif market in {"EU", "FOREX"}:
-        return "BUY" if q >= 0.85 else "WAIT"
-    elif market == "CRYPTO":
-        if q <= 0.15:
-            return "SELL"
-        if q >= 0.90:
-            return "BUY"
-        return "WAIT"
-    elif market == "US":
-        if target == "overnight":
-            return "BUY" if q >= 0.88 else "WAIT"
-        if q >= 0.85:
-            return "BUY"
-        if q <= 0.08:
-            return "SELL"
-        return "WAIT"
-    elif market == "COMMOD":
-        if target == "overnight":
-            if q >= 0.88:
+            if q >= 0.90:
                 return "BUY"
             if q <= 0.10:
                 return "SELL"
             return "WAIT"
-        if q >= 0.85:
+        if target == "overnight":
+            return "BUY" if q >= 0.90 else "WAIT"
+        if target == "intraday":
+            return "SELL" if q <= 0.10 else "WAIT"
+    elif market == "EU":
+        return "BUY" if q >= 0.90 else "WAIT"
+    elif market == "FOREX":
+        return "BUY" if q >= 0.95 else "WAIT"
+    elif market == "CRYPTO":
+        if q <= 0.10:
+            return "SELL"
+        if q >= 0.95:
             return "BUY"
-        if q <= 0.12:
+        return "WAIT"
+    elif market == "US":
+        if target == "overnight":
+            return "BUY" if q >= 0.92 else "WAIT"
+        if q >= 0.95:
+            return "BUY"
+        if q <= 0.05:
             return "SELL"
         return "WAIT"
+    elif market == "COMMOD":
+        if target == "overnight":
+            if q >= 0.95:
+                return "BUY"
+            if q <= 0.05:
+                return "SELL"
+            return "WAIT"
+        return "BUY" if q >= 0.95 else "WAIT"
     return "WAIT"
 
 
@@ -1692,6 +1690,11 @@ def _ordinary_rules_sides(frame, ord_rules, db_path=None, panels_map=None, stron
         panels_map = {m: frames(db, m, start=start) for m in need_mkts if m in MARKETS}
 
     ds_series = pd.to_datetime(frame["date"]).dt.strftime("%Y-%m-%d").to_numpy()
+    z_col = (
+        frame.groupby(["date", "market", "target"])["prob"].transform(lambda s: _cs_z(s.to_numpy())).to_numpy(dtype=np.float64)
+        if "prob" in frame.columns
+        else None
+    )
     sides = np.full(len(frame), "WAIT", dtype=object)
 
     if strong_map:
@@ -1735,6 +1738,7 @@ def _ordinary_rules_sides(frame, ord_rules, db_path=None, panels_map=None, stron
                 continue
             p_ok = pos_idx[valid_rc]
             q_ok = g_q[valid_rc]
+            z_ok = z_col[p_ok] if z_col is not None else None
             ri = np.array([ds_to_idx[d] for d in g_ds[valid_rc]], dtype=int)
             ci = np.array([col_to_idx[a] for a in g_assets[valid_rc]], dtype=int)
 
@@ -1747,17 +1751,27 @@ def _ordinary_rules_sides(frame, ord_rules, db_path=None, panels_map=None, stron
                 top = float(rule.get("top", 0.10))
                 r_side = rule["side"]
                 q_mask = (q_ok >= 1.0 - top) if r_side == "BUY" else (q_ok <= top)
+                if rule.get("min_z") is not None and z_ok is not None:
+                    q_mask &= np.abs(z_ok) >= float(rule["min_z"])
                 flt = rule.get("filter") or "none"
                 if flt == "mkt_bull_52":
                     f_mask = up20_mkt[ri] >= 0.52
                 elif flt == "up60_le_45":
                     f_mask = up60_m[ri, ci] <= 0.45
+                elif flt == "up60_le_42":
+                    f_mask = up60_m[ri, ci] <= 0.42
                 elif flt == "mk1_neg":
                     f_mask = mk1_np[ri] < 0.0
                 elif flt == "r1_neg":
                     f_mask = xm_r1[ri, ci] < 0.0
+                elif flt == "lowvol35":
+                    f_mask = vq_m[ri, ci] <= 0.35
+                elif flt == "highvol65":
+                    f_mask = vq_m[ri, ci] >= 0.65
                 elif flt == "calm_lowvol40":
                     f_mask = calm_s[ri] & (vq_m[ri, ci] <= 0.40)
+                elif flt == "calm_lowvol50":
+                    f_mask = calm_s[ri] & (vq_m[ri, ci] <= 0.50)
                 else:
                     f_mask = np.ones(len(p_ok), dtype=bool)
                 hit = p_ok[q_mask & f_mask]

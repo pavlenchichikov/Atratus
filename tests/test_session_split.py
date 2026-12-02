@@ -430,3 +430,60 @@ def test_ordinary_rules_gate_neutral_zone_to_wait_and_score_only_active_calls(tm
     assert len(scored_df) == 1 and scored_df.iloc[0]["asset"] == "B" and scored_df.iloc[0]["right"] == 1
 
 
+def test_ordinary_rules_support_vol_and_z_filters(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(ss, "MODEL_DIR", str(tmp_path))
+    (tmp_path / "research_config.json").write_text(
+        json.dumps({
+            "ordinary_rules": [
+                {"market": "RUS", "target": "overnight", "side": "BUY", "top": 0.30, "filter": "lowvol35"},
+                {"market": "RUS", "target": "overnight", "side": "SELL", "top": 0.30, "filter": "up60_le_42"},
+                {"market": "RUS", "target": "intraday", "side": "SELL", "top": 0.30, "filter": "r1_neg", "min_z": 1.2},
+                {"market": "RUS", "target": "day", "side": "BUY", "top": 0.30, "filter": "calm_lowvol50"},
+                {"market": "RUS", "target": "day", "side": "SELL", "top": 0.30, "filter": "highvol65"},
+            ]
+        }),
+        encoding="utf-8",
+    )
+    idx = pd.bdate_range("2025-01-01", periods=280)
+    rng = np.random.default_rng(7)
+    rets = pd.DataFrame({
+        "LOWV": rng.normal(0.0005, 0.004, len(idx)),
+        "MID": rng.normal(0.0000, 0.015, len(idx)),
+        "HIV": rng.normal(-0.0020, 0.035, len(idx)),
+        "FLAT": rng.normal(0.0002, 0.012, len(idx)),
+    }, index=idx)
+    # Calm tail over last 20 bars relative to 250d market history
+    rets.iloc[-25:] *= 0.25
+    C = 100.0 * np.exp(rets.cumsum())
+    O = C.shift(1).bfill() * np.exp(rng.normal(0.0, 0.002, C.shape))
+    # Force HIV down-fraction >= 58% over last 60 overnight legs and FLAT negative on last bar
+    O.iloc[-65:, 2] = C.shift(1).iloc[-65:, 2] * 0.992
+    C.iloc[-1, 1] = O.iloc[-1, 1] * 0.97
+    C.iloc[-1, 2] = C.iloc[-2, 2] * 0.96
+    H = np.maximum(C, O) * 1.005
+    L = np.minimum(C, O) * 0.995
+    V = pd.DataFrame(1e6, index=idx, columns=C.columns)
+    lr = lambda x: np.log(x)
+    panel = {"C": C, "O": O, "H": H, "L": L, "V": V, "on": lr(O / C.shift(1)), "id": lr(C / O),
+             "r": lr(C / C.shift(1)), "M": C.notna() & O.notna(), "market": "RUS"}
+    d_last = str(idx[-1].date())
+    frame = pd.DataFrame({
+        "date": [d_last] * 11,
+        "market": ["RUS"] * 11,
+        "target": ["overnight"] * 3 + ["intraday"] * 4 + ["day"] * 4,
+        "asset": ["LOWV", "MID", "HIV", "MID", "HIV", "LOWV", "FLAT", "LOWV", "MID", "HIV", "FLAT"],
+        "prob": [0.95, 0.50, 0.05, 0.10, 0.55, 0.60, 0.55, 0.92, 0.55, 0.05, 0.45],
+        "q": [0.95, 0.50, 0.05, 0.05, 0.20, 0.80, 0.50, 0.92, 0.55, 0.05, 0.45],
+    })
+    sides = ss.calibrated_sides(frame, panels_map={"RUS": panel})
+    # overnight: LOWV hits lowvol35 BUY, MID WAIT, HIV hits up60_le_42 SELL
+    assert sides[:3] == ["BUY", "WAIT", "SELL"]
+    # intraday: MID has r1 < 0 and |z| >= 1.2 (outlier vs cluster) while HIV fails q/z
+    assert sides[3] == "SELL" and sides[4] == "WAIT"
+    # day: LOWV hits calm_lowvol50 BUY, HIV hits highvol65 SELL, FLAT stays WAIT
+    assert sides[7] == "BUY" and sides[9] == "SELL" and sides[10] == "WAIT"
+
+
+
