@@ -10,6 +10,7 @@ import re
 import sys
 import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 from urllib.parse import quote_plus
 
@@ -322,18 +323,32 @@ def _make_session(use_proxy: bool = True) -> requests.Session:
     return s
 
 
+def _proxy_routes() -> tuple[bool, ...]:
+    """Return proxy/direct attempts without burning connect timeouts on a dead SOCKS5 proxy."""
+    if not SOCKS5_PROXY:
+        return (False,)
+    try:
+        import net
+        if not net.is_proxy_alive():
+            return (False,)
+    except Exception:
+        pass
+    return (True, False)
+
+
 def _fetch_url(url: str, timeout: int = REQUEST_TIMEOUT, as_bytes: bool = False):
-    """Fetch URL via proxy then direct.
+    """Fetch URL via proxy (if alive) then direct.
 
     as_bytes=True returns raw bytes (used for XML feeds, so the parser honours
     the document's own encoding declaration). Otherwise returns decoded text;
     when the server omits a charset header requests defaults to ISO-8859-1 and
     mangles UTF-8 (Cyrillic feeds), so the detected encoding is used instead.
     """
-    for use_proxy in (True, False):
+    req_timeout = (min(3, timeout), min(6, timeout)) if isinstance(timeout, (int, float)) else timeout
+    for use_proxy in _proxy_routes():
         try:
             s = _make_session(use_proxy)
-            resp = s.get(url, timeout=timeout)
+            resp = s.get(url, timeout=req_timeout)
             resp.raise_for_status()
             if as_bytes:
                 return resp.content
@@ -491,34 +506,36 @@ def fetch_authority_digest(max_per_source: int = 5,
                            lang_filter: str = "all",
                            category_filter: str = "all",
                            fetch_summaries: bool = True) -> list[dict]:
-    """Fetch headlines + summaries from all authoritative sources."""
+    """Fetch headlines + summaries from all authoritative sources in parallel."""
     cache_key = f"digest_{lang_filter}_{category_filter}_{max_per_source}_{fetch_summaries}"
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached
 
-    all_items = []
-    total = len(AUTHORITY_FEEDS)
-    for idx, (name, url, lang, weight, cat) in enumerate(AUTHORITY_FEEDS):
-        if lang_filter != "all" and lang != lang_filter:
-            continue
-        if category_filter != "all" and cat != category_filter:
-            continue
+    selected = [
+        feed for feed in AUTHORITY_FEEDS
+        if (lang_filter == "all" or feed[2] == lang_filter)
+        and (category_filter == "all" or feed[4] == category_filter)
+    ]
+    if not selected:
+        return []
+
+    def _one_feed(feed):
+        name, url, lang, weight, cat = feed
+        out = []
         try:
-            print(f"\r  [{idx+1}/{total}] {name}...", end="", flush=True)
-            items = _fetch_authority_feed(name, url, lang,
-                                          fetch_summaries=fetch_summaries)
+            items = _fetch_authority_feed(name, url, lang, fetch_summaries=fetch_summaries)
             for item in items[:max_per_source]:
                 score = _score_title(item["title"])
-                # Also score description for better accuracy
                 desc_score = _score_title(item.get("description", "")) * 0.3
                 combined = score + desc_score
                 weighted = combined * weight
-                all_items.append({
+                out.append({
                     "title": item["title"],
                     "link": item["link"],
                     "published": item["published"],
                     "source": name,
+                    "lang": lang,
                     "description": item.get("description", ""),
                     "category": cat,
                     "credibility": weight,
@@ -527,12 +544,19 @@ def fetch_authority_digest(max_per_source: int = 5,
                     "sentiment_label": _sentiment_label(weighted),
                 })
         except Exception:
-            continue
+            return []
+        return out
 
-    print("\r" + " " * 60 + "\r", end="", flush=True)
+    all_items = []
+    workers = min(12, max(1, len(selected)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for batch in pool.map(_one_feed, selected):
+            if batch:
+                all_items.extend(batch)
 
     all_items.sort(key=lambda x: abs(x["weighted_score"]), reverse=True)
-    _cache_set(cache_key, all_items)
+    if all_items:
+        _cache_set(cache_key, all_items)
     return all_items
 
 

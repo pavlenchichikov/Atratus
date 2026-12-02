@@ -1210,7 +1210,7 @@ def _refresh_news_disk_cache():
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"ts": time.time(), "items": items}, fh, ensure_ascii=False, default=str)
             os.replace(tmp, _news_cache_path())
-            _CACHE.pop(("news_digest", (), (("category", "all"), ("lang", "all"), ("limit", 40))), None)
+            cache_clear("news_digest")
     except Exception:
         pass
     finally:
@@ -1233,7 +1233,8 @@ def news_digest(lang="all", category="all", limit=40):
                 blob = json.load(fh)
             age = time.time() - float(blob.get("ts", 0))
             items = blob.get("items") or []
-            if items:
+            has_lang = all("lang" in x for x in items) if items else False
+            if items and (lang == "all" or has_lang):
                 if age > 1800 and not _NEWS_REFRESHING:
                     _NEWS_REFRESHING = True
                     threading.Thread(target=_refresh_news_disk_cache, name="news-refresh", daemon=True).start()
@@ -1246,17 +1247,22 @@ def news_digest(lang="all", category="all", limit=40):
             pass
     try:
         from news_analyzer import fetch_authority_digest
-        items = fetch_authority_digest(max_per_source=5, lang_filter=lang,
-                                       category_filter=category,
-                                       fetch_summaries=False)
-        if use_disk and lang == "all" and category == "all" and items:
+        all_items = fetch_authority_digest(max_per_source=5, lang_filter="all",
+                                           category_filter="all",
+                                           fetch_summaries=False)
+        if use_disk and all_items:
             try:
                 tmp = cpath + ".tmp"
                 with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump({"ts": time.time(), "items": items}, fh, ensure_ascii=False, default=str)
+                    json.dump({"ts": time.time(), "items": all_items}, fh, ensure_ascii=False, default=str)
                 os.replace(tmp, cpath)
             except Exception:
                 pass
+        items = all_items
+        if lang != "all":
+            items = [x for x in items if str(x.get("lang", "")).lower() == lang.lower()]
+        if category != "all":
+            items = [x for x in items if str(x.get("category", "")).lower() == category.lower()]
         return items[:limit]
     except Exception:
         return []

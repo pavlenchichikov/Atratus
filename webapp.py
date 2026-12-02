@@ -270,12 +270,14 @@ async def _html_page_cache_middleware(request: Request, call_next):
             body = b""
             async for chunk in resp.body_iterator:
                 body += chunk
+            skip_cache = path == "/news" and b'class="empty"' in body
             gz_body = gzip.compress(body, compresslevel=4) if len(body) >= 2048 else None
-            _HTML_CACHE[key] = (time.time(), body, gz_body)
-            if len(_HTML_CACHE) > 160:
-                oldest = sorted(_HTML_CACHE.items(), key=lambda kv: kv[1][0])[:32]
-                for k, _ in oldest:
-                    _HTML_CACHE.pop(k, None)
+            if not skip_cache:
+                _HTML_CACHE[key] = (time.time(), body, gz_body)
+                if len(_HTML_CACHE) > 160:
+                    oldest = sorted(_HTML_CACHE.items(), key=lambda kv: kv[1][0])[:32]
+                    for k, _ in oldest:
+                        _HTML_CACHE.pop(k, None)
             headers = {k: v for k, v in resp.headers.items() if k.lower() != "content-length"}
             if accepts_gzip and gz_body is not None:
                 headers["Content-Encoding"] = "gzip"
