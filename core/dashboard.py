@@ -248,14 +248,15 @@ def _ta_stats_sig(db_path):
 
 
 def _ta_live_sig(db_path):
-    """Lightweight 1ms signature for `ta_signal_stats` + matured `ta_signal_log`."""
+    """Lightweight ~1ms indexed signature for `ta_signal_stats` + matured `ta_signal_log`."""
     import sqlite3
     try:
         con = sqlite3.connect(db_path)
         try:
-            r1 = con.execute("SELECT max(scanned_at) FROM ta_signal_stats").fetchone()
-            r2 = con.execute("SELECT max(rowid), count(correct) FROM ta_signal_log").fetchone()
-            return f"{r1[0] if r1 else ''}:{r2[0] if r2 else 0}:{r2[1] if r2 else 0}"
+            r1 = con.execute("SELECT max(scanned_at), count(*) FROM ta_signal_stats").fetchone()
+            r2 = con.execute("SELECT max(rowid), max(date) FROM ta_signal_log").fetchone()
+            r3 = con.execute("SELECT max(date) FROM prediction_log WHERE correct IS NOT NULL").fetchone()
+            return f"{r1[0] if r1 else ''}:{r1[1] if r1 else 0}:{r2[0] if r2 else 0}:{r2[1] if r2 else ''}:{r3[0] if r3 else ''}"
         finally:
             con.close()
     except Exception:

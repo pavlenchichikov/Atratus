@@ -227,27 +227,28 @@ def _proven_ta_and_alignment(conn: sqlite3.Connection) -> tuple[dict, tuple[int,
         raw_wins = int(r0[1] or 0)
 
         if proven_keys:
-            # Lookup via indexed (asset, signal, horizon) on ta_signal_log
+            # Single JOIN over ta_signal_log x ta_signal_stats (proven=1) instead of N+1 queries
             seen_date_asset: dict[tuple[str, str], int] = {}
             ret_sum = 0.0
             ret_cnt = 0
             assets_seen: set[str] = set()
-            for a_k, s_k, h_k in proven_keys:
-                for d_l, side_l, ret_l, corr_l in conn.execute(
-                    "SELECT date, side, actual_ret, correct FROM ta_signal_log "
-                    "WHERE asset=? AND signal=? AND horizon=?",
-                    (a_k, s_k, h_k),
-                ).fetchall():
-                    if side_l:
-                        seen_date_asset[(str(d_l), str(a_k))] = int(side_l)
-                    if corr_l is not None:
-                        live_n += 1
-                        if int(corr_l) == 1:
-                            live_wins += 1
-                        assets_seen.add(str(a_k))
-                        if ret_l is not None and side_l is not None:
-                            ret_sum += float(side_l) * float(ret_l)
-                            ret_cnt += 1
+            for a_k, d_l, side_l, ret_l, corr_l in conn.execute(
+                "SELECT l.asset, l.date, l.side, l.actual_ret, l.correct "
+                "FROM ta_signal_stats s "
+                "CROSS JOIN ta_signal_log l "
+                "  ON l.asset = s.asset AND l.signal = s.signal AND l.horizon = s.horizon "
+                "WHERE s.proven = 1"
+            ).fetchall():
+                if side_l:
+                    seen_date_asset[(str(d_l), str(a_k))] = int(side_l)
+                if corr_l is not None:
+                    live_n += 1
+                    if int(corr_l) == 1:
+                        live_wins += 1
+                    assets_seen.add(str(a_k))
+                    if ret_l is not None and side_l is not None:
+                        ret_sum += float(side_l) * float(ret_l)
+                        ret_cnt += 1
             live_assets = len(assets_seen)
             if ret_cnt > 0:
                 live_bp = (ret_sum / ret_cnt) * 10000.0

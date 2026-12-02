@@ -54,7 +54,7 @@ THRESHOLDS_PATH = os.path.join(MODEL_DIR, "tuned_thresholds.json")
 # MODEL_DIR like the two paths above.
 PAYOFF_STATS_PATH = os.path.join(BASE_DIR, "payoff_stats.json")
 
-def _warm_heavy_pages():
+def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
     """Warm disk-cached accessors in parallel once at startup off the request path."""
 
     def safe_call(fn):
@@ -98,6 +98,9 @@ def _warm_heavy_pages():
         safe_call(fn)
         time.sleep(0.015)
 
+    if tier1_ready is not None:
+        tier1_ready.set()
+
     # Independent background thread for RSS news (does not hold per-key locks)
     threading.Thread(target=lambda: safe_call(dashboard.news_digest), name="warm-news", daemon=True).start()
 
@@ -125,6 +128,8 @@ def _warm_heavy_pages():
         dashboard.guru_latest,
         dashboard.guru_accuracy,
         _portfolio_snapshot,
+        _research_snapshot,
+        _analyst_intraday_board,
     ]
     for fn in tier2:
         safe_call(fn)
@@ -144,17 +149,11 @@ def _warm_heavy_pages():
         pass
 
 
-async def _warm_html_on_loop(ready_flag: threading.Event):
-    """Pre-render HTML cache safely on uvicorn's own asyncio loop (avoids cross-loop AnyIO deadlocks)."""
+async def _warm_html_on_loop(tier1_flag: threading.Event, all_done_flag: threading.Event):
+    """Pre-render HTML cache in two stages on uvicorn's loop so main tabs are hot within seconds."""
     import asyncio
-    while not ready_flag.is_set():
-        await asyncio.sleep(0.2)
-    for path in (
-        "/", "/radar", "/today", "/sessions", "/rl", "/hybrid", "/sectors",
-        "/levels", "/ta", "/performance", "/models", "/portfolio",
-        "/strength", "/correlations", "/market", "/guru", "/news",
-        "/intraday", "/analyst", "/risk", "/research", "/experience", "/whatif",
-    ):
+
+    async def _render_path(path: str):
         scope = {
             "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
             "method": "GET", "scheme": "http", "path": path,
@@ -173,7 +172,22 @@ async def _warm_html_on_loop(ready_flag: threading.Event):
             await app(scope, _recv, _send)
         except Exception:
             pass
-        await asyncio.sleep(0.03)
+        await asyncio.sleep(0.02)
+
+    while not tier1_flag.is_set():
+        await asyncio.sleep(0.15)
+    for path in ("/", "/today", "/sessions", "/rl"):
+        await _render_path(path)
+
+    while not all_done_flag.is_set():
+        await asyncio.sleep(0.2)
+    for path in (
+        "/radar", "/hybrid", "/sectors", "/levels", "/ta", "/performance",
+        "/models", "/portfolio", "/strength", "/correlations", "/market",
+        "/guru", "/news", "/intraday", "/analyst", "/risk", "/research",
+        "/experience", "/whatif",
+    ):
+        await _render_path(path)
 
 
 _ASSET_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="asset-panel")
@@ -190,18 +204,20 @@ def _safe_future(fut, default=None):
 @asynccontextmanager
 async def _lifespan(_app):
     import asyncio
+    tier1_done = threading.Event()
     data_warm_done = threading.Event()
 
     def _run_warm():
         try:
-            _warm_heavy_pages()
+            _warm_heavy_pages(tier1_ready=tier1_done)
         finally:
+            tier1_done.set()
             data_warm_done.set()
 
     threading.Thread(target=_run_warm, name="warm-pages", daemon=True).start()
     warm_task = None
     if "PYTEST_CURRENT_TEST" not in os.environ:
-        warm_task = asyncio.create_task(_warm_html_on_loop(data_warm_done))
+        warm_task = asyncio.create_task(_warm_html_on_loop(tier1_done, data_warm_done))
     try:
         yield
     finally:
@@ -217,27 +233,61 @@ _CACHED_HTML_PATHS = frozenset({
     "/portfolio", "/ta", "/analyst", "/market", "/risk", "/research",
     "/experience", "/sectors", "/correlations", "/whatif",
 })
-_HTML_CACHE: dict[tuple, tuple[float, bytes, bytes | None]] = {}
+# key: (path, query) -> (ts, sig, raw_body, gz_body)
+_HTML_CACHE: dict[tuple[str, str], tuple[float, tuple, bytes, bytes | None]] = {}
+_HTML_REFRESHING: set[tuple[str, str]] = set()
 _HTML_CACHE_TTL = 3600.0
 _HTML_ASSET_TTL = 900.0
 
 
 def _clear_html_cache():
     _HTML_CACHE.clear()
+    _HTML_REFRESHING.clear()
 
 
 dashboard.register_clear_hook(_clear_html_cache)
+
+
+async def _refresh_html_in_background(path: str, query: str):
+    """Silently recompute a stale HTML page in the background without blocking the user."""
+    key = (path, query)
+    try:
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+            "method": "GET", "scheme": "http", "path": path,
+            "raw_path": path.encode("ascii"), "query_string": query.encode("ascii"),
+            "root_path": "",
+            "headers": [
+                (b"accept-encoding", b"gzip"),
+                (b"host", b"127.0.0.1"),
+                (b"x-atratus-swr-refresh", b"1"),
+            ],
+            "client": ("127.0.0.1", 0), "server": ("127.0.0.1", 8000),
+        }
+
+        async def _recv():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def _send(_msg):
+            pass
+
+        await app(scope, _recv, _send)
+    except Exception:
+        pass
+    finally:
+        _HTML_REFRESHING.discard(key)
 
 
 @app.middleware("http")
 async def _html_page_cache_middleware(request: Request, call_next):
     if "PYTEST_CURRENT_TEST" in os.environ:
         return await call_next(request)
-    if request.client and request.client.port != 0:
+    is_swr_refresh = request.headers.get("x-atratus-swr-refresh") == "1"
+    if not is_swr_refresh and request.client and request.client.port != 0:
         dashboard.touch_http()
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
         resp = await call_next(request)
-        _HTML_CACHE.clear()
+        _clear_html_cache()
         return resp
     path = request.url.path
     is_asset_card = path.startswith("/asset/")
@@ -245,21 +295,27 @@ async def _html_page_cache_middleware(request: Request, call_next):
         db_mt = dashboard._disk_cache_mtime(track_record.DB_PATH)
         if path == "/intraday":
             intra_mt = dashboard._disk_cache_mtime(os.path.join(BASE_DIR, "intraday.db"))
-            key = (path, request.url.query, db_mt, intra_mt)
+            sig = (db_mt, intra_mt)
         else:
-            key = (path, request.url.query, db_mt)
+            sig = (db_mt,)
+        key = (path, request.url.query)
         ttl = _HTML_ASSET_TTL if is_asset_card else _HTML_CACHE_TTL
         accepts_gzip = "gzip" in (request.headers.get("accept-encoding") or "").lower()
         now = time.time()
-        hit = _HTML_CACHE.get(key)
-        if hit is not None and (now - hit[0]) < ttl:
-            if accepts_gzip and hit[2] is not None:
+        hit = None if is_swr_refresh else _HTML_CACHE.get(key)
+        if hit is not None:
+            is_fresh = hit[1] == sig and (now - hit[0]) < ttl
+            if not is_fresh and key not in _HTML_REFRESHING:
+                import asyncio
+                _HTML_REFRESHING.add(key)
+                asyncio.create_task(_refresh_html_in_background(path, request.url.query))
+            if accepts_gzip and hit[3] is not None:
                 return HTMLResponse(
-                    content=hit[2],
+                    content=hit[3],
                     media_type="text/html; charset=utf-8",
                     headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
                 )
-            return HTMLResponse(content=hit[1], media_type="text/html; charset=utf-8")
+            return HTMLResponse(content=hit[2], media_type="text/html; charset=utf-8")
         resp = await call_next(request)
         has_encoding = any(k.lower() == "content-encoding" for k in resp.headers)
         if (
@@ -273,7 +329,7 @@ async def _html_page_cache_middleware(request: Request, call_next):
             skip_cache = path == "/news" and b'class="empty"' in body
             gz_body = gzip.compress(body, compresslevel=4) if len(body) >= 2048 else None
             if not skip_cache:
-                _HTML_CACHE[key] = (time.time(), body, gz_body)
+                _HTML_CACHE[key] = (time.time(), sig, body, gz_body)
                 if len(_HTML_CACHE) > 160:
                     oldest = sorted(_HTML_CACHE.items(), key=lambda kv: kv[1][0])[:32]
                     for k, _ in oldest:

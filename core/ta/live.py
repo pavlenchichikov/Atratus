@@ -1,4 +1,5 @@
 """TA on the latest bar: what fired today, what is proven, and what the card shows."""
+import os
 import sqlite3
 from contextlib import closing
 
@@ -53,10 +54,39 @@ def live_below_bar(rec_asset, rec_pooled, sig, bar, min_n=3, floor=0.80):
     return bool(bar is None and len(rec_pooled) >= min_n and (sum(rec_pooled) / len(rec_pooled)) < float(floor))
 
 
+_POOLED_LIVE_CACHE = {"key": None, "data": {}}
+
+
 def _pooled_live_records(con, keys):
     """{(signal, horizon): [bool, ...]} of matured live outcomes across all assets for pooled keys."""
     if not keys:
         return {}
+    # Cache the full matured pooled map per (db_file, mtime) so repeated /asset/* opens are O(1)
+    try:
+        db_row = con.execute("PRAGMA database_list").fetchone()
+        db_file = db_row[2] if db_row and len(db_row) > 2 else ""
+        cache_key = (db_file, os.path.getmtime(db_file)) if db_file and os.path.exists(db_file) else None
+    except Exception:
+        cache_key = None
+
+    if cache_key is not None and _POOLED_LIVE_CACHE["key"] == cache_key:
+        full = _POOLED_LIVE_CACHE["data"]
+        return {k: full[k] for k in keys if k in full}
+
+    if cache_key is not None:
+        full = {}
+        try:
+            for sig, h, c in con.execute(
+                "SELECT signal, horizon, correct FROM ta_signal_log "
+                "WHERE correct IS NOT NULL ORDER BY date"
+            ):
+                full.setdefault((sig, h), []).append(bool(c))
+        except sqlite3.Error:
+            return {}
+        _POOLED_LIVE_CACHE["key"] = cache_key
+        _POOLED_LIVE_CACHE["data"] = full
+        return {k: full[k] for k in keys if k in full}
+
     sigs = sorted({k[0] for k in keys})
     out = {}
     try:
@@ -223,7 +253,6 @@ def proven_map(con, asset):
 
 
 def asset_panel(asset, db_path=None):
-    import performance_tracker
     import ta_scan
     from core.ta import levels as levels_mod
     from core.ta.indicators import atr
@@ -234,6 +263,10 @@ def asset_panel(asset, db_path=None):
             return out
         d = signals_mod.prepare(df)
         vol = float((d["volume"] > 0).mean()) >= 0.9
+        # one signal table of the last TAIL bars for today's events and for the chart overlay
+        sig_table = signals_mod.signal_table(d.tail(TAIL), vol)
+        ev_list = today_events(d, vol, sig_table)
+        fired_sigs = {e["signal"] for e in ev_list}
         try:
             stats = con.execute("SELECT signal, horizon, n, hits, bar, lower1, proven, "
                                 "(drift0 + drift1) / 2.0 FROM ta_signal_stats WHERE asset=? "
@@ -242,22 +275,31 @@ def asset_panel(asset, db_path=None):
                 "SELECT kind, horizon, n, held, placebo FROM ta_level_stats "
                 "WHERE asset=? AND proven=1", (asset,))}
             proven = proven_map(con, asset)
-            pooled_keys = {(sig, h) for (sig, h), bar in proven.items()
+            # Only fetch live records for signals that actually fired today
+            fired_proven = {(sig, h): bar for (sig, h), bar in proven.items() if sig in fired_sigs}
+            pooled_keys = {(sig, h) for (sig, h), bar in fired_proven.items()
                            if bar is None and not sig.startswith("trend_")}
-            pooled_live = _pooled_live_records(con, pooled_keys)
+            pooled_live = _pooled_live_records(con, pooled_keys) if pooled_keys else {}
+            asset_live = {}
+            if fired_proven:
+                for sig, h, c in con.execute(
+                    "SELECT signal, horizon, correct FROM ta_signal_log "
+                    "WHERE asset=? AND correct IS NOT NULL ORDER BY date",
+                    (asset,),
+                ):
+                    if (sig, h) in fired_proven:
+                        asset_live.setdefault((sig, h), []).append(bool(c))
         except sqlite3.Error:
-            stats, lstats, proven, pooled_live = [], {}, {}, {}
+            stats, lstats, proven, pooled_live, asset_live = [], {}, {}, {}, {}
     out["stats"] = [{"signal": s, "label": signals_mod.SIGNALS[s].label if s in signals_mod.SIGNALS else s,
                      "horizon": h, "n": n, "hit": hits / n if n else None, "bar": bar,
                      "lower": lo, "proven": bool(p), "drift": dr}
                     for s, h, n, hits, bar, lo, p, dr in stats]
-    # one signal table of the last TAIL bars for today's events and for the chart overlay
-    sig_table = signals_mod.signal_table(d.tail(TAIL), vol)
-    for e in today_events(d, vol, sig_table):
+    for e in ev_list:
         mine = {h: bar for (sig, h), bar in proven.items() if sig == e["signal"]}
         e["proven"] = bool(mine)
         e["suspended"] = any(
-            suspended(performance_tracker.ta_live_record(asset, e["signal"], h), bar)
+            suspended(asset_live.get((e["signal"], h), []), bar)
             or (bar is None and pooled_suspended(pooled_live.get((e["signal"], h), []), e["signal"]))
             for h, bar in mine.items()
         )
