@@ -112,12 +112,14 @@ RULES = (                       # market, target, side, filter
     ("COMMOD", "overnight", "SELL", "calm_market"),
     ("FOREX", "day", "BUY", "small_move"),
     ("FOREX", "day", "SELL", None),
+    ("INDICES", "day", "BUY", None),
+    ("INDICES", "day", "SELL", None),
 )
 MARKETS = tuple(dict.fromkeys(r[0] for r in RULES))
 TIMING_PARTS = {"US": ("day",), "COMMOD": ("day",)}   # no rule calls them; the timing policy reads every market's day
 SIDE = {(m, t): sd for m, t, sd, _ in RULES}  # every name gets its market's side for the part; the rank is the confidence
 BY_RANK = {("CRYPTO", "day"), ("COMMOD", "overnight"), ("FOREX", "day"), ("US", "day"), ("COMMOD", "day"),
-           ("EU", "day"), ("RUS", "day")}  # no drift to lean on: side = half of the rank
+           ("EU", "day"), ("RUS", "day"), ("INDICES", "day")}  # no drift to lean on: side = half of the rank
 
 
 def parts(market):
@@ -179,6 +181,12 @@ def high_conviction_side(market, target, q, strong=0, side=None):
                 return "SELL"
             return "WAIT"
         return "BUY" if q >= 0.95 else "WAIT"
+    elif market == "INDICES":
+        if q >= 0.90:
+            return "BUY"
+        if q <= 0.10:
+            return "SELL"
+        return "WAIT"
     return "WAIT"
 
 
@@ -199,7 +207,7 @@ HISTORY_DAYS = 700              # bars read to score today (rolling windows reac
 VERSION = 4                     # input set of the saved models; another version needs a refit
 W_TREE = 0.75                   # tree-vs-net blend weight verified across all 6 markets on 2016-21 & 2022-26
 TREE_WEIGHTS = (0.30, 0.05, 0.25, 0.20, 0.20)
-HUBER_MARKETS = {"RUS", "EU", "US", "COMMOD", "CRYPTO", "FOREX"}
+HUBER_MARKETS = {"RUS", "EU", "US", "COMMOD", "CRYPTO", "FOREX", "INDICES"}
 INTRA_DB = os.path.join(hr.BASE_DIR, "intraday.db")
 RANGE = ["hl1", "hl20", "hl1_20", "clv1", "clv5", "opos1", "ushadow", "lshadow"]
 PERSIST = ["on120", "id120", "on250", "id250", "onup250"]
@@ -222,6 +230,7 @@ EXTRA = {
     ("US", "day"): PERSIST,
     ("COMMOD", "overnight"): RANGE + MOMENTS + LAGS + VOLUME + IDIO,
     ("COMMOD", "day"): RANGE + VOLUME + MICRO + IDIO + COT,
+    ("INDICES", "day"): RANGE + PERSIST + MOMENTS + IDIO,
 }
 
 
@@ -821,7 +830,7 @@ def _cs_z(vals):
     return np.clip((np.nan_to_num(v, nan=mu) - mu) / sd, -5.0, 5.0).astype(np.float32)
 
 
-def train(db_path=None, log=print):
+def train(db_path=None, log=print, markets=None):
     """Per market: LightGBM + ExtraTrees (+ volatility-scaled Huber + CatBoost heads) + the nets for every target its
     rules use, and the move-size model when a rule filters on it. Trees on the CPU while the nets train hr.NET_SLOTS at
     a time on the GPU."""
@@ -832,14 +841,22 @@ def train(db_path=None, log=print):
     from catboost import CatBoostClassifier, CatBoostRegressor
     from sklearn.ensemble import ExtraTreesClassifier
     os.makedirs(MODEL_DIR, exist_ok=True)
-    refresh_hourly(log)
-    if "FOREX" in MARKETS:
+    target_markets = tuple(markets) if markets else MARKETS
+    if "RUS" in target_markets:
+        refresh_hourly(log)
+    if "FOREX" in target_markets:
         refresh_rates(db_path, log)
-    if "COMMOD" in MARKETS:
+    if "COMMOD" in target_markets:
         refresh_cot(db_path, log)
-    meta = {"trained": dt.date.today().isoformat(), "device": str(hr._device()), "version": VERSION, "markets": {}}
+    existing_meta = _meta() if markets else None
+    meta = {
+        "trained": dt.date.today().isoformat(),
+        "device": str(hr._device()),
+        "version": VERSION,
+        "markets": dict((existing_meta or {}).get("markets") or {}),
+    }
     tjobs = max(1, hr.CORES - 1)
-    for market in MARKETS:
+    for market in target_markets:
         F, X, Y, Yz, R, dates, ch_std = training_set(db_path or DB_PATH, market, log)
         S, norm = hr.scalars(X)
         Fn = np.nan_to_num(F)
