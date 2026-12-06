@@ -107,6 +107,9 @@
   <div class="panel-head" data-fold="panel"><h2>RL Recommendations <span class="dim mono">DPG &middot; IQL &middot; Intraday 1H</span></h2></div>
   <div class="rec-head">
     <b class="{{ 't-buy' if rl.side > 0 else 't-sell' if rl.side < 0 else 'dim' }} mono">{{ rl.consensus }}</b>
+    {% if rl.acc and rl.acc.get('acc') is not none %}
+    <span class="chip mono {{ 't-buy' if rl.acc.acc >= 0.70 else '' }}">RL Win Rate: {{ "%.1f"|format(rl.acc.acc * 100) }}% ({{ rl.acc.wins or 0 }}/{{ rl.acc.trades or 0 }})</span>
+    {% endif %}
     <span class="dim">across 3 universal RL algorithms (bar {{ rl.date }}) &middot; <a href="/rl">all assets on /rl</a></span>
   </div>
   <div class="statgrid">

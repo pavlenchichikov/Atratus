@@ -32,6 +32,13 @@
     <div class="stat"><span class="stat-label">All session targets</span>
       <span class="stat-value">{% if session_record and session_record.all_acc is not none %}{{ "%.1f"|format(session_record.all_acc * 100) }}<small>%</small>{% else %}-{% endif %}</span>
       <span class="stat-sub">{% if session_record and session_record.all_calls %}{{ session_record.all_calls }} day / overnight / intraday calls{% else %}no data{% endif %}</span></div>
+    {% set _p_str = (rl_acc or {}).get('strong') or {} %}
+    {% set _p_dpg = (rl_acc or {}).get('dpg') or {} %}
+    {% set _p_iql = (rl_acc or {}).get('iql') or {} %}
+    {% set _p_int = (rl_acc or {}).get('intraday') or {} %}
+    <div class="stat"><span class="stat-label">Universal RL (Strong)</span>
+      <span class="stat-value">{% if _p_str.get('acc') is not none %}<b class="{{ 't-buy' if _p_str.acc >= 0.75 else '' }}">{{ "%.1f"|format(_p_str.acc * 100) }}</b><small>%</small>{% elif _p_str.get('oof_acc') is not none %}{{ "%.1f"|format(_p_str.oof_acc * 100) }}<small>% OOF</small>{% else %}-{% endif %}</span>
+      <span class="stat-sub">{% if _p_str.get('trades') %}{{ _p_str.wins or 0 }}/{{ _p_str.trades }} ({{ "%+.1f"|format(_p_str.bp or 0) }} bp) &middot; DPG {% if _p_dpg.get('acc') is not none %}{{ "%.1f"|format(_p_dpg.acc * 100) }}%{% else %}-{% endif %} &middot; IQL {% if _p_iql.get('acc') is not none %}{{ "%.1f"|format(_p_iql.acc * 100) }}%{% else %}-{% endif %}{% if _p_int.get('acc') is not none %} &middot; 1H {{ "%.1f"|format(_p_int.acc * 100) }}%{% endif %}{% else %}no data{% endif %}</span></div>
   </div>
 </section>
 {% endif %}

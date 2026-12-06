@@ -386,6 +386,11 @@
     // ---- Universal RL & Intraday ----
     "RL Recommendations": "Рекомендации RL",
     "RL Consensus": "Консенсус RL",
+    "RL Accuracy": "Точность RL",
+    "RL Strong Consensus Accuracy": "Точность сильного консенсуса RL",
+    "RL Accuracy (Strong)": "Точность RL (сильные)",
+    "Universal RL (Strong)": "Universal RL (сильные)",
+    "DPG · DoubleIQL · 1H stopping": "DPG · DoubleIQL · 1H остановка",
     "Universe Coverage": "Охват вселенной",
     "Base Ticket": "Базовый сигнал",
     "Ensemble p": "Ансамбль p",
@@ -1706,6 +1711,12 @@
     [/^top third$/i, "верхняя треть"],
     [/^middle third$/i, "средняя треть"],
     [/^bottom third$/i, "нижняя треть"],
+    [/^RL Win Rate:\s*([0-9.]+%)\s*\((\d+\/\d+)\)$/i, "Винрейт RL: $1 ($2)"],
+    [/^(\d+\/\d+)\s*\(([+-]?[0-9.]+)\s*bp\)\s*·\s*Wait\s*([0-9.]+%)$/i, "$1 ($2 б.п.) · Ждать $3"],
+    [/^(\d+\/\d+)\s*\(([+-]?[0-9.]+)\s*bp\)\s*·\s*OOF\s*([0-9.]+%)$/i, "$1 ($2 б.п.) · OOF $3"],
+    [/^(\d+\/\d+)\s*\(([+-]?[0-9.]+)\s*bp\)\s*·\s*DPG\s*([0-9.%-]+)\s*·\s*IQL\s*([0-9.%-]+)(.*)$/i, "$1 ($2 б.п.) · DPG $3 · IQL $4$5"],
+    [/^(\d+\/\d+)\s*\(([+-]?[0-9.]+)\s*bp\)$/i, "$1 ($2 б.п.)"],
+    [/^(\d+\/\d+)\s*·\s*OOF\s*([0-9.]+%)\s*·\s*(.+)$/i, "$1 · OOF $2 · $3"],
     [/^(\d+)\s+d$/i, "$1 д"],
     [/^(\d+)\s+h$/i, "$1 ч"]
   ];

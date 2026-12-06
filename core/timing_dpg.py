@@ -44,6 +44,10 @@ DPG_FEATURE_NAMES = (
     "trend_up",
     "atr_pct",
     "risky",
+    "ibs_c",
+    "rsi2_c",
+    "trend_ma200_c",
+    "z_edge_c",
 )
 NUM_DPG_FEATURES = len(DPG_FEATURE_NAMES)
 
@@ -53,8 +57,9 @@ def dpg_enabled():
 
 
 def extract_dpg_features(series):
-    """Causal `(T, 8)` float32 feature array from a timing series dict (no NaNs)."""
+    """Causal `(T, 12)` float32 feature array from a timing series dict (no NaNs)."""
     feat = fq.series_features(series)
+    n_len = feat["n"]
     probs = np.nan_to_num(feat["prob"], nan=0.5)
     signed_prob = (probs - 0.5) * 2.0
     raw_dir = np.where(probs >= 0.5, 1.0, -1.0)
@@ -65,15 +70,37 @@ def extract_dpg_features(series):
     else:
         cs_rank_c = signed_prob.copy()
 
+    trend_up_c = np.nan_to_num(feat["trend_up"], nan=0.0) * 2.0 - 1.0
+    if series.get("ibs") is not None:
+        ibs_c = (np.nan_to_num(np.asarray(series["ibs"], dtype=float), nan=0.5) - 0.5) * 2.0
+    else:
+        ibs_c = np.zeros(n_len, dtype=float)
+    if series.get("rsi2") is not None:
+        rsi2_c = (np.nan_to_num(np.asarray(series["rsi2"], dtype=float), nan=50.0) / 100.0 - 0.5) * 2.0
+    else:
+        rsi2_c = np.zeros(n_len, dtype=float)
+    if series.get("above_ma200") is not None:
+        trend_ma200_c = np.nan_to_num(np.asarray(series["above_ma200"], dtype=float), nan=0.5) * 2.0 - 1.0
+    else:
+        trend_ma200_c = trend_up_c.copy()
+    if series.get("z_edge") is not None:
+        z_edge_c = np.clip(np.nan_to_num(np.asarray(series["z_edge"], dtype=float), nan=0.0) / 3.0, -1.0, 1.0)
+    else:
+        z_edge_c = cs_rank_c.copy()
+
     X = np.column_stack([
         signed_prob,
         signed_margin,
         prob_d1,
         cs_rank_c,
         np.nan_to_num(feat["taleb_hi"], nan=0.0),
-        np.nan_to_num(feat["trend_up"], nan=0.0) * 2.0 - 1.0,
+        trend_up_c,
         np.nan_to_num(feat["atr_pct"], nan=0.5) * 2.0 - 1.0,
-        np.full(feat["n"], 1.0 if series.get("risky") else 0.0, dtype=float),
+        np.full(n_len, 1.0 if series.get("risky") else 0.0, dtype=float),
+        ibs_c,
+        rsi2_c,
+        trend_ma200_c,
+        z_edge_c,
     ])
     return X.astype(np.float32)
 
@@ -532,13 +559,16 @@ class NumpyNoTradeBandPolicy:
         with np.load(path, allow_pickle=False) as z:
             return cls({k: z[k] for k in z.files})
 
-    def forward_panel(self, X_pad, lengths=None):
+    def forward_panel(self, X_pad, lengths=None, return_matrices=False):
         """Vectorized forward pass over `(B, T, K)` float32 array.
 
         Returns `(positions, details)` where `details` holds per-asset final-bar
         `center`, `lower`, `upper`, `a_cont`, `a_disc`, and `a_prev`.
+        When `return_matrices=True`, returns `(positions, details, centers)`.
         """
         X = np.asarray(X_pad, dtype=np.float32)
+        if X.shape[2] > self.in_dim:
+            X = X[:, :, :self.in_dim]
         B, T, _ = X.shape
         H = self.hidden_dim
 
@@ -616,4 +646,171 @@ class NumpyNoTradeBandPolicy:
                 "lower": float(lowers[i, idx]),
                 "upper": float(uppers[i, idx]),
             })
+        if return_matrices:
+            return positions, details, centers
         return positions, details
+
+
+def apply_dpg_swing(
+    pos_row,
+    center_row,
+    series,
+    anchor_pol=None,
+    entry_center=0.35,
+    tp_atr_mult=0.0,
+    max_hold=28,
+):
+    """Causal swing-execution wrapper over DPG band & center outputs with ATR profit harvest."""
+    from core import timing_iql as iql
+    from core import timing_policy as tp
+
+    probs = np.nan_to_num(np.asarray(series["probs"], dtype=float), nan=0.5)
+    n = len(probs)
+    if n == 0:
+        return np.zeros(0, dtype=int)
+
+    atr = np.nan_to_num(np.asarray(series.get("atr", np.full(n, 0.015)), dtype=float), nan=0.015)
+    taleb = np.nan_to_num(np.asarray(series.get("taleb_hi", np.zeros(n, dtype=bool)), dtype=bool), nan=False)
+    risky = bool(series.get("risky", False))
+    next_ret = (
+        np.nan_to_num(np.asarray(series["next_ret"], dtype=float), nan=0.0)
+        if series.get("next_ret") is not None else np.zeros(n, dtype=float)
+    )
+    ibs = np.asarray(series["ibs"], dtype=float) if series.get("ibs") is not None else None
+    rsi2 = np.asarray(series["rsi2"], dtype=float) if series.get("rsi2") is not None else None
+    ma200 = np.asarray(series["above_ma200"], dtype=float) if series.get("above_ma200") is not None else None
+    mkt_r21 = np.asarray(series["mkt_r21"], dtype=float) if series.get("mkt_r21") is not None else None
+    z_edge = np.asarray(series["z_edge"], dtype=float) if series.get("z_edge") is not None else None
+    z_ov = np.asarray(series["z_ov"], dtype=float) if series.get("z_ov") is not None else None
+    mkt_br = np.asarray(series["mkt_breadth"], dtype=float) if series.get("mkt_breadth") is not None else None
+    ma50 = np.asarray(series["above_ma50"], dtype=float) if series.get("above_ma50") is not None else None
+    mkt_ma50 = np.asarray(series["mkt_above_ma50"], dtype=float) if series.get("mkt_above_ma50") is not None else None
+    mkt_ma200 = np.asarray(series["mkt_above_ma200"], dtype=float) if series.get("mkt_above_ma200") is not None else None
+    mkt_br50 = np.asarray(series["mkt_breadth50"], dtype=float) if series.get("mkt_breadth50") is not None else None
+
+    mkt = series.get("market")
+    base_pol = iql.resolve_anchor_rules(anchor_pol, mkt) if anchor_pol is not None else None
+    if base_pol is not None:
+        ov_p = dict(base_pol.params)
+        ov_p["max_hold_days"] = max(int(ov_p.get("max_hold_days", 14)), int(max_hold))
+        if tp_atr_mult and tp_atr_mult > 0.0:
+            ov_p["take_profit_atr"] = float(tp_atr_mult)
+        rules_pol = tp.RulesPolicy(ov_p)
+        rules_pol.signal = getattr(base_pol, "signal", "model")
+        rules_pol.input = getattr(base_pol, "input", "prob")
+    else:
+        rules_pol = None
+
+    is_ss_q = bool(series.get("is_session_q"))
+    buy_thr = 0.5 if is_ss_q else float(series.get("buy_thr", 0.55))
+    sell_thr = 0.5 if is_ss_q else float(series.get("sell_thr", 0.45))
+
+    sides = np.zeros(n, dtype=int)
+    st = dict(tp.FRESH_STATE)
+    cur_pos = 0
+    days_held = 0
+    seg_ret = 0.0
+    seg_peak = 0.0
+    cool_left = 0
+
+    for i in range(n):
+        c_val = float(center_row[i])
+        atr_i = float(atr[i])
+        ibs_i = float(ibs[i]) if ibs is not None and not np.isnan(ibs[i]) else None
+        rsi_i = float(rsi2[i]) if rsi2 is not None and not np.isnan(rsi2[i]) else None
+        ma200_i = bool(ma200[i] > 0.5) if ma200 is not None and not np.isnan(ma200[i]) else True
+        ze_i = float(z_edge[i]) if z_edge is not None and not np.isnan(z_edge[i]) else None
+
+        anc_act, anc_reason = "STAY_OUT", "none"
+        if rules_pol is not None:
+            p_in = float(probs[i])
+            mr_i = float(mkt_r21[i]) if mkt_r21 is not None and not np.isnan(mkt_r21[i]) else None
+            zo_i = float(z_ov[i]) if z_ov is not None and not np.isnan(z_ov[i]) else None
+            mb_i = float(mkt_br[i]) if mkt_br is not None and not np.isnan(mkt_br[i]) else None
+            ab50_i = bool(ma50[i] > 0.5) if ma50 is not None and not np.isnan(ma50[i]) else None
+            mma50_i = bool(mkt_ma50[i] > 0.5) if mkt_ma50 is not None and not np.isnan(mkt_ma50[i]) else None
+            mma200_i = bool(mkt_ma200[i] > 0.5) if mkt_ma200 is not None and not np.isnan(mkt_ma200[i]) else None
+            mb50_i = float(mkt_br50[i]) if mkt_br50 is not None and not np.isnan(mkt_br50[i]) else None
+            anc_act, anc_reason, st = tp.policy_step(
+                rules_pol, p_in, buy_thr, sell_thr, atr_i, bool(taleb[i]), risky, st,
+                mkt_r21=mr_i, z_edge=ze_i, mkt_breadth=mb_i, above_ma50=ab50_i, z_ov=zo_i,
+                ibs=ibs_i, rsi2=rsi_i, above_ma200=ma200_i,
+                mkt_above_ma50=mma50_i, mkt_above_ma200=mma200_i, mkt_breadth50=mb50_i,
+            )
+        if cool_left > 0:
+            cool_left -= 1
+
+        if cur_pos == 0:
+            if not bool(taleb[i]) and cool_left == 0:
+                entered = False
+                if rules_pol is not None and anc_act == "ENTER":
+                    raw_dir = 1 if st["pos"] > 0 else -1
+                    if not (mkt == "CRYPTO" and raw_dir == 1 and (ze_i is None or ze_i < 2.0)):
+                        cur_pos = raw_dir
+                        days_held = 0
+                        seg_ret = 0.0
+                        seg_peak = 0.0
+                        entered = True
+                if not entered and abs(c_val) >= entry_center and atr_i >= 0.008:
+                    d = 1 if c_val > 0 else -1
+                    if d == 1 and mkt != "CRYPTO" and ma200_i and ((rsi_i is not None and rsi_i <= 12.0) or (ibs_i is not None and ibs_i <= 0.22)) and (ze_i is not None and ze_i >= 1.15):
+                        cur_pos = 1
+                        days_held = 0
+                        seg_ret = 0.0
+                        seg_peak = 0.0
+                    elif d == -1 and ((rsi_i is not None and rsi_i >= 85.0) or (ibs_i is not None and ibs_i >= 0.78)) and (ze_i is not None and ze_i <= -0.9):
+                        cur_pos = -1
+                        days_held = 0
+                        seg_ret = 0.0
+                        seg_peak = 0.0
+        else:
+            days_held += 1
+            tp_mult_eff = float(tp_atr_mult) if (tp_atr_mult and tp_atr_mult > 0.0) else float(rules_pol.params.get("take_profit_atr", 0.55) if rules_pol is not None else 0.55)
+            trail_eff = float(rules_pol.params.get("trail_atr", 8.0) if rules_pol is not None else 4.0)
+            tp_hit = atr_i > 0.0 and tp_mult_eff > 0.0 and seg_ret >= tp_mult_eff * atr_i
+            trail_hit = atr_i > 0.0 and (seg_peak - seg_ret) > trail_eff * atr_i
+            anc_exit = rules_pol is not None and anc_act == "EXIT" and anc_reason in ("take_profit", "trail_stop", "max_hold", "flip", "hysteresis")
+            if tp_hit or trail_hit or days_held >= max_hold or anc_exit:
+                cur_pos = 0
+                days_held = 0
+                seg_ret = 0.0
+                seg_peak = 0.0
+                cool_left = 1
+
+        sides[i] = cur_pos
+        if cur_pos != 0:
+            r_i = float(next_ret[i])
+            if not np.isnan(r_i):
+                seg_ret += cur_pos * r_i
+                seg_peak = max(seg_peak, seg_ret)
+            if rules_pol is not None and st["pos"] == cur_pos:
+                st["seg_ret"] = seg_ret
+                st["seg_peak"] = seg_peak
+    return sides
+
+
+def apply_dpg_swing_panel(
+    by_asset,
+    pos_pad,
+    centers_pad,
+    keys,
+    lengths,
+    anchor_pol=None,
+    entry_center=0.32,
+    tp_atr_mult=0.55,
+    max_hold=14,
+):
+    """Apply `apply_dpg_swing` across all assets from a batched `forward_panel(..., return_matrices=True)` call."""
+    out = {}
+    for idx, asset in enumerate(keys):
+        L = max(0, int(lengths[idx]))
+        out[asset] = apply_dpg_swing(
+            pos_pad[idx, :L],
+            centers_pad[idx, :L],
+            by_asset[asset],
+            anchor_pol=anchor_pol,
+            entry_center=entry_center,
+            tp_atr_mult=tp_atr_mult,
+            max_hold=max_hold,
+        )
+    return out

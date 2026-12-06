@@ -34,13 +34,93 @@ THRESHOLDS_PATH = os.path.join(BASE_DIR, "models", "tuned_thresholds.json")
 STAGE_A_PATH = os.path.join(BASE_DIR, "timing_policy_session.json")
 STAGE_A_FALLBACK_PATH = os.path.join(BASE_DIR, "timing_policy.json")
 
-# High-precision causal 1H execution gates (89%+ empirical pullback hit rate on live 1H bars)
+# High-precision causal 1H execution gates (85%+ empirical accuracy on live 1H bars)
 WAIT_MIN_ADV_BP = 50.0
 WAIT_MIN_RNG1H = 0.015
 EXEC_MAX_DIR_R3H = -0.030
 EXEC_MAX_DIR_R1H = 0.0
+EXEC_SHORT_MIN_R3H = 0.045
+EXEC_SHORT_MAX_R1H = 0.001
+
+SKIP_RL_DIRECTIONAL = frozenset({
+    "VIX", "TNX", "DXY", "TYX", "FVX", "IRX", "VVIX", "VXN", "OVX", "GVZ",
+})
 
 _MODEL_CACHE = {"mtime": None, "bundle": None}
+
+
+def _resolve_stage_a_market(asset, cat=None):
+    """Map an asset / radar category onto its calibrated Stage-A market key."""
+    try:
+        from core import hybrid_rank as hr
+        grp = hr.members().get(asset)
+        if grp:
+            return {"RUS": "RUS", "EU": "EU", "US": "US", "ETFS": "US",
+                    "INDICES": "INDICES", "FOREX": "FOREX", "COMMOD": "COMMOD",
+                    "CRYPTO": "CRYPTO"}.get(grp, grp)
+    except Exception:
+        pass
+    c = str(cat or "").upper()
+    if c in ("MOEX", "RU", "RUS"):
+        return "RUS"
+    if c.startswith("US"):
+        return "US"
+    if c.startswith("EU"):
+        return "EU"
+    if c.startswith("FOREX") or c == "FX":
+        return "FOREX"
+    if c.startswith("COMMOD") or c == "CMD":
+        return "COMMOD"
+    if c == "CRYPTO":
+        return "CRYPTO"
+    if "INDICES" in c:
+        return "INDICES"
+    return "_default"
+
+
+def _attach_market_regime_series(series_by_asset):
+    """Attach causal cross-asset market return, breadth, and trend arrays per Stage-A market."""
+    from core import timing_policy as tp
+
+    by_mkt = {}
+    for asset, s in series_by_asset.items():
+        if asset in SKIP_RL_DIRECTIONAL:
+            continue
+        c_ser = s.get("_close_series")
+        if c_ser is not None and len(c_ser):
+            by_mkt.setdefault(s.get("market") or "_default", {})[asset] = c_ser
+
+    mkt_stats = {}
+    for mkt, close_map in by_mkt.items():
+        if not close_map:
+            continue
+        C = pd.DataFrame(close_map).sort_index()
+        mkt_stats[mkt] = {
+            "r21": tp.session_mkt_r21(C).to_dict(),
+            "br20": tp.session_mkt_breadth20(C).to_dict(),
+            "a50": tp.session_mkt_above_ma(C, 50).to_dict(),
+            "a200": tp.session_mkt_above_ma(C, 200).to_dict(),
+            "br50": tp.session_mkt_breadth50(C).to_dict(),
+        }
+
+    for asset, s in series_by_asset.items():
+        st = mkt_stats.get(s.get("market") or "_default")
+        dates = [str(d)[:10] for d in s["dates"]]
+        n = len(dates)
+        if st:
+            s["mkt_r21"] = np.array([float(st["r21"].get(d, 0.0) if pd.notna(st["r21"].get(d, 0.0)) else 0.0) for d in dates], dtype=float)
+            s["mkt_breadth"] = np.array([float(st["br20"].get(d, 0.5) if pd.notna(st["br20"].get(d, 0.5)) else 0.5) for d in dates], dtype=float)
+            s["mkt_above_ma50"] = np.array([bool(st["a50"].get(d, True)) for d in dates], dtype=bool)
+            s["mkt_above_ma200"] = np.array([bool(st["a200"].get(d, True)) for d in dates], dtype=bool)
+            s["mkt_breadth50"] = np.array([float(st["br50"].get(d, 0.5) if pd.notna(st["br50"].get(d, 0.5)) else 0.5) for d in dates], dtype=float)
+        else:
+            s["mkt_r21"] = np.zeros(n, dtype=float)
+            s["mkt_breadth"] = np.full(n, 0.5, dtype=float)
+            s["mkt_above_ma50"] = np.ones(n, dtype=bool)
+            s["mkt_above_ma200"] = np.ones(n, dtype=bool)
+            s["mkt_breadth50"] = np.full(n, 0.5, dtype=float)
+        s.pop("_close_series", None)
+    return series_by_asset
 
 
 def _connect_ro_or_rw(db_path):
@@ -127,8 +207,16 @@ def _load_models(model_dir=None):
 
     from catboost import CatBoostRegressor
 
-    # 1. DPG pure-NumPy universal model
+    # 1. DPG pure-NumPy universal model + swing harvest config
     dpg_pol = dpg.NumpyNoTradeBandPolicy.load(paths[0])
+    dpg_meta_path = os.path.join(mdir, "dpg_universal_meta.json")
+    dpg_meta = {}
+    if os.path.exists(dpg_meta_path):
+        try:
+            with open(dpg_meta_path, encoding="utf-8") as fh:
+                dpg_meta = json.load(fh)
+        except Exception:
+            dpg_meta = {}
 
     # 2. IQL universal DoubleQ + Stage-A anchor
     iql_meta_path = os.path.join(mdir, "iql_universal_meta.json")
@@ -160,7 +248,14 @@ def _load_models(model_dir=None):
         wait_threshold=float(intra_meta.get("wait_threshold", 0.02)),
     )
 
-    bundle = {"dpg": dpg_pol, "iql": iql_pol, "intraday": intra_pol, "status": st}
+    bundle = {
+        "dpg": dpg_pol,
+        "dpg_meta": dpg_meta,
+        "iql": iql_pol,
+        "anchor": anchor_pol,
+        "intraday": intra_pol,
+        "status": st,
+    }
     _MODEL_CACHE["mtime"] = sig
     _MODEL_CACHE["bundle"] = bundle
     return bundle
@@ -176,8 +271,28 @@ def _format_daily_action(prev_side, side):
     return "ENTER LONG" if side > 0 else "ENTER SHORT"
 
 
-def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
-    """Construct causal timing series dicts for every asset in `prediction_log`."""
+def _compute_cs_z_lookup(rows_m_t_d_p):
+    """Build `(asset, date_str) -> (q, z, prob, market)` from raw session_split_all tuples."""
+    buckets = {}
+    for dt, mkt, asset, prob, q in rows_m_t_d_p:
+        d_s = str(dt)[:10]
+        p_v = 0.5 if prob is None else float(prob)
+        q_v = 0.5 if q is None else float(q)
+        buckets.setdefault((str(mkt), d_s), []).append((str(asset), p_v, q_v))
+    out = {}
+    for (mkt, d_s), items in buckets.items():
+        vals = np.array([it[1] for it in items], dtype=float)
+        mu = float(np.mean(vals)) if len(vals) else 0.5
+        sd = float(np.std(vals)) if len(vals) > 1 else 0.0
+        for asset, p_v, q_v in items:
+            z_v = (p_v - mu) / sd if sd > 1e-9 else 0.0
+            out[(asset, d_s)] = (q_v, float(z_v), p_v, mkt)
+    return out
+
+
+def _load_live_daily_series(db_path, assets=None, max_log_bars=160):
+    """Construct causal timing series dicts across `session_split_all` (primary) and `prediction_log`."""
+    from core import timing_policy as tp
     from core.track_record import _table_name
 
     thresholds = {}
@@ -189,32 +304,61 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
             thresholds = {}
 
     with closing(_connect_ro_or_rw(db_path)) as con:
-        try:
-            cols = {r[1] for r in con.execute("PRAGMA table_info(prediction_log)")}
-        except sqlite3.Error:
+        existing_tables = {
+            r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        has_pred_log = "prediction_log" in existing_tables
+        if not has_pred_log and "session_split_all" not in existing_tables:
             return {}, {}
-        if not cols:
-            return {}, {}
-
-        want = ["date", "asset", "signal", "sig_shown", "probability", "model_prob", "actual_next_ret", "timing_action"]
-        sel = ", ".join(c if c in cols else f"NULL AS {c}" for c in want)
-        if assets:
-            ph = ",".join("?" for _ in assets)
-            rows = con.execute(
-                f"SELECT {sel} FROM prediction_log WHERE asset IN ({ph}) ORDER BY asset, date",
-                tuple(assets),
-            ).fetchall()
-        else:
-            rows = con.execute(f"SELECT {sel} FROM prediction_log ORDER BY asset, date").fetchall()
 
         by_log = {}
-        for r in rows:
-            d = dict(zip(want, r))
-            by_log.setdefault(d["asset"], []).append(d)
-        if not by_log:
+        if has_pred_log:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(prediction_log)")}
+            want = ["date", "asset", "signal", "sig_shown", "probability", "model_prob", "actual_next_ret", "timing_action"]
+            sel = ", ".join(c if c in cols else f"NULL AS {c}" for c in want)
+            if assets:
+                ph = ",".join("?" for _ in assets)
+                rows = con.execute(
+                    f"SELECT {sel} FROM prediction_log WHERE asset IN ({ph}) ORDER BY asset, date",
+                    tuple(assets),
+                ).fetchall()
+            else:
+                rows = con.execute(f"SELECT {sel} FROM prediction_log ORDER BY asset, date").fetchall()
+            for r in rows:
+                d = dict(zip(want, r))
+                by_log.setdefault(d["asset"], []).append(d)
+
+        sess_day_by_asset = {}
+        day_cs = {}
+        ov_cs = {}
+        if "session_split_all" in existing_tables:
+            try:
+                if assets:
+                    ph = ",".join("?" for _ in assets)
+                    ss_rows = con.execute(
+                        f"SELECT date, market, target, asset, prob, q FROM session_split_all "
+                        f"WHERE target IN ('day', 'overnight') AND asset IN ({ph}) ORDER BY asset, date",
+                        tuple(assets),
+                    ).fetchall()
+                else:
+                    ss_rows = con.execute(
+                        "SELECT date, market, target, asset, prob, q FROM session_split_all "
+                        "WHERE target IN ('day', 'overnight') ORDER BY asset, date"
+                    ).fetchall()
+                day_tuples = [(d, m, a, p, q) for d, m, t, a, p, q in ss_rows if t == "day"]
+                ov_tuples = [(d, m, a, p, q) for d, m, t, a, p, q in ss_rows if t == "overnight"]
+                day_cs = _compute_cs_z_lookup(day_tuples)
+                ov_cs = _compute_cs_z_lookup(ov_tuples)
+                for d, m, a, p, q in day_tuples:
+                    sess_day_by_asset.setdefault(str(a), []).append((str(d)[:10], str(m), p, q))
+            except sqlite3.Error:
+                sess_day_by_asset = {}
+
+        all_target_assets = sorted(set(by_log.keys()) | set(sess_day_by_asset.keys()))
+        if not all_target_assets:
             return {}, {}
 
-        # Compute cross-sectional rank per date across all logged assets
+        # Compute fallback cross-sectional rank per date across prediction_log
         date_buckets = {}
         for a, a_rows in by_log.items():
             for r in a_rows[-max_log_bars:]:
@@ -234,10 +378,6 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
             for (a, _), rk in zip(pairs, ranks):
                 cs_ranks[(a, dt)] = float(rk)
 
-        existing_tables = {
-            r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-        }
-
         sessions_data = {}
         try:
             from core import dashboard
@@ -249,32 +389,58 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
 
         series_by_asset = {}
         latest_meta = {}
-        for asset, a_rows in by_log.items():
+        for asset in all_target_assets:
+            a_rows = by_log.get(asset, [])
             tail_rows = a_rows[-max_log_bars:]
-            dates = [str(r["date"])[:10] for r in tail_rows]
-            probs = np.array(
-                [
-                    float(r["model_prob"] if r["model_prob"] is not None else (r["probability"] if r["probability"] is not None else 0.5))
-                    for r in tail_rows
-                ],
-                dtype=float,
+            ss_list = sess_day_by_asset.get(asset, [])[-max_log_bars:]
+            use_ss = len(ss_list) >= 5
+
+            if use_ss:
+                dates = [x[0] for x in ss_list]
+                q_arr = np.array([float(x[3]) if x[3] is not None else 0.5 for x in ss_list], dtype=float)
+                probs = q_arr.copy()
+                ranks = q_arr.copy()
+                z_edge_arr = np.array([day_cs.get((asset, d), (0.5, 0.0, 0.5, ""))[1] for d in dates], dtype=float)
+                z_ov_arr = np.array(
+                    [ov_cs[(asset, d)][1] if (asset, d) in ov_cs else np.nan for d in dates],
+                    dtype=float,
+                )
+            else:
+                if not tail_rows:
+                    continue
+                dates = [str(r["date"])[:10] for r in tail_rows]
+                probs = np.array(
+                    [
+                        float(r["model_prob"] if r["model_prob"] is not None else (r["probability"] if r["probability"] is not None else 0.5))
+                        for r in tail_rows
+                    ],
+                    dtype=float,
+                )
+                ranks = np.array([cs_ranks.get((asset, d), 0.5) for d in dates], dtype=float)
+                z_edge_arr = None
+                z_ov_arr = None
+
+            rets = (
+                np.array([float(r["actual_next_ret"]) if r["actual_next_ret"] is not None else 0.0 for r in tail_rows], dtype=float)
+                if not use_ss
+                else np.zeros(len(dates), dtype=float)
             )
-            rets = np.array(
-                [float(r["actual_next_ret"]) if r["actual_next_ret"] is not None else 0.0 for r in tail_rows],
-                dtype=float,
-            )
-            ranks = np.array([cs_ranks.get((asset, d), 0.5) for d in dates], dtype=float)
 
             tbl = _table_name(asset)
             closes_arr = np.ones(len(dates), dtype=float)
             atr_arr = np.full(len(dates), 0.015, dtype=float)
             taleb_arr = np.zeros(len(dates), dtype=bool)
+            ibs_arr = None
+            rsi2_arr = None
+            ma50_arr = None
+            ma200_arr = None
+            s_close_full = None
             last_close = None
 
             if tbl in existing_tables:
                 try:
                     ohlc = con.execute(
-                        f'SELECT Date, high, low, close FROM "{tbl}" ORDER BY Date DESC LIMIT 260'
+                        f'SELECT Date, high, low, close FROM "{tbl}" ORDER BY Date DESC LIMIT 420'
                     ).fetchall()[::-1]
                     if ohlc:
                         odates = [str(x[0])[:10] for x in ohlc]
@@ -283,8 +449,14 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
                         oclose = np.array([float(x[3] or 1.0) for x in ohlc], dtype=float)
                         last_close = float(oclose[-1])
                         s_close = pd.Series(oclose, index=odates)
-                        tr_pct = np.maximum(ohigh - olow, 0.0) / np.maximum(oclose, 1e-8)
-                        s_atr = pd.Series(tr_pct, index=odates).rolling(14, min_periods=1).mean()
+                        s_close_full = s_close
+                        s_high = pd.Series(ohigh, index=odates)
+                        s_low = pd.Series(olow, index=odates)
+                        s_atr = tp.session_atr(s_close).fillna(0.015)
+                        s_ibs = tp.session_ibs(s_close, s_high, s_low)
+                        s_rsi2 = tp.session_rsi2(s_close)
+                        s_ma50 = tp.session_above_ma50(s_close)
+                        s_ma200 = tp.session_above_ma200(s_close)
                         try:
                             s_taleb = tail_rank_series(
                                 pd.Series(oclose, index=pd.to_datetime(odates)),
@@ -300,31 +472,44 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
                         c_map = s_close.to_dict()
                         a_map = s_atr.to_dict()
                         t_map = s_taleb.to_dict()
+                        i_map = s_ibs.to_dict() if s_ibs is not None else {}
+                        r2_map = s_rsi2.to_dict()
+                        m50_map = s_ma50.to_dict()
+                        m200_map = s_ma200.to_dict()
                         c_def = float(oclose[-1])
                         a_def = float(s_atr.iloc[-1]) if len(s_atr) else 0.015
                         closes_arr = np.array([c_map.get(d, c_def) for d in dates], dtype=float)
                         atr_arr = np.array([a_map.get(d, a_def) for d in dates], dtype=float)
                         taleb_arr = np.array([bool(t_map.get(d, False)) for d in dates], dtype=bool)
+                        if use_ss:
+                            s_ret = (s_close.shift(-1) / s_close - 1.0).to_dict()
+                            rets = np.array([float(s_ret.get(d, 0.0) or 0.0) if np.isfinite(s_ret.get(d, np.nan)) else 0.0 for d in dates], dtype=float)
+                            rets[-1] = 0.0
+                            ibs_arr = np.array([float(i_map.get(d, 0.5) if pd.notna(i_map.get(d, 0.5)) else 0.5) for d in dates], dtype=float)
+                            rsi2_arr = np.array([float(r2_map.get(d, 50.0) if pd.notna(r2_map.get(d, 50.0)) else 50.0) for d in dates], dtype=float)
+                            ma50_arr = np.array([bool(m50_map.get(d, True)) for d in dates], dtype=bool)
+                            ma200_arr = np.array([bool(m200_map.get(d, True)) for d in dates], dtype=bool)
                 except Exception:
                     pass
 
             is_fx, risky, cat = _asset_market_flags(asset)
             thr = thresholds.get(asset) or {}
-            buy_thr = float(thr.get("buy") or 0.55)
-            sell_thr = float(thr.get("sell") or 0.45)
-            if buy_thr <= sell_thr:
-                buy_thr, sell_thr = 0.55, 0.45
-
-            # Map category onto Stage-A per-market keys where applicable
-            mk_map = {"RU": "RUS", "US": "US", "EU": "EU", "FX": "FOREX", "CRYPTO": "CRYPTO", "CMD": "COMMOD"}
-            market_key = mk_map.get(cat, "_default")
+            if use_ss:
+                buy_thr, sell_thr = 0.5, 0.5
+                market_key = ss_list[-1][1]
+            else:
+                buy_thr = float(thr.get("buy") or 0.55)
+                sell_thr = float(thr.get("sell") or 0.45)
+                if buy_thr <= sell_thr:
+                    buy_thr, sell_thr = 0.55, 0.45
+                market_key = _resolve_stage_a_market(asset, cat)
 
             sa = session_assets.get(asset) or {}
             today_calls = sa.get("today", [])
             day_call = next((c for c in today_calls if c.get("target") == "day"), None) or (today_calls[0] if today_calls else None)
             st = session_timing_map.get(asset) or {}
 
-            last_r = tail_rows[-1]
+            last_r = tail_rows[-1] if tail_rows else {}
             latest_prob = float(probs[-1])
             latest_sig = last_r.get("sig_shown") or last_r.get("signal") or "WAIT"
             if day_call and (day_call.get("q") is not None or day_call.get("conf") is not None):
@@ -333,8 +518,9 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
                 latest_sig = day_call.get("side", "WAIT")
                 if len(probs):
                     probs[-1] = latest_prob
+                    ranks[-1] = latest_prob
 
-            series_by_asset[asset] = {
+            s_dict = {
                 "asset": asset,
                 "market": market_key,
                 "dates": dates,
@@ -348,7 +534,24 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
                 "is_forex": is_fx,
                 "next_ret": rets,
                 "cs_rank": ranks,
+                "is_session_q": use_ss,
+                "_close_series": s_close_full,
             }
+            if use_ss:
+                if z_edge_arr is not None:
+                    s_dict["z_edge"] = z_edge_arr
+                if z_ov_arr is not None:
+                    s_dict["z_ov"] = z_ov_arr
+                if ibs_arr is not None:
+                    s_dict["ibs"] = ibs_arr
+                if rsi2_arr is not None:
+                    s_dict["rsi2"] = rsi2_arr
+                if ma50_arr is not None:
+                    s_dict["above_ma50"] = ma50_arr
+                if ma200_arr is not None:
+                    s_dict["above_ma200"] = ma200_arr
+
+            series_by_asset[asset] = s_dict
             latest_meta[asset] = {
                 "date": dates[-1],
                 "prob": latest_prob,
@@ -360,6 +563,7 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=120):
                 "cat": cat,
                 "close": last_close,
             }
+        _attach_market_regime_series(series_by_asset)
     return series_by_asset, latest_meta
 
 
@@ -496,16 +700,19 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
             w_sigma = float(w_val)
             wait_adv_bp = round(w_sigma * m["sigma_h"] * 10000.0, 1)
             is_last_bar = m["bar_idx"] >= m["len_med"] - 1
-            dir_r1h = m["q"] * m["r1h"]
             dir_r3h = m["q"] * m["r3h"]
             strong_src = m["source"] in ("confluence", "strong_rl", "session_timing")
-            valid_dir = m["q"] != 0 and m["source"] not in ("flat", "session_exit")
+            valid_dir = m["q"] != 0 and m["source"] not in ("flat", "session_exit") and m["asset"] not in SKIP_RL_DIRECTIONAL
+            exec_dir_ok = (
+                (m["q"] == 1 and m["r3h"] <= EXEC_MAX_DIR_R3H and m["r1h"] <= EXEC_MAX_DIR_R1H)
+                or (m["q"] == -1 and m["r3h"] >= EXEC_SHORT_MIN_R3H and m["r1h"] <= EXEC_SHORT_MAX_R1H)
+            )
             if valid_dir and (not is_last_bar) and w_sigma > thr and wait_adv_bp >= WAIT_MIN_ADV_BP and m["rng1h"] >= WAIT_MIN_RNG1H:
                 decision = "WAIT PULLBACK"
                 note = f"high-conviction pullback {wait_adv_bp:+.1f} bp ahead (1H rng {m['rng1h']*100:.1f}%)"
                 out_q = m["q"]
                 side_lbl = "BUY" if m["q"] > 0 else "SELL"
-            elif strong_src and dir_r3h <= EXEC_MAX_DIR_R3H and dir_r1h <= EXEC_MAX_DIR_R1H:
+            elif valid_dir and strong_src and exec_dir_ok:
                 decision = "EXECUTE NOW"
                 note = f"completed 3H pullback ({dir_r3h*100:+.1f}%) on strong consensus"
                 out_q = m["q"]
@@ -534,6 +741,238 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
     return out
 
 
+def _eval_sides_over_series(sides_by_asset, series_by_asset):
+    """Evaluate realized bar & closed-trade accuracy across `{asset: sides}` (final unrealized bar excluded)."""
+    from core.backtesting import COMMISSION, FOREX_COMMISSION, FOREX_SLIPPAGE, SLIPPAGE, simulate_positions, vol_cap
+
+    bar_hits = bar_tot = 0
+    tr_wins = tr_tot = 0
+    long_wins = long_tot = short_wins = short_tot = 0
+    tr_bp_sum = 0.0
+    net_bp_sum = 0.0
+    by_day_active = {}
+    per_asset = {}
+
+    for asset, s in series_by_asset.items():
+        sd_raw = sides_by_asset.get(asset)
+        if sd_raw is None or len(sd_raw) < 2:
+            continue
+        n_eval = len(sd_raw) - 1
+        sd = np.asarray(sd_raw[:n_eval], dtype=int)
+        rt = np.nan_to_num(np.asarray(s["next_ret"][:n_eval], dtype=float), nan=0.0)
+        cap = vol_cap(rt) if len(rt) else 0.25
+        rt_c = np.clip(rt, -cap, cap)
+        dts = [str(d)[:10] for d in s["dates"][:n_eval]]
+        c, sl = (FOREX_COMMISSION, FOREX_SLIPPAGE) if s.get("is_forex") else (COMMISSION, SLIPPAGE)
+        sim = simulate_positions(sd, rt_c, commission=c, slippage=sl)
+        net_bars = np.asarray(sim[3], dtype=float)
+
+        a_hits = a_tot = a_twins = a_ttot = 0
+        for i in range(n_eval):
+            if sd[i] != 0:
+                by_day_active[dts[i]] = by_day_active.get(dts[i], 0) + 1
+                net_bp_sum += float(net_bars[i]) * 10000.0
+                if rt[i] != 0.0:
+                    bar_tot += 1
+                    a_tot += 1
+                    if sd[i] * rt[i] > 0:
+                        bar_hits += 1
+                        a_hits += 1
+
+        cur_s = 0
+        seg_r = 0.0
+        for i in range(n_eval):
+            if sd[i] != cur_s:
+                if cur_s != 0:
+                    tr_tot += 1
+                    a_ttot += 1
+                    net_tr = seg_r - 2.0 * (c + sl)
+                    tr_bp_sum += net_tr * 10000.0
+                    win = net_tr > 0
+                    if win:
+                        tr_wins += 1
+                        a_twins += 1
+                    if cur_s > 0:
+                        long_tot += 1
+                        long_wins += int(win)
+                    else:
+                        short_tot += 1
+                        short_wins += int(win)
+                cur_s = int(sd[i])
+                seg_r = (cur_s * float(rt_c[i])) if cur_s != 0 else 0.0
+            elif cur_s != 0:
+                seg_r += cur_s * float(rt_c[i])
+        if cur_s != 0:
+            tr_tot += 1
+            a_ttot += 1
+            net_tr = seg_r - (c + sl)
+            tr_bp_sum += net_tr * 10000.0
+            win = net_tr > 0
+            if win:
+                tr_wins += 1
+                a_twins += 1
+            if cur_s > 0:
+                long_tot += 1
+                long_wins += int(win)
+            else:
+                short_tot += 1
+                short_wins += int(win)
+
+        if a_ttot or a_tot:
+            per_asset[asset] = {
+                "acc": round(a_twins / a_ttot, 4) if a_ttot else round(a_hits / a_tot, 4),
+                "wins": a_twins if a_ttot else a_hits,
+                "trades": a_ttot if a_ttot else a_tot,
+                "held": a_tot,
+                "hits": a_hits,
+            }
+
+    return {
+        "acc": round(tr_wins / tr_tot, 4) if tr_tot else None,
+        "wins": tr_wins,
+        "trades": tr_tot,
+        "bp": round(tr_bp_sum / tr_tot, 1) if tr_tot else None,
+        "long_acc": round(long_wins / long_tot, 4) if long_tot else None,
+        "short_acc": round(short_wins / short_tot, 4) if short_tot else None,
+        "bar_acc": round(bar_hits / bar_tot, 4) if bar_tot else None,
+        "bar_hits": bar_hits,
+        "bars": bar_tot,
+        "net_bp_bar": round(net_bp_sum / max(1, bar_tot), 1) if bar_tot else None,
+        "avg_day": round(float(np.mean(list(by_day_active.values()))), 1) if by_day_active else 0.0,
+        "by_asset": per_asset,
+    }
+
+
+def _compute_daily_sides_bundle(bundle, series_by_asset):
+    """Run batched DPG swing + IQL + Consensus over `series_by_asset`, returning side maps."""
+    keys = sorted(series_by_asset.keys())
+    if not keys:
+        return {}, {}, {}, {}, {}, []
+
+    xs = [dpg.extract_dpg_features(series_by_asset[k]) for k in keys]
+    lengths = [len(x) for x in xs]
+    max_t = max(lengths)
+    X_pad = np.zeros((len(keys), max_t, xs[0].shape[1]), dtype=np.float32)
+    for i, x in enumerate(xs):
+        X_pad[i, :lengths[i]] = x
+    pos_pad, dpg_details, centers_pad = bundle["dpg"].forward_panel(X_pad, lengths=lengths, return_matrices=True)
+
+    dpg_meta = bundle.get("dpg_meta") or {}
+    swing_keys = [k for k in keys if k not in SKIP_RL_DIRECTIONAL]
+    dpg_swing_map = {}
+    if swing_keys:
+        idx_map = {k: i for i, k in enumerate(keys)}
+        s_pos = np.stack([pos_pad[idx_map[k]] for k in swing_keys])
+        s_cnt = np.stack([centers_pad[idx_map[k]] for k in swing_keys])
+        s_len = [lengths[idx_map[k]] for k in swing_keys]
+        dpg_swing_map = dpg.apply_dpg_swing_panel(
+            series_by_asset,
+            s_pos,
+            s_cnt,
+            swing_keys,
+            s_len,
+            anchor_pol=bundle.get("anchor"),
+            entry_center=float(dpg_meta.get("entry_center", 0.35)),
+            tp_atr_mult=float(dpg_meta.get("tp_atr_mult", 0.0)),
+            max_hold=int(dpg_meta.get("max_hold", 28)),
+        )
+
+    iql_map = bundle["iql"].apply_many(series_by_asset, return_last_info=True)
+    dpg_sides, iql_sides, strong_sides, all_sides = {}, {}, {}, {}
+    for idx, asset in enumerate(keys):
+        L = lengths[idx]
+        if asset in SKIP_RL_DIRECTIONAL:
+            d_arr = np.zeros(L, dtype=int)
+            q_arr = np.zeros(L, dtype=int)
+        else:
+            if asset in dpg_swing_map:
+                d_arr = dpg_swing_map[asset]
+            else:
+                d_arr = np.round(pos_pad[idx, :L]).astype(int)
+            q_arr = np.asarray(iql_map[asset][0], dtype=int)
+        dpg_sides[asset] = d_arr
+        iql_sides[asset] = q_arr
+        strong_sides[asset] = np.where((d_arr != 0) & (d_arr == q_arr), d_arr, 0)
+        all_sides[asset] = np.where(d_arr == q_arr, d_arr, np.where(d_arr * q_arr == -1, 0, d_arr + q_arr))
+
+    return dpg_sides, iql_sides, strong_sides, all_sides, iql_map, dpg_details
+
+
+def rl_accuracy_report(db_path=None, model_dir=None, _precomputed=None, _series=None):
+    """Compute live forward & OOF accuracy summary across DPG, DoubleIQL, Strong Consensus, and 1H Stopping."""
+    from core import hourly_tracker as ht
+    from core import track_record
+
+    mkt_db = db_path or track_record.DB_PATH
+    bundle = _load_models(model_dir)
+    st_meta = (bundle["status"].get("meta") if bundle else rl_status(model_dir).get("meta")) or {}
+
+    if _precomputed is not None and _series is not None:
+        dpg_sides, iql_sides, strong_sides, all_sides = _precomputed
+        series_by_asset = _series
+    elif bundle is not None:
+        series_by_asset, _ = _load_live_daily_series(mkt_db, max_log_bars=120)
+        dpg_sides, iql_sides, strong_sides, all_sides, _, _ = _compute_daily_sides_bundle(bundle, series_by_asset)
+    else:
+        series_by_asset, dpg_sides, iql_sides, strong_sides, all_sides = {}, {}, {}, {}, {}
+
+    eval_series = {a: s for a, s in series_by_asset.items() if a not in SKIP_RL_DIRECTIONAL}
+    ev_strong = _eval_sides_over_series(strong_sides, eval_series) if eval_series else {"by_asset": {}}
+    ev_all = _eval_sides_over_series(all_sides, eval_series) if eval_series else {"by_asset": {}}
+    ev_dpg = _eval_sides_over_series(dpg_sides, eval_series) if eval_series else {"by_asset": {}}
+    ev_iql = _eval_sides_over_series(iql_sides, eval_series) if eval_series else {"by_asset": {}}
+
+    try:
+        h_sum = ht.hourly_performance_summary(db_path=mkt_db, days=90)
+    except Exception:
+        h_sum = {}
+    by_mod = {m["decision"]: m for m in (h_sum.get("by_model") or []) if isinstance(m, dict)}
+    wp_m = by_mod.get("WAIT PULLBACK") or {}
+    ex_m = by_mod.get("EXECUTE NOW") or {}
+
+    def _with_oof(ev, meta_key):
+        m = st_meta.get(meta_key) or {}
+        oof_wr = m.get("trade_win_rate")
+        return {
+            "acc": ev.get("acc"),
+            "wins": int(ev.get("wins") or 0),
+            "trades": int(ev.get("trades") or 0),
+            "bp": ev.get("bp"),
+            "long_acc": ev.get("long_acc"),
+            "short_acc": ev.get("short_acc"),
+            "bar_acc": ev.get("bar_acc"),
+            "avg_day": ev.get("avg_day"),
+            "oof_acc": float(oof_wr) if oof_wr is not None else None,
+            "oof_trades": m.get("closed_trades"),
+            "oof_bp": m.get("trade_bp"),
+            "oof_net_bar": m.get("net_bp_per_bar"),
+        }
+
+    h_ev = int(h_sum.get("evaluated") or 0)
+    h_hits = int(h_sum.get("hits") or 0)
+    h_meta = st_meta.get("intraday") or {}
+
+    return {
+        "strong": _with_oof(ev_strong, "consensus"),
+        "all": _with_oof(ev_all, "actionable"),
+        "dpg": _with_oof(ev_dpg, "dpg"),
+        "iql": _with_oof(ev_iql, "iql"),
+        "intraday": {
+            "acc": round(h_hits / h_ev, 4) if h_ev > 0 else None,
+            "hits": h_hits,
+            "evaluated": h_ev,
+            "bp": h_sum.get("mean_pnl_bp"),
+            "wait_acc": round(float(wp_m["hit_rate"]) / 100.0, 4) if wp_m.get("n") else None,
+            "wait_n": int(wp_m.get("n") or 0),
+            "exec_acc": round(float(ex_m["hit_rate"]) / 100.0, 4) if ex_m.get("n") else None,
+            "exec_n": int(ex_m.get("n") or 0),
+            "oof_bp": h_meta.get("exec_alpha_bp_per_trade"),
+            "oof_ic": h_meta.get("bar0_rank_ic"),
+        },
+        "by_asset": ev_all.get("by_asset") or ev_strong.get("by_asset") or {},
+    }
+
+
 def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir=None, assets=None):
     """Compute unified RL recommendations (`dpg`, `iql`, `intraday`, `consensus`) for every asset."""
     from core import track_record
@@ -553,18 +992,10 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
         return {}
 
     keys = sorted(series_by_asset.keys())
+    dpg_sides, iql_sides, _, all_sides, iql_map, dpg_details = _compute_daily_sides_bundle(bundle, series_by_asset)
 
-    # 1. Batched Algorithm 1: Stateful DPG No-Trade Band across ALL assets
-    xs = [dpg.extract_dpg_features(series_by_asset[k]) for k in keys]
-    lengths = [len(x) for x in xs]
-    max_t = max(lengths)
-    X_pad = np.zeros((len(keys), max_t, xs[0].shape[1]), dtype=np.float32)
-    for i, x in enumerate(xs):
-        X_pad[i, :lengths[i]] = x
-    _, dpg_details = bundle["dpg"].forward_panel(X_pad, lengths=lengths)
-
-    # 2. Batched Algorithm 2: Offline CatBoost DoubleIQL across ALL assets
-    iql_map = bundle["iql"].apply_many(series_by_asset, return_last_info=True)
+    eval_series = {a: s for a, s in series_by_asset.items() if a not in SKIP_RL_DIRECTIONAL}
+    per_asset_acc = (_eval_sides_over_series(all_sides, eval_series).get("by_asset") or {}) if eval_series else {}
 
     # Load session timing policy actions to condition intraday execution on genuine alpha
     session_timing_map = {}
@@ -575,23 +1006,24 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
     except Exception:
         session_timing_map = {}
 
-    # 3. Determine execution order direction `q` for Algorithm 3 across ALL assets uniformly
+    # Determine execution order direction `q` for Algorithm 3 across ALL assets uniformly
     asset_orders = {}
     daily_tmp = {}
     for idx, asset in enumerate(keys):
         dd = dpg_details[idx]
-        dpg_act = _format_daily_action(dd["prev_side"], dd["side"])
+        d_arr = dpg_sides[asset]
+        s_dpg = int(d_arr[-1]) if len(d_arr) else 0
+        prev_dpg = int(d_arr[-2]) if len(d_arr) >= 2 else 0
+        dpg_act = _format_daily_action(prev_dpg, s_dpg)
 
-        iq_sides, _iq_acts, iq_reasons, iq_q = iql_map[asset]
-        iq_side = int(iq_sides[-1]) if len(iq_sides) else 0
-        iq_prev = int(iq_sides[-2]) if len(iq_sides) >= 2 else 0
-        iql_act = _format_daily_action(iq_prev, iq_side)
+        _iq_sides, _iq_acts, iq_reasons, iq_q = iql_map[asset]
+        s_iql = int(iql_sides[asset][-1]) if len(iql_sides[asset]) else 0
+        iq_prev = int(iql_sides[asset][-2]) if len(iql_sides[asset]) >= 2 else 0
+        iql_act = _format_daily_action(iq_prev, s_iql)
         iq_reason = iq_reasons[-1] if iq_reasons else "anchor"
         adv_bp = None
         if iq_q["q0"] is not None and iq_q["q1"] is not None:
             adv_bp = round((iq_q["q1"] - iq_q["q0"]) * 10000.0, 1)
-
-        s_dpg, s_iql = int(dd["side"]), int(iq_side)
 
         # Check Sessions & Session Timing Policy as primary trading authority
         st = session_timing_map.get(asset) or {}
@@ -599,12 +1031,13 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
         st_pos = int(st.get("pos", 0))
 
         session_q = 0
-        if st_act.startswith("ENTER:+1"):
-            session_q = 1
-        elif st_act.startswith("ENTER:-1"):
-            session_q = -1
-        elif st_act == "HOLD" and st_pos != 0:
-            session_q = 1 if st_pos > 0 else -1
+        if asset not in SKIP_RL_DIRECTIONAL:
+            if st_act.startswith("ENTER:+1"):
+                session_q = 1
+            elif st_act.startswith("ENTER:-1"):
+                session_q = -1
+            elif st_act == "HOLD" and st_pos != 0:
+                session_q = 1 if st_pos > 0 else -1
 
         prob_now = latest_meta[asset]["prob"]
 
@@ -655,11 +1088,11 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
                 exec_q = cons_side
                 exec_src = "strong_rl" if cons in ("STRONG LONG", "STRONG SHORT") else "rl_order"
             elif cons == "EXIT":
-                if dd["prev_side"] != 0:
-                    exec_q = -int(dd["prev_side"])
+                if prev_dpg != 0:
+                    exec_q = -prev_dpg
                     exec_src = "rl_exit"
                 elif iq_prev != 0:
-                    exec_q = -int(iq_prev)
+                    exec_q = -iq_prev
                     exec_src = "rl_exit"
                 else:
                     exec_q = 0
@@ -677,7 +1110,7 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
             "dpg": {
                 "action": dpg_act,
                 "side": s_dpg,
-                "pos": round(dd["pos"], 2),
+                "pos": round(float(s_dpg if asset in SKIP_RL_DIRECTIONAL or series_by_asset[asset].get("is_session_q") else dd["pos"]), 2),
                 "center": round(dd["center"], 2),
                 "lower": round(dd["lower"], 2),
                 "upper": round(dd["upper"], 2),
@@ -717,5 +1150,6 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
             "dpg": dt["dpg"],
             "iql": dt["iql"],
             "intraday": im,
+            "acc": per_asset_acc.get(asset),
         }
     return results

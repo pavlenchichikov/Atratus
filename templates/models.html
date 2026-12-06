@@ -27,10 +27,14 @@
       <span class="stat-value">{% if session_record and session_record.get("all_acc") is not none %}<b class="{{ 't-buy' if session_record.all_acc >= 0.55 else '' }}">{{ "%.1f"|format(session_record.all_acc * 100) }}</b><small>%</small>{% else %}-{% endif %}</span>
       <span class="stat-sub">{% if session_record and session_record.get("all_calls") %}{{ session_record.get("all_correct", 0) }}/{{ session_record.all_calls }} ordinary{% if session_record.get("all_edge") is not none %} ({{ "%+.1f"|format(session_record.all_edge * 100) }} pp){% endif %}{% if session_record.get("all_buy_acc") is not none and session_record.get("all_sell_acc") is not none %} &middot; B {{ "%.1f"|format(session_record.all_buy_acc * 100) }}% / S {{ "%.1f"|format(session_record.all_sell_acc * 100) }}%{% endif %}{% else %}no scored calls{% endif %}</span>
     </div>
+    {% set _a_str = (rl_acc or {}).get('strong') or {} %}
+    {% set _a_dpg = (rl_acc or {}).get('dpg') or {} %}
+    {% set _a_iql = (rl_acc or {}).get('iql') or {} %}
+    {% set _a_int = (rl_acc or {}).get('intraday') or {} %}
     <div class="stat">
       <span class="stat-label">Universal RL Suite</span>
-      <span class="stat-value mono">{% if rl_status and rl_status.ready %}<b class="t-buy">READY</b>{% else %}OFFLINE{% endif %}</span>
-      <span class="stat-sub">{% if _m_dpg %}DPG {{ "%+.2f"|format(_m_dpg.net_bp_per_bar or 0) }} bp/bar{% if _m_iql %} &middot; IQL {{ "%+.2f"|format(_m_iql.net_bp_per_bar or 0) }} bp/bar{% endif %}{% else %}DPG &middot; DoubleIQL &middot; 1H Stopping{% endif %}</span>
+      <span class="stat-value mono">{% if _a_str.get('acc') is not none %}<b class="{{ 't-buy' if _a_str.acc >= 0.75 else '' }}">{{ "%.1f"|format(_a_str.acc * 100) }}</b><small>%</small>{% elif rl_status and rl_status.ready %}<b class="t-buy">READY</b>{% else %}OFFLINE{% endif %}</span>
+      <span class="stat-sub">{% if _a_dpg.get('acc') is not none or _a_iql.get('acc') is not none %}DPG {% if _a_dpg.get('acc') is not none %}{{ "%.1f"|format(_a_dpg.acc * 100) }}%{% else %}-{% endif %} &middot; IQL {% if _a_iql.get('acc') is not none %}{{ "%.1f"|format(_a_iql.acc * 100) }}%{% else %}-{% endif %}{% if _a_int.get('acc') is not none %} &middot; 1H {{ "%.1f"|format(_a_int.acc * 100) }}%{% endif %}{% elif _m_dpg %}DPG {{ "%+.2f"|format(_m_dpg.net_bp_per_bar or 0) }} bp/bar{% if _m_iql %} &middot; IQL {{ "%+.2f"|format(_m_iql.net_bp_per_bar or 0) }} bp/bar{% endif %}{% else %}DPG &middot; DoubleIQL &middot; 1H Stopping{% endif %}</span>
     </div>
   </div>
 </section>

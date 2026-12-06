@@ -289,6 +289,8 @@ def rebuild_hourly_precision_filter(db_path=None, intraday_db_path=None, log=pri
     keep_ids = set()
     with closing(_connect_db(intra_db, ro=True)) as con_i:
         for asset, a_rows in by_asset.items():
+            if asset in rlr.SKIP_RL_DIRECTIONAL:
+                continue
             bars = con_i.execute(
                 "SELECT ts, high, low, close FROM bars_1h WHERE asset = ? ORDER BY ts ASC",
                 (asset,),
@@ -315,8 +317,11 @@ def rebuild_hourly_precision_filter(db_path=None, intraday_db_path=None, log=pri
                     and w_bp >= rlr.WAIT_MIN_ADV_BP
                     and rng1h >= rlr.WAIT_MIN_RNG1H
                 )
-                is_ex = (dec == "EXECUTE NOW" and cons in ("STRONG LONG", "STRONG SHORT")
-                         and s != 0 and (s * r3h) <= rlr.EXEC_MAX_DIR_R3H and (s * r1h) <= rlr.EXEC_MAX_DIR_R1H)
+                is_ex_dir = (
+                    (s == 1 and r3h <= rlr.EXEC_MAX_DIR_R3H and r1h <= rlr.EXEC_MAX_DIR_R1H)
+                    or (s == -1 and r3h >= rlr.EXEC_SHORT_MIN_R3H and r1h <= rlr.EXEC_SHORT_MAX_R1H)
+                )
+                is_ex = (dec == "EXECUTE NOW" and cons in ("STRONG LONG", "STRONG SHORT") and s != 0 and is_ex_dir)
                 if is_wp or is_ex:
                     keep_ids.add(rid)
 

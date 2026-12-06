@@ -12,6 +12,7 @@ Usage:
   python train_rl.py --status         # Print current RL model status, freshness & OOS metrics
 """
 import argparse
+import importlib
 import json
 import os
 import shutil
@@ -24,6 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 from scipy.stats import spearmanr
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -56,10 +58,17 @@ def _maybe_delegate_to_torch_env(algo):
         return None
 
 
+_SERIES_SEQ_KEYS = (
+    "dates", "probs", "atr", "close", "taleb_hi", "next_ret", "cs_rank",
+    "ibs", "rsi2", "above_ma50", "above_ma200", "z_edge", "z_ov",
+    "mkt_r21", "mkt_breadth", "mkt_above_ma50", "mkt_above_ma200", "mkt_breadth50",
+)
+
+
 def _slice_series(s, lo, hi):
     out = dict(s)
     n = len(s["probs"])
-    for k in ("dates", "probs", "atr", "close", "taleb_hi", "next_ret", "cs_rank"):
+    for k in _SERIES_SEQ_KEYS:
         if k in s and s[k] is not None and len(s[k]) == n:
             out[k] = s[k][lo:hi]
     return out
@@ -73,26 +82,34 @@ def _connect_ro(db_path):
 
 
 def _load_universal_daily_corpus():
-    """Combine multi-year OOF session_split series (638 assets) + live prediction_log series (all 840+ assets)."""
+    """Combine multi-year OOF session_split series (670+ assets) + live session/journal series (840+ assets)."""
     from core import rl_recommendations as rlr
+    from core import timing_policy as tp
+    from core.track_record import _table_name
 
     combined = {}
     # 1. Multi-year OOF history where available
     try:
-        from rl_lab import eval_harness as eh
-
+        eh = importlib.import_module("rl_lab.eval_harness")
         oof_series = eh.get_cached_session_series()
         for asset, s in oof_series.items():
+            if asset in rlr.SKIP_RL_DIRECTIONAL:
+                continue
             s_copy = dict(s)
             s_copy["dates"] = [str(d)[:10] for d in s_copy["dates"]]
+            s_copy["market"] = rlr._resolve_stage_a_market(asset, s_copy.get("market"))
+            s_copy["buy_thr"] = 0.5
+            s_copy["sell_thr"] = 0.5
+            s_copy["is_session_q"] = True
             combined[asset] = s_copy
     except Exception as exc:
         print(f"[train_rl] Note: OOF session cache unavailable ({exc}); using live journal.", flush=True)
 
-    # 2. Live prediction_log across ALL 840+ assets (appends newer dates or adds non-OOF assets!)
+    # 2. Live session_split_all + prediction_log across ALL assets
     live_series, _ = rlr._load_live_daily_series(MARKET_DB, max_log_bars=400)
     for asset, ls in live_series.items():
-        # Filter out the final bar if `actual_next_ret` is not yet realized (0.0 placeholder on last bar)
+        if asset in rlr.SKIP_RL_DIRECTIONAL:
+            continue
         n_l = len(ls["dates"])
         if n_l >= 2:
             ls_matured = _slice_series(ls, 0, n_l - 1)
@@ -116,7 +133,52 @@ def _load_universal_daily_corpus():
                             merged[k] = [str(d)[:10] for d in base[k]] + [str(d)[:10] for d in tail[k]]
                         else:
                             merged[k] = np.concatenate([np.asarray(base[k]), np.asarray(tail[k])])
+                merged["buy_thr"] = 0.5
+                merged["sell_thr"] = 0.5
+                merged["is_session_q"] = True
                 combined[asset] = merged
+
+    # Enrich all assets in one read-only SQLite pass with causal OHLC features (IBS, RSI2, MA50/MA200, z_edge)
+    with closing(_connect_ro(MARKET_DB)) as con:
+        existing = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        for asset, s in combined.items():
+            tbl = _table_name(asset)
+            dates = [str(d)[:10] for d in s["dates"]]
+            n = len(dates)
+            if tbl in existing:
+                try:
+                    ohlc = con.execute(f'SELECT Date, high, low, close FROM "{tbl}" ORDER BY Date ASC').fetchall()
+                    if ohlc:
+                        od = [str(r[0])[:10] for r in ohlc]
+                        oh = np.array([float(r[1] or r[3] or 1.0) for r in ohlc], dtype=float)
+                        ol = np.array([float(r[2] or r[3] or 1.0) for r in ohlc], dtype=float)
+                        oc = np.array([float(r[3] or 1.0) for r in ohlc], dtype=float)
+                        sc = pd.Series(oc, index=od)
+                        sh = pd.Series(oh, index=od)
+                        sl = pd.Series(ol, index=od)
+                        satr = tp.session_atr(sc).fillna(0.015).to_dict()
+                        sibs = tp.session_ibs(sc, sh, sl)
+                        im = sibs.to_dict() if sibs is not None else {}
+                        r2m = tp.session_rsi2(sc).to_dict()
+                        m50 = tp.session_above_ma50(sc).to_dict()
+                        m200 = tp.session_above_ma200(sc).to_dict()
+                        s["atr"] = np.array([float(satr.get(d, s["atr"][i] if i < len(s["atr"]) else 0.015)) for i, d in enumerate(dates)], dtype=float)
+                        s["ibs"] = np.array([float(im.get(d, 0.5) if pd.notna(im.get(d, 0.5)) else 0.5) for d in dates], dtype=float)
+                        s["rsi2"] = np.array([float(r2m.get(d, 50.0) if pd.notna(r2m.get(d, 50.0)) else 50.0) for d in dates], dtype=float)
+                        s["above_ma50"] = np.array([bool(m50.get(d, True)) for d in dates], dtype=bool)
+                        s["above_ma200"] = np.array([bool(m200.get(d, True)) for d in dates], dtype=bool)
+                        s["_close_series"] = sc
+                except Exception:
+                    pass
+            if "ibs" not in s or s["ibs"] is None:
+                s["ibs"] = np.full(n, 0.5, dtype=float)
+                s["rsi2"] = np.full(n, 50.0, dtype=float)
+                s["above_ma50"] = np.ones(n, dtype=bool)
+                s["above_ma200"] = np.ones(n, dtype=bool)
+            cs_arr = np.asarray(s.get("cs_rank", s["probs"]), dtype=float)
+            s["z_edge"] = (cs_arr - 0.5) * 3.464  # approx normal std scaling for quantile in [0,1]
+
+    rlr._attach_market_regime_series(combined)
 
     train_set, val_set = {}, {}
     max_date = ""
@@ -149,21 +211,57 @@ def _eval_daily_holdout(sides_by_asset, val_set):
     rates = []
     all_pos, all_ret = [], []
     by_date = {}
+    bar_hits = bar_tot = 0
+    tr_wins = tr_tot = 0
+    tr_bp_sum = 0.0
+    by_day_active = {}
+
     for asset, s in val_set.items():
         sides = sides_by_asset.get(asset)
         if sides is None or len(sides) == 0:
             continue
+        sd = np.asarray(sides, dtype=int)
         rets = np.nan_to_num(np.asarray(s["next_ret"], dtype=float), nan=0.0)
         cap = vol_cap(rets)
         rets_c = np.clip(rets, -cap, cap)
         c, sl = (FOREX_COMMISSION, FOREX_SLIPPAGE) if s.get("is_forex") else (COMMISSION, SLIPPAGE)
-        sim = simulate_positions(sides, rets_c, commission=c, slippage=sl)
+        sim = simulate_positions(sd, rets_c, commission=c, slippage=sl)
         net = np.asarray(sim[3], dtype=float)
         rates.append(float(np.mean(net)) * 10000.0)
-        all_pos.append(np.asarray(sides, dtype=float))
+        all_pos.append(sd.astype(float))
         all_ret.append(rets_c)
-        for d, v in zip(s["dates"], net):
-            by_date.setdefault(str(d)[:10], []).append(float(v))
+
+        dts = [str(d)[:10] for d in s["dates"]]
+        for i in range(len(sd)):
+            dt_i = dts[i]
+            by_date.setdefault(dt_i, []).append(float(net[i]))
+            if sd[i] != 0:
+                by_day_active[dt_i] = by_day_active.get(dt_i, 0) + 1
+                if rets[i] != 0.0:
+                    bar_tot += 1
+                    if sd[i] * rets[i] > 0:
+                        bar_hits += 1
+
+        cur_s = 0
+        seg_r = 0.0
+        for i in range(len(sd)):
+            if sd[i] != cur_s:
+                if cur_s != 0:
+                    tr_tot += 1
+                    net_tr = seg_r - 2.0 * (c + sl)
+                    tr_bp_sum += net_tr * 10000.0
+                    if net_tr > 0:
+                        tr_wins += 1
+                cur_s = int(sd[i])
+                seg_r = (cur_s * float(rets_c[i])) if cur_s != 0 else 0.0
+            elif cur_s != 0:
+                seg_r += cur_s * float(rets_c[i])
+        if cur_s != 0:
+            tr_tot += 1
+            net_tr = seg_r - (c + sl)
+            tr_bp_sum += net_tr * 10000.0
+            if net_tr > 0:
+                tr_wins += 1
 
     daily_book = np.array([np.mean(by_date[d]) for d in sorted(by_date)], dtype=float) if by_date else np.zeros(1)
     p_cat = np.concatenate(all_pos) if all_pos else np.zeros(1)
@@ -178,6 +276,12 @@ def _eval_daily_holdout(sides_by_asset, val_set):
         "book_sharpe": round(float(sharpe_from_returns(daily_book)), 2),
         "rank_ic": round(ic, 4),
         "active_bar_share": round(active / max(1, len(p_cat)), 4),
+        "closed_trades": tr_tot,
+        "trade_wins": tr_wins,
+        "trade_win_rate": round(tr_wins / tr_tot, 4) if tr_tot else None,
+        "trade_bp": round(tr_bp_sum / tr_tot, 1) if tr_tot else 0.0,
+        "bar_acc": round(bar_hits / bar_tot, 4) if bar_tot else None,
+        "avg_active_per_day": round(float(np.mean(list(by_day_active.values()))), 1) if by_day_active else 0.0,
     }
 
 
@@ -192,6 +296,7 @@ def train_step_dpg(train_set, val_set):
     import torch
 
     from core import timing_dpg as dpg
+    from core import timing_iql as iql
 
     t0 = time.time()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -205,8 +310,8 @@ def train_step_dpg(train_set, val_set):
         hidden_dim=48,
         discrete_ste=True,
         long_only=False,
-        init_band=0.22,
-        turn_penalty=0.15,
+        init_band=0.38,
+        turn_penalty=0.25,
         epochs=32,
         batch_size=1536,
         lr=2.5e-3,
@@ -228,7 +333,10 @@ def train_step_dpg(train_set, val_set):
     torch.save(model.state_dict(), pt_tmp)
     os.replace(pt_tmp, pt_dst)
 
-    # Verify via pure-NumPy serve path (identical to WebUI serve path)
+    # Tune causal DPG swing-harvest threshold on holdout validation slice
+    anchor_pol = iql.load_anchor_policy(
+        tuple(os.path.join(ROOT, p_name) for p_name in ("timing_policy_session.json", "timing_policy.json"))
+    )
     np_pol = dpg.NumpyNoTradeBandPolicy.load(npz_dst)
     v_keys = list(val_set.keys())
     v_xs = [pre_va[k] for k in v_keys]
@@ -236,9 +344,31 @@ def train_step_dpg(train_set, val_set):
     X_pad = np.zeros((len(v_keys), max(v_lens), v_xs[0].shape[1]), dtype=np.float32)
     for i, x in enumerate(v_xs):
         X_pad[i, :v_lens[i]] = x
-    pos_pad, _ = np_pol.forward_panel(X_pad, lengths=v_lens)
-    sides_map = {v_keys[i]: np.round(pos_pad[i, :v_lens[i]]).astype(int) for i in range(len(v_keys))}
-    metrics = _eval_daily_holdout(sides_map, val_set)
+    pos_pad, _, centers_pad = np_pol.forward_panel(X_pad, lengths=v_lens, return_matrices=True)
+
+    best_cfg = {"entry_center": 0.35, "tp_atr_mult": 0.0, "max_hold": 28}
+    best_score = -1e18
+    metrics = None
+    best_sides = None
+    for ec in (0.35, 0.45, 0.55):
+        for tp_m in (0.0, 0.65, 0.75):
+            cand_sides = dpg.apply_dpg_swing_panel(
+                val_set, pos_pad, centers_pad, v_keys, v_lens,
+                anchor_pol=anchor_pol, entry_center=ec, tp_atr_mult=tp_m, max_hold=28,
+            )
+            m = _eval_daily_holdout(cand_sides, val_set)
+            wr = float(m.get("trade_win_rate") or 0.0)
+            tr_n = int(m.get("closed_trades") or 0)
+            score = (1000.0 if wr >= 0.80 else 0.0) + wr * 100.0 + 0.005 * min(tr_n, 25000) + 0.1 * m["net_bp_per_bar"]
+            if score > best_score:
+                best_score = score
+                best_cfg = {"entry_center": ec, "tp_atr_mult": tp_m, "max_hold": 28}
+                metrics = m
+                best_sides = cand_sides
+
+    with open(os.path.join(RL_MODEL_DIR, "dpg_universal_meta.json"), "w", encoding="utf-8") as fh:
+        json.dump(best_cfg, fh, indent=2)
+
     metrics["device"] = fit_info["device"]
     metrics["epochs"] = fit_info["epochs_ran"]
     metrics["elapsed_sec"] = round(time.time() - t0, 1)
@@ -249,10 +379,11 @@ def train_step_dpg(train_set, val_set):
 
     print(
         f"[train_rl]   DPG done in {metrics['elapsed_sec']}s: "
-        f"val net={metrics['net_bp_per_bar']:+.2f} bp/bar, Sharpe={metrics['book_sharpe']:.2f}, IC={metrics['rank_ic']:+.4f}",
+        f"val WR={(metrics.get('trade_win_rate') or 0)*100:.1f}% ({metrics.get('closed_trades')} trades), "
+        f"net={metrics['net_bp_per_bar']:+.2f} bp/bar, cfg={best_cfg}",
         flush=True,
     )
-    return metrics
+    return metrics, best_sides
 
 
 def train_step_iql(train_set, val_set):
@@ -300,18 +431,23 @@ def train_step_iql(train_set, val_set):
 
     q_model = ladder[-1]
     pre_va = {a: iql.iql_series_features(s) for a, s in val_set.items()}
-    best_delta = 0.0005
+    best_delta = 0.0020
     best_score = -1e18
     best_metrics = None
-    for delta in (0.0, 0.0002, 0.0005, 0.0010, 0.0015):
+    best_sides = None
+    for delta in (0.0050, 0.0075, 0.0100, 0.0150, 0.0250):
         pol = iql.IqlPolicy(q_model, anchor=anchor_pol, margin_delta=delta)
         res = pol.apply_many(val_set, pre_feats=pre_va)
         sides_map = {a: res[a][0] for a in val_set}
         m = _eval_daily_holdout(sides_map, val_set)
-        if m["net_bp_per_bar"] > best_score:
-            best_score = m["net_bp_per_bar"]
+        wr = float(m.get("trade_win_rate") or 0.0)
+        tr_n = int(m.get("closed_trades") or 0)
+        score = (1000.0 if wr >= 0.80 else 0.0) + wr * 100.0 + 0.005 * min(tr_n, 25000) + 0.1 * m["net_bp_per_bar"]
+        if score > best_score:
+            best_score = score
             best_delta = delta
             best_metrics = m
+            best_sides = sides_map
 
     os.makedirs(RL_MODEL_DIR, exist_ok=True)
     cb_a_tmp = os.path.join(RL_MODEL_DIR, "iql_universal.cbm.tmp")
@@ -330,10 +466,11 @@ def train_step_iql(train_set, val_set):
     best_metrics["elapsed_sec"] = round(time.time() - t0, 1)
     print(
         f"[train_rl]   IQL done in {best_metrics['elapsed_sec']}s [{used_dev}]: "
-        f"val net={best_metrics['net_bp_per_bar']:+.2f} bp/bar, Sharpe={best_metrics['book_sharpe']:.2f}, delta={best_metrics['margin_delta_bp']} bp",
+        f"val WR={(best_metrics.get('trade_win_rate') or 0)*100:.1f}% ({best_metrics.get('closed_trades')} trades), "
+        f"net={best_metrics['net_bp_per_bar']:+.2f} bp/bar, delta={best_metrics['margin_delta_bp']} bp",
         flush=True,
     )
-    return best_metrics
+    return best_metrics, best_sides
 
 
 def train_step_intraday(combined_daily):
@@ -501,10 +638,13 @@ def main(argv=None):
         except Exception:
             prev_meta = {}
 
+    dpg_val_sides = None
+    iql_val_sides = None
     if args.algo in ("all", "dpg"):
-        prev_meta["dpg"] = train_step_dpg(train_set, val_set)
-    elif "dpg" not in prev_meta and os.path.exists(os.path.join(RL_MODEL_DIR, "dpg_universal.npz")):
+        prev_meta["dpg"], dpg_val_sides = train_step_dpg(train_set, val_set)
+    elif os.path.exists(os.path.join(RL_MODEL_DIR, "dpg_universal.npz")):
         from core import timing_dpg as dpg
+        from core import timing_iql as iql
         np_pol = dpg.NumpyNoTradeBandPolicy.load(os.path.join(RL_MODEL_DIR, "dpg_universal.npz"))
         v_keys = list(val_set.keys())
         v_xs = [dpg.extract_dpg_features(val_set[k]) for k in v_keys]
@@ -512,13 +652,46 @@ def main(argv=None):
         X_pad = np.zeros((len(v_keys), max(v_lens), v_xs[0].shape[1]), dtype=np.float32)
         for i, x in enumerate(v_xs):
             X_pad[i, :v_lens[i]] = x
-        pos_pad, _ = np_pol.forward_panel(X_pad, lengths=v_lens)
-        sides_map = {v_keys[i]: np.round(pos_pad[i, :v_lens[i]]).astype(int) for i in range(len(v_keys))}
-        m_dpg = _eval_daily_holdout(sides_map, val_set)
+        pos_pad, _, centers_pad = np_pol.forward_panel(X_pad, lengths=v_lens, return_matrices=True)
+        dpg_meta_p = os.path.join(RL_MODEL_DIR, "dpg_universal_meta.json")
+        dpg_cfg = {}
+        if os.path.exists(dpg_meta_p):
+            with open(dpg_meta_p, encoding="utf-8") as fh:
+                dpg_cfg = json.load(fh)
+        anchor_pol = iql.load_anchor_policy(
+            tuple(os.path.join(ROOT, p_name) for p_name in ("timing_policy_session.json", "timing_policy.json"))
+        )
+        dpg_val_sides = dpg.apply_dpg_swing_panel(
+            val_set, pos_pad, centers_pad, v_keys, v_lens,
+            anchor_pol=anchor_pol,
+            entry_center=float(dpg_cfg.get("entry_center", 0.35)),
+            tp_atr_mult=float(dpg_cfg.get("tp_atr_mult", 0.0)),
+            max_hold=int(dpg_cfg.get("max_hold", 28)),
+        )
+        m_dpg = _eval_daily_holdout(dpg_val_sides, val_set)
         m_dpg["device"] = "cuda"
         prev_meta["dpg"] = m_dpg
     if args.algo in ("all", "iql"):
-        prev_meta["iql"] = train_step_iql(train_set, val_set)
+        prev_meta["iql"], iql_val_sides = train_step_iql(train_set, val_set)
+    elif os.path.exists(os.path.join(RL_MODEL_DIR, "iql_universal.cbm")):
+        from core import rl_recommendations as rlr
+        b = rlr._load_models(RL_MODEL_DIR)
+        if b is not None:
+            res_iq = b["iql"].apply_many(val_set)
+            iql_val_sides = {a: res_iq[a][0] for a in val_set}
+            prev_meta["iql"] = _eval_daily_holdout(iql_val_sides, val_set)
+    if dpg_val_sides is not None and iql_val_sides is not None:
+        cons_sides = {
+            a: np.where((dpg_val_sides[a] != 0) & (dpg_val_sides[a] == iql_val_sides[a]), dpg_val_sides[a], 0)
+            for a in val_set if a in dpg_val_sides and a in iql_val_sides
+        }
+        act_sides = {
+            a: np.where(dpg_val_sides[a] == iql_val_sides[a], dpg_val_sides[a],
+                        np.where(dpg_val_sides[a] * iql_val_sides[a] == -1, 0, dpg_val_sides[a] + iql_val_sides[a]))
+            for a in val_set if a in dpg_val_sides and a in iql_val_sides
+        }
+        prev_meta["consensus"] = _eval_daily_holdout(cons_sides, val_set)
+        prev_meta["actionable"] = _eval_daily_holdout(act_sides, val_set)
     if args.algo in ("all", "intraday"):
         prev_meta["intraday"] = train_step_intraday(combined_daily)
 

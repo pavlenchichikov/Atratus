@@ -47,6 +47,9 @@ IQL_STATE_NAMES = (
     "cool_left",
     "streak",
     "anchor_act",
+    "ibs_f",
+    "rsi2_f",
+    "z_edge_f",
 )
 IQL_FEATURE_NAMES = IQL_STATE_NAMES + ("action",)
 
@@ -77,13 +80,20 @@ def iql_stage_on():
 
 
 def iql_series_features(series):
-    """Causal per-bar feature dict extending timing_fqi.series_features with cs_rank & market."""
+    """Causal per-bar feature dict extending timing_fqi.series_features with cs_rank, market, and optional Stage-A series."""
     feat = fq.series_features(series)
     if "cs_rank" in series and series["cs_rank"] is not None:
         feat["cs_rank"] = np.nan_to_num(np.asarray(series["cs_rank"], dtype=float), nan=0.5)
     else:
         feat["cs_rank"] = np.asarray(feat["prob"], dtype=float)
     feat["market"] = series.get("market")
+    feat["is_session_q"] = bool(series.get("is_session_q"))
+    for k in (
+        "mkt_r21", "z_edge", "mkt_breadth", "above_ma50", "z_ov",
+        "ibs", "rsi2", "above_ma200", "mkt_above_ma50", "mkt_above_ma200", "mkt_breadth50",
+    ):
+        val = series.get(k)
+        feat[k] = np.asarray(val) if val is not None else None
     return feat
 
 
@@ -94,7 +104,10 @@ def resolve_anchor_rules(anchor, market=None):
     if hasattr(anchor, "for_market"):
         return anchor.for_market(market)
     if isinstance(anchor, dict):
-        pol = anchor.get(market) or anchor.get("_default") or (next(iter(anchor.values())) if anchor else None)
+        pol = anchor.get(market)
+        if pol is None and market == "INDICES":
+            pol = anchor.get("US")
+        pol = pol or anchor.get("_default") or (next(iter(anchor.values())) if anchor else None)
         if pol is None:
             return tp.RulesPolicy(dict(tp.DEFAULT_PARAMS))
         return tp.RulesPolicy({**tp.DEFAULT_PARAMS, **pol}) if isinstance(pol, dict) else pol
@@ -109,38 +122,111 @@ def load_anchor_policy(paths):
         try:
             with open(p_full, encoding="utf-8") as fh:
                 raw = json.load(fh)
+            sig_name = raw.get("signal", "model")
+            in_name = raw.get("input", "prob")
             mkt_dict = raw.get("markets") or raw.get("by_market")
             if isinstance(mkt_dict, dict) and mkt_dict:
-                anchor_pol = {
-                    mk: tp.RulesPolicy({**tp.DEFAULT_PARAMS, **(v.get("params", v))})
-                    for mk, v in mkt_dict.items()
-                    if isinstance(v, dict)
-                }
+                anchor_pol = {}
+                for mk, v in mkt_dict.items():
+                    if not isinstance(v, dict):
+                        continue
+                    pol = tp.RulesPolicy({**tp.DEFAULT_PARAMS, **(v.get("params", v))})
+                    pol.signal = sig_name
+                    pol.input = in_name
+                    if sig_name == "session":
+                        pol.params["max_hold_days"] = max(int(pol.params.get("max_hold_days", 14)), 28)
+                    anchor_pol[mk] = pol
                 if isinstance(raw.get("global_params"), dict):
-                    anchor_pol["_default"] = tp.RulesPolicy({**tp.DEFAULT_PARAMS, **raw["global_params"]})
+                    pol_def = tp.RulesPolicy({**tp.DEFAULT_PARAMS, **raw["global_params"]})
+                    pol_def.signal = sig_name
+                    pol_def.input = in_name
+                    if sig_name == "session":
+                        pol_def.params["max_hold_days"] = max(int(pol_def.params.get("max_hold_days", 14)), 28)
+                    anchor_pol["_default"] = pol_def
                 elif anchor_pol:
                     anchor_pol["_default"] = next(iter(anchor_pol.values()))
                 if anchor_pol:
                     return anchor_pol
             p_raw = raw.get("params") or raw
-            return tp.RulesPolicy({**tp.DEFAULT_PARAMS, **p_raw} if isinstance(p_raw, dict) else dict(tp.DEFAULT_PARAMS))
+            pol = tp.RulesPolicy({**tp.DEFAULT_PARAMS, **p_raw} if isinstance(p_raw, dict) else dict(tp.DEFAULT_PARAMS))
+            pol.signal = sig_name
+            pol.input = in_name
+            if sig_name == "session":
+                pol.params["max_hold_days"] = max(int(pol.params.get("max_hold_days", 14)), 28)
+            return pol
         except Exception:
             continue
     return tp.RulesPolicy(dict(tp.BASELINE_PARAMS))
 
 
-def anchor_binary_action(rules_pol, feat, i, st):
-    """Query what Stage-A `rules_pol` would do at bar `i` from state `st` (without mutating `st`)."""
-    action, _reason, _new_st = tp.policy_step(
+def _opt_float(arr, i):
+    if arr is None:
+        return None
+    v = float(arr[i])
+    return None if np.isnan(v) else v
+
+
+def _opt_bool(arr, i):
+    if arr is None:
+        return None
+    return bool(arr[i])
+
+
+def anchor_step_info(rules_pol, feat, i, st):
+    """Query `(action, reason)` from Stage-A `rules_pol` at bar `i` without mutating `st`."""
+    is_ss_q = bool(feat.get("is_session_q"))
+    p_in = float(feat["prob"][i])
+    b_thr = 0.5 if is_ss_q else feat["buy_thr"]
+    s_thr = 0.5 if is_ss_q else feat["sell_thr"]
+    ze_i = _opt_float(feat.get("z_edge"), i)
+    action, reason, new_st = tp.policy_step(
         rules_pol,
-        float(feat["prob"][i]),
-        feat["buy_thr"],
-        feat["sell_thr"],
+        p_in,
+        b_thr,
+        s_thr,
         float(feat["atr"][i]),
         bool(feat["taleb_hi"][i]),
         bool(feat["risky"]),
         st,
+        mkt_r21=_opt_float(feat.get("mkt_r21"), i),
+        z_edge=ze_i,
+        mkt_breadth=_opt_float(feat.get("mkt_breadth"), i),
+        above_ma50=_opt_bool(feat.get("above_ma50"), i),
+        z_ov=_opt_float(feat.get("z_ov"), i),
+        ibs=_opt_float(feat.get("ibs"), i),
+        rsi2=_opt_float(feat.get("rsi2"), i),
+        above_ma200=_opt_bool(feat.get("above_ma200"), i),
+        mkt_above_ma50=_opt_bool(feat.get("mkt_above_ma50"), i),
+        mkt_above_ma200=_opt_bool(feat.get("mkt_above_ma200"), i),
+        mkt_breadth50=_opt_float(feat.get("mkt_breadth50"), i),
     )
+    if (
+        st["pos"] == 0
+        and action == "ENTER"
+        and new_st.get("pos", 0) == 1
+        and feat.get("market") == "CRYPTO"
+        and (ze_i is None or ze_i < 2.0)
+    ):
+        return "STAY_OUT", "entry_margin"
+    return action, reason
+
+
+def forced_action_for_rules(rules_pol, raw, pos, cool_after):
+    """Enforce no-signal/cooldown flat guards while respecting anchor flip_margin on open holds."""
+    if pos == 0:
+        if raw == 0 or cool_after > 0:
+            return ACT_NO
+        return None
+    if rules_pol is not None and rules_pol.params.get("flip_margin") is not None:
+        return None
+    if raw == -pos:
+        return ACT_NO
+    return None
+
+
+def anchor_binary_action(rules_pol, feat, i, st):
+    """Query what Stage-A `rules_pol` would do at bar `i` from state `st` (without mutating `st`)."""
+    action, _reason = anchor_step_info(rules_pol, feat, i, st)
     return ACT_YES if action in ("ENTER", "HOLD") else ACT_NO
 
 
@@ -148,6 +234,9 @@ def iql_state_only_row(feat, i, st, anchor_act):
     atr_i = float(feat["atr"][i])
     pnl_atr = (st["seg_ret"] / atr_i) if atr_i > 1e-12 else 0.0
     dd_atr = ((st["seg_peak"] - st["seg_ret"]) / atr_i) if atr_i > 1e-12 else 0.0
+    ibs_v = _opt_float(feat.get("ibs"), i)
+    rsi2_v = _opt_float(feat.get("rsi2"), i)
+    z_v = _opt_float(feat.get("z_edge"), i)
     return [
         float(feat["prob"][i]),
         float(feat["prob_d1"][i]),
@@ -165,6 +254,9 @@ def iql_state_only_row(feat, i, st, anchor_act):
         float(st.get("cooldown_left", 0)),
         float(st.get("streak", 0)),
         float(anchor_act),
+        0.5 if ibs_v is None else ibs_v,
+        0.5 if rsi2_v is None else rsi2_v / 100.0,
+        0.0 if z_v is None else float(np.clip(z_v / 3.0, -1.0, 1.0)),
     ]
 
 
@@ -172,7 +264,7 @@ def iql_state_action_row(feat, i, st, anchor_act, action):
     return iql_state_only_row(feat, i, st, anchor_act) + [float(action)]
 
 
-def advance_iql(state, feat, i, action, cooldown_days=0):
+def advance_iql(state, feat, i, action, cooldown_days=0, rules_pol=None):
     """Advance one bar with exact Stage-A cooldown parity on discretionary exits."""
     st = dict(state)
     raw = fq._raw_side(feat, i)
@@ -190,7 +282,7 @@ def advance_iql(state, feat, i, action, cooldown_days=0):
         st["cooldown_left"] -= 1
 
     # Note: read cooldown AFTER decrement to match timing_policy.policy_step lines 166-173!
-    forced = fq.forced_action(raw, st["pos"], st.get("cooldown_left", 0))
+    forced = forced_action_for_rules(rules_pol, raw, st["pos"], st.get("cooldown_left", 0))
     reason = "forced" if forced is not None else "iql"
     act = forced if forced is not None else int(action)
 
@@ -240,7 +332,7 @@ def rollout_iql(series, anchor, rng, epsilon=0.20, costs=(0.0, 0.0)):
         # Check if bar is unforced after cooldown decrement
         raw = fq._raw_side(feat, i)
         cool_after = max(0, st.get("cooldown_left", 0) - 1)
-        forced = fq.forced_action(raw, st["pos"], cool_after)
+        forced = forced_action_for_rules(rules_pol, raw, st["pos"], cool_after)
         is_free = forced is None
         free_mask[i] = is_free
 
@@ -255,7 +347,7 @@ def rollout_iql(series, anchor, rng, epsilon=0.20, costs=(0.0, 0.0)):
         sa_rows[i] = s_vec + [float(act)]
 
         pos_before = st["pos"]
-        st, _label, _reason = advance_iql(st, feat, i, act, cooldown_days=cool_days)
+        st, _label, _reason = advance_iql(st, feat, i, act, cooldown_days=cool_days, rules_pol=rules_pol)
 
         r = float(next_ret[i])
         traded = abs(st["pos"] - pos_before)
@@ -413,11 +505,20 @@ class IqlPolicy:
         rules_pol = rules_pol or resolve_anchor_rules(self.anchor, feat.get("market"))
         raw = fq._raw_side(feat, i)
         cool_after = max(0, st.get("cooldown_left", 0) - 1)
-        forced = fq.forced_action(raw, st["pos"], cool_after)
+        forced = forced_action_for_rules(rules_pol, raw, st["pos"], cool_after)
         if forced is not None:
             return forced, "forced"
 
-        a_anc = anchor_binary_action(rules_pol, feat, i, st)
+        anc_label, anc_reason = anchor_step_info(rules_pol, feat, i, st)
+        a_anc = ACT_YES if anc_label in ("ENTER", "HOLD") else ACT_NO
+        # Respect protective exits and macro/volatility/margin gates
+        if st["pos"] != 0 and anc_label == "EXIT" and anc_reason in ("take_profit", "trail_stop", "max_hold", "flip", "hysteresis"):
+            return ACT_NO, "anchor"
+        if st["pos"] == 0 and anc_label == "STAY_OUT" and anc_reason in (
+            "volatility", "regime", "trend", "entry_margin", "ov_confirm", "pullback", "cooldown",
+        ):
+            return ACT_NO, "anchor"
+
         s_vec = iql_state_only_row(feat, i, st, a_anc)
         pair = np.asarray([s_vec + [0.0], s_vec + [1.0]], dtype=float)
         q_vals = self.model.predict(pair)
@@ -442,7 +543,9 @@ class IqlPolicy:
 
         for i in range(n):
             act, decision_src = self.act(feat, i, st, rules_pol=rules_pol)
-            st, label, adv_reason = advance_iql(st, feat, i, act, cooldown_days=cool_days)
+            st, label, adv_reason = advance_iql(
+                st, feat, i, act, cooldown_days=cool_days, rules_pol=rules_pol,
+            )
             sides[i] = st["pos"]
             actions.append(label)
             reasons.append(decision_src if adv_reason == "iql" else adv_reason)
@@ -495,17 +598,30 @@ class IqlPolicy:
                 st = states[idx]
                 raw = fq._raw_side(f, i)
                 cool_after = max(0, st.get("cooldown_left", 0) - 1)
-                forced = fq.forced_action(raw, st["pos"], cool_after)
+                forced = forced_action_for_rules(rules[idx], raw, st["pos"], cool_after)
                 if forced is not None:
                     chosen_acts[idx] = forced
                     chosen_srcs[idx] = "forced"
                 else:
-                    a_anc = anchor_binary_action(rules[idx], f, i, st)
-                    s_vec = iql_state_only_row(f, i, st, a_anc)
-                    free_indices.append(idx)
-                    free_anc.append(a_anc)
-                    pair_rows.append(s_vec + [0.0])
-                    pair_rows.append(s_vec + [1.0])
+                    anc_label, anc_reason = anchor_step_info(rules[idx], f, i, st)
+                    a_anc = ACT_YES if anc_label in ("ENTER", "HOLD") else ACT_NO
+                    locked_out = (
+                        (st["pos"] != 0 and anc_label == "EXIT"
+                         and anc_reason in ("take_profit", "trail_stop", "max_hold", "flip", "hysteresis"))
+                        or (st["pos"] == 0 and anc_label == "STAY_OUT"
+                            and anc_reason in ("volatility", "regime", "trend", "entry_margin", "ov_confirm", "pullback", "cooldown"))
+                    )
+                    if locked_out:
+                        chosen_acts[idx] = ACT_NO
+                        chosen_srcs[idx] = "anchor"
+                        if i == lengths[idx] - 1:
+                            last_q[idx] = {"q0": 0.0, "q1": 0.0, "a_anc": ACT_NO}
+                    else:
+                        s_vec = iql_state_only_row(f, i, st, a_anc)
+                        free_indices.append(idx)
+                        free_anc.append(a_anc)
+                        pair_rows.append(s_vec + [0.0])
+                        pair_rows.append(s_vec + [1.0])
 
             if free_indices:
                 q_flat = self.model.predict(np.asarray(pair_rows, dtype=float)).reshape(len(free_indices), 2)
@@ -524,7 +640,9 @@ class IqlPolicy:
             for idx in active:
                 act = chosen_acts[idx]
                 src = chosen_srcs[idx]
-                st, label, adv_reason = advance_iql(states[idx], feats[idx], i, act, cooldown_days=cools[idx])
+                st, label, adv_reason = advance_iql(
+                    states[idx], feats[idx], i, act, cooldown_days=cools[idx], rules_pol=rules[idx],
+                )
                 states[idx] = st
                 sides_out[idx][i] = st["pos"]
                 actions_out[idx].append(label)

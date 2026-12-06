@@ -167,6 +167,22 @@ body.page-radar .asset-link:hover {
       {% else %}all calls &middot; non-strong{% endif %}
     </span>
   </div>
+  {% set _rl_s = (rl_acc or {}).get('strong') or {} %}
+  {% set _rl_d = (rl_acc or {}).get('dpg') or {} %}
+  {% set _rl_i = (rl_acc or {}).get('iql') or {} %}
+  {% set _rl_h = (rl_acc or {}).get('intraday') or {} %}
+  <div class="stat fade">
+    <span class="stat-label">RL Accuracy (Strong)</span>
+    <span class="stat-value">
+      {% if _rl_s.get("acc") is not none %}<b class="{{ 't-buy' if _rl_s.acc >= 0.75 else '' }}">{{ "%.1f"|format(_rl_s.acc * 100) }}</b><small>%</small>
+      {% elif _rl_s.get("oof_acc") is not none %}<b class="{{ 't-buy' if _rl_s.oof_acc >= 0.75 else '' }}">{{ "%.1f"|format(_rl_s.oof_acc * 100) }}</b><small>% OOF</small>
+      {% else %}<b class="dim">-</b>{% endif %}
+    </span>
+    <span class="stat-sub">
+      {% if _rl_s.get("trades") %}{{ _rl_s.wins or 0 }}/{{ _rl_s.trades }} ({{ "%+.1f"|format(_rl_s.bp or 0) }} bp) &middot; DPG {% if _rl_d.get("acc") is not none %}{{ "%.1f"|format(_rl_d.acc * 100) }}%{% else %}-{% endif %} &middot; IQL {% if _rl_i.get("acc") is not none %}{{ "%.1f"|format(_rl_i.acc * 100) }}%{% else %}-{% endif %}{% if _rl_h.get("acc") is not none %} &middot; 1H {{ "%.1f"|format(_rl_h.acc * 100) }}%{% endif %}
+      {% else %}DPG &middot; DoubleIQL &middot; 1H stopping{% endif %}
+    </span>
+  </div>
 </div>
 
 {% if top %}

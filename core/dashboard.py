@@ -2112,6 +2112,33 @@ def rl_status():
     return _compute_rl_status(path, cache_file)
 
 
+def _compute_rl_accuracy(path, cache_file):
+    try:
+        from core import rl_recommendations as rlr
+        res = rlr.rl_accuracy_report(db_path=path)
+    except Exception:
+        res = {"strong": {}, "all": {}, "dpg": {}, "iql": {}, "intraday": {}, "by_asset": {}}
+    _save_disk_cache(cache_file, path, res)
+    return res
+
+
+@ttl_cache(1800, stale_ok=True)
+def rl_accuracy(db_path=None):
+    """Live & OOF accuracy summary across DPG, DoubleIQL, Strong Consensus, and 1H Stopping."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_rl_accuracy_cache.json")
+    cached = _load_disk_cache(
+        cache_file,
+        path,
+        refresh_fn=lambda: _compute_rl_accuracy(path, cache_file),
+        fn_name="rl_accuracy",
+    )
+    if cached is not None:
+        return cached
+    return _compute_rl_accuracy(path, cache_file)
+
+
 @ttl_cache(60, stale_ok=True)
 def hourly_performance(cat="all", asset=None, days=30):
     """Aggregated Hit Rate %, Miss Rate %, and PnL productivity of hourly recommendations."""

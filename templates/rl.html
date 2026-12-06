@@ -11,26 +11,30 @@
   {% set m_dpg = (rl_status.meta or {}).get('dpg') or {} %}
   {% set m_iql = (rl_status.meta or {}).get('iql') or {} %}
   {% set m_int = (rl_status.meta or {}).get('intraday') or {} %}
+  {% set a_dpg = (rl_acc or {}).get('dpg') or {} %}
+  {% set a_iql = (rl_acc or {}).get('iql') or {} %}
+  {% set a_int = (rl_acc or {}).get('intraday') or {} %}
+  {% set a_str = (rl_acc or {}).get('strong') or {} %}
   <div class="statgrid" style="padding: 12px 16px 0;">
     <div class="stat">
       <span class="stat-label">1. Stateful DPG (Band)</span>
-      <span class="stat-value mono">{% if m_dpg %}<em class="{{ 't-buy' if (m_dpg.net_bp_per_bar or 0) > 0 else '' }}">{{ "%+.2f"|format(m_dpg.net_bp_per_bar or 0) }}</em> <small>bp/bar</small>{% elif rl_status.models.dpg %}READY{% else %}OFFLINE{% endif %}</span>
-      <span class="stat-sub">{% if m_dpg %}OOS Sharpe {{ "%.2f"|format(m_dpg.book_sharpe or 0) }} &middot; IC {{ "%+.4f"|format(m_dpg.rank_ic or 0) }} &middot; {{ m_dpg.n_assets or 0 }} assets{% else %}Shreve-Soner GRU No-Trade Band{% endif %}</span>
+      <span class="stat-value mono">{% if a_dpg.get('acc') is not none %}<em class="{{ 't-buy' if a_dpg.acc >= 0.70 else '' }}">{{ "%.1f"|format(a_dpg.acc * 100) }}</em><small>%</small>{% elif a_dpg.get('oof_acc') is not none %}<em class="{{ 't-buy' if a_dpg.oof_acc >= 0.70 else '' }}">{{ "%.1f"|format(a_dpg.oof_acc * 100) }}</em><small>% OOF</small>{% elif m_dpg %}<em class="{{ 't-buy' if (m_dpg.net_bp_per_bar or 0) > 0 else '' }}">{{ "%+.2f"|format(m_dpg.net_bp_per_bar or 0) }}</em> <small>bp/bar</small>{% elif rl_status.models.dpg %}READY{% else %}OFFLINE{% endif %}</span>
+      <span class="stat-sub">{% if a_dpg.get('trades') %}{{ a_dpg.wins or 0 }}/{{ a_dpg.trades }} ({{ "%+.1f"|format(a_dpg.bp or 0) }} bp){% if a_dpg.get('oof_acc') is not none %} &middot; OOF {{ "%.1f"|format(a_dpg.oof_acc * 100) }}%{% endif %}{% elif m_dpg %}OOS Sharpe {{ "%.2f"|format(m_dpg.book_sharpe or 0) }} &middot; {{ m_dpg.n_assets or 0 }} assets{% else %}Shreve-Soner GRU No-Trade Band{% endif %}</span>
     </div>
     <div class="stat">
       <span class="stat-label">2. Offline DoubleIQL</span>
-      <span class="stat-value mono">{% if m_iql %}<em class="{{ 't-buy' if (m_iql.net_bp_per_bar or 0) > 0 else '' }}">{{ "%+.2f"|format(m_iql.net_bp_per_bar or 0) }}</em> <small>bp/bar</small>{% elif rl_status.models.iql %}READY{% else %}OFFLINE{% endif %}</span>
-      <span class="stat-sub">{% if m_iql %}OOS Sharpe {{ "%.2f"|format(m_iql.book_sharpe or 0) }} &middot; &delta;={{ m_iql.margin_delta_bp or 0 }} bp &middot; {{ m_iql.n_assets or 0 }} assets{% else %}Expectile V + Conservative Anchor{% endif %}</span>
+      <span class="stat-value mono">{% if a_iql.get('acc') is not none %}<em class="{{ 't-buy' if a_iql.acc >= 0.70 else '' }}">{{ "%.1f"|format(a_iql.acc * 100) }}</em><small>%</small>{% elif a_iql.get('oof_acc') is not none %}<em class="{{ 't-buy' if a_iql.oof_acc >= 0.70 else '' }}">{{ "%.1f"|format(a_iql.oof_acc * 100) }}</em><small>% OOF</small>{% elif m_iql %}<em class="{{ 't-buy' if (m_iql.net_bp_per_bar or 0) > 0 else '' }}">{{ "%+.2f"|format(m_iql.net_bp_per_bar or 0) }}</em> <small>bp/bar</small>{% elif rl_status.models.iql %}READY{% else %}OFFLINE{% endif %}</span>
+      <span class="stat-sub">{% if a_iql.get('trades') %}{{ a_iql.wins or 0 }}/{{ a_iql.trades }} ({{ "%+.1f"|format(a_iql.bp or 0) }} bp){% if a_iql.get('oof_acc') is not none %} &middot; OOF {{ "%.1f"|format(a_iql.oof_acc * 100) }}%{% endif %}{% elif m_iql %}OOS Sharpe {{ "%.2f"|format(m_iql.book_sharpe or 0) }} &middot; &delta;={{ m_iql.margin_delta_bp or 0 }} bp{% else %}Expectile V + Conservative Anchor{% endif %}</span>
     </div>
     <div class="stat">
       <span class="stat-label">3. Intraday 1H Stopping</span>
-      <span class="stat-value mono">{% if m_int %}<em class="{{ 't-buy' if (m_int.exec_alpha_bp_per_trade or 0) > 0 else '' }}">{{ "%+.2f"|format(m_int.exec_alpha_bp_per_trade or 0) }}</em> <small>bp/trade</small>{% elif rl_status.models.intraday %}READY{% else %}OFFLINE{% endif %}</span>
-      <span class="stat-sub">{% if m_int %}Bar-0 IC {{ "%+.4f"|format(m_int.bar0_rank_ic or 0) }} &middot; {{ m_int.n_assets or 0 }} assets ({{ m_int.n_episodes_total or 0 }} sess){% else %}Longstaff-Schwartz Snell Envelope{% endif %}</span>
+      <span class="stat-value mono">{% if a_int.get('acc') is not none %}<em class="{{ 't-buy' if a_int.acc >= 0.70 else '' }}">{{ "%.1f"|format(a_int.acc * 100) }}</em><small>%</small>{% elif m_int %}<em class="{{ 't-buy' if (m_int.exec_alpha_bp_per_trade or 0) > 0 else '' }}">{{ "%+.2f"|format(m_int.exec_alpha_bp_per_trade or 0) }}</em> <small>bp/trade</small>{% elif rl_status.models.intraday %}READY{% else %}OFFLINE{% endif %}</span>
+      <span class="stat-sub">{% if a_int.get('evaluated') %}{{ a_int.hits or 0 }}/{{ a_int.evaluated }} ({{ "%+.1f"|format(a_int.bp or 0) }} bp){% if a_int.get('wait_acc') is not none %} &middot; Wait {{ "%.0f"|format(a_int.wait_acc * 100) }}%{% endif %}{% elif m_int %}Bar-0 IC {{ "%+.4f"|format(m_int.bar0_rank_ic or 0) }} &middot; {{ m_int.n_assets or 0 }} assets{% else %}Longstaff-Schwartz Snell Envelope{% endif %}</span>
     </div>
     <div class="stat {{ 'stat-warn' if rl_status.stale else '' }}">
-      <span class="stat-label">Universe Coverage</span>
-      <span class="stat-value mono">{{ counts.total }} <small>assets</small></span>
-      <span class="stat-sub">{{ counts.strong_long }} strong L &middot; {{ counts.strong_short }} strong S &middot; {{ counts.exec_now }} exec 1H now</span>
+      <span class="stat-label">RL Strong Consensus Accuracy</span>
+      <span class="stat-value mono">{% if a_str.get('acc') is not none %}<em class="{{ 't-buy' if a_str.acc >= 0.75 else '' }}">{{ "%.1f"|format(a_str.acc * 100) }}</em><small>%</small>{% else %}{{ counts.total }} <small>assets</small>{% endif %}</span>
+      <span class="stat-sub">{% if a_str.get('trades') %}{{ a_str.wins or 0 }}/{{ a_str.trades }}{% if a_str.get('oof_acc') is not none %} &middot; OOF {{ "%.1f"|format(a_str.oof_acc * 100) }}%{% endif %} &middot; {{ counts.strong_long }}L/{{ counts.strong_short }}S/{{ counts.exec_now }} 1H{% else %}{{ counts.strong_long }} strong L &middot; {{ counts.strong_short }} strong S &middot; {{ counts.exec_now }} exec 1H now{% endif %}</span>
     </div>
   </div>
   <div class="ta-bar" style="padding: 4px 16px 10px;">
@@ -68,6 +72,7 @@
       <tr>
         <th>Asset</th>
         <th>RL Consensus</th>
+        <th>RL Accuracy</th>
         <th>1. DPG Band (Daily)</th>
         <th>2. Offline IQL (Daily)</th>
         <th>3. Intraday 1H Stopping</th>
@@ -83,6 +88,7 @@
         <td class="mono">
           <b class="{{ 't-buy' if r.side > 0 else 't-sell' if r.side < 0 else 'dim' }}">{{ r.consensus }}</b>
         </td>
+        <td class="mono">{% if r.acc and r.acc.get('acc') is not none %}<b class="{{ 't-buy' if r.acc.acc >= 0.70 else '' }}">{{ "%.1f"|format(r.acc.acc * 100) }}%</b> <span class="dim">({{ r.acc.wins or 0 }}/{{ r.acc.trades or 0 }})</span>{% else %}<span class="dim">-</span>{% endif %}</td>
         <td class="mono">
           <span class="{{ 't-buy' if r.dpg.side > 0 else 't-sell' if r.dpg.side < 0 else 'dim' }}">{{ r.dpg.action }}</span>
           <div class="dim">band [{{ "%+.2f"|format(r.dpg.lower) }}, {{ "%+.2f"|format(r.dpg.upper) }}]</div>

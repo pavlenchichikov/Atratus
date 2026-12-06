@@ -90,6 +90,7 @@ def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
         dashboard.top_leaderboard,
         dashboard.leaderboard_chance,
         lambda: dashboard.rl_recommendations(track_record.DB_PATH),
+        lambda: dashboard.rl_accuracy(track_record.DB_PATH),
         lambda: dashboard.session_split(track_record.DB_PATH),
     ]
     # Warm sequentially on the background daemon thread with brief yields so incoming
@@ -1299,6 +1300,10 @@ def radar(request: Request):
         top_candidates.extend(more[:(5 - len(top_candidates))])
     top_list = top_candidates[:5]
 
+    try:
+        rl_acc = dashboard.rl_accuracy(track_record.DB_PATH) or {}
+    except Exception:
+        rl_acc = {}
     return templates.TemplateResponse(request, "radar.html", {
         "groups": _grouped_signals(signals),
         "summary": _summary(signals, stale),
@@ -1316,6 +1321,7 @@ def radar(request: Request):
         "session_record": session_record,
         "session_vs_old": session_vs_old,
         "timing_total": timing_total,
+        "rl_acc": rl_acc,
         "config": RISK_CONFIG,
     })
 
@@ -1416,10 +1422,15 @@ def rl_page(request: Request, cat: str = "all", mode: str = "all"):
         rows = [r for r in rows if r["side"] != 0 and (r.get("intraday") or {}).get("decision") == "EXECUTE NOW"]
 
     rows.sort(key=lambda r: (r["rank"], -abs((r.get("prob") or 0.5) - 0.5), r["asset"]))
+    try:
+        rl_acc = dashboard.rl_accuracy(track_record.DB_PATH) or {}
+    except Exception:
+        rl_acc = {}
     return templates.TemplateResponse(request, "rl.html", {
         "rows": rows,
         "counts": counts,
         "rl_status": st,
+        "rl_acc": rl_acc,
         "job": job,
         "cat": cat,
         "mode": mode if mode in ("all", "actionable", "strong", "exec_now") else "all",
@@ -1917,6 +1928,7 @@ def asset_page(request: Request, name: str):
         "analyst_intraday": _analyst_intraday_for_asset(name),
         "rl": dashboard.rl_for_asset(name),
         "rl_status": dashboard.rl_status(),
+        "rl_acc": dashboard.rl_accuracy(track_record.DB_PATH),
         "hourly": dashboard.hourly_for_asset(name),
     })
 
@@ -2055,6 +2067,10 @@ def models_page(request: Request):
         "avg_score": (sum(r["score"] or 0 for r in rows) / n) if n else None,
         "last_train": last_train,
     }
+    try:
+        rl_acc = dashboard.rl_accuracy(track_record.DB_PATH) or {}
+    except Exception:
+        rl_acc = {}
     return templates.TemplateResponse(request, "models.html", {
         "rows": rows, "summary": summary,
         "health": dashboard.models_health(),
@@ -2063,6 +2079,7 @@ def models_page(request: Request):
         "session_record": session_record,
         "timing_total": (sessions_data.get("timing") or {}).get("total"),
         "rl_status": rl_st,
+        "rl_acc": rl_acc,
     })
 
 
@@ -2634,6 +2651,10 @@ def performance_page(request: Request):
     except Exception:
         sessions_data = {}
     vs_old_list = sessions_data.get("vs_old") or []
+    try:
+        rl_acc = dashboard.rl_accuracy(track_record.DB_PATH) or {}
+    except Exception:
+        rl_acc = {}
     context = {
         "ta_live": ta_live,
         "recs": recs,
@@ -2648,6 +2669,7 @@ def performance_page(request: Request):
         "session_vs_old": vs_old_list[0] if vs_old_list else None,
         "session_record": sessions_data.get("record") or {},
         "timing_total": (sessions_data.get("timing") or {}).get("total"),
+        "rl_acc": rl_acc,
     }
     context.update(_accuracy_panels())
     return templates.TemplateResponse(request, "performance.html", context)
