@@ -105,7 +105,7 @@ def resolve_anchor_rules(anchor, market=None):
         return anchor.for_market(market)
     if isinstance(anchor, dict):
         pol = anchor.get(market)
-        if pol is None and market == "INDICES":
+        if pol is None and market in ("INDICES", "ETFS"):
             pol = anchor.get("US")
         pol = pol or anchor.get("_default") or (next(iter(anchor.values())) if anchor else None)
         if pol is None:

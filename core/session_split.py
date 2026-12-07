@@ -114,12 +114,14 @@ RULES = (                       # market, target, side, filter
     ("FOREX", "day", "SELL", None),
     ("INDICES", "day", "BUY", None),
     ("INDICES", "day", "SELL", None),
+    ("ETFS", "day", "BUY", None),
+    ("ETFS", "day", "SELL", None),
 )
 MARKETS = tuple(dict.fromkeys(r[0] for r in RULES))
 TIMING_PARTS = {"US": ("day",), "COMMOD": ("day",)}   # no rule calls them; the timing policy reads every market's day
 SIDE = {(m, t): sd for m, t, sd, _ in RULES}  # every name gets its market's side for the part; the rank is the confidence
 BY_RANK = {("CRYPTO", "day"), ("COMMOD", "overnight"), ("FOREX", "day"), ("US", "day"), ("COMMOD", "day"),
-           ("EU", "day"), ("RUS", "day"), ("INDICES", "day")}  # no drift to lean on: side = half of the rank
+           ("EU", "day"), ("RUS", "day"), ("INDICES", "day"), ("ETFS", "day")}  # no drift to lean on: side = half of the rank
 
 
 def parts(market):
@@ -181,7 +183,7 @@ def high_conviction_side(market, target, q, strong=0, side=None):
                 return "SELL"
             return "WAIT"
         return "BUY" if q >= 0.95 else "WAIT"
-    elif market == "INDICES":
+    elif market in ("INDICES", "ETFS"):
         if q >= 0.90:
             return "BUY"
         if q <= 0.10:
@@ -200,14 +202,14 @@ BIS_AREA = {"US": "USD", "XM": "EUR", "GB": "GBP", "JP": "JPY", "CH": "CHF", "AU
 CUR_FEATS = ["r1", "r5", "r21", "r63", "mom12_1", "vol20", "vol60", "near52", "low52", "skew60", "ac60", "carry", "carry_d3"]
 RULE_TOP = {("COMMOD", "overnight", "SELL"): 0.05, ("FOREX", "day", "BUY"): 0.05}   # rules tuned to a twentieth
 SEEDS = (0, 1)                  # Transformer and GRU copies per target
-STALE_OPEN = 0.06               # EU names whose Yahoo open equals the previous close this often are dropped
+STALE_OPEN = 0.30               # EU names whose Yahoo open equals the previous close this often are dropped
 RU_GAP = 0.07                   # RUS overnight moves bigger than this are dividend gaps (bars are not adjusted)
 REFIT_DAYS = 30
 HISTORY_DAYS = 700              # bars read to score today (rolling windows reach 250 bars)
 VERSION = 4                     # input set of the saved models; another version needs a refit
 W_TREE = 0.75                   # tree-vs-net blend weight verified across all 6 markets on 2016-21 & 2022-26
 TREE_WEIGHTS = (0.30, 0.05, 0.25, 0.20, 0.20)
-HUBER_MARKETS = {"RUS", "EU", "US", "COMMOD", "CRYPTO", "FOREX", "INDICES"}
+HUBER_MARKETS = {"RUS", "EU", "US", "COMMOD", "CRYPTO", "FOREX", "INDICES", "ETFS"}
 INTRA_DB = os.path.join(hr.BASE_DIR, "intraday.db")
 RANGE = ["hl1", "hl20", "hl1_20", "clv1", "clv5", "opos1", "ushadow", "lshadow"]
 PERSIST = ["on120", "id120", "on250", "id250", "onup250"]
@@ -231,6 +233,7 @@ EXTRA = {
     ("COMMOD", "overnight"): RANGE + MOMENTS + LAGS + VOLUME + IDIO,
     ("COMMOD", "day"): RANGE + VOLUME + MICRO + IDIO + COT,
     ("INDICES", "day"): RANGE + PERSIST + MOMENTS + IDIO,
+    ("ETFS", "day"): RANGE + PERSIST + VOLUME + IDIO,
 }
 
 
@@ -1917,7 +1920,10 @@ def record(db_path=None, log=print, refit=True):
             picked = apply_rules(part)
             if not have(con, TABLE, day, market):
                 calls += picked
-            if not have(con, TABLE_ALL, day, market):
+            existing_all = con.execute(
+                f"SELECT COUNT(*) FROM {TABLE_ALL} WHERE date = ? AND market = ?", (day, market)
+            ).fetchone()[0]
+            if existing_all < len(part):
                 strong = {(c[2], c[3]) for c in picked}
                 strong_map = {(c[0], c[2], c[3]): c[4] for c in picked}
                 part_idx = part.reset_index(drop=True)

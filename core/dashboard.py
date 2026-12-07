@@ -579,6 +579,38 @@ def resolved_signals(db_path=None):
         if res["prob"] is not None:
             s["probability"] = res["prob"]
 
+        today_calls = (sa_map.get(asset) or {}).get("today") or []
+        ss_dates = [str(c.get("date") or "")[:10] for c in today_calls if c.get("date")]
+        if ss_dates:
+            ss_dt = max(ss_dates)
+            if ss_dt > str(s.get("date") or "")[:10]:
+                s["date"] = ss_dt
+                s["for_date"] = track_record.next_session(ss_dt, asset)
+
+    # Hide stale predictions older than 14 calendar days relative to the latest universe bar
+    # (e.g. excluded macro gauges or delisted/unupdated tickers lingering in prediction_log).
+    from datetime import datetime, timedelta
+    valid_dates = []
+    for s in raw:
+        d_str = str(s.get("date") or "")[:10]
+        if len(d_str) == 10:
+            try:
+                valid_dates.append(datetime.strptime(d_str, "%Y-%m-%d").date())
+            except ValueError:
+                pass
+    if valid_dates:
+        cutoff = max(valid_dates) - timedelta(days=10)
+        fresh = []
+        for s in raw:
+            d_str = str(s.get("date") or "")[:10]
+            try:
+                if len(d_str) == 10 and datetime.strptime(d_str, "%Y-%m-%d").date() < cutoff:
+                    continue
+            except ValueError:
+                pass
+            fresh.append(s)
+        raw = fresh
+
     return raw
 
 
