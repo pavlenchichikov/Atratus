@@ -108,7 +108,7 @@ namespace Atratus.Launcher
     {
         private static readonly HashSet<string> ConfigurableIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "3", "4H", "RL",
+            "3", "RL",
             "HY", "VR", "SS", "PF", "W5",
             "ANR", "ANA", "ANI", "ANM", "ANH", "ANS",
             "SRS", "SRSL", "TA",
@@ -530,16 +530,6 @@ namespace Atratus.Launcher
                     "Blank = auto default", "Пусто = автоматически"));
                 opts.Add(new CommandOption("update", "Update market data first (--update)", "Сначала обновить котировки (--update)", OptionKind.Bool, "false"));
             }
-            else if (id == "4H")
-            {
-                CommandOption act = new CommandOption("action", "Hourly Action", "Режим часовых баров", OptionKind.Choice, "topup");
-                act.Choices = new List<OptionChoice>
-                {
-                    new OptionChoice("topup", "Top up 1H bars (--top-up)", "Дозагрузить 1H бары (--top-up)"),
-                    new OptionChoice("reconcile", "Reconcile 1H accuracy only (--reconcile-only)", "Только сверка точности 1H (--reconcile-only)")
-                };
-                opts.Add(act);
-            }
             else if (id == "TP")
             {
                 opts.Add(new CommandOption("budget", "Search Iterations", "Итераций поиска", OptionKind.Text, "300"));
@@ -846,11 +836,6 @@ namespace Atratus.Launcher
                 spec.Arguments = IsTrue(values, "update") ? "predict.py --update" : "predict.py";
                 string jobs = Val(values, "jobs");
                 if (!string.IsNullOrEmpty(jobs)) spec.EnvVars["GTRADE_PREDICT_JOBS"] = jobs;
-            }
-            else if (id == "4H")
-            {
-                string act = Val(values, "action", "topup");
-                spec.Arguments = act == "reconcile" ? "intraday_fetch.py --reconcile-only" : "intraday_fetch.py --top-up";
             }
             else if (id == "TP")
             {
