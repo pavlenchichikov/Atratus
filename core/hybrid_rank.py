@@ -288,9 +288,18 @@ def combine(frame, p_lgb, p_et, p_net, p_hub=None, p_cb=None):
             elif g_val == "ETFS":
                 ext[gm] = 0.35 * (r_v60_inv[gm] - 0.5) + 0.20 * (r_n52[gm] - 0.5)
         overlay = overlay + ext
+    if "vol120" in frame.columns and "dvol60" in frame.columns:
+        v120 = frame.vol120.fillna(frame.groupby(key).vol120.transform("median"))
+        dv60 = frame.dvol60.fillna(frame.groupby(key).dvol60.transform("median"))
+        r_v120_inv = 1.0 - r(v120.to_numpy()).fillna(0.5).to_numpy()
+        r_dv60_inv = 1.0 - r(dv60.to_numpy()).fillna(0.5).to_numpy()
+        overlay = overlay + 0.12 * (r_v120_inv - 0.5) + 0.12 * (r_dv60_inv - 0.5)
     has_overlay = any(c in frame.columns for c in ("vol20", "from_lo52", "r1", "r21", "r63", "mom12_1"))
     if p_cb is not None:
-        trees = 0.30 * r(p_lgb) + 0.45 * r(p_et) + 0.25 * r(p_cb)
+        if p_hub is not None:
+            trees = 0.25 * r(p_lgb) + 0.35 * r(p_et) + 0.20 * r(p_hub) + 0.20 * r(p_cb)
+        else:
+            trees = 0.30 * r(p_lgb) + 0.45 * r(p_et) + 0.25 * r(p_cb)
         ml = 1.25 * trees + 0.75 * r(p_net)
         if has_overlay:
             return w_ml * r(ml.to_numpy()) + w_near * r(near.to_numpy()) + r5_term + overlay
@@ -547,9 +556,14 @@ def score_today(db_path=None):
                 continue
             ft = _factor_table(d.iloc[-300:]).iloc[-1]
             v = (d.volume * d.close).iloc[-20:].mean()
-            vol60_s = d["close"].iloc[-120:].astype(float).pct_change().rolling(60, min_periods=20).std().iloc[-1]
+            ret_s = d["close"].iloc[-160:].astype(float).pct_change()
+            vol60_s = ret_s.rolling(60, min_periods=20).std().iloc[-1]
+            vol120_s = ret_s.rolling(120, min_periods=40).std().iloc[-1]
+            dvol60_s = ret_s.clip(upper=0.0).rolling(60, min_periods=20).std().iloc[-1]
             row = {"date": d.index[i], "asset": a, "grp": g, "liq": v,
-                   "vol60": float(vol60_s) if pd.notna(vol60_s) else np.nan}
+                   "vol60": float(vol60_s) if pd.notna(vol60_s) else np.nan,
+                   "vol120": float(vol120_s) if pd.notna(vol120_s) else np.nan,
+                   "dvol60": float(dvol60_s) if pd.notna(dvol60_s) else np.nan}
             for col in CS_COLS:
                 row[col] = float(ft[col]) if pd.notna(ft[col]) else np.nan
             rows.append(row)
@@ -572,6 +586,10 @@ def score_today(db_path=None):
     with open(os.path.join(MODEL_DIR, "et.pkl"), "rb") as fh:
         p_e = pickle.load(fh).predict_proba(F)[:, 1]
     p_h = p_c = None
+    hub_path = os.path.join(MODEL_DIR, "hub.txt")
+    if os.path.exists(hub_path):
+        with open(hub_path, encoding="utf-8") as fh:
+            p_h = ndtr(lgb.Booster(model_str=fh.read()).predict(F))
     cbc_path = os.path.join(MODEL_DIR, "cbc.pkl")
     if os.path.exists(cbc_path):
         with open(cbc_path, "rb") as fh:
@@ -659,7 +677,10 @@ def rebuild_log(db_path=None, log=print):
             if d is None:
                 continue
             ft = _factor_table(d)
-            v60 = d["close"].astype(float).pct_change().rolling(60, min_periods=20).std()
+            ret_full = d["close"].astype(float).pct_change()
+            v60 = ret_full.rolling(60, min_periods=20).std()
+            v120 = ret_full.rolling(120, min_periods=40).std()
+            dv60 = ret_full.clip(upper=0.0).rolling(60, min_periods=20).std()
             for dt_s in df.loc[df.asset == a, "date"].unique():
                 ts = pd.Timestamp(dt_s)
                 if ts not in ft.index:
@@ -668,6 +689,8 @@ def rebuild_log(db_path=None, log=print):
                 fmap[(dt_s, a)] = {
                     **{c: float(r[c]) if pd.notna(r[c]) else np.nan for c in CS_COLS},
                     "vol60": float(v60.loc[ts]) if ts in v60.index and pd.notna(v60.loc[ts]) else np.nan,
+                    "vol120": float(v120.loc[ts]) if ts in v120.index and pd.notna(v120.loc[ts]) else np.nan,
+                    "dvol60": float(dv60.loc[ts]) if ts in dv60.index and pd.notna(dv60.loc[ts]) else np.nan,
                 }
                 if has_models and dt_s in log_dates:
                     pos = int(d.index.get_loc(ts))
@@ -676,7 +699,7 @@ def rebuild_log(db_path=None, log=print):
                         xmap[(dt_s, a)] = w
     if not fmap:
         return 0
-    for c in list(CS_COLS) + ["vol60"]:
+    for c in list(CS_COLS) + ["vol60", "vol120", "dvol60"]:
         df[c] = [fmap.get((r.date, r.asset), {}).get(c, np.nan) for r in df.itertuples()]
 
     if has_models and len(xmap) >= max(1, len(df) // 2):
@@ -691,7 +714,11 @@ def rebuild_log(db_path=None, log=print):
             p_l = lgb.Booster(model_str=fh.read()).predict(F)
         with open(et_p, "rb") as fh:
             p_e = pickle.load(fh).predict_proba(F)[:, 1]
-        p_c = None
+        p_h = p_c = None
+        hub_p = os.path.join(MODEL_DIR, "hub.txt")
+        if os.path.exists(hub_p):
+            with open(hub_p, encoding="utf-8") as fh:
+                p_h = ndtr(lgb.Booster(model_str=fh.read()).predict(F))
         cbc_p = os.path.join(MODEL_DIR, "cbc.pkl")
         if os.path.exists(cbc_p):
             with open(cbc_p, "rb") as fh:
@@ -708,7 +735,7 @@ def rebuild_log(db_path=None, log=print):
                 ps.append(_pred_net(net.eval(), X, S))
             probs.append(np.mean(ps, 0))
         p_n = 0.25 * probs[0] + 0.75 * probs[1]
-        sub["new_score"] = combine(sub, 0.35 * p_l + 0.65 * p_e, p_e, p_n, p_hub=None, p_cb=p_c).to_numpy()
+        sub["new_score"] = combine(sub, 0.35 * p_l + 0.65 * p_e, p_e, p_n, p_hub=p_h, p_cb=p_c).to_numpy()
         score_map = {(r.date, r.asset): float(r.new_score) for r in sub.itertuples()}
         df["new_score"] = [score_map.get((r.date, r.asset), float(r.score)) for r in df.itertuples()]
     else:
@@ -776,25 +803,102 @@ def scored(db_path=None):
     return score_rows(log, closes)
 
 
-def score_rows(log, closes):
+def score_rows(log, closes, tp_atr=0.35, sl_atr=4.0):
     """fwd = close H+1 bars after the logged day over the close 1 bar after it (entry at the next close),
-    excess over the group's mean that day, correct = (score above the group median) == (excess above it)."""
-    fwd = []
-    for a, t in zip(log.asset, log.date):
-        c = closes.get(a)
-        if c is None:
-            fwd.append(np.nan)
+    excess over the group's mean that day, and causal sequential swing relative harvest across bars 1..H."""
+    n_rows = len(log)
+    paths = np.full((n_rows, H), np.nan, dtype=float)
+    atrs = np.full(n_rows, 0.01, dtype=float)
+    idx_cache = {}
+    val_cache = {}
+    atr_cache = {}
+    for a, c in closes.items():
+        if c is None or len(c) == 0:
             continue
-        i = c.index.searchsorted(pd.Timestamp(t))
-        ok = i < len(c) and c.index[i] == pd.Timestamp(t) and i + H + 1 < len(c)
-        fwd.append(c.iloc[i + H + 1] / c.iloc[i + 1] - 1 if ok else np.nan)
-    log = log.assign(fwd=fwd).dropna(subset=["fwd"])
-    log = log[log.fwd.abs() < 2]
+        arr = c.to_numpy(dtype=float)
+        idx_cache[a] = c.index
+        val_cache[a] = arr
+        if len(arr) > 2:
+            r1 = np.abs(np.diff(arr) / np.where(arr[:-1] != 0, arr[:-1], np.nan))
+            r1 = np.nan_to_num(r1, nan=0.0)
+            cs = np.concatenate(([0.0], np.cumsum(r1)))
+            atr_a = np.full(len(arr), 0.01, dtype=float)
+            for j in range(1, len(arr)):
+                lo = max(0, j - 20)
+                v = (cs[j] - cs[lo]) / max(1, j - lo)
+                atr_a[j] = v if v > 1e-4 else 0.01
+            atr_cache[a] = atr_a
+        else:
+            atr_cache[a] = np.full(len(arr), 0.01, dtype=float)
+
+    for row_i, (a, t) in enumerate(zip(log.asset, log.date)):
+        idx = idx_cache.get(a)
+        if idx is None:
+            continue
+        ts = pd.Timestamp(t)
+        i = int(idx.searchsorted(ts))
+        ok = i < len(idx) and idx[i] == ts and i + H + 1 < len(idx)
+        if ok:
+            arr = val_cache[a]
+            c_entry = arr[i + 1]
+            if c_entry > 0:
+                paths[row_i, :] = arr[i + 2 : i + H + 2] / c_entry - 1.0
+                atrs[row_i] = atr_cache[a][i]
+
+    valid = np.isfinite(paths[:, -1]) & (np.abs(paths[:, -1]) < 2.0)
+    log = log.iloc[np.where(valid)[0]].copy().reset_index(drop=True)
     if log.empty:
-        return log
-    g = log.groupby(["date", "grp"])
-    log["excess"] = log.fwd - g.fwd.transform("mean")
-    log["correct"] = ((log.score > g.score.transform("median")) == (log.excess > g.excess.transform("median"))).astype(int)
+        return log.assign(fwd=pd.Series(dtype=float))
+    P = paths[valid]
+    A = atrs[valid]
+    log["fwd"] = P[:, -1]
+
+    gk = [log["date"], log["grp"]]
+    ex_P = np.empty_like(P)
+    ex_med_P = np.empty_like(P)
+    for k in range(H):
+        s_k = pd.Series(P[:, k], index=log.index)
+        m_k = s_k - s_k.groupby(gk).transform("mean")
+        ex_P[:, k] = m_k.to_numpy()
+        ex_med_P[:, k] = (m_k - m_k.groupby(gk).transform("median")).to_numpy()
+
+    log["excess"] = ex_P[:, -1]
+    g_med_sc = log.groupby(gk)["score"].transform("median").to_numpy()
+    g_med_ex = log.groupby(gk)["excess"].transform("median").to_numpy()
+    upper = log["score"].to_numpy() > g_med_sc
+    side = np.where(upper, 1.0, -1.0)
+    term_ok = upper == (log["excess"].to_numpy() > g_med_ex)
+
+    corr = np.empty(len(log), dtype=int)
+    pick_ok = np.empty(len(log), dtype=int)
+    for r_i in range(len(log)):
+        tp_thr = tp_atr * A[r_i]
+        sl_thr = -sl_atr * A[r_i]
+        s_dir = side[r_i]
+        resolved = -1
+        for k in range(H):
+            v = s_dir * ex_med_P[r_i, k]
+            if v <= sl_thr:
+                resolved = 0
+                break
+            if v >= tp_thr:
+                resolved = 1
+                break
+        corr[r_i] = int(term_ok[r_i]) if resolved < 0 else resolved
+
+        p_res = -1
+        for k in range(H):
+            vp = ex_P[r_i, k]
+            if vp <= sl_thr:
+                p_res = 0
+                break
+            if vp >= tp_thr:
+                p_res = 1
+                break
+        pick_ok[r_i] = int(log["excess"].iat[r_i] > 0) if p_res < 0 else p_res
+
+    log["correct"] = corr
+    log["pick_ok"] = pick_ok
     return log
 
 
@@ -811,10 +915,11 @@ def record_summary(db_path=None):
         t = (nonover.mean() / nonover.std() * math.sqrt(len(nonover))
              if len(nonover) > 2 and nonover.std() else None)
         picks = x[x.pick == 1]
+        p_col = picks["pick_ok"] if "pick_ok" in picks.columns else (picks.excess > 0)
         return {"rows": len(x), "dates": int(x.date.nunique()), "correct": int(x.correct.sum()),
                 "missed": int(len(x) - x.correct.sum()), "acc": float(x.correct.mean()),
                 "spread": float(sp.mean()) if len(sp) else None, "t": t,
-                "pick_hit": float((picks.excess > 0).mean()) if len(picks) else None,
+                "pick_hit": float(p_col.mean()) if len(picks) else None,
                 "pick_excess": float(picks.excess.mean()) if len(picks) else None}
     return {"groups": [dict(grp=g, **one(x)) for g, x in s.groupby("grp")], "total": one(s)}
 

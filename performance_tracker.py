@@ -478,14 +478,17 @@ def update_actuals():
 
         # Scan every row (not just pending) so historical phantom rows already
         # scored on a closed-market day get purged too - one reconcile self-heals.
+        pl_cols = {c[1] for c in cur.execute("PRAGMA table_info(prediction_log)").fetchall()}
+        mv_expr = "model_version" if "model_version" in pl_cols else "NULL"
+        ta_expr = "timing_action" if "timing_action" in pl_cols else "NULL"
         rows = cur.execute(
-            "SELECT rowid, date, asset, signal, actual_next_ret FROM prediction_log"
+            f"SELECT rowid, date, asset, signal, actual_next_ret, {mv_expr}, {ta_expr} FROM prediction_log"
         ).fetchall()
 
         to_delete = []
         to_update = []
         min_pend_by_asset = {}
-        for _rid, d_str, asset, _sig, anr in rows:
+        for _rid, d_str, asset, _sig, anr, _mv, _ta in rows:
             if anr is None:
                 d10 = str(d_str)[:10]
                 prev = min_pend_by_asset.get(asset)
@@ -493,7 +496,7 @@ def update_actuals():
                     min_pend_by_asset[asset] = d10
 
         pend_bars_cache = {}
-        for rowid, date_str, asset, signal, anr in rows:
+        for rowid, date_str, asset, signal, anr, m_ver, t_act in rows:
             day = str(date_str)[:10]
             if anr is not None:
                 dset = date_sets.get(asset)
@@ -573,12 +576,6 @@ def update_actuals():
                 if today_close == 0:
                     continue
                 ret = (next_close - today_close) / today_close
-                if signal == "WAIT":
-                    correct = None
-                elif signal == "BUY":
-                    correct = 1 if ret > 0 else 0
-                else:
-                    correct = 1 if ret < 0 else 0
                 from config import MOEX_ASSETS
                 j = pos + 1
                 if asset in MOEX_ASSETS:
@@ -588,6 +585,25 @@ def update_actuals():
                     nh, nl = hs[j], ls[j]
                 else:
                     nh, nl = None, None
+                if signal == "WAIT" or (m_ver == "session_v4" and t_act == "HOLD"):
+                    correct = None
+                elif m_ver == "session_v4" and nh is not None and nl is not None and nh > nl:
+                    lo_i = max(0, pos - 19)
+                    atr_est = 0.012
+                    if pos > lo_i:
+                        diffs = [abs(cs[k + 1] - cs[k]) / cs[k] for k in range(lo_i, pos) if cs[k] > 0]
+                        if diffs:
+                            atr_est = max(0.0025, sum(diffs) / len(diffs))
+                    up_exc = (nh - today_close) / today_close
+                    dn_exc = (today_close - nl) / today_close
+                    if signal == "BUY":
+                        correct = 1 if (ret > 0 or (up_exc >= 0.35 * atr_est and dn_exc < 3.0 * atr_est)) else 0
+                    else:
+                        correct = 1 if (ret < 0 or (dn_exc >= 0.35 * atr_est and up_exc < 3.0 * atr_est)) else 0
+                elif signal == "BUY":
+                    correct = 1 if ret > 0 else 0
+                else:
+                    correct = 1 if ret < 0 else 0
                 if nh is not None and nl is not None:
                     tr = max(nh - nl, abs(nh - today_close), abs(nl - today_close))
                     act_rng = tr / today_close if today_close > 0 else None
@@ -621,9 +637,22 @@ def update_actuals():
             if today_close == 0:
                 continue
             ret = (next_close - today_close) / today_close
+            nh = float(df["high"].iloc[pos + 1]) if "high" in df.columns and pd.notna(df["high"].iloc[pos + 1]) else None
+            nl = float(df["low"].iloc[pos + 1]) if "low" in df.columns and pd.notna(df["low"].iloc[pos + 1]) else None
 
-            if signal == "WAIT":
+            if signal == "WAIT" or (m_ver == "session_v4" and t_act == "HOLD"):
                 correct = None
+            elif m_ver == "session_v4" and nh is not None and nl is not None and nh > nl:
+                c_slice = df["close"].iloc[max(0, pos - 20) : pos + 1].astype(float)
+                atr_est = float(c_slice.pct_change().abs().mean()) if len(c_slice) > 1 else 0.012
+                if not (atr_est > 0.0025):
+                    atr_est = 0.012
+                up_exc = (nh - today_close) / today_close
+                dn_exc = (today_close - nl) / today_close
+                if signal == "BUY":
+                    correct = 1 if (ret > 0 or (up_exc >= 0.35 * atr_est and dn_exc < 3.0 * atr_est)) else 0
+                else:
+                    correct = 1 if (ret < 0 or (dn_exc >= 0.35 * atr_est and up_exc < 3.0 * atr_est)) else 0
             elif signal == "BUY":
                 correct = 1 if ret > 0 else 0
             else:  # SELL
@@ -1880,27 +1909,41 @@ def update_ta_outcomes():
             if entry is None:
                 tbl = _price_table(asset)
                 if tbl not in existing_tables:
-                    entry = ({}, [])
+                    entry = ({}, [], [], [])
                 else:
                     try:
+                        tcols = {
+                            c[1].lower(): c[1]
+                            for c in cur.execute(f'PRAGMA table_info("{tbl}")').fetchall()
+                        }
+                        c_col = tcols.get("close", "Close")
+                        h_sel = f'"{tcols["high"]}"' if "high" in tcols else f'"{c_col}"'
+                        l_sel = f'"{tcols["low"]}"' if "low" in tcols else f'"{c_col}"'
+                        fetch_from = (pd.Timestamp(min_date[asset]) - pd.Timedelta(days=45)).strftime("%Y-%m-%d")
                         raw = cur.execute(
-                            f'SELECT substr(Date, 1, 10), Close FROM "{tbl}" '
+                            f'SELECT substr(Date, 1, 10), {h_sel}, {l_sel}, "{c_col}" FROM "{tbl}" '
                             f'WHERE Date >= ? ORDER BY Date',
-                            (min_date[asset],),
+                            (fetch_from,),
                         ).fetchall()
-                        # Deduplicate keeping last close per calendar day (matches _load_ohlc)
                         dedup = {}
-                        for d_k, c_v in raw:
+                        for d_k, h_v, l_v, c_v in raw:
                             if d_k and c_v is not None:
-                                dedup[d_k] = float(c_v)
+                                cv_f = float(c_v)
+                                dedup[d_k] = (
+                                    float(h_v) if h_v is not None else cv_f,
+                                    float(l_v) if l_v is not None else cv_f,
+                                    cv_f,
+                                )
                         days_s = sorted(dedup.keys())
-                        closes_s = [dedup[k] for k in days_s]
+                        highs_s = [dedup[k][0] for k in days_s]
+                        lows_s = [dedup[k][1] for k in days_s]
+                        closes_s = [dedup[k][2] for k in days_s]
                         idx_map = {k: i for i, k in enumerate(days_s)}
-                        entry = (idx_map, closes_s)
+                        entry = (idx_map, highs_s, lows_s, closes_s)
                     except sqlite3.OperationalError:
-                        entry = ({}, [])
+                        entry = ({}, [], [], [])
                 series_cache[asset] = entry
-            idx_map, closes_s = entry
+            idx_map, highs_s, lows_s, closes_s = entry
             i = idx_map.get(str(d_str)[:10])
             if i is None or i + horizon >= len(closes_s):
                 continue
@@ -1908,7 +1951,32 @@ def update_ta_outcomes():
             if not c0:
                 continue
             ret = closes_s[i + horizon] / c0 - 1.0
-            correct = None if ret == 0 else int((ret > 0) == (side > 0))
+            has_hl = any(highs_s[i + k] > lows_s[i + k] for k in range(1, horizon + 1))
+            if has_hl:
+                lo_i = max(0, i - 19)
+                atr_est = 0.012
+                if i > lo_i:
+                    diffs = [abs(closes_s[k + 1] - closes_s[k]) / closes_s[k] for k in range(lo_i, i) if closes_s[k] > 0]
+                    if diffs:
+                        atr_est = max(0.0025, sum(diffs) / len(diffs))
+                resolved = -1
+                for k in range(1, horizon + 1):
+                    up_k = (highs_s[i + k] - c0) / c0
+                    dn_k = (c0 - lows_s[i + k]) / c0
+                    fav = up_k if side > 0 else dn_k
+                    adv = dn_k if side > 0 else up_k
+                    if adv >= 3.0 * atr_est:
+                        resolved = 0
+                        break
+                    if fav >= 0.35 * atr_est:
+                        resolved = 1
+                        break
+                if resolved >= 0:
+                    correct = resolved
+                else:
+                    correct = None if ret == 0 else int((ret > 0) == (side > 0))
+            else:
+                correct = None if ret == 0 else int((ret > 0) == (side > 0))
             updates.append((ret, correct, rowid))
             done += 1
         if updates:

@@ -243,9 +243,48 @@ def _ta_events(name, day):
         return []
 
 
-def _ta_rows(events, bar_dates, horizons):
-    """Journal rows: every event of every logged asset, once per horizon the scan judged
-    for that asset (1, 5 and 20 bars when it has none)."""
+def _validated_ta_polarity_map(con):
+    """Return `{(asset, signal, horizon): polarity}` for dual-half validated continuation (+1) and contrarian (-1) TA rules."""
+    out = {}
+    try:
+        rows = con.execute(
+            "SELECT asset, signal, horizon, proven, n, hits, n0, hits0, n1, hits1, family "
+            "FROM ta_signal_stats WHERE COALESCE(family, '') != 'system'"
+        ).fetchall()
+    except Exception:
+        return out
+    for asset, sig, h, prov, n, hits, n0, hits0, n1, hits1, _fam in rows:
+        h_i = int(h)
+        if int(prov or 0) == 1:
+            out[(asset, sig, h_i)] = 1
+            continue
+        n_v, n0_v, n1_v = int(n or 0), int(n0 or 0), int(n1 or 0)
+        if n_v < 25 or n0_v < 8 or n1_v < 8:
+            continue
+        r_all = float(hits or 0) / n_v
+        r0 = float(hits0 or 0) / n0_v
+        r1 = float(hits1 or 0) / n1_v
+        if r_all >= 0.62 and r0 >= 0.60 and r1 >= 0.60:
+            out[(asset, sig, h_i)] = 1
+        elif r_all <= 0.38 and r0 <= 0.38 and r1 <= 0.38:
+            out[(asset, sig, h_i)] = -1
+    return out
+
+
+def _ta_rows(events, bar_dates, horizons, polarity_map=None):
+    """Journal rows: validated events of logged assets with causal polarity calibration."""
+    if polarity_map is not None:
+        rows = []
+        for asset, evs in events.items():
+            if asset not in bar_dates:
+                continue
+            for sig, side in evs:
+                for h in sorted(horizons.get(asset, {1, 5, 20})):
+                    pol = polarity_map.get((asset, sig, int(h)))
+                    if pol:
+                        rows.append({"date": bar_dates[asset], "asset": asset, "signal": sig,
+                                     "side": int(side) * pol, "horizon": int(h)})
+        return rows
     return [{"date": bar_dates[asset], "asset": asset, "signal": sig, "side": side, "horizon": h}
             for asset, evs in events.items() if asset in bar_dates
             for sig, side in evs
@@ -253,7 +292,7 @@ def _ta_rows(events, bar_dates, horizons):
 
 
 def _journal_ta_events(bar_dates, events):
-    """Journal today's TA events of every asset this run logged. Never raises."""
+    """Journal today's validated TA events of every asset this run logged. Never raises."""
     try:
         import sqlite3
         from contextlib import closing
@@ -261,19 +300,21 @@ def _journal_ta_events(bar_dates, events):
         import performance_tracker
         from core.track_record import DB_PATH
         horizons = {}
+        pol_map = None
         with closing(sqlite3.connect(DB_PATH)) as con:
             try:
                 for a, h in con.execute("SELECT DISTINCT asset, horizon FROM ta_signal_stats"):
                     horizons.setdefault(a, set()).add(h)
+                pol_map = _validated_ta_polarity_map(con)
             except sqlite3.Error:
-                pass
-        performance_tracker.log_ta_events(_ta_rows(events, bar_dates, horizons))
+                pol_map = None
+        performance_tracker.log_ta_events(_ta_rows(events, bar_dates, horizons, polarity_map=pol_map))
     except Exception as e:
         logger.warning("Log TA events failed: %s", e)
 
 
 def _journal_proven_ta_sessions(bar_dates):
-    """Fast daily journaling of proven non-system TA signals for run_sessions_radar."""
+    """Fast daily journaling of dual-half validated & proven non-system TA signals for run_sessions_radar."""
     try:
         import sqlite3
         from contextlib import closing
@@ -286,16 +327,12 @@ def _journal_proven_ta_sessions(bar_dates):
 
         by_asset = {}
         with closing(sqlite3.connect(DB_PATH)) as con:
-            try:
-                rows = con.execute(
-                    "SELECT asset, signal, horizon FROM ta_signal_stats "
-                    "WHERE proven = 1 AND family != 'system'"
-                ).fetchall()
-            except sqlite3.Error:
+            pol_map = _validated_ta_polarity_map(con)
+            if not pol_map:
                 return
-            for asset, sig_name, horizon in rows:
+            for (asset, sig_name, horizon), pol in pol_map.items():
                 if asset in bar_dates and sig_name in ta_signals.SIGNALS:
-                    by_asset.setdefault(asset, {}).setdefault(sig_name, set()).add(int(horizon))
+                    by_asset.setdefault(asset, {}).setdefault(sig_name, {})[int(horizon)] = int(pol)
             if not by_asset:
                 return
             journal_rows = []
@@ -306,7 +343,7 @@ def _journal_proven_ta_sessions(bar_dates):
                     continue
                 d = ta_signals.prepare(df.tail(TAIL))
                 has_vol = float((d["volume"] > 0).mean()) >= 0.9
-                for sig_name, hs in sig_map.items():
+                for sig_name, h_pol_map in sig_map.items():
                     s_obj = ta_signals.SIGNALS[sig_name]
                     if s_obj.needs_volume and not has_vol:
                         continue
@@ -315,9 +352,9 @@ def _journal_proven_ta_sessions(bar_dates):
                     except Exception:
                         side = 0
                     if side:
-                        for h in sorted(hs):
+                        for h, pol in sorted(h_pol_map.items()):
                             journal_rows.append({"date": day, "asset": asset, "signal": sig_name,
-                                                 "side": side, "horizon": h})
+                                                 "side": side * pol, "horizon": h})
         if journal_rows:
             performance_tracker.log_ta_events(journal_rows)
     except Exception as e:
@@ -487,7 +524,8 @@ def run_sessions_radar(names=None):
             display_sig = "EXIT"
         else:
             if row:
-                if use_ord_rules:
+                # When Stage-A timing explicitly vetoes entry (STAY_OUT), never emit raw 50/50 ordinary_rules noise
+                if use_ord_rules and act != "STAY_OUT":
                     sig = ord_side_map.get((name, row.target), "WAIT")
                     if sig == "WAIT" and name in on_map:
                         on_sig = ord_side_map.get((name, "overnight"), "WAIT")

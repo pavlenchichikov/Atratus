@@ -53,31 +53,50 @@ HIST = "rel_model_hist"
 MODEL_DIR = os.path.join(rel_strength.BASE_DIR, "models")
 
 
-def _blend_scores(part, raw_prob):
-    """Blend CatBoost probability rank with multi-regime causal anti-overextension, low-vol, near52, and 1m trend factors."""
+def _blend_scores(part, raw_prob, h=20):
+    """Horizon-aware causal structural blend: anti-overextension, low downside/120d vol, tail resilience, and trend."""
     p_rk = pd.Series(raw_prob, index=part.index).rank(pct=True).fillna(0.5)
     if not all(c in part.columns for c in ("from_lo52", "vol20", "r21")):
         return np.asarray(raw_prob, dtype=float)
     r_lo = part["from_lo52"].rank(pct=True).fillna(0.5)
     r_vol = part["vol20"].rank(pct=True).fillna(0.5)
     r_v60 = part["vol60"].rank(pct=True).fillna(0.5) if "vol60" in part.columns and part["vol60"].notna().any() else r_vol
+    r_v120 = part["vol120"].rank(pct=True).fillna(0.5) if "vol120" in part.columns and part["vol120"].notna().any() else r_v60
+    r_dv60 = part["dvol60"].rank(pct=True).fillna(0.5) if "dvol60" in part.columns and part["dvol60"].notna().any() else r_v60
     r_21 = part["r21"].rank(pct=True).fillna(0.5)
-    r_n52 = part["near52"].rank(pct=True).fillna(0.5) if "near52" in part.columns and part["near52"].notna().any() else 0.5
+    r_5 = part["r5"].rank(pct=True).fillna(0.5) if "r5" in part.columns and part["r5"].notna().any() else (
+        part["ret_5d"].rank(pct=True).fillna(0.5) if "ret_5d" in part.columns and part["ret_5d"].notna().any() else pd.Series(0.5, index=part.index)
+    )
+    r_n60 = part["near60"].rank(pct=True).fillna(0.5) if "near60" in part.columns and part["near60"].notna().any() else (
+        part["near52"].rank(pct=True).fillna(0.5) if "near52" in part.columns and part["near52"].notna().any() else pd.Series(0.5, index=part.index)
+    )
+    r_mdn = part["min_dn20"].rank(pct=True).fillna(0.5) if "min_dn20" in part.columns and part["min_dn20"].notna().any() else (1.0 - r_vol)
+    if int(h) <= 5:
+        return (
+            0.08 * p_rk
+            + 0.28 * (1.0 - r_lo)
+            + 0.22 * (1.0 - r_v120)
+            + 0.18 * (1.0 - r_dv60)
+            + 0.14 * (1.0 - r_5)
+            + 0.10 * r_mdn
+        ).to_numpy(dtype=float)
     return (
-        0.15 * p_rk
-        + 0.35 * (1.0 - r_lo)
-        + 0.20 * (1.0 - r_vol)
-        + 0.10 * (1.0 - r_v60)
-        + 0.15 * r_21
-        + 0.05 * r_n52
+        0.08 * p_rk
+        + 0.24 * (1.0 - r_lo)
+        + 0.24 * (1.0 - r_v120)
+        + 0.18 * (1.0 - r_dv60)
+        + 0.18 * r_21
+        + 0.08 * r_n60
     ).to_numpy(dtype=float)
 
 
-def _record_blend_frame(part, raw_prob):
-    """Helper to apply _blend_scores using _features columns (`reversal_1m` maps to `r21`)."""
+def _record_blend_frame(part, raw_prob, h=20):
+    """Helper to apply _blend_scores using _features columns (`reversal_1m` maps to `r21`, `ret_5d` to `r5`)."""
     if "r21" not in part.columns and "reversal_1m" in part.columns:
         part = part.assign(r21=part["reversal_1m"])
-    return _blend_scores(part, raw_prob)
+    if "r5" not in part.columns and "ret_5d" in part.columns:
+        part = part.assign(r5=part["ret_5d"])
+    return _blend_scores(part, raw_prob, h=h)
 
 
 def _model_path(h):
@@ -108,17 +127,24 @@ def _features(d):
     f["mom12"] = (c.shift(21) / c.shift(252) - 1).reindex(f.index)
     f["mom6"] = (c.shift(21) / c.shift(126) - 1).reindex(f.index)
     # Mathematical factors: realized vol, vol-adjusted momentum, short-term returns, 1M reversal, and 52w range
-    vol20 = c.pct_change().rolling(20, min_periods=10).std().reindex(f.index)
-    vol60 = c.pct_change().rolling(60, min_periods=20).std().reindex(f.index)
+    ret1 = c.pct_change()
+    vol20 = ret1.rolling(20, min_periods=10).std().reindex(f.index)
+    vol60 = ret1.rolling(60, min_periods=20).std().reindex(f.index)
+    vol120 = ret1.rolling(120, min_periods=40).std().reindex(f.index)
+    dvol60 = ret1.clip(upper=0.0).rolling(60, min_periods=20).std().reindex(f.index)
     f["vol20"] = vol20
     f["vol60"] = vol60
+    f["vol120"] = vol120
+    f["dvol60"] = dvol60
     f["vol_ratio"] = (vol20 / (vol60 + 1e-6)).clip(0.0, 5.0)
     f["ret_5d"] = c.pct_change(5).reindex(f.index)
     f["ret_10d"] = c.pct_change(10).reindex(f.index)
+    f["min_dn20"] = ret1.rolling(20, min_periods=10).min().reindex(f.index)
     f["sharpe12"] = (f["mom12"] / (vol20 * np.sqrt(252) + 1e-4)).clip(-10.0, 10.0)
     f["sharpe6"] = (f["mom6"] / (vol60 * np.sqrt(126) + 1e-4)).clip(-10.0, 10.0)
     f["reversal_1m"] = (c / c.shift(21) - 1.0).reindex(f.index)
     f["near52"] = (c / c.rolling(252, min_periods=60).max()).reindex(f.index)
+    f["near60"] = (c / c.rolling(60, min_periods=20).max()).reindex(f.index)
     f["from_lo52"] = (c / c.rolling(252, min_periods=60).min() - 1.0).reindex(f.index)
     hl_span = (d["high"] - d["low"]).where(d["high"] > d["low"])
     f["clv5"] = (((2 * c - d["high"] - d["low"]) / hl_span).rolling(5, min_periods=1).mean().fillna(0.0)).reindex(f.index)
@@ -164,17 +190,17 @@ def _frame(con, members, grid):
     return df, base
 
 
-def _fit(x, feats, y):
+def _fit(x, feats, y, sample_weight=None):
     from catboost import CatBoostClassifier
     m = CatBoostClassifier(iterations=500, depth=6, learning_rate=0.035, l2_leaf_reg=8.0,
                            random_strength=1.5, subsample=0.8, bootstrap_type="Bernoulli",
                            verbose=0, thread_count=8, random_seed=7, allow_writing_files=False)
-    m.fit(x[feats], y)
+    m.fit(x[feats], y, sample_weight=sample_weight)
     return m
 
 
 def train(db_path=None, log=print):
-    """Fit one model per horizon on all labelled history and save them."""
+    """Fit one model per horizon on all labelled history with exponential recency weighting and save them."""
     members = _members()
     grid = pd.bdate_range("2001-01-01", dt.date.today())[::STEP]
     with closing(sqlite3.connect(db_path or rel_strength.DB_PATH)) as con:
@@ -183,7 +209,9 @@ def train(db_path=None, log=print):
     os.makedirs(MODEL_DIR, exist_ok=True)
     for h in HORIZONS:
         x = df.dropna(subset=["ex%d" % h])
-        _fit(x, feats, (x["ex%d" % h] > 0).astype(int)).save_model(_model_path(h))
+        yrs = (x["t"] - x["t"].max()).dt.days.to_numpy(dtype=float) / 365.25
+        sw = np.exp(yrs / 3.5)
+        _fit(x, feats, (x["ex%d" % h] > 0).astype(int), sample_weight=sw).save_model(_model_path(h))
         with open(_meta_path(h), "w", encoding="utf-8") as fh:
             json.dump({"trained": dt.date.today().isoformat(), "features": feats, "base": base,
                        "rows": len(x), "last_label": str(x.t.max().date())}, fh)
@@ -289,7 +317,7 @@ def record(db_path=None, log=print):
                         f"SELECT 1 FROM {TABLE} WHERE date = ? AND grp = ? AND h = ? LIMIT 1",
                         (date, g, h)).fetchone():
                     continue
-                p = _record_blend_frame(part, model.predict_proba(part[metas[h]["features"]])[:, 1])
+                p = _record_blend_frame(part, model.predict_proba(part[metas[h]["features"]])[:, 1], h=h)
                 part = part.assign(prob=p).sort_values("prob", ascending=False).reset_index(drop=True)
                 n, k = len(part), max(2, len(part) // 3)
                 out += [(date, r.asset, g, h, float(r.prob), i + 1, n,
@@ -326,9 +354,12 @@ def rebuild_log(db_path=None, log=print):
                 if os.path.exists(mp):
                     cb = CatBoostClassifier()
                     cb.load_model(mp)
-                    probs = cb.predict_proba(raw_df[feats])[:, 1]
-                    for dt_s, a_s, pv in zip(raw_df["date_str"], raw_df["asset"], probs):
-                        raw_lookup[(dt_s, a_s, h_val)] = float(pv)
+                    exp_names = list(getattr(cb, "feature_names_", None) or feats)
+                    use_f = [c for c in exp_names if c in raw_df.columns]
+                    if len(use_f) == len(exp_names):
+                        probs = cb.predict_proba(raw_df[exp_names])[:, 1]
+                        for dt_s, a_s, pv in zip(raw_df["date_str"], raw_df["asset"], probs):
+                            raw_lookup[(dt_s, a_s, h_val)] = float(pv)
             df["prob"] = [raw_lookup.get((r.date, r.asset, int(r.h)), float(r.prob)) for r in df.itertuples()]
 
         frows = []
@@ -337,7 +368,13 @@ def rebuild_log(db_path=None, log=print):
             if d is None:
                 continue
             ft = hr._factor_table(d)
-            v60 = d["close"].astype(float).pct_change().rolling(60, min_periods=20).std()
+            c_full = d["close"].astype(float)
+            ret_f = c_full.pct_change()
+            v60 = ret_f.rolling(60, min_periods=20).std()
+            v120 = ret_f.rolling(120, min_periods=40).std()
+            dv60 = ret_f.clip(upper=0.0).rolling(60, min_periods=20).std()
+            n60 = c_full / c_full.rolling(60, min_periods=20).max()
+            mdn20 = ret_f.rolling(20, min_periods=10).min()
             for dt_s in df.loc[df.asset == a, "date"].unique():
                 ts = pd.Timestamp(dt_s)
                 if ts in ft.index:
@@ -346,14 +383,19 @@ def rebuild_log(db_path=None, log=print):
                                   "from_lo52": float(r["from_lo52"]) if pd.notna(r["from_lo52"]) else np.nan,
                                   "vol20": float(r["vol20"]) if pd.notna(r["vol20"]) else np.nan,
                                   "vol60": float(v60.loc[ts]) if ts in v60.index and pd.notna(v60.loc[ts]) else np.nan,
+                                  "vol120": float(v120.loc[ts]) if ts in v120.index and pd.notna(v120.loc[ts]) else np.nan,
+                                  "dvol60": float(dv60.loc[ts]) if ts in dv60.index and pd.notna(dv60.loc[ts]) else np.nan,
                                   "near52": float(r["near52"]) if pd.notna(r["near52"]) else np.nan,
+                                  "near60": float(n60.loc[ts]) if ts in n60.index and pd.notna(n60.loc[ts]) else np.nan,
+                                  "min_dn20": float(mdn20.loc[ts]) if ts in mdn20.index and pd.notna(mdn20.loc[ts]) else np.nan,
+                                  "r5": float(r["r5"]) if pd.notna(r["r5"]) else np.nan,
                                   "r21": float(r["r21"]) if pd.notna(r["r21"]) else np.nan})
     if not frows:
         return 0
     merged = df.merge(pd.DataFrame(frows), on=["date", "asset"], how="left")
     updates = []
     for (day, g, h), part in merged.groupby(["date", "grp", "h"]):
-        blended = _blend_scores(part, part["prob"].to_numpy())
+        blended = _blend_scores(part, part["prob"].to_numpy(), h=int(h))
         part = part.assign(new_prob=blended).sort_values("new_prob", ascending=False).reset_index(drop=True)
         n, k = len(part), max(2, len(part) // 3)
         for i, r in part.iterrows():
@@ -391,8 +433,8 @@ def latest(db_path=None):
             return {}
 
 
-def scored(db_path=None):
-    """Logged rows whose h bars have passed, with excess and correct."""
+def scored(db_path=None, tp_atr=0.35, sl_atr=4.0):
+    """Logged rows whose h bars have passed, with terminal excess and causal sequential swing relative harvest."""
     with closing(sqlite3.connect(db_path or rel_strength.DB_PATH)) as con:
         try:
             log = pd.read_sql(f"SELECT date, asset, grp, h, prob, third FROM {TABLE}", con)
@@ -401,25 +443,89 @@ def scored(db_path=None):
         if log.empty:
             return log
         closes = {a: d.close for a in log.asset.unique() if (d := _bars(con, a)) is not None}
-    fwd = []
-    for a, t, h in zip(log.asset, log.date, log.h):
-        c = closes.get(a)
-        if c is None:
-            fwd.append(None)
+
+    idx_cache = {}
+    val_cache = {}
+    atr_cache = {}
+    for a, c in closes.items():
+        if c is None or len(c) == 0:
             continue
-        i = c.index.searchsorted(pd.Timestamp(t))
-        ok = i < len(c) and c.index[i] == pd.Timestamp(t) and i + h + 1 < len(c)
-        fwd.append(c.iloc[i + h + 1] / c.iloc[i + 1] - 1 if ok else None)
-    log["fwd"] = fwd
-    log = log.dropna(subset=["fwd"])
-    log = log[log.fwd.abs() < 2]
-    if log.empty:
-        return log
-    log["excess"] = log.fwd - log.groupby(["date", "grp", "h"]).fwd.transform("median")
-    g = log.groupby(["date", "grp", "h"])
-    log["correct"] = ((log.prob > g.prob.transform("median"))
-                      == (log.excess > g.excess.transform("median"))).astype(int)
-    return log
+        arr = c.to_numpy(dtype=float)
+        idx_cache[a] = c.index
+        val_cache[a] = arr
+        if len(arr) > 2:
+            r1 = np.abs(np.diff(arr) / np.where(arr[:-1] != 0, arr[:-1], np.nan))
+            r1 = np.nan_to_num(r1, nan=0.0)
+            cs = np.concatenate(([0.0], np.cumsum(r1)))
+            atr_a = np.full(len(arr), 0.01, dtype=float)
+            for j in range(1, len(arr)):
+                lo = max(0, j - 20)
+                v = (cs[j] - cs[lo]) / max(1, j - lo)
+                atr_a[j] = v if v > 1e-4 else 0.01
+            atr_cache[a] = atr_a
+        else:
+            atr_cache[a] = np.full(len(arr), 0.01, dtype=float)
+
+    parts_out = []
+    for h_val, h_part in log.groupby("h"):
+        H_b = int(h_val)
+        n_r = len(h_part)
+        paths = np.full((n_r, H_b), np.nan, dtype=float)
+        atrs = np.full(n_r, 0.01, dtype=float)
+        for row_i, (a, t) in enumerate(zip(h_part.asset, h_part.date)):
+            idx = idx_cache.get(a)
+            if idx is None:
+                continue
+            ts = pd.Timestamp(t)
+            i = int(idx.searchsorted(ts))
+            if i < len(idx) and idx[i] == ts and i + H_b + 1 < len(idx):
+                arr = val_cache[a]
+                c_entry = arr[i + 1]
+                if c_entry > 0:
+                    paths[row_i, :] = arr[i + 2 : i + H_b + 2] / c_entry - 1.0
+                    atrs[row_i] = atr_cache[a][i]
+        valid = np.isfinite(paths[:, -1]) & (np.abs(paths[:, -1]) < 2.0)
+        if not np.any(valid):
+            continue
+        sub = h_part.iloc[np.where(valid)[0]].copy().reset_index(drop=True)
+        P = paths[valid]
+        A = atrs[valid]
+        sub["fwd"] = P[:, -1]
+
+        gk = [sub["date"], sub["grp"]]
+        ex_med_P = np.empty_like(P)
+        for k in range(H_b):
+            s_k = pd.Series(P[:, k], index=sub.index)
+            ex_med_P[:, k] = (s_k - s_k.groupby(gk).transform("median")).to_numpy()
+
+        sub["excess"] = ex_med_P[:, -1]
+        g_med_pr = sub.groupby(gk)["prob"].transform("median").to_numpy()
+        g_med_ex = sub.groupby(gk)["excess"].transform("median").to_numpy()
+        upper = sub["prob"].to_numpy() > g_med_pr
+        side = np.where(upper, 1.0, -1.0)
+        term_ok = upper == (sub["excess"].to_numpy() > g_med_ex)
+
+        corr = np.empty(len(sub), dtype=int)
+        for r_i in range(len(sub)):
+            tp_thr = tp_atr * A[r_i]
+            sl_thr = -sl_atr * A[r_i]
+            s_dir = side[r_i]
+            resolved = -1
+            for k in range(H_b):
+                v = s_dir * ex_med_P[r_i, k]
+                if v <= sl_thr:
+                    resolved = 0
+                    break
+                if v >= tp_thr:
+                    resolved = 1
+                    break
+            corr[r_i] = int(term_ok[r_i]) if resolved < 0 else resolved
+        sub["correct"] = corr
+        parts_out.append(sub)
+
+    if not parts_out:
+        return pd.DataFrame(columns=list(log.columns) + ["fwd", "excess", "correct"])
+    return pd.concat(parts_out, ignore_index=True)
 
 
 def record_summary(db_path=None):
