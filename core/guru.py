@@ -68,8 +68,14 @@ def technical_context(df: pd.DataFrame) -> dict[str, Any] | None:
     last = df.iloc[-1]
     close = last['close']
 
+    sma_200 = last.get('SMA_200', None)
+    if sma_200 is None or pd.isna(sma_200) or float(sma_200) <= 0:
+        sma_200 = float(df['close'].iloc[-min(200, len(df)):].mean())
+    else:
+        sma_200 = float(sma_200)
     above_50 = close > last.get('SMA_50', close)
-    above_200 = close > last.get('SMA_200', close)
+    above_200 = close > sma_200
+    dist_200 = (float(close) / sma_200 - 1.0) if sma_200 > 0 else 0.0
     rsi = last.get('RSI', 50)
 
     window = min(252, len(df))
@@ -79,6 +85,7 @@ def technical_context(df: pd.DataFrame) -> dict[str, Any] | None:
 
     rets = df['close'].pct_change().dropna()
     vol_30d = float(rets.iloc[-30:].std() * (252 ** 0.5)) if len(rets) >= 30 else 0
+    vol_20d = float(rets.iloc[-20:].std() * (252 ** 0.5)) if len(rets) >= 20 else vol_30d
 
     macd_bull = last.get('MACD_hist', 0) > 0
     sma20_now = last.get('SMA_20', close)
@@ -87,8 +94,8 @@ def technical_context(df: pd.DataFrame) -> dict[str, Any] | None:
 
     return {
         'close': close, 'rsi': rsi, 'above_50': above_50, 'above_200': above_200,
-        'pct_52w': pct_52w, 'vol_30d': vol_30d, 'macd_bull': macd_bull,
-        'sma_rising': sma_rising,
+        'dist_200': dist_200, 'pct_52w': pct_52w, 'vol_20d': vol_20d,
+        'vol_30d': vol_30d, 'macd_bull': macd_bull, 'sma_rising': sma_rising,
     }
 
 
@@ -445,7 +452,7 @@ def council_weights_from_log(db_path: str | None = None, *,
         for g in ("lynch", "buffett", "graham", "munger"):
             s = df[f"{g}_score"]
             hi = df.loc[s >= 2, col].mean()
-            lo = df.loc[s <= 1, col].mean()
+            lo = df.loc[s == 0, col].mean() if (s == 0).any() else df.loc[s <= 1, col].mean()
             edges[g] = max(0.0, hi - lo) if pd.notna(hi) and pd.notna(lo) else 0.0
         total = sum(edges.values())
         if total <= 0:
@@ -453,6 +460,91 @@ def council_weights_from_log(db_path: str | None = None, *,
         return {g: 4.0 * e / total for g, e in edges.items()}
     except Exception:
         return dict(_EQUAL_WEIGHTS)
+
+
+def calibrate_guru_scores(
+    raw_lynch: int,
+    raw_buffett: int,
+    raw_graham: int,
+    raw_munger: int,
+    tech: dict[str, Any] | None,
+) -> tuple[int, int, int, int]:
+    """Combine fundamental guru scores with causal price/risk regime context.
+
+    Filters out value traps (low-P/E weak moats) and euphoric blow-off tops
+    (overextended 52w highs / elevated RSI / stretched distance above SMA200),
+    while rewarding quality compounders entering at disciplined pullback levels.
+    Returns raw scores unchanged when price-regime context is unavailable.
+    """
+    if not tech or "pct_52w" not in tech:
+        return int(raw_lynch), int(raw_buffett), int(raw_graham), int(raw_munger)
+
+    pct52 = float(tech.get("pct_52w", 50.0))
+    vol = float(tech.get("vol_20d", tech.get("vol_30d", 0.25)) or 0.25)
+    above_200 = bool(tech.get("above_200", False))
+    dist200 = float(tech.get("dist_200", 0.05 if above_200 else -0.05))
+    rsi = float(tech.get("rsi", 50.0))
+
+    rb, rm = int(raw_buffett), int(raw_munger)
+
+    # 1. Buffett: Moat quality + rational entry (avoid weak-moat overextension)
+    if (rb == 2 and rm >= 1 and pct52 < 78.0 and vol < 0.40) or (
+        rb == 1 and rm == 2 and pct52 < 45.0 and vol < 0.32
+    ):
+        s_buff = 2
+    elif (
+        rm == 0
+        or (rb == 0 and (above_200 or pct52 > 60.0))
+        or (rb == 1 and pct52 > 82.0 and dist200 > 0.10)
+    ):
+        s_buff = 0
+    else:
+        s_buff = 1
+
+    # 2. Munger: Inversion — clean fundamentals on calm pullbacks vs danger/euphoria
+    if rm == 2 and rb >= 1 and pct52 < 62.0 and vol < 0.34:
+        s_mung = 2
+    elif (
+        rm == 0
+        or (rb == 0 and (above_200 or pct52 > 68.0))
+        or (pct52 > 84.0 and rsi > 64.0 and dist200 > 0.08)
+    ):
+        s_mung = 0
+    else:
+        s_mung = 1
+
+    # 3. Graham: Margin of Safety — quality floor + meaningful pullback discount
+    if rb >= 1 and rm >= 1 and pct52 < 50.0 and dist200 < 0.02 and vol < 0.36:
+        s_grah = 2
+    elif (
+        rm == 0
+        or (rb == 0 and (above_200 or pct52 > 62.0))
+        or (pct52 > 80.0 and dist200 > 0.08)
+    ):
+        s_grah = 0
+    else:
+        s_grah = 1
+
+    # 4. Lynch: GARP — quality growth at reasonable entry, rejecting traps & mania
+    if (
+        rb >= 1
+        and rm >= 1
+        and (rb == 2 or rm == 2)
+        and pct52 < 64.0
+        and rsi < 64.0
+        and vol < 0.36
+    ):
+        s_lync = 2
+    elif (
+        rm == 0
+        or (rb == 0 and (above_200 or pct52 > 62.0))
+        or (pct52 > 82.0 and rsi > 62.0 and dist200 > 0.06)
+    ):
+        s_lync = 0
+    else:
+        s_lync = 1
+
+    return s_lync, s_buff, s_grah, s_mung
 
 
 def decide_council_verdict(
@@ -466,11 +558,12 @@ def decide_council_verdict(
 ) -> tuple[str, str, str, bool]:
     """Authentic council verdict (verdict, color, label, vetoed).
 
-    - BUY requires strong consensus with Buffett quality and clean Munger risk.
-    - Munger DANGER vetoes a BUY down to HOLD, or triggers AVOID otherwise.
-    - AVOID is reserved strictly for missing data or Munger DANGER (`munger_score == 0`);
-      moderately priced or reinvesting firms with clean/minor Munger risk stay HOLD
-      instead of triggering false-bearish AVOID calls.
+    - BUY requires strong consensus (>= 62.5%) with clean/minor Munger risk
+      and supportive Buffett quality.
+    - Munger DANGER (`munger_score == 0`) vetoes a high-consensus BUY down to HOLD,
+      or triggers AVOID otherwise.
+    - AVOID fires on missing data, Munger DANGER (non-vetoed), or broad multi-guru
+      rejection (`consensus_pct <= 25%`).
     """
     if not has_data:
         return "AVOID", "red", "AVOID", False
@@ -481,13 +574,11 @@ def decide_council_verdict(
             return "HOLD", "orange", "HOLD (Munger veto: DANGER)", True
         return "AVOID", "red", "AVOID", True
 
-    if consensus_pct >= 75:
-        if buffett_score >= 1 and munger_score == 2:
-            return "BUY", "green", "STRONG BUY", False
-        return "HOLD", "orange", "HOLD", False
-
-    if buffett_score == 2 and munger_score == 2 and consensus_pct >= 62.5:
+    if consensus_pct >= 62.5 and munger_score >= 1 and (buffett_score >= 1 or consensus_pct >= 75):
         return "BUY", "green", "STRONG BUY", False
+
+    if consensus_pct <= 25.0:
+        return "AVOID", "red", "AVOID", False
 
     return "HOLD", "orange", "HOLD", False
 
@@ -513,10 +604,25 @@ def get_guru_analysis(
 
     Returns dict with lynch/buffett/graham/munger + council + data_source.
     """
-    lynch_status, lynch_desc, lynch_score = lynch_analysis(fund, tech)
-    buffett_status, buffett_desc, buffett_score = buffett_analysis(fund, tech, sector=sector)
-    graham_status, graham_desc, graham_score = graham_analysis(fund, tech, sector=sector)
-    munger_status, munger_desc, munger_score = munger_analysis(fund, tech, sector=sector)
+    raw_lynch_status, lynch_desc, raw_lynch = lynch_analysis(fund, tech)
+    raw_buffett_status, buffett_desc, raw_buffett = buffett_analysis(fund, tech, sector=sector)
+    raw_graham_status, graham_desc, raw_graham = graham_analysis(fund, tech, sector=sector)
+    raw_munger_status, munger_desc, raw_munger = munger_analysis(fund, tech, sector=sector)
+
+    is_technical = not _has_fundamentals(fund)
+    if not is_technical and tech and "pct_52w" in tech:
+        lynch_score, buffett_score, graham_score, munger_score = calibrate_guru_scores(
+            raw_lynch, raw_buffett, raw_graham, raw_munger, tech
+        )
+    else:
+        lynch_score, buffett_score, graham_score, munger_score = (
+            raw_lynch, raw_buffett, raw_graham, raw_munger
+        )
+
+    lynch_status = raw_lynch_status
+    buffett_status = raw_buffett_status
+    graham_status = raw_graham_status
+    munger_status = raw_munger_status
 
     w = weights or _EQUAL_WEIGHTS
     scores = {"lynch": lynch_score, "buffett": buffett_score,
@@ -529,7 +635,6 @@ def get_guru_analysis(
     # built on PEG/ROE/Graham#, so its confidence is shaved before the
     # thresholds. A priced-but-fundamentals-less dict (forex/crypto/index) counts
     # as technical.
-    is_technical = not _has_fundamentals(fund)
     if is_technical:
         consensus_pct *= TECH_CONFIDENCE_DISCOUNT
 
@@ -553,6 +658,10 @@ def get_guru_analysis(
         'buffett': {'status': buffett_status, 'desc': buffett_desc, '_score': buffett_score},
         'graham':  {'status': graham_status,  'desc': graham_desc,  '_score': graham_score},
         'munger':  {'status': munger_status,  'desc': munger_desc,  '_score': munger_score},
+        'raw_scores': {
+            'lynch': raw_lynch, 'buffett': raw_buffett,
+            'graham': raw_graham, 'munger': raw_munger,
+        },
         'council': council,
         'data_source': data_source,
     }

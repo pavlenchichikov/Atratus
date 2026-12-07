@@ -876,6 +876,7 @@ def recalc_all_stocks(progress=None):
                     analysis["lynch"]["_score"], analysis["buffett"]["_score"],
                     analysis["graham"]["_score"], analysis["munger"]["_score"],
                     council["pct"], council["verdict"], source, price,
+                    raw_scores=analysis.get("raw_scores"),
                 )
                 updated += 1
         except Exception:

@@ -2784,6 +2784,7 @@ def api_guru_recalculate(asset: str):
         analysis['lynch']['_score'], analysis['buffett']['_score'],
         analysis['graham']['_score'], analysis['munger']['_score'],
         council['pct'], council['verdict'], data_source, price,
+        raw_scores=analysis.get('raw_scores'),
     )
     return {
         "asset": asset, "verdict": council['verdict'], "pct": council['pct'],
