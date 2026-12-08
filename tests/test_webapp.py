@@ -1502,6 +1502,7 @@ def test_the_radar_says_how_much_of_the_universe_it_covers(client):
     # none of them is the bug this panel exists to surface, not a rounding
     s = webapp._summary(track_record.latest_signals(), [])
     assert (s["absent_no_champion"] + s["absent_no_bar_today"]
+            + s.get("absent_macro_indicators", 0)
             + s["absent_unexplained"]) == s["absent"]
 
 

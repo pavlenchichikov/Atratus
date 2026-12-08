@@ -1172,7 +1172,15 @@ def _summary(signals, stale):
     #
     # _has_bar is the writer's own test, not a fourth opinion about bars: the
     # panel and log_prediction now agree by construction.
-    no_bar, unexplained = [], []
+    macro_indicators = set()
+    try:
+        from config import ASSET_TYPES
+        macro_indicators.update(ASSET_TYPES.get("RATES", ()))
+        macro_indicators.update(ASSET_TYPES.get("VOLATILITY", ()))
+        macro_indicators.update(("VIX", "DXY", "TNX"))
+    except Exception:
+        pass
+    no_bar, macro_ind, unexplained = [], [], []
     if absent:
         try:
             import sqlite3
@@ -1183,18 +1191,23 @@ def _summary(signals, stale):
                 for a in absent:
                     if a in no_champion:
                         continue
-                    (no_bar if not pt._has_bar(_cur, a, last_date)
-                     else unexplained).append(a)
+                    if a in macro_indicators:
+                        macro_ind.append(a)
+                    elif not pt._has_bar(_cur, a, last_date):
+                        no_bar.append(a)
+                    else:
+                        unexplained.append(a)
         except Exception:
             # Never let the panel take the page down; an unreadable database
             # means the split is unknown, not that the assets are fine.
-            no_bar, unexplained = [], []
+            no_bar, macro_ind, unexplained = [], [], []
     return {
         "total": len(signals),
         "universe": len(FULL_ASSET_MAP),
         "absent": len(absent),
         "absent_no_champion": len(no_champion),
         "absent_no_bar_today": len(no_bar),
+        "absent_macro_indicators": len(macro_ind),
         "absent_unexplained": len(unexplained),
         "absent_unexplained_names": unexplained[:8],
         "counts": counts,
