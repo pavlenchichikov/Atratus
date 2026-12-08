@@ -1317,6 +1317,10 @@ def radar(request: Request):
         rl_acc = dashboard.rl_accuracy(track_record.DB_PATH) or {}
     except Exception:
         rl_acc = {}
+    try:
+        levels_map = dashboard.levels_by_asset(db_path=track_record.DB_PATH) or {}
+    except Exception:
+        levels_map = {}
     return templates.TemplateResponse(request, "radar.html", {
         "groups": _grouped_signals(signals),
         "summary": _summary(signals, stale),
@@ -1335,6 +1339,7 @@ def radar(request: Request):
         "session_vs_old": session_vs_old,
         "timing_total": timing_total,
         "rl_acc": rl_acc,
+        "levels_map": levels_map,
         "config": RISK_CONFIG,
     })
 
@@ -1380,9 +1385,24 @@ def today_page(request: Request, cat: str = "all", source: str = "all",
     tickets.sort(key=lambda t: (t["rank"], t["asset"]))
     # cached query for every asset's newest hourly bar; never a fetch from this page
     last = dashboard.intraday_last_bars()
+    try:
+        lv_map = dashboard.levels_by_asset(db_path=track_record.DB_PATH) or {}
+    except Exception:
+        lv_map = {}
     for t in tickets:
         bar = last.get(t["asset"])
         t["now"] = recommendation.intraday_state(t, [bar]) if bar else None
+        lv = lv_map.get(t["asset"])
+        if lv:
+            if t.get("entry_low") is None and lv.get("entry_low") is not None:
+                t["entry_low"] = lv["entry_low"]
+                t["entry_high"] = lv.get("entry_high")
+            if t.get("stop") is None and lv.get("stop") is not None:
+                t["stop"] = lv["stop"]
+            if t.get("target") is None and lv.get("target") is not None:
+                t["target"] = lv["target"]
+            if t.get("rr") is None and lv.get("rr") is not None:
+                t["rr"] = lv["rr"]
     return templates.TemplateResponse(request, "today.html", {
         "tickets": tickets, "cat": cat, "source": source,
         "source_counts": source_counts, "actionable": actionable,
@@ -1631,11 +1651,16 @@ def intraday_page(request: Request):
     meta = {**meta, "bars_through": fmt(meta.get("bars_through"))} if meta else meta
     hourly_summary = dashboard.hourly_performance()
     hourly_rows = dashboard.hourly_recommendations(limit=100)
+    try:
+        levels_map = dashboard.levels_by_asset(db_path=track_record.DB_PATH) or {}
+    except Exception:
+        levels_map = {}
     return templates.TemplateResponse(request, "intraday.html", {
         "meta": meta,
         "last_bar": fmt(last),
         "hourly_summary": hourly_summary,
         "hourly_rows": hourly_rows,
+        "levels_map": levels_map,
     })
 
 
@@ -2151,6 +2176,7 @@ def levels_page(request: Request):
     return templates.TemplateResponse(request, "levels.html", {
         "rows": dashboard.levels_sheet(equity),
         "positions": dashboard.my_positions(equity),
+        "fact": dashboard.levels_fact_record(limit=60, db_path=track_record.DB_PATH),
         "today": datetime.now().strftime("%Y-%m-%d"),
         "levels_policy": levels_mod.policy_evidence(),
         "config": RISK_CONFIG,

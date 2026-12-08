@@ -31,6 +31,126 @@
   two ATR for the stop. No fitted policy has been adopted.{% endif %}
 </p>
 
+{% if fact is defined and fact and (fact.current.closed or fact.current.open or fact.all_time.closed) %}
+<section class="panel fade" id="levels-fact-panel">
+  <div class="panel-head">
+    <h2>Levels Fact Reconciliation <span class="dim mono">Live Journal (level_log)</span></h2>
+    <span class="dim mono">
+      {% if fact.policy_date %}since {{ fact.policy_date }} (active policy){% else %}all recorded setups{% endif %}
+    </span>
+  </div>
+
+  <div class="statgrid">
+    <div class="stat">
+      <span class="stat-label">Live Win Rate (Active Policy)</span>
+      <span class="stat-value mono {{ 't-buy' if (fact.current.win_rate or 0) >= 60 else 't-sell' if fact.current.win_rate is not none and fact.current.win_rate < 50 else '' }}">
+        {% if fact.current.win_rate is not none %}{{ "%.1f"|format(fact.current.win_rate) }}%{% else %}-{% endif %}
+      </span>
+      <span class="stat-sub mono">{{ fact.current.wins }} hits / {{ fact.current.closed }} closed{% if fact.current.by_exit.get('tp') %} &middot; {{ fact.current.by_exit.tp.count }} TP{% endif %}{% if fact.current.by_exit.get('stop') %} &middot; {{ fact.current.by_exit.stop.count }} SL{% endif %}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Avg Net Return (Closed)</span>
+      <span class="stat-value mono {{ 't-buy' if (fact.current.avg_ret or 0) > 0 else 't-sell' if (fact.current.avg_ret or 0) < 0 else '' }}">
+        {% if fact.current.avg_ret is not none %}{{ "%+.2f"|format(fact.current.avg_ret) }}%{% else %}-{% endif %}
+      </span>
+      <span class="stat-sub mono">
+        {% if fact.current.by_side.get('BUY') %}BUY {{ "%+.2f"|format(fact.current.by_side.BUY.avg_ret or 0) }}% ({{ fact.current.by_side.BUY.count }}){% endif %}
+        {% if fact.current.by_side.get('BUY') and fact.current.by_side.get('SELL') %} &middot; {% endif %}
+        {% if fact.current.by_side.get('SELL') %}SELL {{ "%+.2f"|format(fact.current.by_side.SELL.avg_ret or 0) }}% ({{ fact.current.by_side.SELL.count }}){% endif %}
+      </span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Active / Waiting</span>
+      <span class="stat-value mono">{{ fact.current.open }}</span>
+      <span class="stat-sub mono">open setups &middot; {{ fact.current.no_entry }} not filled</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">OOS Policy Validation</span>
+      <span class="stat-value mono t-buy">
+        {% if levels_policy and levels_policy.get("test_win_rate") %}{{ "%.1f"|format(levels_policy.test_win_rate) }}%{% else %}-{% endif %}
+      </span>
+      <span class="stat-sub mono">
+        {% if levels_policy and levels_policy.get("test_trades") %}{{ levels_policy.test_trades }} test trades &middot; {{ "%+.2f"|format((levels_policy.test_mean_ret or 0) * 100) }}%{% else %}archive: {{ fact.all_time.closed }} closed{% endif %}
+      </span>
+    </div>
+  </div>
+
+  {% if fact.recent %}
+  <div class="ta-bar" style="margin-top:14px;">
+    <div class="filters" id="levels-fact-filters">
+      <button type="button" class="fbtn active" data-lf="all">All</button>
+      <button type="button" class="fbtn" data-lf="hit">Hits only</button>
+      <button type="button" class="fbtn" data-lf="miss">Misses only</button>
+      <button type="button" class="fbtn" data-lf="open">Open</button>
+    </div>
+    <input type="search" id="levels-fact-search" class="fbtn" placeholder="Search asset..." size="14" autocomplete="off">
+  </div>
+  <div style="overflow-x:auto">
+    <table class="grid mono" id="levels-fact-table">
+      <thead>
+        <tr>
+          <th>Asset</th><th>Date</th><th>Side</th>
+          <th class="num">Entry</th><th class="num">Stop</th><th class="num">Target</th>
+          <th class="num">Exit</th><th>Reason</th><th class="num">Bars</th>
+          <th class="num">Net PnL</th><th>Outcome</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in fact.recent %}
+        <tr data-lf="{{ 'hit' if r.hit == 1 else ('miss' if r.hit == 0 else 'open') }}" data-asset="{{ r.asset }}">
+          <td><a class="asset-link" href="/asset/{{ r.asset }}">{{ r.asset }}</a></td>
+          <td class="dim">{{ r.date }}</td>
+          <td><span class="chip chip-{{ r.signal }}">{{ r.signal }}</span></td>
+          <td class="num">{% if r.entry_price %}{{ "%.4g"|format(r.entry_price) }}{% elif r.entry_low and r.entry_high %}{{ "%.4g"|format(r.entry_low) }}-{{ "%.4g"|format(r.entry_high) }}{% else %}-{% endif %}</td>
+          <td class="num t-sell">{% if r.stop %}{{ "%.4g"|format(r.stop) }}{% else %}-{% endif %}</td>
+          <td class="num t-buy">{% if r.target %}{{ "%.4g"|format(r.target) }}{% else %}-{% endif %}</td>
+          <td class="num">{% if r.exit_price %}{{ "%.4g"|format(r.exit_price) }}{% else %}<span class="dim">-</span>{% endif %}</td>
+          <td class="dim">{{ r.exit_reason or 'open' }}</td>
+          <td class="num dim">{{ r.bars_held if r.bars_held is not none else '-' }}</td>
+          <td class="num {{ 't-buy' if r.ret_pct and r.ret_pct > 0 else 't-sell' if r.ret_pct and r.ret_pct < 0 else 'dim' }}">
+            {% if r.ret_pct is not none %}{{ "%+.2f"|format(r.ret_pct) }}%{% else %}-{% endif %}
+          </td>
+          <td>
+            {% if r.hit == 1 %}
+              <span class="chip" style="color:var(--buy,#4caf50); border-color:var(--buy,#4caf50); font-weight:bold;">[HIT]</span>
+            {% elif r.hit == 0 %}
+              <span class="chip" style="color:var(--sell,#f44336); border-color:var(--sell,#f44336); font-weight:bold;">[MISS]</span>
+            {% else %}
+              <span class="chip dim">[OPEN]</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <script>
+  (function () {
+    var flt = 'all', q = '';
+    var rows = document.querySelectorAll('#levels-fact-table tbody tr');
+    function apply() {
+      rows.forEach(function (tr) {
+        var okF = (flt === 'all') || (tr.dataset.lf === flt);
+        var okQ = !q || (tr.dataset.asset || '').toLowerCase().indexOf(q) !== -1;
+        tr.hidden = !(okF && okQ);
+      });
+    }
+    document.querySelectorAll('#levels-fact-filters .fbtn').forEach(function (b) {
+      b.addEventListener('click', function () {
+        document.querySelectorAll('#levels-fact-filters .fbtn').forEach(function (x) { x.classList.remove('active'); });
+        b.classList.add('active');
+        flt = b.dataset.lf;
+        apply();
+      });
+    });
+    var inp = document.getElementById('levels-fact-search');
+    if (inp) inp.addEventListener('input', function () { q = inp.value.trim().toLowerCase(); apply(); });
+  })();
+  </script>
+  {% endif %}
+</section>
+{% endif %}
+
 
 {# What the account holds, from the fills journal (core.fills). The sheet below
    answers where a NEW trade would go; this answers the trade already placed. #}

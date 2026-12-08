@@ -134,6 +134,7 @@
           <th>DPG</th>
           <th>IQL</th>
           <th>Bar Price</th>
+          <th>Levels (Entry &middot; SL &middot; TP)</th>
           <th>Next 1H Bar</th>
           <th>Outcome</th>
           <th>PnL (bp)</th>
@@ -151,6 +152,13 @@
             <td>{{ r.dpg_action }}</td>
             <td>{{ r.iql_action }}</td>
             <td>{{ "%.4g"|format(r.price) }}</td>
+            <td style="font-size:0.85em;">
+              {% set lv = levels_map.get(r.asset) if levels_map is defined and levels_map else None %}
+              {% if lv and lv.entry_low is not none and lv.entry_high is not none %}
+                <div>{{ "%.4g"|format(lv.entry_low) }}-{{ "%.4g"|format(lv.entry_high) }}</div>
+                <div><span class="t-sell">SL {{ "%.4g"|format(lv.stop) if lv.stop is not none else '-' }}</span>{% if lv.target is not none %} &middot; <span class="t-buy">TP {{ "%.4g"|format(lv.target) }}</span>{% endif %}</div>
+              {% else %}<span class="dim">-</span>{% endif %}
+            </td>
             <td>{% if r.next_1h_price %}{{ "%.4g"|format(r.next_1h_price) }}{% else %}<span class="dim">-</span>{% endif %}</td>
             <td>
               {% if r.hit == 1 %}
@@ -167,7 +175,7 @@
           </tr>
           {% endfor %}
         {% else %}
-          <tr><td colspan="11" class="empty">No recorded hourly recommendations yet. Click "Reconcile fact now" or run top-up.</td></tr>
+          <tr><td colspan="12" class="empty">No recorded hourly recommendations yet. Click "Reconcile fact now" or run top-up.</td></tr>
         {% endif %}
       </tbody>
     </table>

@@ -80,7 +80,7 @@
   {% if tickets %}
   <table class="grid">
     <thead><tr><th>Asset</th><th>Recommendation</th><th>RL (DPG &middot; IQL &middot; 1H)</th><th>Signals (Session &middot; Hybrid &middot; Guru &middot; Analyst)</th><th>Models</th><th>TA</th><th>Entry record</th>
-      <th>Move / hold</th><th>Entry zone</th><th>Stop</th><th>Now</th><th>Date</th></tr></thead>
+      <th>Move / hold</th><th>Entry zone</th><th>Stop</th><th>Target (R:R)</th><th>Now</th><th>Date</th></tr></thead>
     <tbody>
     {% for t in tickets %}
       <tr data-asset="{{ t.asset }}">
@@ -94,7 +94,8 @@
         <td class="mono">{% if t.record.hit is not none %}{{ "%.0f"|format(t.record.hit * 100) }}% (n={{ t.record.n }}{% if t.record.pooled %}, all assets{% endif %}){% else %}-{% endif %}{% if t.acc_needed %}<div class="dim">needs {{ "%.0f"|format(t.acc_needed * 100) }}%</div>{% endif %}</td>
         <td class="mono">{% if t.move %}{{ "%.1f"|format(t.move * 100) }}%{% else %}-{% endif %} / {{ t.hold }}d</td>
         <td class="mono">{% if t.entry_low is not none and t.entry_high is not none %}{{ "%.4g"|format(t.entry_low) }} - {{ "%.4g"|format(t.entry_high) }}{% else %}-{% endif %}</td>
-        <td class="mono">{% if t.stop is not none %}{{ "%.4g"|format(t.stop) }}{% else %}-{% endif %}</td>
+        <td class="mono t-sell">{% if t.stop is not none %}{{ "%.4g"|format(t.stop) }}{% else %}<span class="dim">-</span>{% endif %}</td>
+        <td class="mono t-buy">{% if t.target is defined and t.target is not none %}{{ "%.4g"|format(t.target) }}{% if t.rr is defined and t.rr %} <span class="dim">({{ "%.1f"|format(t.rr) }}R)</span>{% endif %}{% else %}<span class="dim">-</span>{% endif %}</td>
         <td class="mono">{% if t.now %}{{ t.now.state|replace('_', ' ') }}{% if t.now.stale %} <span class="dim">(stale)</span>{% endif %}{% else %}-{% endif %}</td>
         <td class="mono">{{ t.date }}</td>
       </tr>

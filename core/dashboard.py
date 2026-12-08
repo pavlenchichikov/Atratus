@@ -2051,6 +2051,183 @@ def levels_sheet(equity=0.0, db_path=None):
     return rows
 
 
+@ttl_cache(300, stale_ok=True)
+def levels_by_asset(db_path=None):
+    """Lightweight map {asset: {entry_low, entry_high, stop, target, rr, signal, status}}
+    derived from the cached levels_sheet() for quick display on /radar, /today, /intraday."""
+    try:
+        sheet = levels_sheet(0.0, db_path=db_path) or []
+    except Exception:
+        return {}
+    out = {}
+    for r in sheet:
+        a = r.get("asset")
+        if not a:
+            continue
+        out[a] = {
+            "signal": r.get("signal"),
+            "entry_low": r.get("entry_low"),
+            "entry_high": r.get("entry_high"),
+            "stop": r.get("stop"),
+            "target": r.get("target"),
+            "rr": r.get("rr"),
+            "status": r.get("status"),
+        }
+    return out
+
+
+@ttl_cache(300, stale_ok=True)
+def levels_fact_record(limit=60, db_path=None):
+    """Live fact reconciliation from level_log: current adopted policy vs all-time + recent trades."""
+    empty_stats = {
+        "closed": 0, "wins": 0, "losses": 0, "win_rate": None, "avg_ret": None,
+        "open": 0, "no_entry": 0, "by_exit": {}, "by_side": {},
+    }
+    empty = {"policy_date": None, "current": dict(empty_stats),
+             "all_time": dict(empty_stats), "recent": []}
+    import sqlite3
+
+    from core import levels as levels_mod
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    if not os.path.exists(path):
+        return empty
+    try:
+        pol_ev = levels_mod.policy_evidence() or {}
+        policy_date = (pol_ev.get("adopted") or "")[:10] or None
+    except Exception:
+        policy_date = None
+
+    def _agg(cur, where_sql="", params=()):
+        row = cur.execute(
+            f"""SELECT COUNT(*),
+                       SUM(CASE WHEN ret_net > 0 THEN 1 ELSE 0 END),
+                       AVG(ret_net)
+                FROM level_log
+                WHERE entered = 1 AND ret_net IS NOT NULL {where_sql}""",
+            params,
+        ).fetchone()
+        closed = int(row[0] or 0)
+        wins = int(row[1] or 0)
+        losses = closed - wins
+        win_rate = round(wins / closed * 100.0, 2) if closed else None
+        avg_ret = round(float(row[2]) * 100.0, 2) if row[2] is not None else None
+
+        op = int(cur.execute(
+            f"SELECT COUNT(*) FROM level_log WHERE exit_reason IS NULL {where_sql}",
+            params,
+        ).fetchone()[0] or 0)
+        ne = int(cur.execute(
+            f"SELECT COUNT(*) FROM level_log WHERE exit_reason = 'no_entry' {where_sql}",
+            params,
+        ).fetchone()[0] or 0)
+
+        by_exit = {}
+        for er, cnt, avg_r in cur.execute(
+            f"""SELECT exit_reason, COUNT(*), AVG(ret_net)
+                FROM level_log
+                WHERE entered = 1 AND ret_net IS NOT NULL AND exit_reason IS NOT NULL {where_sql}
+                GROUP BY exit_reason""",
+            params,
+        ).fetchall():
+            by_exit[str(er)] = {
+                "count": int(cnt),
+                "avg_ret": round(float(avg_r) * 100.0, 2) if avg_r is not None else None,
+            }
+
+        by_side = {}
+        for sd, cnt, w_cnt, avg_r in cur.execute(
+            f"""SELECT signal, COUNT(*),
+                       SUM(CASE WHEN ret_net > 0 THEN 1 ELSE 0 END),
+                       AVG(ret_net)
+                FROM level_log
+                WHERE entered = 1 AND ret_net IS NOT NULL {where_sql}
+                GROUP BY signal""",
+            params,
+        ).fetchall():
+            c_i = int(cnt or 0)
+            w_i = int(w_cnt or 0)
+            by_side[str(sd)] = {
+                "count": c_i,
+                "wins": w_i,
+                "win_rate": round(w_i / c_i * 100.0, 1) if c_i else None,
+                "avg_ret": round(float(avg_r) * 100.0, 2) if avg_r is not None else None,
+            }
+
+        return {
+            "closed": closed,
+            "wins": wins,
+            "losses": losses,
+            "win_rate": win_rate,
+            "avg_ret": avg_ret,
+            "open": op,
+            "no_entry": ne,
+            "by_exit": by_exit,
+            "by_side": by_side,
+        }
+
+    try:
+        with sqlite3.connect(path) as con:
+            cur = con.cursor()
+            has_tbl = cur.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='level_log'"
+            ).fetchone()
+            if not has_tbl:
+                return empty
+            all_time = _agg(cur)
+            if policy_date:
+                current = _agg(cur, "AND date >= ?", (policy_date,))
+            else:
+                current = dict(all_time)
+
+            rows = cur.execute(
+                """SELECT date, asset, signal, entry_low, entry_high, entry_price,
+                          stop, target, exit_date, exit_price, exit_reason,
+                          bars_held, ret_net, entered
+                   FROM level_log
+                   WHERE exit_reason IS NULL
+                      OR (entered = 1 AND ret_net IS NOT NULL)
+                   ORDER BY CASE WHEN entered = 1 AND ret_net IS NOT NULL THEN 0 ELSE 1 END,
+                            COALESCE(exit_date, date) DESC, date DESC
+                   LIMIT ?""",
+                (int(limit),),
+            ).fetchall()
+            recent = []
+            for r in rows:
+                ret_net = float(r[12]) if r[12] is not None else None
+                entered = int(r[13] or 0)
+                if entered == 1 and ret_net is not None:
+                    hit = 1 if ret_net > 0 else 0
+                else:
+                    hit = None
+                recent.append({
+                    "date": r[0],
+                    "asset": r[1],
+                    "signal": r[2],
+                    "entry_low": r[3],
+                    "entry_high": r[4],
+                    "entry_price": r[5],
+                    "stop": r[6],
+                    "target": r[7],
+                    "exit_date": r[8],
+                    "exit_price": r[9],
+                    "exit_reason": r[10],
+                    "bars_held": r[11],
+                    "ret_net": ret_net,
+                    "ret_pct": round(ret_net * 100.0, 2) if ret_net is not None else None,
+                    "entered": entered,
+                    "hit": hit,
+                })
+        return {
+            "policy_date": policy_date,
+            "current": current,
+            "all_time": all_time,
+            "recent": recent,
+        }
+    except Exception:
+        return empty
+
+
 def _compute_ta_live_summary(path, cache_file, sig):
     try:
         import performance_tracker
