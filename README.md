@@ -9,7 +9,7 @@
 
 [**English**](README.md) | [Русский](README.ru.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
-**Multi-asset quantitative signal and execution-policy engine.** Covers **846 instruments across 35 market groups and 21 sectors** (US, European, and Russian equities, crypto, forex, commodities, global indices, rates, volatility, and ETFs) with per-asset machine-learning ensembles, cross-sectional session models, statistically validated technical analysis, continuous-action reinforcement learning, tail-risk controls, and a bilingual (EN/RU) FastAPI dashboard. Signals and risk analytics only — execution remains manual.
+**Multi-asset quantitative signal and execution-policy engine.** Covers **846 instruments across 35 market groups and 21 sectors** (US, European, and Russian equities, crypto, forex, commodities, global indices, rates, volatility, and ETFs) with cross-sectional session models, statistically validated technical analysis, continuous-action reinforcement learning, volatility-regime and tail-risk controls, and a bilingual (EN/RU) FastAPI dashboard. Signals and risk analytics only — execution remains manual.
 
 > **Disclaimer.** Atratus is a research and educational project. Its outputs are statistical model estimates, **not financial advice or a recommendation to buy or sell any security**. Markets involve substantial risk of loss. See [Disclaimer](#disclaimer).
 
@@ -35,10 +35,10 @@
 
 Atratus separates directional forecasting from trade filtering, entry timing, and risk sizing so each layer is independently validated out of sample and reconciled against realized outcomes in SQLite (`market.db`, `intraday.db`).
 
-- **Session Split & Timing Policy (`core/session_split.py`, `core/session_timing.py`, `train_timing.py`)**
-  Decomposes daily returns into overnight gaps and regular trading sessions across **8 markets** (`US`, `EU`, `RUS`, `FOREX`, `CRYPTO`, `COMMOD`, `INDICES`, `ETFS`) using calibrated tree + neural heads, causal volatility/z-score gates, and held-out entry/hold/exit timing rules.
-- **Per-Asset ML Ensemble (`train_hybrid.py`, `train_chunked.py`)**
-  Each instrument trains its own walk-forward ensemble (CatBoost + LSTM + Transformer + TCN) with embargoed folds, probability calibration, per-asset thresholds, and champion-challenger promotion.
+- **Session Split v4 & Timing Policy (`core/session_split.py`, `core/session_timing.py`, `train_timing.py`)**
+  Primary radar engine (`~20–25s` full-universe scan). Decomposes daily moves into overnight gaps, intraday sessions, and full-day moves across **8 markets** (`US`, `EU`, `RUS`, `FOREX`, `CRYPTO`, `COMMOD`, `INDICES`, `ETFS`) using a 5-head tree ensemble (`LightGBM`, `ExtraTrees`, `LGBM-Huber`, `CatBoostClassifier`, `CatBoost-Huber` + BIS carry currency model for `FOREX`) blended with PyTorch sequence models (`Transformer` + `GRU`), causal volatility/z-score gates, and held-out `ENTER / HOLD / EXIT / STAY_OUT` timing rules.
+- **Volatility Regime v2 & Range Forecasting (`core/vol_regime.py`)**
+  Pooled `LightGBM + CatBoost` ensemble predicting 5-day turbulence regimes (Parkinson, Rogers-Satchell, overnight jump variance, VIX, and same-day group state) alongside HAR daily range estimates for stop sizing and risk gating.
 - **Sniper Trade Levels (`train_levels.py`, `core/levels.py`)**
   Converts active `BUY` / `SELL` calls into ATR entry zones, trailing/breakeven stops, take-profit targets, and stop-bounded position sizes (`levels_policy.json`). Levels are surfaced across `/levels`, `/radar`, `/today`, `/intraday`, and `/asset/{name}`, with live fact reconciliation against `level_log`.
 - **Universal Reinforcement Learning (`train_rl.py`, `core/timing_dpg.py`, `core/timing_iql.py`, `core/intraday_exec_rl.py`)**
@@ -46,7 +46,7 @@ Atratus separates directional forecasting from trade filtering, entry timing, an
 - **Stage-2 BH-FDR Technical Analysis (`ta_scan.py`, `ta_scan_hourly.py`, `core/ta/`)**
   Screens chart patterns, candlestick structures, support/resistance clusters, and trend systems through strict out-of-sample holdout validation and Benjamini-Hochberg FDR control. Only statistically proven rules reach live signals (`ta_signal_stats`, `ta_signal_log`).
 - **Cross-Sectional & Fundamental Overlays (`core/hybrid_rank.py`, `core/rel_model.py`, `core/guru.py`, `guru_tracker.py`)**
-  5-day sector-relative Hybrid Rank, 20-day Relative Strength with HAR volatility scaling, and regime-calibrated 60-day fundamental value scoring across four philosophies (`Lynch`, `Buffett`, `Graham`, `Munger`) with council aggregation and Munger risk veto.
+  5-day sector-relative **Hybrid Rank v2** (`LightGBM`, `ExtraTrees`, `LGBM-Huber`, `CatBoost-Huber` + `Transformer`/`GRU` ensemble across 8 groups), multi-horizon **Model Rank** (`CatBoost` over `5–250d`) and 12-month **Relative Strength** with HAR volatility scaling, plus regime-calibrated 60-day **Guru Council** equity scoring across four philosophies (`Lynch` GARP, `Buffett` moat quality, `Graham` margin of safety, `Munger` risk filter & veto).
 - **Risk Management, Sectors & Correlations (`risk_manager.py`, `portfolio.py`, `sector_rotation.py`, `correlation_alert.py`)**
   Kelly-bounded sizing, drawdown caps, a causal **Taleb tail-risk gate** (scaling size above `0.70` and blocking new entries above `0.85`), Friday-aligned chronological sector rotation heatmaps, and cross-asset correlation matrices (`20d / 60d / 120d`) with `mean(|r|)` systemic-stress tracking and regime-shift alerts.
 - **Policy Audit & Reconciliation (`core/research_audit.py`, `policy_status.py`)**
@@ -140,7 +140,9 @@ On Windows, **`AtratusHub.exe`** (desktop GUI), **`AtratusCli.exe`** (interactiv
 | `python performance_tracker.py` | Reconciles `prediction_log`, `level_log`, `recommendation_log`, and TA outcomes |
 | `python ta_scan.py` / `python ta_scan_hourly.py` | Runs Stage-2 BH-FDR technical pattern, level, and trend validation |
 | `python guru_report.py` / `python guru_tracker.py` | Fundamental value scoring (Lynch, Buffett, Graham, Munger) and 60-day track-record reconciliation |
-| `python train_chunked.py` | RAM-safe chunked retraining of per-asset ensembles with champion-challenger gating |
+| `python -m core.session_split --train` | Monthly refit of Session Split v4 cross-sectional models across all 8 markets |
+| `python -m core.hybrid_rank --train` | Monthly refit of 5-day cross-sectional Hybrid Rank v2 (trees + Transformer/GRU) |
+| `python -m core.vol_regime --train` | Monthly refit of 5-day Volatility Regime v2 (`LightGBM + CatBoost`) |
 | `python train_levels.py` | Fits and out-of-sample gates Sniper ATR entry/stop/target level parameters |
 | `python train_timing.py` | Fits and gates session-split and timing policies |
 | `python train_rl.py` | Trains cross-market DPG, Double-IQL, and 1H Snell execution policies |
@@ -183,8 +185,6 @@ predict.py              Full-universe inference, live gating, and signal logging
 performance_tracker.py  Live outcome reconciliation across daily, level, TA, and 1H logs
 policy_status.py        Backtest vs live policy reconciliation & audit CLI
 webapp.py               FastAPI dashboard and JSON API (EN/RU)
-train_hybrid.py         Per-asset ensemble trainer (CatBoost + LSTM + Transformer + TCN)
-train_chunked.py        RAM-safe multi-process chunked retrain runner
 train_levels.py         Sniper trade-level optimizer and out-of-sample gate
 train_timing.py         Session and entry-timing policy fitter
 train_rl.py             Universal RL trainer (DPG, IQL, 1H Snell)
