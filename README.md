@@ -9,7 +9,7 @@
 
 [**English**](README.md) | [Русский](README.ru.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
-**Multi-asset quantitative signal and execution-policy engine.** Covers **846 instruments across 35 market groups** (US, European, and Russian equities, crypto, forex, commodities, global indices, rates, volatility, and ETFs) with per-asset machine-learning ensembles, statistically validated technical analysis, continuous-action reinforcement learning, session-split timing, tail-risk controls, and a high-speed FastAPI dashboard. Signals and risk analytics only — execution remains manual.
+**Multi-asset quantitative signal and execution-policy engine.** Covers **846 instruments across 35 market groups and 21 sectors** (US, European, and Russian equities, crypto, forex, commodities, global indices, rates, volatility, and ETFs) with per-asset machine-learning ensembles, cross-sectional session models, statistically validated technical analysis, continuous-action reinforcement learning, tail-risk controls, and a bilingual (EN/RU) FastAPI dashboard. Signals and risk analytics only — execution remains manual.
 
 > **Disclaimer.** Atratus is a research and educational project. Its outputs are statistical model estimates, **not financial advice or a recommendation to buy or sell any security**. Markets involve substantial risk of loss. See [Disclaimer](#disclaimer).
 
@@ -35,28 +35,28 @@
 
 Atratus separates directional forecasting from trade filtering, entry timing, and risk sizing so each layer is independently validated out of sample and reconciled against realized outcomes in SQLite (`market.db`, `intraday.db`).
 
+- **Session Split & Timing Policy (`core/session_split.py`, `core/session_timing.py`, `train_timing.py`)**
+  Decomposes daily returns into overnight gaps and regular trading sessions across **8 markets** (`US`, `EU`, `RUS`, `FOREX`, `CRYPTO`, `COMMOD`, `INDICES`, `ETFS`) using calibrated tree + neural heads, causal volatility/z-score gates, and held-out entry/hold/exit timing rules.
 - **Per-Asset ML Ensemble (`train_hybrid.py`, `train_chunked.py`)**
   Each instrument trains its own walk-forward ensemble (CatBoost + LSTM + Transformer + TCN) with embargoed folds, probability calibration, per-asset thresholds, and champion-challenger promotion.
 - **Sniper Trade Levels (`train_levels.py`, `core/levels.py`)**
-  Converts active calls into concrete ATR entry zones, trailing/breakeven stops, take-profit targets, and stop-bounded position sizes. Out-of-sample sniper qualification gates the active universe (`levels_policy.json`) toward **80%+ target-vs-stop hit rates** while keeping drawdown bounded.
-- **Stage-2 BH-FDR Technical Analysis (`ta_scan.py`, `ta_scan_hourly.py`, `core/ta/`)**
-  Screens chart patterns, candlestick structures, support/resistance clusters, and trend systems through strict out-of-sample holdout validation and Benjamini-Hochberg FDR control. Only statistically proven rules reach live signals (`ta_signal_stats`, `ta_signal_log`).
+  Converts active `BUY` / `SELL` calls into ATR entry zones, trailing/breakeven stops, take-profit targets, and stop-bounded position sizes (`levels_policy.json`). Levels are surfaced across `/levels`, `/radar`, `/today`, `/intraday`, and `/asset/{name}`, with live fact reconciliation against `level_log`.
 - **Universal Reinforcement Learning (`train_rl.py`, `core/timing_dpg.py`, `core/timing_iql.py`, `core/intraday_exec_rl.py`)**
   Coordinates three cross-market 1H policies across the full asset map: continuous Shreve-Soner no-trade bands (DPG), offline Double-IQL advantage/sizing estimates, and finite-horizon Snell Envelope optimal stopping (`EXECUTE NOW` vs `WAIT PULLBACK`), reconciled hourly in `hourly_recommendations_log`.
-- **Session Split & Timing Policy (`core/session_split.py`, `core/session_timing.py`, `train_timing.py`)**
-  Decomposes daily returns into overnight gaps and regular trading sessions across 6 regional markets (`US`, `EU`, `RUS`, `FOREX`, `CRYPTO`, `COMMOD`) with out-of-sample calibrated entry/hold/exit rules.
-- **Research & 80%+ Policy Lab (`core/research_audit.py`, `policy_status.py`)**
-  Reconciles offline holdout metrics against realized live records across Sniper Levels, Proven TA, 1H Universal RL, and Session Timing with Wilson 95% lower bounds, multi-layer confluence attribution, confidence calibration checks, and rolling 60-day asset-class drift quarantine.
-- **Risk Management & Tail Gate (`risk_manager.py`, `portfolio.py`)**
-  Kelly-bounded sizing, drawdown caps, sector heat and correlation alerts (`correlation_alert.py`), and a causal **Taleb tail-risk gate** (percentile rank of EWMA/range volatility against each asset's own history) that scales down size above `0.70` and blocks new entries above `0.85`.
-- **Fundamental & Cross-Sectional Overlays (`guru_report.py`, `core/rel_strength.py`, `core/hybrid_rank.py`)**
-  Long-horizon value scoring (Lynch, Buffett, Graham, Munger) for equities, 12-month relative strength with HAR volatility scaling, and sector-relative cross-sectional ranking.
+- **Stage-2 BH-FDR Technical Analysis (`ta_scan.py`, `ta_scan_hourly.py`, `core/ta/`)**
+  Screens chart patterns, candlestick structures, support/resistance clusters, and trend systems through strict out-of-sample holdout validation and Benjamini-Hochberg FDR control. Only statistically proven rules reach live signals (`ta_signal_stats`, `ta_signal_log`).
+- **Cross-Sectional & Fundamental Overlays (`core/hybrid_rank.py`, `core/rel_model.py`, `core/guru.py`, `guru_tracker.py`)**
+  5-day sector-relative Hybrid Rank, 20-day Relative Strength with HAR volatility scaling, and regime-calibrated 60-day fundamental value scoring across four philosophies (`Lynch`, `Buffett`, `Graham`, `Munger`) with council aggregation and Munger risk veto.
+- **Risk Management, Sectors & Correlations (`risk_manager.py`, `portfolio.py`, `sector_rotation.py`, `correlation_alert.py`)**
+  Kelly-bounded sizing, drawdown caps, a causal **Taleb tail-risk gate** (scaling size above `0.70` and blocking new entries above `0.85`), Friday-aligned chronological sector rotation heatmaps, and cross-asset correlation matrices (`20d / 60d / 120d`) with `mean(|r|)` systemic-stress tracking and regime-shift alerts.
+- **Policy Audit & Reconciliation (`core/research_audit.py`, `policy_status.py`)**
+  Reconciles offline holdout metrics against realized live records across Sniper Levels, Proven TA, 1H Universal RL, and Session Timing with Wilson 95% lower bounds, multi-layer confluence attribution, calibration checks, and rolling 60-day drift quarantine.
 
 ---
 
 ## Web Interface
 
-Start the FastAPI dashboard (no TensorFlow import at serve time; reads precomputed SQLite tables with TTL/mtime caching):
+Start the FastAPI dashboard (no TensorFlow import at serve time; reads precomputed SQLite tables with TTL/mtime and SWR HTML caching, plus instant client-side **EN / RU** switching):
 
 ```bash
 uvicorn webapp:app --host 0.0.0.0 --port 8000
@@ -64,11 +64,11 @@ uvicorn webapp:app --host 0.0.0.0 --port 8000
 
 | Area | Routes | Purpose |
 | --- | --- | --- |
-| **Live Signals** | `/`, `/radar`, `/today`, `/asset/{name}` | Signal radar, daily action sheet, per-asset charts, payoff bands, intraday reach odds |
-| **Execution & Policies** | `/levels`, `/rl`, `/ta`, `/intraday`, `/sessions` | Sniper trade levels, 1H Universal RL (DPG/IQL/Snell), BH-FDR TA scanner, hourly fact log, session split |
-| **Portfolio & Risk** | `/portfolio`, `/risk`, `/whatif`, `/performance` | Open positions, diversification & sector heat, Taleb risk watchlist, what-if equity simulator |
-| **Cross-Sectional & Macro** | `/market`, `/sectors`, `/strength`, `/hybrid`, `/correlations`, `/guru`, `/news` | Market regime, breadth, sector rotation, relative strength, hybrid rank, value overlay |
-| **Diagnostics & Research** | `/research`, `/models`, `/experience`, `/analyst` | 80%+ stack live vs holdout audit, confluence matrix, drift quarantine, model health, experiment archive |
+| **Live Signals** | `/`, `/radar`, `/today`, `/asset/{name}` | Signal radar with active levels, daily action sheet (`Entry / Stop / Target + R:R`), per-asset charts, intraday reach odds |
+| **Execution & Policies** | `/levels`, `/rl`, `/ta`, `/intraday`, `/sessions` | Sniper trade levels + live `level_log` reconciliation, 1H Universal RL (DPG/IQL/Snell), BH-FDR TA scanner, hourly fact log, session split |
+| **Portfolio & Risk** | `/portfolio`, `/risk`, `/whatif`, `/performance` | Open positions, diversification & sector heat, Taleb risk watchlist, what-if equity simulator, realized accuracy curves |
+| **Cross-Sectional & Macro** | `/market`, `/sectors`, `/strength`, `/hybrid`, `/correlations`, `/guru`, `/news` | Market regime, breadth, chronological sector heatmap, relative strength, hybrid rank, `20d/60d/120d` correlations & shifts, Guru Council, parallel RSS digest |
+| **Diagnostics & Research** | `/research`, `/models`, `/experience` | Live vs holdout policy audit, confluence matrix, drift quarantine, model health, experiment archive |
 
 All dashboard views expose matching JSON endpoints under `/api/...`, auto-refresh, and support quick `Ctrl/Cmd + K` navigation across assets and pages.
 
@@ -94,8 +94,8 @@ All dashboard views expose matching JSON endpoints under `/api/...`, auto-refres
 
 ### Requirements
 
-- Python `3.10+` (`3.12` recommended; TensorFlow GPU optional for training)
-- Windows launcher (`run_gtrade.bat`) or any POSIX shell
+- Python `3.10+` (`3.12` recommended; CUDA GPU optional for neural/RL training)
+- Windows desktop/CLI launchers (`AtratusHub.exe`, `AtratusCli.exe`, `run_gtrade.bat`) or any POSIX shell
 
 ### Installation
 
@@ -112,10 +112,10 @@ cp .env.example .env
 # 1. Fetch daily/weekly quotes, market breadth, and FINRA short volume
 python data_engine.py
 
-# 2. Fetch 1H bars for intraday reach, TA, and Universal RL
-python intraday_fetch.py
+# 2. Top up 1H bars and reconcile hourly RL recommendations
+python intraday_fetch.py --top-up
 
-# 3. Generate calibrated signals, trade levels, and RL confluence
+# 3. Generate calibrated signals, trade levels, and RL consensus
 python predict.py
 
 # 4. Reconcile realized outcomes and refresh policy audit snapshot
@@ -126,7 +126,7 @@ python policy_status.py
 uvicorn webapp:app --host 127.0.0.1 --port 8000
 ```
 
-On Windows, `run_gtrade.bat` provides a unified interactive menu for one-click data updates, predictions, retraining, health checks, and launching the web UI.
+On Windows, **`AtratusHub.exe`** (desktop GUI), **`AtratusCli.exe`** (interactive TUI), or `run_gtrade.bat` provide one-click access to data updates, hourly top-ups, predictions, retraining, health checks, and the web UI. Launchers can be rebuilt anytime via `launcher\build.bat`.
 
 ---
 
@@ -135,15 +135,16 @@ On Windows, `run_gtrade.bat` provides a unified interactive menu for one-click d
 | Command | Role |
 | --- | --- |
 | `python data_engine.py` | Incremental Yahoo Finance, MOEX ISS, and Binance quote updates + breadth & FINRA short volume |
-| `python intraday_fetch.py` | Incremental 1H OHLCV updates into `intraday.db` |
+| `python intraday_fetch.py --top-up` | Incremental 1H OHLCV top-up into `intraday.db` + hourly RL fact reconciliation (`--reconcile-only` for reconciliation alone) |
 | `python predict.py` | Full-universe scoring, live-gate filtering, trade levels, and RL consensus |
-| `python performance_tracker.py` | Reconciles `prediction_log`, `level_log`, `recommendation_log`, and hourly RL facts |
+| `python performance_tracker.py` | Reconciles `prediction_log`, `level_log`, `recommendation_log`, and TA outcomes |
 | `python ta_scan.py` / `python ta_scan_hourly.py` | Runs Stage-2 BH-FDR technical pattern, level, and trend validation |
+| `python guru_report.py` / `python guru_tracker.py` | Fundamental value scoring (Lynch, Buffett, Graham, Munger) and 60-day track-record reconciliation |
 | `python train_chunked.py` | RAM-safe chunked retraining of per-asset ensembles with champion-challenger gating |
 | `python train_levels.py` | Fits and out-of-sample gates Sniper ATR entry/stop/target level parameters |
 | `python train_timing.py` | Fits and gates session-split and timing policies |
 | `python train_rl.py` | Trains cross-market DPG, Double-IQL, and 1H Snell execution policies |
-| `python policy_status.py` | Computes `policy_status.json` (backtest vs live reconciliation + 80%+ stack audit) |
+| `python policy_status.py` | Computes `policy_status.json` (backtest vs live reconciliation + policy audit) |
 | `python backtest.py` | Out-of-sample portfolio & per-asset evaluation (PnL, Sharpe, Brier, alpha) |
 | `python db_check.py` / `python model_health.py` | Read-only SQLite integrity audit and model coverage diagnostics |
 | `python alert_bot.py` / `python scheduler.py` | Hourly Telegram signal bot and background pipeline scheduler |
@@ -154,7 +155,7 @@ On Windows, `run_gtrade.bat` provides a unified interactive menu for one-click d
 ## Configuration
 
 - `.env` — local secrets (Telegram bot token/chat ID, optional `SOCKS5_PROXY`, Supabase credentials; see `.env.example`, never committed).
-- `config.py` — asset universe (`FULL_ASSET_MAP`, `ASSET_TYPES`), data sources, and base thresholds.
+- `config.py` — asset universe (`FULL_ASSET_MAP`, `ASSET_TYPES`, `SECTOR_MAP`), data sources, and base thresholds.
 - `adopted_genome.json` — active feature/hyperparameter overrides loaded automatically via `core/adopted.py`.
 - `levels_policy.json` — active Sniper trade-level parameters and qualified asset list.
 - `auto_trader_config.json` — paper-trading simulation parameters.
@@ -177,11 +178,11 @@ Common environment switches:
 
 ```text
 data_engine.py          Daily/weekly quote ingestion (Yahoo, MOEX, Binance) -> market.db
-intraday_fetch.py       1H bar ingestion -> intraday.db
+intraday_fetch.py       1H bar ingestion & hourly RL reconciliation -> intraday.db
 predict.py              Full-universe inference, live gating, and signal logging
-performance_tracker.py  Live outcome reconciliation across daily, level, TA, and 1H RL logs
-policy_status.py        Backtest vs live policy reconciliation & 80%+ stack audit CLI
-webapp.py               FastAPI dashboard and JSON API
+performance_tracker.py  Live outcome reconciliation across daily, level, TA, and 1H logs
+policy_status.py        Backtest vs live policy reconciliation & audit CLI
+webapp.py               FastAPI dashboard and JSON API (EN/RU)
 train_hybrid.py         Per-asset ensemble trainer (CatBoost + LSTM + Transformer + TCN)
 train_chunked.py        RAM-safe multi-process chunked retrain runner
 train_levels.py         Sniper trade-level optimizer and out-of-sample gate
@@ -191,15 +192,18 @@ ta_scan.py              Daily Stage-2 BH-FDR technical analysis scanner
 ta_scan_hourly.py       Hourly technical analysis scanner
 backtest.py             Held-out evaluation (PnL, Sharpe, drawdown, Brier, alpha)
 risk_manager.py         Kelly sizing, loss limits, and Taleb tail-risk gate
-portfolio.py            Portfolio analytics, sector heat, and correlation checks
-guru_report.py          Fundamental value overlay (Lynch, Buffett, Graham, Munger)
+portfolio.py            Portfolio analytics and sector heat
+sector_rotation.py      Friday-aligned weekly sector returns & rotation momentum
+correlation_alert.py    Cross-asset correlation matrix, stress index, and shift alerts
+guru_report.py          Fundamental value scoring (Lynch, Buffett, Graham, Munger)
+guru_tracker.py         60-day Guru Council track record & calibration
 alert_bot.py            Hourly Telegram signal notifications
 push_signals.py         Supabase snapshot publisher (web + Android APK)
 scheduler.py            Background data/predict/health scheduler
 run_gtrade.bat          Windows interactive pipeline launcher
-core/                   Shared quantitative library (features, ensemble, levels, ta, research_audit, dashboard, ...)
+core/                   Shared quantitative library (features, session_split, levels, ta, dashboard, ...)
 templates/              Jinja2 templates for the FastAPI web UI
-launcher/               Windows desktop launcher build assets
+launcher/               Windows desktop (AtratusHub.exe) & CLI (AtratusCli.exe) launcher sources
 supabase/               SQL schema for mobile/web sync
 tests/                  Pytest unit and integration test suite
 ```

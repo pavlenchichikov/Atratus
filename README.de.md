@@ -9,9 +9,9 @@
 
 [English](README.md) | [Русский](README.ru.md) | [Français](README.fr.md) | [**Deutsch**](README.de.md)
 
-**Multi-Asset-Engine für quantitative Handelssignale und Ausführungspolitiken.** Deckt **846 Instrumente in 35 Marktgruppen** ab (US-, europäische und russische Aktien, Krypto, Devisen, Rohstoffe, globale Indizes, Zinsen, Volatilität und ETFs) — mit eigenen Machine-Learning-Ensembles pro Asset, statistisch validierter technischer Analyse, stündlichem Reinforcement Learning, Session-Timing, Tail-Risk-Kontrolle und einem schnellen FastAPI-Dashboard. Ausschließlich Signale und Risikoanalytik — die Orderausführung bleibt manuell.
+**Quantitative Multi-Asset-Signal- und Execution-Policy-Engine.** Deckt **846 Instrumente in 35 Marktgruppen und 21 Sektoren** ab (US-, europäische und russische Aktien, Krypto, Forex, Rohstoffe, globale Indizes, Zinsen, Volatilität und ETFs) mit individuellen ML-Ensembles je Asset, querschnittlichen Session-Modellen, statistisch validierter technischer Analyse, kontinuierlichem Reinforcement Learning, Tail-Risk-Kontrollen und einem zweisprachigen (EN/RU) FastAPI-Dashboard. Ausschließlich Signale und Risikoanalytik — die Orderausführung erfolgt manuell.
 
-> **Haftungsausschluss.** Atratus ist ein Forschungs- und Bildungsprojekt. Die Ausgaben sind statistische Modellschätzungen und **keine Finanzberatung oder Empfehlung zum Kauf oder Verkauf von Wertpapieren**. Finanzmärkte bergen erhebliche Verlustrisiken. Siehe [Haftungsausschluss](#lizenz-und-haftungsausschluss).
+> **Haftungsausschluss.** Atratus ist ein Forschungs- und Bildungsprojekt. Die Ausgaben sind statistische Modellschätzungen und **keine Finanzberatung oder Empfehlung zum Kauf oder Verkauf von Wertpapieren**. Finanzmärkte bergen erhebliche Verlustrisiken. Siehe [Lizenz & Haftungsausschluss](#lizenz--haftungsausschluss).
 
 [![Android-App herunterladen](https://img.shields.io/badge/Download-Android%20APK-brightgreen?logo=android&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus.apk)
 
@@ -23,70 +23,70 @@
 - [Weboberfläche](#weboberfläche)
 - [Screenshots](#screenshots)
 - [Schnellstart](#schnellstart)
-- [Tägliche Pipeline und Training](#tägliche-pipeline-und-training)
+- [Tägliche Pipeline & Training](#tägliche-pipeline--training)
 - [Konfiguration](#konfiguration)
 - [Projektstruktur](#projektstruktur)
-- [Tests und Qualität](#tests-und-qualität)
-- [Lizenz und Haftungsausschluss](#lizenz-und-haftungsausschluss)
+- [Tests & Codequalität](#tests--codequalität)
+- [Lizenz & Haftungsausschluss](#lizenz--haftungsausschluss)
 
 ---
 
 ## Kernarchitektur
 
-Atratus trennt die Richtungsprognose konsequent von Trade-Filterung, Einstiegs-Timing und Positionsgrößensteuerung. Jede Ebene wird Out-of-Sample validiert und in SQLite (`market.db`, `intraday.db`) mit realisierten Marktergebnissen abgeglichen.
+Atratus trennt Richtungsprognose, Signalfilterung, Einstiegstiming und Positionsgrößensteuerung, sodass jede Ebene unabhängig Out-of-Sample validiert und gegen realisierte Marktergebnisse in SQLite (`market.db`, `intraday.db`) abgeglichen wird.
 
-- **ML-Ensemble pro Instrument (`train_hybrid.py`, `train_chunked.py`)**
-  Jedes Asset trainiert sein eigenes Walk-Forward-Ensemble (CatBoost + LSTM + Transformer + TCN) mit Embargo gegen Lookahead-Leakage, Wahrscheinlichkeitskalibrierung, individuellen Schwellenwerten und Champion-Challenger-Auswahl.
-- **Sniper-Handelsniveaus (`train_levels.py`, `core/levels.py`)**
-  Übersetzt aktive Signale in konkrete ATR-Einstiegszonen, Trailing-/Breakeven-Stops, Take-Profit-Ziele und risikobegrenzte Positionsgrößen. Die Out-of-Sample-Qualifikation (`levels_policy.json`) zielt auf **80 %+ Trefferquote (TP vs. SL)** bei kontrolliertem Drawdown.
-- **Technische Analyse Stage-2 BH-FDR (`ta_scan.py`, `ta_scan_hourly.py`, `core/ta/`)**
-  Prüft Chartmuster, Kerzenformationen, Unterstützungs-/Widerstandscluster und Trendsysteme über Out-of-Sample-Holdout und Benjamini-Hochberg-FDR-Kontrolle. Nur statistisch bestätigte Regeln gelangen in Live-Signale (`ta_signal_stats`, `ta_signal_log`).
-- **Universelles 1H-Reinforcement-Learning (`train_rl.py`, `core/timing_dpg.py`, `core/timing_iql.py`, `core/intraday_exec_rl.py`)**
-  Koordiniert drei marktübergreifende Stundenpolitiken: kontinuierliche Shreve-Soner-No-Trade-Bänder (DPG), Offline-Double-IQL für Vorteilsschätzung und Sizing sowie optimales Stoppen per Snell-Hülle (`EXECUTE NOW` vs. `WAIT PULLBACK`), stündlich abgeglichen in `hourly_recommendations_log`.
-- **Session-Split & Timing-Politik (`core/session_split.py`, `core/session_timing.py`, `train_timing.py`)**
-  Zerlegt Tagesbewegungen in Overnight-Gap und reguläre Handelssitzung für 6 Regionen (`US`, `EU`, `RUS`, `FOREX`, `CRYPTO`, `COMMOD`) mit Out-of-Sample-kalibrierten Ein-, Halte- und Ausstiegsregeln.
-- **Research & 80%+ Policy Lab (`core/research_audit.py`, `policy_status.py`)**
-  Vergleicht Holdout-Kennzahlen mit realisierten Live-Ergebnissen aller 4 Kernmodule (Sniper Levels, Proven TA, 1H Universal RL, Session Timing) inklusive 95-%-Wilson-Untergrenze, mehrschichtiger Konfluenz-Matrix, Kalibrierungsprüfung und rollierender 60-Tage-Quarantäne für schwache Anlageklassen.
-- **Risikomanagement & Taleb-Tail-Gate (`risk_manager.py`, `portfolio.py`)**
-  Kelly-Positionsgrößen, Drawdown-Grenzen, Sektor-Exposure- und Korrelationswarnungen (`correlation_alert.py`) sowie ein kausales **Taleb-Tail-Risk-Gate** (historisches Volatilitätsperzentil: Reduktion ab `0.70`, Einstiegsstopp ab `0.85`).
-- **Fundamentale & Querschnitts-Overlays (`guru_report.py`, `core/rel_strength.py`, `core/hybrid_rank.py`)**
-  Langfristige Value-Bewertung (Lynch, Buffett, Graham, Munger) für Aktien, 12-Monats-Relativstärke mit HAR-Volatilitätsskalierung und Sektor-Ranking.
+- **Session Split & Timing-Policy (`core/session_split.py`, `core/session_timing.py`, `train_timing.py`)**
+  Zerlegt Tagesrenditen in Overnight-Gaps und reguläre Handelssitzungen über **8 Märkte** (`US`, `EU`, `RUS`, `FOREX`, `CRYPTO`, `COMMOD`, `INDICES`, `ETFS`) mit kalibrierten Baum- und neuronalen Modellen, kausalen Volatilitäts-/Z-Score-Filtern sowie Out-of-Sample-validierten Entry-/Hold-/Exit-Regeln.
+- **Asset-spezifisches ML-Ensemble (`train_hybrid.py`, `train_chunked.py`)**
+  Jedes Instrument trainiert ein eigenes Walk-Forward-Ensemble (CatBoost + LSTM + Transformer + TCN) mit Embargo-Folds, Wahrscheinlichkeitskalibrierung, individuellen Schwellenwerten und Champion-Challenger-Selektion.
+- **Sniper-Handelslevels (`train_levels.py`, `core/levels.py`)**
+  Übersetzt aktive `BUY`- / `SELL`-Signale in ATR-Einstiegszonen, Trailing-/Breakeven-Stops, Take-Profit-Ziele und stoppbegrenzte Positionsgrößen (`levels_policy.json`). Die Levels erscheinen auf `/levels`, `/radar`, `/today`, `/intraday` und `/asset/{name}` inklusive Live-Abgleich aus `level_log`.
+- **Universal Reinforcement Learning (`train_rl.py`, `core/timing_dpg.py`, `core/timing_iql.py`, `core/intraday_exec_rl.py`)**
+  Koordiniert drei marktübergreifende 1H-Policies über das gesamte Universum: kontinuierliche Shreve-Soner-No-Trade-Bänder (DPG), Offline-Double-IQL-Vorteils-/Größenschätzungen und optimales Snell-Stoppen über endlichen Horizont (`EXECUTE NOW` vs `WAIT PULLBACK`), stündlich abgeglichen in `hourly_recommendations_log`.
+- **Stage-2 BH-FDR Technische Analyse (`ta_scan.py`, `ta_scan_hourly.py`, `core/ta/`)**
+  Prüft Chartmuster, Candlestick-Strukturen, Unterstützungs-/Widerstandszonen und Trendsysteme mittels strenger Holdout-Validierung und Benjamini-Hochberg-FDR-Kontrolle. Nur statistisch belegte Regeln gelangen in die Live-Signale (`ta_signal_stats`, `ta_signal_log`).
+- **Querschnitts- & Fundamental-Overlays (`core/hybrid_rank.py`, `core/rel_model.py`, `core/guru.py`, `guru_tracker.py`)**
+  5-Tage-Sektor-Ranking (`Hybrid Rank`), 20-Tage-Relative-Stärke mit HAR-Volatilitätsskalierung sowie regimekalibriertes 60-Tage-Fundamental-Scoring nach vier Ansätzen (`Lynch`, `Buffett`, `Graham`, `Munger`) mit Council-Aggregation und Munger-Risikoveto.
+- **Risikomanagement, Sektoren & Korrelationen (`risk_manager.py`, `portfolio.py`, `sector_rotation.py`, `correlation_alert.py`)**
+  Kelly-begrenztes Sizing, Drawdown-Limits, kausales **Taleb-Tail-Risk-Gate** (Reduktion über `0.70`, Sperre neuer Einstiege über `0.85`), chronologische freitagsausgerichtete Sektor-Heatmaps sowie Cross-Asset-Korrelationsmatrizen (`20d / 60d / 120d`) mit `mean(|r|)`-Systemstress und Regimewechsel-Alerts.
+- **Policy-Audit & Abgleich (`core/research_audit.py`, `policy_status.py`)**
+  Vergleicht Holdout-Kennzahlen mit realisierten Live-Ergebnissen über Sniper Levels, validierte TA, 1H Universal RL und Session Timing mit 95-%-Wilson-Untergrenzen, Konfluenz-Attribution, Kalibrierungsprüfungen und rollierender 60-Tage-Drift-Quarantäne.
 
 ---
 
 ## Weboberfläche
 
-Starten Sie das FastAPI-Dashboard (ohne TensorFlow-Import beim Start; direkter SQLite-Zugriff mit TTL/mtime-Caching):
+Start des FastAPI-Dashboards (ohne TensorFlow-Import zur Laufzeit; liest vorberechnete SQLite-Tabellen mit TTL/mtime- und SWR-HTML-Caching sowie sofortigem **EN / RU**-Wechsel):
 
 ```bash
 uvicorn webapp:app --host 0.0.0.0 --port 8000
 ```
 
-| Bereich | Routen | Funktion |
+| Bereich | Routen | Zweck |
 | --- | --- | --- |
-| **Live-Signale** | `/`, `/radar`, `/today`, `/asset/{name}` | Signal-Radar, Tagesübersicht, Asset-Detailseite, Charts, erwarteter Payoff, Intraday-Trefferchancen |
-| **Ausführung & Politiken** | `/levels`, `/rl`, `/ta`, `/intraday`, `/sessions` | Sniper-Niveaus, 1H Universal RL (DPG/IQL/Snell), BH-FDR-TA-Scanner, Stundenprotokoll, Session-Split |
-| **Portfolio & Risiko** | `/portfolio`, `/risk`, `/whatif`, `/performance` | Offene Positionen, Diversifikation, Taleb-Watchlist, What-If-Simulator |
-| **Markt & Makro** | `/market`, `/sectors`, `/strength`, `/hybrid`, `/correlations`, `/guru`, `/news` | Marktregime, Marktbreite, Sektorrotation, Relativstärke, Hybrid-Ranking, Value-Overlay |
-| **Diagnose & Forschung** | `/research`, `/models`, `/experience`, `/analyst` | 80-%+-Stack-Audit (Holdout vs. Live), Konfluenz-Matrix, Drift-Quarantäne, Modellstatus, Experimentarchiv |
+| **Live-Signale** | `/`, `/radar`, `/today`, `/asset/{name}` | Signal-Radar mit aktiven Levels, Tagesaktionsblatt (`Entry / Stop / Target + R:R`), Asset-Charts, Intraday-Wahrscheinlichkeiten |
+| **Ausführung & Policies** | `/levels`, `/rl`, `/ta`, `/intraday`, `/sessions` | Sniper-Levels + Live-Abgleich `level_log`, 1H Universal RL (DPG/IQL/Snell), BH-FDR TA-Scanner, Stunden-Faktenjournal, Session Split |
+| **Portfolio & Risiko** | `/portfolio`, `/risk`, `/whatif`, `/performance` | Offene Positionen, Diversifikation & Sektorlast, Taleb-Watchlist, What-If-Simulator, realisierte Trefferquoten |
+| **Querschnitt & Makro** | `/market`, `/sectors`, `/strength`, `/hybrid`, `/correlations`, `/guru`, `/news` | Marktregime, Marktbreite, chronologische Sektor-Heatmap, Relative Stärke, Hybrid Rank, `20d/60d/120d`-Korrelationen & Shifts, Guru Council, paralleler RSS-Digest |
+| **Diagnose & Forschung** | `/research`, `/models`, `/experience` | Live- vs. Holdout-Audit, Konfluenzmatrix, Drift-Quarantäne, Modellstatus, Experimentarchiv |
 
-Alle Ansichten bieten passende JSON-Endpunkte unter `/api/...`, automatische Aktualisierung und Schnellnavigation über `Ctrl/Cmd + K`.
+Alle Ansichten bieten passende JSON-Endpunkte unter `/api/...`, automatische Aktualisierung und schnelle Navigation über `Ctrl/Cmd + K`.
 
 ---
 
 ## Screenshots
 
-**Signal-Radar** — Marktregime, Marktbreite und stärkste aktive Signale:
+**Signal-Radar** — Marktregime, Marktbreite und Signale mit höchster Überzeugung:
 
-![Signal-Radar](assets/screenshot-radar.png)
+![Signal radar](assets/screenshot-radar.png)
 
-**Asset-Detailansicht** — Candlestick-Chart, Modellkonsens, abgestimmte Schwellen und Handelsniveaus:
+**Asset-Detailansicht** — Kerzenchart, Modellkonsens, kalibrierte Schwellenwerte und Handelslevels:
 
-![Asset-Detailansicht](assets/screenshot-asset.png)
+![Per-asset detail](assets/screenshot-asset.png)
 
-**Historische Signale im Kursverlauf** — realisierte BUY-/SELL-Signale direkt im Preisdiagramm:
+**Historische Signale im Kursverlauf** — realisierte BUY- / SELL-Signale auf der Preisreihe:
 
-![Signale im Kurs](assets/screenshot-signals.png)
+![Signals on the price](assets/screenshot-signals.png)
 
 ---
 
@@ -94,8 +94,8 @@ Alle Ansichten bieten passende JSON-Endpunkte unter `/api/...`, automatische Akt
 
 ### Voraussetzungen
 
-- Python `3.10+` (`3.12` empfohlen; TensorFlow-GPU optional für das Training)
-- Windows-Launcher (`run_gtrade.bat`) oder eine beliebige POSIX-Shell
+- Python `3.10+` (`3.12` empfohlen; CUDA-GPU optional für neuronales und RL-Training)
+- Windows-Launcher (`AtratusHub.exe`, `AtratusCli.exe`, `run_gtrade.bat`) oder eine beliebige POSIX-Shell
 
 ### Installation
 
@@ -106,69 +106,70 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-### Täglicher Ablauf
+### Täglichen Workflow ausführen
 
 ```bash
 # 1. Tages-/Wochenkurse, Marktbreite und FINRA-Short-Volumen laden
 python data_engine.py
 
-# 2. Stundenbars (1H) für Intraday, TA und Universal RL aktualisieren
-python intraday_fetch.py
+# 2. 1H-Kerzen nachladen und stündliche RL-Empfehlungen abgleichen
+python intraday_fetch.py --top-up
 
-# 3. Kalibrierte Signale, Handelsniveaus und RL-Konsens berechnen
+# 3. Kalibrierte Signale, Handelslevels und RL-Konsens erzeugen
 python predict.py
 
 # 4. Realisierte Ergebnisse abgleichen und Policy-Audit aktualisieren
 python performance_tracker.py
 python policy_status.py
 
-# 5. Weboberfläche starten
+# 5. Web-Dashboard starten
 uvicorn webapp:app --host 127.0.0.1 --port 8000
 ```
 
-Unter Windows stellt `run_gtrade.bat` ein interaktives Menü für Daten-Updates, Prognosen, Neutraining, Datenbankprüfungen und den WebUI-Start bereit.
+Unter Windows bieten **`AtratusHub.exe`** (Desktop-GUI), **`AtratusCli.exe`** (TUI-Menü) oder `run_gtrade.bat` Ein-Klick-Zugriff auf Datenupdates, Stunden-Top-Ups, Prognosen, Neutraining, Systemprüfungen und das Web-Dashboard. Ein Neubau der Launcher erfolgt über `launcher\build.bat`.
 
 ---
 
-## Tägliche Pipeline und Training
+## Tägliche Pipeline & Training
 
 | Befehl | Aufgabe |
 | --- | --- |
-| `python data_engine.py` | Inkrementelle Kurse von Yahoo Finance, MOEX ISS und Binance + Marktbreite & FINRA |
-| `python intraday_fetch.py` | Inkrementelle 1H-OHLCV-Daten in `intraday.db` |
-| `python predict.py` | Gesamtberechnung, Live-Gate-Filterung, Handelsniveaus und RL-Konsens |
-| `python performance_tracker.py` | Abgleich von `prediction_log`, `level_log`, `recommendation_log` und 1H-RL-Ergebnissen |
-| `python ta_scan.py` / `python ta_scan_hourly.py` | Stage-2-BH-FDR-Prüfung von Mustern, Niveaus und Trendsystemen |
-| `python train_chunked.py` | RAM-schonendes Chunk-Training aller Ensembles mit Champion-Challenger-Gate |
-| `python train_levels.py` | Optimierung und Out-of-Sample-Prüfung der Sniper-ATR-Parameter |
-| `python train_timing.py` | Anpassung und Prüfung der Session- und Einstiegs-Timing-Politiken |
-| `python train_rl.py` | Training der marktübergreifenden DPG-, Double-IQL- und 1H-Snell-Politiken |
-| `python policy_status.py` | Erzeugt `policy_status.json` (Backtest vs. Live + 80-%+-Stack-Audit) |
-| `python backtest.py` | Holdout-Auswertung (PnL, Sharpe, Brier, Alpha) |
-| `python db_check.py` / `python model_health.py` | Schreibgeschützte SQLite-Integritätsprüfung und Modellabdeckung |
-| `python alert_bot.py` / `python scheduler.py` | Stündlicher Telegram-Bot und Hintergrund-Scheduler |
-| `python push_signals.py` | Veröffentlicht Snapshots nach Supabase (Web und Android) |
+| `python data_engine.py` | Inkrementelle Kursupdates (Yahoo Finance, MOEX ISS, Binance) + Marktbreite & FINRA |
+| `python intraday_fetch.py --top-up` | Inkrementelles 1H-OHLCV-Top-Up in `intraday.db` + stündlicher RL-Abgleich (`--reconcile-only` nur Abgleich) |
+| `python predict.py` | Vollständiges Universum-Scoring, Live-Gate-Filterung, Handelslevels und RL-Konsens |
+| `python performance_tracker.py` | Abgleich von `prediction_log`, `level_log`, `recommendation_log` und TA-Ergebnissen |
+| `python ta_scan.py` / `python ta_scan_hourly.py` | Stage-2 BH-FDR-Validierung technischer Muster, Levels und Trends |
+| `python guru_report.py` / `python guru_tracker.py` | Fundamental-Scoring (Lynch, Buffett, Graham, Munger) und 60-Tage-Abgleich |
+| `python train_chunked.py` | RAM-schonendes Chunk-Neutraining mit Champion-Challenger-Gating |
+| `python train_levels.py` | Optimierung und Holdout-Prüfung der Sniper-ATR-Levelparameter |
+| `python train_timing.py` | Kalibrierung und Prüfung der Session-Split- und Timing-Policies |
+| `python train_rl.py` | Training der marktübergreifenden RL-Policies DPG, Double-IQL und 1H Snell |
+| `python policy_status.py` | Erstellt `policy_status.json` (Backtest- vs. Live-Abgleich) |
+| `python backtest.py` | Holdout-Auswertung auf Portfolio- und Asset-Ebene (PnL, Sharpe, Brier, Alpha) |
+| `python db_check.py` / `python model_health.py` | Read-only-Integritätsprüfung für SQLite und Modellabdeckung |
+| `python alert_bot.py` / `python scheduler.py` | Stündlicher Telegram-Signalbot und Hintergrund-Scheduler |
+| `python push_signals.py` | Veröffentlicht aktuelle Snapshots in Supabase (Web und Android-Client) |
 
 ---
 
 ## Konfiguration
 
-- `.env` — lokale Zugangsdaten (Telegram-Bot, optionaler `SOCKS5_PROXY`, Supabase-Schlüssel; siehe `.env.example`, nicht im Repository).
-- `config.py` — Asset-Universum (`FULL_ASSET_MAP`, `ASSET_TYPES`), Datenquellen und Basisschwellen.
-- `adopted_genome.json` — aktive Feature-/Hyperparameter-Konfiguration (geladen über `core/adopted.py`).
-- `levels_policy.json` — aktive Sniper-Parameter und Liste qualifizierter Instrumente.
-- `auto_trader_config.json` — Einstellungen für die Paper-Trading-Simulation.
+- `.env` — lokale Zugangsdaten (Telegram-Token/Chat-ID, optional `SOCKS5_PROXY`, Supabase-Zugangsdaten; siehe `.env.example`, nicht versioniert).
+- `config.py` — Asset-Universum (`FULL_ASSET_MAP`, `ASSET_TYPES`, `SECTOR_MAP`), Datenquellen und Basisschwellen.
+- `adopted_genome.json` — aktive Feature- und Hyperparameter-Overrides (`core/adopted.py`).
+- `levels_policy.json` — aktive Sniper-Levelparameter und qualifizierte Assets.
+- `auto_trader_config.json` — Parameter für Paper-Trading-Simulationen.
 
-Wichtige Umgebungsvariablen:
+Häufige Umgebungsvariablen:
 
 | Variable | Beschreibung |
 | --- | --- |
-| `GTRADE_ASSETS=BTC,ETH,NVDA` | Training oder Prognose auf ausgewählte Ticker beschränken |
+| `GTRADE_ASSETS=BTC,ETH,NVDA` | Training oder Scoring auf eine Teilmenge von Tickern beschränken |
 | `GTRADE_WORKERS` / `GTRADE_MAX_FOLDS` | Anzahl paralleler Worker und Walk-Forward-Fold-Limit |
-| `GTRADE_ADAPTIVE_NETS=1` | Netzgröße an die Historienlänge je Instrument anpassen |
-| `GTRADE_FORCE_PROMOTE=1` | Champion-Übernahme nach Feature-Änderungen erzwingen |
-| `GTRADE_TIMING_POLICY=1` | Timing-Overlay aktivieren (`GTRADE_TIMING_STAGE=a|b|shadow`) |
-| `GTRADE_LEVELS_OBJECTIVE` | Zielgröße der Niveau-Optimierung (`sniper80`, `equity`, `rate`) |
+| `GTRADE_ADAPTIVE_NETS=1` | Neuronale Kapazität an die Historienlänge je Asset anpassen |
+| `GTRADE_FORCE_PROMOTE=1` | Champion-Beförderung nach Feature-Änderungen erzwingen |
+| `GTRADE_TIMING_POLICY=1` | Timing-Policy-Overlay aktivieren (`GTRADE_TIMING_STAGE=a|b|shadow`) |
+| `GTRADE_LEVELS_OBJECTIVE` | Optimierungsziel für Levels (`sniper80`, `equity`, `rate`) |
 | `SOCKS5_PROXY` / `GTRADE_PROXY_MODE` | Optionales Proxy-Routing (`auto`, `on`, `off`) mit direktem Fallback |
 
 ---
@@ -176,37 +177,40 @@ Wichtige Umgebungsvariablen:
 ## Projektstruktur
 
 ```text
-data_engine.py          Tages-/Wochenkurse (Yahoo, MOEX, Binance) -> market.db
-intraday_fetch.py       Stundenbars (1H) -> intraday.db
-predict.py              Vollständige Inferenz, Live-Gating und Signalprotokollierung
-performance_tracker.py  Live-Abgleich für Tages-, Niveau-, TA- und 1H-RL-Protokolle
-policy_status.py        CLI-Audit Backtest vs. Live & 80-%+-Stack
-webapp.py               FastAPI-Dashboard und JSON-API
-train_hybrid.py         Ensemble-Trainer pro Instrument (CatBoost + LSTM + Transformer + TCN)
-train_chunked.py        RAM-schonendes Multi-Prozess-Chunk-Training
-train_levels.py         Sniper-Niveau-Optimierer und Out-of-Sample-Gate
-train_timing.py         Session- und Timing-Policy-Trainer
+data_engine.py          Tages-/Wochenkurs-Import (Yahoo, MOEX, Binance) -> market.db
+intraday_fetch.py       1H-Kerzen-Import & stündlicher RL-Abgleich -> intraday.db
+predict.py              Volluniversum-Inferenz, Live-Gating und Signallogging
+performance_tracker.py  Live-Abgleich über Tages-, Level-, TA- und 1H-Logs
+policy_status.py        CLI für Backtest- vs. Live-Policy-Audit
+webapp.py               FastAPI-Dashboard und JSON-API (EN/RU)
+train_hybrid.py         Asset-Ensemble-Trainer (CatBoost + LSTM + Transformer + TCN)
+train_chunked.py        RAM-schonender Multiprozess-Chunk-Runner
+train_levels.py         Sniper-Level-Optimierer und Holdout-Gate
+train_timing.py         Session- und Entry-Timing-Policy-Fitter
 train_rl.py             Universal-RL-Trainer (DPG, IQL, 1H Snell)
-ta_scan.py              Täglicher Stage-2-BH-FDR-TA-Scanner
+ta_scan.py              Täglicher Stage-2 BH-FDR-TA-Scanner
 ta_scan_hourly.py       Stündlicher TA-Scanner
 backtest.py             Holdout-Bewertung (PnL, Sharpe, Drawdown, Brier, Alpha)
 risk_manager.py         Kelly-Sizing, Verlustlimits und Taleb-Tail-Risk-Gate
-portfolio.py            Portfolioanalytik, Sektor-Exposure und Korrelationen
-guru_report.py          Fundamentale Value-Bewertung (Lynch, Buffett, Graham, Munger)
+portfolio.py            Portfolioanalytik und Sektorbelastung
+sector_rotation.py      Freitagsausgerichtete Wochenrenditen & Sektor-Momentum
+correlation_alert.py    Cross-Asset-Korrelationsmatrix, Stressindex und Shift-Alerts
+guru_report.py          Fundamental-Scoring (Lynch, Buffett, Graham, Munger)
+guru_tracker.py         60-Tage-Track-Record & Kalibrierung des Guru Council
 alert_bot.py            Stündliche Telegram-Benachrichtigungen
-push_signals.py         Supabase-Snapshot-Export (Web + Android-APK)
-scheduler.py            Hintergrundplaner für Daten, Prognose und Checks
+push_signals.py         Supabase-Snapshot-Publisher (Web + Android APK)
+scheduler.py            Hintergrund-Scheduler für Daten, Prognosen und Checks
 run_gtrade.bat          Interaktiver Windows-Launcher
-core/                   Gemeinsame Quant-Bibliothek (features, ensemble, levels, ta, research_audit, dashboard, ...)
-templates/              Jinja2-Vorlagen der Weboberfläche
-launcher/               Build-Dateien des Windows-Desktop-Launchers
-supabase/               SQL-Schema für Web-/Mobil-Synchronisation
-tests/                  Pytest-Unit- und Integrationstests
+core/                   Gemeinsame Quant-Bibliothek (features, session_split, levels, ta, dashboard, ...)
+templates/              Jinja2-Vorlagen für die FastAPI-Weboberfläche
+launcher/               Quellcode der nativen Windows-Launcher (AtratusHub.exe, AtratusCli.exe)
+supabase/               SQL-Schema für Web-/Mobile-Synchronisation
+tests/                  Pytest-Unit- und Integrationstestsuite
 ```
 
 ---
 
-## Tests und Qualität
+## Tests & Codequalität
 
 ```bash
 ruff check .
@@ -215,8 +219,8 @@ pytest -q
 
 ---
 
-## Lizenz und Haftungsausschluss
+## Lizenz & Haftungsausschluss
 
-Lizenziert unter der **PolyForm Noncommercial License 1.0.0** — frei nutzbar, veränderbar und teilbar für nichtkommerzielle Zwecke (privat, Forschung, Lehre, gemeinnützige Organisationen). Kommerzielle Nutzung erfordert eine gesonderte Lizenz. Siehe [`LICENSE`](LICENSE).
+Lizenziert unter der **PolyForm Noncommercial License 1.0.0** — frei nutzbar, veränderbar und teilbar für nichtkommerzielle Zwecke (Privatgebrauch, Forschung, Bildung, gemeinnützige Organisationen). Für kommerzielle Nutzung ist eine separate Lizenz erforderlich. Siehe [`LICENSE`](LICENSE).
 
-Atratus wird **ausschließlich zu Forschungs- und Bildungszwecken** bereitgestellt. Nichts in diesem Repository stellt eine Anlage-, Finanz-, Rechts- oder Steuerberatung oder eine Aufforderung zum Kauf oder Verkauf von Finanzinstrumenten dar. Historische oder simulierte Ergebnisse sind keine Garantie für zukünftige Erträge. Die Software wird ohne jegliche Gewährleistung bereitgestellt; jede Entscheidung auf Basis der Ausgaben erfolgt in eigener Verantwortung.
+Atratus wird **ausschließlich zu Forschungs- und Bildungszwecken** bereitgestellt. Nichts in diesem Repository stellt eine Anlage-, Finanz-, Rechts- oder Steuerberatung oder eine Aufforderung zum Kauf oder Verkauf von Finanzinstrumenten dar. Historische oder simulierte Ergebnisse garantieren keine zukünftigen Resultate. Die Software wird „wie besehen“ ohne jegliche Gewährleistung bereitgestellt; Sie tragen die volle Verantwortung für sämtliche Entscheidungen auf Grundlage ihrer Ausgaben.
