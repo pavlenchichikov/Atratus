@@ -7,8 +7,12 @@
   Green is inflow, red is outflow. Best and worst asset in each sector over the period.</p>
 
 <section class="panel fade">
-  <div class="panel-head"><h2>Heatmap: sector by week</h2></div>
-  <div id="sector-heatmap" style="width:100%;height:360px"></div>
+  <div class="panel-head">
+    <h2>Heatmap: sector by week</h2>
+    <span class="dim">Chronological Friday-aligned weekly returns &middot; colour clipped at &plusmn;{{ heatmap.colorMax or heatmap.max }}%</span>
+  </div>
+  {% set hm_h = [380, ((heatmap.yLabels | length) * 28 + 96)] | max %}
+  <div id="sector-heatmap" style="width:100%;height:{{ hm_h }}px"></div>
 </section>
 
 <section class="panel fade">

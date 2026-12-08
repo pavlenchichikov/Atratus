@@ -30,9 +30,17 @@ engine = create_engine(f"sqlite:///{DB_PATH}")
 # rather than a reading. Extended 2026-08-31 because the sixteen it held predate
 # the map's growth and covered no rates and no credit at all, so the two things
 # that move first in a risk-off were the two the picture could not show.
-KEY_ASSETS = ["BTC", "ETH", "SP500", "NASDAQ", "GOLD", "OIL", "VIX", "DXY",
-              "SBER", "IMOEX", "NVDA", "TSLA", "EURUSD", "JPM", "XOM", "ESTOXX50",
-              "TNX", "TLT", "HYG", "COPPER", "USDJPY", "HANGSENG"]
+# Grouped by asset class so the correlation heatmap reads in clear visual blocks:
+# Equities -> Russia -> Rates/Credit -> FX -> Commodities -> Crypto -> Volatility.
+KEY_ASSETS = [
+    "SP500", "NASDAQ", "NVDA", "TSLA", "JPM", "XOM", "ESTOXX50", "HANGSENG",
+    "IMOEX", "SBER",
+    "TNX", "TLT", "HYG",
+    "DXY", "EURUSD", "USDJPY",
+    "GOLD", "OIL", "COPPER",
+    "BTC", "ETH",
+    "VIX",
+]
 
 KEY_PAIRS = [
     ("BTC", "ETH"), ("BTC", "SP500"), ("BTC", "GOLD"),
@@ -85,10 +93,17 @@ def _load_returns(assets, days=120):
     return pd.DataFrame(returns).dropna(how="all")
 
 
+def _weekday_returns(ret_df: pd.DataFrame) -> pd.DataFrame:
+    """Filter to Mon-Fri trading days so 7-day crypto bars do not truncate equity windows."""
+    if ret_df.empty:
+        return ret_df
+    return ret_df[ret_df.index.dayofweek < 5]
+
+
 def get_correlation_alerts(threshold=ALERT_THRESHOLD):
     """Finds pairs with a large change in correlation (short vs long window)."""
     all_assets = list({a for p in KEY_PAIRS for a in p})
-    ret_df = _load_returns(all_assets)
+    ret_df = _weekday_returns(_load_returns(all_assets, days=150))
     if ret_df.empty:
         return []
 
@@ -96,10 +111,12 @@ def get_correlation_alerts(threshold=ALERT_THRESHOLD):
     for a1, a2 in KEY_PAIRS:
         if a1 not in ret_df.columns or a2 not in ret_df.columns:
             continue
-        s1, s2 = ret_df[a1], ret_df[a2]
+        pair_df = ret_df[[a1, a2]].dropna()
+        if len(pair_df) < SHORT_WINDOW:
+            continue
 
-        corr_short = s1.tail(SHORT_WINDOW).corr(s2.tail(SHORT_WINDOW))
-        corr_long = s1.tail(LONG_WINDOW).corr(s2.tail(LONG_WINDOW))
+        corr_short = pair_df[a1].tail(SHORT_WINDOW).corr(pair_df[a2].tail(SHORT_WINDOW))
+        corr_long = pair_df[a1].tail(LONG_WINDOW).corr(pair_df[a2].tail(LONG_WINDOW))
 
         if pd.isna(corr_short) or pd.isna(corr_long):
             continue
@@ -122,39 +139,53 @@ def get_correlation_alerts(threshold=ALERT_THRESHOLD):
     return alerts
 
 
-def get_stress_indicator():
-    """Average pairwise correlation - a market-stress indicator."""
-    ret_df = _load_returns(KEY_ASSETS)
-    if ret_df.shape[1] < 3:
-        return {"avg_corr": 0, "label": "N/A", "min_corr": 0, "max_corr": 0}
+def get_stress_indicator(window=SHORT_WINDOW):
+    """Average absolute pairwise correlation - a market-stress indicator.
 
-    corr = ret_df.tail(SHORT_WINDOW).corr()
+    Uses mean(|r|) so strong inverse hedges (VIX vs SP500, DXY vs EURUSD, TNX vs TLT)
+    measure tight cross-asset coupling rather than cancelling out positive correlations.
+    """
+    days = max(120, int(window * 1.8) + 30)
+    ret_df = _weekday_returns(_load_returns(KEY_ASSETS, days=days))
+    if ret_df.shape[1] < 3:
+        return {"avg_corr": 0, "avg_signed": 0, "label": "N/A", "min_corr": 0, "max_corr": 0}
+
+    corr = ret_df.tail(window).corr(min_periods=max(10, window // 2))
     # Upper triangle, excluding the diagonal
     mask = np.triu(np.ones(corr.shape, dtype=bool), k=1)
     vals = corr.where(mask).stack().values
 
-    avg = float(np.nanmean(vals))
+    avg_abs = float(np.nanmean(np.abs(vals)))
+    avg_signed = float(np.nanmean(vals))
     mn = float(np.nanmin(vals))
     mx = float(np.nanmax(vals))
 
-    if avg > 0.6:
+    if avg_abs > 0.55:
         label = "HIGH (crisis-like)"
-    elif avg > 0.4:
+    elif avg_abs > 0.40:
         label = "ELEVATED"
-    elif avg > 0.2:
+    elif avg_abs > 0.25:
         label = "NORMAL"
     else:
         label = "LOW (dispersed)"
 
-    return {"avg_corr": avg, "label": label, "min_corr": mn, "max_corr": mx}
+    return {
+        "avg_corr": avg_abs,
+        "avg_signed": avg_signed,
+        "label": label,
+        "min_corr": mn,
+        "max_corr": mx,
+    }
 
 
-def get_key_pairs_matrix():
-    """Correlation matrix for key assets."""
-    ret_df = _load_returns(KEY_ASSETS)
+def get_key_pairs_matrix(window=SHORT_WINDOW):
+    """Correlation matrix for key assets over `window` trading days."""
+    days = max(120, int(window * 1.8) + 30)
+    ret_df = _weekday_returns(_load_returns(KEY_ASSETS, days=days))
     if ret_df.shape[1] < 2:
         return pd.DataFrame()
-    return ret_df.tail(SHORT_WINDOW).corr().round(2)
+    ordered = [a for a in KEY_ASSETS if a in ret_df.columns]
+    return ret_df[ordered].tail(window).corr(min_periods=max(10, window // 2)).round(2)
 
 
 def get_sector_correlations():

@@ -990,19 +990,22 @@ def rel_strength(db_path=None):
 def sector_heatmap(weeks=8, db_path=None):
     """Sector-by-week return matrix shaped for an ECharts heatmap.
 
-    Returns {xLabels, yLabels, data: [[x, y, value], ...], min, max} with a
-    symmetric colour range around zero. Values are weekly returns in percent.
+    Returns {xLabels, yLabels, data: [[x, y, value], ...], min, max, colorMin, colorMax, unit}
+    with a symmetric full range (min/max) and outlier-resistant colour range (colorMin/colorMax)
+    so extreme Volatility swings do not flatten equity/bond sector contrast.
     Persisted to disk cache keyed on market.db modification time for instant startup.
     """
-    empty = {"xLabels": [], "yLabels": [], "data": [], "min": -1, "max": 1}
+    empty = {"xLabels": [], "yLabels": [], "data": [], "min": -1, "max": 1,
+             "colorMin": -1, "colorMax": 1, "unit": "%"}
     from core import track_record
     path = db_path or track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), f"_sector_heatmap_{weeks}_cache.json")
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), f"_sector_heatmap_v2_{weeks}_cache.json")
     cached = _load_disk_cache(cache_file, path)
     if cached is not None:
         return cached
 
     try:
+        import numpy as np
         import pandas as pd
 
         import sector_rotation as sr
@@ -1012,6 +1015,7 @@ def sector_heatmap(weeks=8, db_path=None):
         week_cols = [c for c in df.columns if c != "Sector"]
         sectors = df["Sector"].tolist()
         data = []
+        abs_vals = []
         vmax = 1.0
         for si in range(len(df)):
             for xi, col in enumerate(week_cols):
@@ -1019,9 +1023,23 @@ def sector_heatmap(weeks=8, db_path=None):
                 if not pd.isna(v):
                     fv = round(float(v), 2)
                     data.append([xi, si, fv])
-                    vmax = max(vmax, abs(fv))
-        res = {"xLabels": week_cols, "yLabels": sectors, "data": data,
-               "min": round(-vmax, 2), "max": round(vmax, 2)}
+                    av = abs(fv)
+                    abs_vals.append(av)
+                    vmax = max(vmax, av)
+        if len(abs_vals) >= 16:
+            cmax = float(np.clip(np.percentile(abs_vals, 90), 2.5, 8.0))
+        else:
+            cmax = vmax
+        res = {
+            "xLabels": week_cols,
+            "yLabels": sectors,
+            "data": data,
+            "min": round(-vmax, 2),
+            "max": round(vmax, 2),
+            "colorMin": round(-cmax, 2),
+            "colorMax": round(cmax, 2),
+            "unit": "%",
+        }
     except Exception:
         res = empty
     _save_disk_cache(cache_file, path, res)
@@ -1029,33 +1047,34 @@ def sector_heatmap(weeks=8, db_path=None):
 
 
 @ttl_cache(600, stale_ok=True)
-def correlation_stress():
-    """Market stress from average pairwise correlation, with a gauge score.
+def correlation_stress(window=20):
+    """Market stress from average absolute pairwise correlation, with a gauge score.
 
-    High average correlation = everything moving together = systemic stress (red);
+    High average |correlation| = everything tightly coupled = systemic stress (red);
     low = dispersed = healthy (green), so the gauge colour is inverted relative to
     the bull/bear gauge.
     """
     try:
         import correlation_alert as ca
-        s = ca.get_stress_indicator()
+        s = ca.get_stress_indicator() if window == 20 else ca.get_stress_indicator(window=window)
         avg = s.get("avg_corr") or 0.0
         score = round(max(0.0, min(1.0, avg)) * 100)
-        zone = "g-bad" if score >= 60 else "g-warn" if score >= 35 else ""
-        return {**s, "score": score, "zone": zone}
+        zone = "g-bad" if score >= 55 else "g-warn" if score >= 38 else ""
+        return {**s, "score": score, "zone": zone, "window": window}
     except Exception:
-        return {"avg_corr": None, "label": "no data", "score": 0, "zone": ""}
+        return {"avg_corr": None, "avg_signed": None, "label": "no data",
+                "score": 0, "zone": "", "window": window}
 
 
 @ttl_cache(600, stale_ok=True)
-def correlation_heatmap():
+def correlation_heatmap(window=20):
     """Key-pairs correlation matrix shaped for an ECharts heatmap (range -1..1)."""
-    empty = {"xLabels": [], "yLabels": [], "data": [], "min": -1, "max": 1}
+    empty = {"xLabels": [], "yLabels": [], "data": [], "min": -1, "max": 1, "isCorr": True}
     try:
         import pandas as pd
 
         import correlation_alert as ca
-        df = ca.get_key_pairs_matrix()
+        df = ca.get_key_pairs_matrix() if window == 20 else ca.get_key_pairs_matrix(window=window)
         if df is None or df.empty:
             return empty
         labels = list(df.columns)
@@ -1065,9 +1084,27 @@ def correlation_heatmap():
                 v = df.iloc[yi, xi]
                 if not pd.isna(v):
                     data.append([xi, yi, round(float(v), 2)])
-        return {"xLabels": labels, "yLabels": labels, "data": data, "min": -1, "max": 1}
+        return {
+            "xLabels": labels,
+            "yLabels": labels,
+            "data": data,
+            "min": -1,
+            "max": 1,
+            "isCorr": True,
+            "window": window,
+        }
     except Exception:
         return empty
+
+
+@ttl_cache(600, stale_ok=True)
+def correlation_alerts():
+    """Key-pair correlation shifts (20d vs 60d): CONVERGING / DIVERGING / STABLE."""
+    try:
+        import correlation_alert as ca
+        return ca.get_correlation_alerts() or []
+    except Exception:
+        return []
 
 
 def current_model_version():

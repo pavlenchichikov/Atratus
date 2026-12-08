@@ -51,27 +51,115 @@ function gtLine(id, series) {
 }
 
 function gtHeatmap(id, p) {
-  // p: {xLabels, yLabels, data: [[x, y, value], ...], min, max}
+  // p: {xLabels, yLabels, data: [[x, y, value], ...], min, max, colorMin?, colorMax?, unit?, isCorr?}
   var el = document.getElementById(id);
   if (!el || typeof echarts === "undefined") return;
   var chart = echarts.init(el);
+  var isCorr = !!p.isCorr;
+  var unit = p.unit || "";
+  var cMin = (p.colorMin !== undefined && p.colorMin !== null) ? p.colorMin : p.min;
+  var cMax = (p.colorMax !== undefined && p.colorMax !== null) ? p.colorMax : p.max;
+  var nRows = (p.yLabels && p.yLabels.length) || 1;
+  var nCols = (p.xLabels && p.xLabels.length) || 1;
+
+  // Keep original values for tooltips; style diagonal neutrally on correlation matrices
+  var seriesData = (p.data || []).map(function (pt) {
+    var x = pt[0], y = pt[1], v = pt[2];
+    if (isCorr && x === y) {
+      return {
+        value: [x, y, v],
+        itemStyle: { color: "#192130" },
+        label: { color: "#4e5d75" }
+      };
+    }
+    return [x, y, v];
+  });
+
+  var labelSize = isCorr ? (nCols > 18 ? 9 : 10) : 10;
+
   chart.setOption({
-    tooltip: { position: "top" },
-    grid: { left: 96, right: 16, top: 12, bottom: 78 },
-    xAxis: { type: "category", data: p.xLabels, splitArea: { show: true },
-      axisLabel: { rotate: 45, fontSize: 10 } },
-    yAxis: { type: "category", data: p.yLabels, splitArea: { show: true },
-      axisLabel: { fontSize: 10 } },
+    tooltip: {
+      position: "top",
+      backgroundColor: "#141a24",
+      borderColor: "#283346",
+      textStyle: { color: "#e6ecf5", fontSize: 12 },
+      formatter: function (params) {
+        var val = params.value;
+        var xLbl = (p.xLabels && p.xLabels[val[0]]) || "";
+        var yLbl = (p.yLabels && p.yLabels[val[1]]) || "";
+        var num = Number(val[2]);
+        var sign = num > 0 ? "+" : "";
+        var sep = isCorr ? " &times; " : " &middot; ";
+        return "<b>" + yLbl + sep + xLbl + "</b><br/>" + sign + num.toFixed(2) + unit;
+      }
+    },
+    grid: {
+      left: isCorr ? 78 : 132,
+      right: 16,
+      top: 12,
+      bottom: isCorr ? 84 : 58
+    },
+    xAxis: {
+      type: "category",
+      data: p.xLabels,
+      splitArea: { show: false },
+      axisLine: { lineStyle: { color: "#283346" } },
+      axisLabel: {
+        rotate: isCorr ? 45 : 0,
+        fontSize: isCorr ? 10 : 11,
+        color: "#9aa8be",
+        interval: 0
+      }
+    },
+    yAxis: {
+      type: "category",
+      data: p.yLabels,
+      inverse: isCorr,
+      splitArea: { show: false },
+      axisLine: { lineStyle: { color: "#283346" } },
+      axisLabel: {
+        fontSize: isCorr ? 10 : 11,
+        color: "#cfd8e6",
+        interval: 0
+      }
+    },
     visualMap: {
-      min: p.min, max: p.max, calculable: true, orient: "horizontal",
-      left: "center", bottom: 4,
-      inRange: { color: ["#e25c5c", "#141a24", "#34b873"] },
+      min: cMin,
+      max: cMax,
+      calculable: true,
+      orient: "horizontal",
+      left: "center",
+      bottom: 4,
+      textStyle: { color: "#9aa8be", fontSize: 10 },
+      inRange: { color: ["#c93b42", "#5c232b", "#141a24", "#1b4d38", "#2eb872"] }
     },
     series: [{
-      type: "heatmap", data: p.data,
-      label: { show: false },
-      emphasis: { itemStyle: { borderColor: "#e3a23a", borderWidth: 1 } },
-    }],
+      type: "heatmap",
+      data: seriesData,
+      itemStyle: {
+        borderColor: "rgba(11, 15, 23, 0.75)",
+        borderWidth: 1
+      },
+      label: {
+        show: nRows <= 26 && nCols <= 26,
+        fontSize: labelSize,
+        color: "#eef3fb",
+        formatter: function (params) {
+          var val = params.value;
+          if (isCorr && val[0] === val[1]) return "—";
+          var num = Number(val[2]);
+          if (isNaN(num)) return "";
+          if (isCorr) {
+            if (Math.abs(num) < 0.05) return "0";
+            return (num > 0 ? "" : "-") + Math.abs(num).toFixed(2).replace(/^0/, "");
+          }
+          return (num > 0 ? "+" : "") + num.toFixed(1) + "%";
+        }
+      },
+      emphasis: {
+        itemStyle: { borderColor: "#e3a23a", borderWidth: 1.5 }
+      }
+    }]
   });
   window.addEventListener("resize", function () { chart.resize(); });
 }

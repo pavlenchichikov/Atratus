@@ -2641,10 +2641,15 @@ def api_confluence():
 
 
 @app.get("/correlations", response_class=HTMLResponse)
-def correlations_page(request: Request):
+def correlations_page(request: Request, window: int = 20):
+    win = window if window in (20, 60, 120) else 20
+    stress = dashboard.correlation_stress() if win == 20 else dashboard.correlation_stress(window=win)
+    heatmap = dashboard.correlation_heatmap() if win == 20 else dashboard.correlation_heatmap(window=win)
     return templates.TemplateResponse(request, "correlations.html", {
-        "stress": dashboard.correlation_stress(),
-        "heatmap": dashboard.correlation_heatmap(),
+        "stress": stress,
+        "heatmap": heatmap,
+        "alerts": dashboard.correlation_alerts(),
+        "window": win,
     })
 
 
@@ -2725,9 +2730,16 @@ def api_sectors():
 
 
 @app.get("/api/correlations")
-def api_correlations():
-    return {"stress": dashboard.correlation_stress(),
-            "heatmap": dashboard.correlation_heatmap()}
+def api_correlations(window: int = 20):
+    win = window if window in (20, 60, 120) else 20
+    stress = dashboard.correlation_stress() if win == 20 else dashboard.correlation_stress(window=win)
+    heatmap = dashboard.correlation_heatmap() if win == 20 else dashboard.correlation_heatmap(window=win)
+    return {
+        "stress": stress,
+        "heatmap": heatmap,
+        "alerts": dashboard.correlation_alerts(),
+        "window": win,
+    }
 
 
 @app.get("/api/performance")
