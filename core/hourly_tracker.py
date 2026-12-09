@@ -94,9 +94,8 @@ def _normalize_iso_ts(ts_str):
 
 def record_live_hourly_recommendations(recs=None, db_path=None):
     """Capture current hourly recommendations from `build_live_rl_recommendations()`."""
-    from core import rl_recommendations as rlr
-
     if recs is None:
+        from core import rl_recommendations as rlr
         recs = rlr.build_live_rl_recommendations(db_path=db_path)
     if not recs:
         return 0

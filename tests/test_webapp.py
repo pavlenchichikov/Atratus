@@ -2429,3 +2429,30 @@ def test_radar_shows_ordinary_session_split_accuracy_alongside_strong(client, mo
     assert "B 60.0% / S 62.2%" in r.text
     assert "26/40" in r.text and "4/4" in r.text
 
+
+def test_api_intraday_reconcile_reuses_cached_rl_recommendations(client, monkeypatch):
+    """POST /api/intraday/reconcile passes cached RL recommendations to avoid full recomputation."""
+    from core import dashboard, hourly_tracker
+
+    sentinel_recs = {"BTC": {"intraday": {"decision": "WAIT PULLBACK", "last_ts": "2026-12-09T05:00:00+00:00"}}}
+    seen = {}
+
+    monkeypatch.setattr(dashboard, "rl_recommendations", lambda db_path=None: sentinel_recs)
+    monkeypatch.setattr(hourly_tracker, "reconcile_hourly_outcomes", lambda **kw: 3)
+
+    def _fake_record(recs=None, db_path=None):
+        seen["recs"] = recs
+        return 2
+
+    monkeypatch.setattr(hourly_tracker, "record_live_hourly_recommendations", _fake_record)
+    monkeypatch.setattr(dashboard, "hourly_performance", lambda **kw: {"hit_rate": 75.0, "evaluated": 20})
+
+    r = client.post("/api/intraday/reconcile")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "ok"
+    assert body["reconciled"] == 3
+    assert body["recorded"] == 2
+    assert seen["recs"] is sentinel_recs
+
+

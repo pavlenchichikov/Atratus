@@ -1626,8 +1626,12 @@ def api_intraday_recommendations(cat: str = "all", outcome: str = "all", asset: 
 def api_intraday_reconcile():
     """Immediately reconcile pending hourly recommendations with latest closed 1h bars."""
     from core import hourly_tracker
+    try:
+        recs = dashboard.rl_recommendations()
+    except Exception:
+        recs = None
     reconciled = hourly_tracker.reconcile_hourly_outcomes()
-    recorded = hourly_tracker.record_live_hourly_recommendations()
+    recorded = hourly_tracker.record_live_hourly_recommendations(recs=recs)
     try:
         dashboard.hourly_performance.clear()
         dashboard.hourly_recommendations.clear()
