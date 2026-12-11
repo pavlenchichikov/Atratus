@@ -61,3 +61,34 @@ def test_group_vol_context_attaches_same_day_cross_sectional_state():
     assert panel["grp_d5"].notna().all() and panel["rel_d5"].notna().all()
     assert abs(panel["rel_d5"].sum()) < 1e-9
 
+
+def test_predict_probs_natural_prior_bypasses_group_calibration(tmp_path, monkeypatch):
+    import pickle
+
+    import lightgbm as lgb
+
+    rng = np.random.default_rng(7)
+    n = 120
+    X = pd.DataFrame(rng.normal(size=(n, len(vr.FEATS))), columns=vr.FEATS)
+    y = (X["d5"] > 0).astype(int)
+    z = np.clip(X["d5"].to_numpy(), -2.0, 2.0)
+
+    m_lgb = lgb.LGBMClassifier(n_estimators=10, verbose=-1, random_state=0).fit(X, y)
+    from catboost import CatBoostClassifier
+    m_cb = CatBoostClassifier(iterations=15, depth=3, verbose=0, random_seed=1, allow_writing_files=False).fit(X, y)
+    m_hub = lgb.LGBMRegressor(objective="huber", n_estimators=10, verbose=-1, random_state=2).fit(X, z)
+
+    monkeypatch.setattr(vr, "MODEL_DIR", str(tmp_path))
+    (tmp_path / "lgb.txt").write_text(m_lgb.booster_.model_to_string(), encoding="utf-8")
+    (tmp_path / "hub.txt").write_text(m_hub.booster_.model_to_string(), encoding="utf-8")
+    with open(tmp_path / "cb.pkl", "wb") as fh:
+        pickle.dump(m_cb, fh)
+
+    monkeypatch.setattr(vr, "_apply_group_calibration", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should bypass")))
+    meta = {"features": vr.FEATS, "has_cb": True, "has_hub": True, "base_rate": 0.40, "natural_prior": True}
+    X_in = X.assign(grp="US")
+    probs = vr._predict_probs(X_in, meta)
+    assert probs.shape == (n,)
+    assert np.all((probs >= 0.0) & (probs <= 1.0))
+    assert probs[X["d5"] > 0.5].mean() > probs[X["d5"] < -0.5].mean()
+

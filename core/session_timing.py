@@ -134,6 +134,7 @@ def step(today, db_path=None, log=print):
                 z_map = dict(zip(part.asset, part.z))
             else:
                 z_map = dict(zip(part.asset, ss._cs_z(part.prob.to_numpy(dtype=float))))
+            mkt_cands = []
             for r in part.itertuples():
                 if r.asset not in C or day not in C.index:
                     continue
@@ -141,6 +142,7 @@ def step(today, db_path=None, log=print):
                 prev = con.execute(f"SELECT date, state FROM {TABLE} WHERE asset = ? AND date < ? ORDER BY date DESC "
                                    "LIMIT 1", (r.asset, day)).fetchone()
                 st = dict(tp.FRESH_STATE) if prev is None else json.loads(prev[1])
+                prev_pos = int(st["pos"])
                 if prev is not None and st["pos"] and prev[0] in c.index:
                     ret = float(c.iloc[-1] / c.loc[prev[0]] - 1)
                     st["seg_ret"] += st["pos"] * ret
@@ -182,7 +184,36 @@ def step(today, db_path=None, log=print):
                                                   mkt_above_ma50=mkt_a50_now, mkt_above_ma200=mkt_a200_now,
                                                   mkt_breadth50=br50_now)
                 label = ("ENTER:%+d" % st2["pos"]) if act == "ENTER" else act
-                out.append((day, market, r.asset, float(r.prob), label, reason, int(st2["pos"]), json.dumps(st2), stamp))
+                mkt_cands.append({
+                    "asset": r.asset, "prob": float(r.prob), "act": act,
+                    "label": label, "reason": reason, "st2": st2,
+                    "prev_pos": prev_pos, "z_edge": z_edge,
+                })
+            max_open = int(pol.params.get("max_open_per_side") or 0)
+            if max_open > 0 and mkt_cands:
+                held_longs = sum(1 for c in mkt_cands if c["prev_pos"] == 1 and c["st2"]["pos"] == 1)
+                held_shorts = sum(1 for c in mkt_cands if c["prev_pos"] == -1 and c["st2"]["pos"] == -1)
+                new_longs = sorted(
+                    [c for c in mkt_cands if c["prev_pos"] <= 0 and c["st2"]["pos"] == 1 and c["act"] == "ENTER"],
+                    key=lambda c: c["z_edge"], reverse=True,
+                )
+                for idx_c, c in enumerate(new_longs):
+                    if idx_c >= max(0, max_open - held_longs):
+                        c["label"] = "STAY_OUT"
+                        c["reason"] = "max_open"
+                        c["st2"] = dict(tp.FRESH_STATE)
+                new_shorts = sorted(
+                    [c for c in mkt_cands if c["prev_pos"] >= 0 and c["st2"]["pos"] == -1 and c["act"] == "ENTER"],
+                    key=lambda c: c["z_edge"],
+                )
+                for idx_c, c in enumerate(new_shorts):
+                    if idx_c >= max(0, max_open - held_shorts):
+                        c["label"] = "STAY_OUT"
+                        c["reason"] = "max_open"
+                        c["st2"] = dict(tp.FRESH_STATE)
+            for c in mkt_cands:
+                out.append((day, market, c["asset"], c["prob"], c["label"], c["reason"],
+                            int(c["st2"]["pos"]), json.dumps(c["st2"]), stamp))
         con.executemany(f"INSERT OR IGNORE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?,?)", out)
         con.commit()
     if log and out:

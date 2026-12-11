@@ -486,4 +486,113 @@ def test_ordinary_rules_support_vol_and_z_filters(tmp_path, monkeypatch):
     assert sides[7] == "BUY" and sides[9] == "SELL" and sides[10] == "WAIT"
 
 
+def test_rebuild_log_since_date_preserves_frozen_history(tmp_path, monkeypatch):
+    import json
+
+    db = str(tmp_path / "m.db")
+    monkeypatch.setattr(ss, "MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr(ss, "_meta", lambda: None)
+    (tmp_path / "research_config.json").write_text(
+        json.dumps({"rule_overrides": {"EU:day:BUY": {"enabled": False}}}),
+        encoding="utf-8",
+    )
+    with sqlite3.connect(db) as con:
+        ss._ensure(con)
+        con.executemany(
+            f"INSERT INTO {ss.TABLE} VALUES (?,?,?,?,?,?,?,?)",
+            [
+                ("2026-10-20", "EU", "day", "A", "BUY", 0.9, 0.95, "old"),
+                ("2026-12-05", "EU", "day", "A", "BUY", 0.9, 0.95, "new"),
+            ],
+        )
+        con.executemany(
+            f"INSERT INTO {ss.TABLE_ALL} VALUES (?,?,?,?,?,?,?,?,?)",
+            [
+                ("2026-10-20", "EU", "day", "A", "BUY", 0.9, 0.95, 1, "old"),
+                ("2026-12-05", "EU", "day", "A", "BUY", 0.9, 0.95, 1, "new"),
+            ],
+        )
+        con.commit()
+
+    ss.rebuild_log(db_path=db, log=None, since_date="2026-12-01")
+
+    with sqlite3.connect(db) as con:
+        log_rows = con.execute(f"SELECT date, asset FROM {ss.TABLE} ORDER BY date").fetchall()
+        all_rows = con.execute(f"SELECT date, strong FROM {ss.TABLE_ALL} ORDER BY date").fetchall()
+    assert log_rows == [("2026-10-20", "A")]
+    assert all_rows == [("2026-10-20", 1), ("2026-12-05", 0)]
+
+
+def test_ordinary_rules_support_clv_hi_and_clv_lo(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(ss, "MODEL_DIR", str(tmp_path))
+    (tmp_path / "research_config.json").write_text(
+        json.dumps({
+            "ordinary_rules": [
+                {"market": "INDICES", "target": "day", "side": "BUY", "top": 0.30, "filter": "clv_hi"},
+                {"market": "INDICES", "target": "day", "side": "SELL", "top": 0.30, "filter": "clv_lo"},
+            ]
+        }),
+        encoding="utf-8",
+    )
+    idx = pd.bdate_range("2026-06-01", periods=30)
+    C = pd.DataFrame({"HI": np.full(len(idx), 109.0), "LO": np.full(len(idx), 101.0), "MID": np.full(len(idx), 105.0)}, index=idx)
+    O = pd.DataFrame(105.0, index=idx, columns=C.columns)
+    H = pd.DataFrame(110.0, index=idx, columns=C.columns)
+    L = pd.DataFrame(100.0, index=idx, columns=C.columns)
+    lr = lambda x: np.log(x)
+    panel = {"C": C, "O": O, "H": H, "L": L, "on": lr(O / C.shift(1)), "id": lr(C / O), "r": lr(C / C.shift(1)), "M": C.notna(), "market": "INDICES"}
+    d_last = str(idx[-1].date())
+    frame = pd.DataFrame({
+        "date": [d_last] * 3, "market": ["INDICES"] * 3, "target": ["day"] * 3,
+        "asset": ["HI", "LO", "MID"], "prob": [0.9, 0.1, 0.9], "q": [0.95, 0.05, 0.95],
+    })
+    assert ss.calibrated_sides(frame, panels_map={"INDICES": panel}) == ["BUY", "SELL", "WAIT"]
+
+
+def test_gap_up_fade_filter_in_apply_rules_and_ordinary_rules(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(ss, "MODEL_DIR", str(tmp_path))
+    (tmp_path / "research_config.json").write_text(
+        json.dumps({
+            "rule_overrides": {"ETFS:day:SELL": {"top": 0.25, "filter": "gap_up_fade"}},
+            "ordinary_rules": [{"market": "ETFS", "target": "day", "side": "SELL", "top": 0.30, "filter": "gap_up_fade"}],
+        }),
+        encoding="utf-8",
+    )
+    etfs = _today("ETFS", "day")
+    # S0: gap up +1%, intraday fade -0.4%, high close location -> selected
+    # S1: low-vol cash ETF (on1 +0.01%) -> rejected
+    # S2: gap up +1%, intraday rally +0.5% (non-fading) -> rejected
+    etfs["on1"] = np.r_[0.010, 0.0001, 0.010, np.zeros(17)]
+    etfs["id1"] = np.r_[-0.004, 0.0001, 0.005, np.zeros(17)]
+    etfs["clv1"] = np.r_[0.85, 0.90, 0.85, np.full(17, 0.5)]
+    calls = ss.apply_rules(etfs)
+    assert [(c[1], c[3], c[4]) for c in calls if c[1] == "ETFS" and c[4] == "SELL"] == [("ETFS", "S0", "SELL")]
+
+    idx = pd.bdate_range("2026-06-01", periods=30)
+    C = pd.DataFrame({
+        "FADE": np.full(len(idx), 100.6),
+        "CASH": np.full(len(idx), 100.02),
+        "RUN": np.full(len(idx), 101.5),
+    }, index=idx)
+    O = pd.DataFrame({"FADE": 101.0, "CASH": 100.01, "RUN": 101.0}, index=idx)
+    H = pd.DataFrame({"FADE": 100.7, "CASH": 100.02, "RUN": 101.6}, index=idx)
+    L = pd.DataFrame({"FADE": 100.0, "CASH": 100.00, "RUN": 100.5}, index=idx)
+    C.iloc[-2] = [100.0, 100.0, 100.0]
+    lr = lambda x: np.log(x)
+    panel = {"C": C, "O": O, "H": H, "L": L, "on": lr(O / C.shift(1)), "id": lr(C / O), "r": lr(C / C.shift(1)), "M": C.notna(), "market": "ETFS"}
+    d_last = str(idx[-1].date())
+    frame = pd.DataFrame({
+        "date": [d_last] * 3, "market": ["ETFS"] * 3, "target": ["day"] * 3,
+        "asset": ["FADE", "CASH", "RUN"], "prob": [0.1, 0.1, 0.1], "q": [0.05, 0.08, 0.10],
+    })
+    assert ss.calibrated_sides(frame, panels_map={"ETFS": panel}) == ["SELL", "WAIT", "WAIT"]
+
+
+
+
+
 

@@ -250,6 +250,35 @@ def test_v3_overnight_weight_and_min_z_without_legacy_perturbation(tmp_path, mon
     assert rows["A"] == 1 and rows["B"] == 0 and rows["C"] == 0
 
 
+def test_step_caps_concurrent_entries_by_max_open_per_side_ranking_z_edge(tmp_path, monkeypatch):
+    pol = tmp_path / "timing_policy_session.json"
+    pol.write_text(json.dumps({
+        "version": 2, "signal": "session", "input": "q", "params": None,
+        "by_market": {"RUS": {
+            "entry_margin": 0.35, "entry_margin_short": 0.52,
+            "min_z_edge": 1.0, "max_open_per_side": 2,
+        }},
+    }), encoding="utf-8")
+    monkeypatch.setattr(tp, "SESSION_POLICY_PATH", str(pol))
+    idx = pd.date_range("2026-01-01", periods=40, freq="D")
+    assets = ["A1", "A2", "A3", "A4"]
+    C = pd.DataFrame({k: 100 * 1.005 ** np.arange(40) for k in assets}, index=idx)
+    monkeypatch.setattr(ss, "frames", lambda db, m, start=None: {"C": C.copy()})
+    db = str(tmp_path / "market.db")
+    day = str(idx[30].date())
+    frame = pd.DataFrame({
+        "date": pd.Timestamp(day), "market": "RUS", "target": "day",
+        "asset": assets,
+        "prob": [0.60, 0.65, 0.62, 0.58],
+        "q": [0.95, 0.99, 0.97, 0.90],
+        "z": [1.5, 2.4, 2.0, 1.2],
+        "size_q": np.nan, "calm": False,
+    })
+    assert st.step(frame, db, log=None) == 4
+    rows = dict(sqlite3.connect(db).execute(f"SELECT asset, pos FROM {st.TABLE}").fetchall())
+    assert rows == {"A2": 1, "A3": 1, "A1": 0, "A4": 0}
+
+
 def test_breadth_trend_align_and_exit_z_floor(tmp_path, monkeypatch):
     pol = tmp_path / "timing_policy_session.json"
     pol.write_text(json.dumps({

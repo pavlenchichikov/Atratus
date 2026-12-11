@@ -1226,6 +1226,7 @@ def _bar_filter_context(p, F, ms, cols, Fn, i, sz_model=None):
         "clv1": F["clv1"].iloc[i, cols].to_numpy(),
         "r1": p["r"].iloc[i, cols].to_numpy(),
         "on1": p["on"].iloc[i, cols].to_numpy(),
+        "id1": p["id"].iloc[i, cols].to_numpy(),
         "mk1": float(ms["m_r1"].iloc[i]),
         "mk5": float(ms["m_r5"].iloc[i]),
         "rsi2": rsi2_vals,
@@ -1305,7 +1306,7 @@ def score_today(db_path=None):
                                      "q": pd.Series(rank_of).rank(pct=True).to_numpy(),
                                      "z": _cs_z(prob), "size_q": ctx["size_q"], "calm": ctx["calm"],
                                      "clv1": ctx["clv1"], "r1": ctx["r1"], "on1": ctx["on1"],
-                                     "mk1": ctx["mk1"], "mk5": ctx["mk5"], "rsi2": ctx["rsi2"]}))
+                                     "id1": ctx["id1"], "mk1": ctx["mk1"], "mk5": ctx["mk5"], "rsi2": ctx["rsi2"]}))
     if not out:
         return pd.DataFrame()
     res = pd.concat(out, ignore_index=True)
@@ -1360,6 +1361,8 @@ def apply_rules(today):
             pick &= (d.size_q < 1 / 3) & (d.r1 < 0)
         elif eflt == "small_clv_lo" and "clv1" in d.columns:
             pick &= (d.size_q < 1 / 3) & (d.clv1 <= 0.30)
+        elif eflt == "gap_up_fade" and {"on1", "id1", "clv1"} <= set(d.columns):
+            pick &= (d.on1 > 0.005) & (d.id1 < 0.0) & (d.clv1 >= 0.75)
         if ov.get("min_z") is not None and "z" in d.columns:
             pick &= d.z.abs() >= float(ov["min_z"])
         if ov.get("max_rsi2") is not None and "rsi2" in d.columns and side == "BUY":
@@ -1733,7 +1736,7 @@ def _ordinary_rules_sides(frame, ord_rules, db_path=None, panels_map=None, stron
         if p is None:
             continue
         M = p["M"]
-        C, on_df, id_df, r_df = p["C"], p["on"], p["id"], p["r"]
+        C, H_df, L_df, on_df, id_df, r_df = p["C"], p["H"], p["L"], p["on"], p["id"], p["r"]
         ds_arr = M.index.strftime("%Y-%m-%d").to_numpy()
         ds_to_idx = {d: i for i, d in enumerate(ds_arr)}
         col_to_idx = {c: j for j, c in enumerate(C.columns)}
@@ -1744,6 +1747,10 @@ def _ordinary_rules_sides(frame, ord_rules, db_path=None, panels_map=None, stron
         vq_m = r_df.where(M).rolling(20, min_periods=10).std().rank(axis=1, pct=True).fillna(0.5).to_numpy(dtype=np.float64)
         xm_r1 = r_df.sub(mk_s, axis=0).fillna(0.0).to_numpy(dtype=np.float64)
         mk1_np = mk_s.to_numpy(dtype=np.float64)
+        rng_df = (H_df - L_df).where(lambda v: v > 0)
+        clv1_m = ((C - L_df) / rng_df).where(M).fillna(0.5).to_numpy(dtype=np.float64)
+        on1_m = on_df.where(M).fillna(0.0).to_numpy(dtype=np.float64)
+        id1_m = id_df.where(M).fillna(0.0).to_numpy(dtype=np.float64)
 
         for tgt, grp in m_grp.groupby("target", sort=False):
             mt_rules = rules_by_mt.get((m, tgt))
@@ -1792,6 +1799,12 @@ def _ordinary_rules_sides(frame, ord_rules, db_path=None, panels_map=None, stron
                     f_mask = calm_s[ri] & (vq_m[ri, ci] <= 0.40)
                 elif flt == "calm_lowvol50":
                     f_mask = calm_s[ri] & (vq_m[ri, ci] <= 0.50)
+                elif flt == "clv_hi":
+                    f_mask = clv1_m[ri, ci] >= 0.70
+                elif flt == "clv_lo":
+                    f_mask = clv1_m[ri, ci] <= 0.30
+                elif flt == "gap_up_fade":
+                    f_mask = (on1_m[ri, ci] > 0.005) & (id1_m[ri, ci] < 0.0) & (clv1_m[ri, ci] >= 0.75)
                 else:
                     f_mask = np.ones(len(p_ok), dtype=bool)
                 hit = p_ok[q_mask & f_mask]
@@ -1942,14 +1955,17 @@ def record(db_path=None, log=print, refit=True):
     return (max(c[0] for c in calls) if calls else None), len(calls)
 
 
-def rebuild_log(db_path=None, log=print):
+def rebuild_log(db_path=None, log=print, since_date=None):
     """Recompute strong rule calls in TABLE and strong flags in TABLE_ALL from logged rows and causal bar context."""
     import lightgbm as lgb
     db = db_path or DB_PATH
     with closing(sqlite3.connect(db)) as con:
         _ensure(con)
+        where = " WHERE date >= ?" if since_date else ""
+        params = (since_date,) if since_date else ()
         all_df = pd.read_sql_query(
-            f"SELECT date, market, target, asset, side, prob, q, strong, written_at FROM {TABLE_ALL}", con)
+            f"SELECT date, market, target, asset, side, prob, q, strong, written_at FROM {TABLE_ALL}{where}",
+            con, params=params)
     if all_df.empty:
         return 0, 0
     meta = _meta()
@@ -1980,7 +1996,8 @@ def rebuild_log(db_path=None, log=print):
                     "date": ds, "market": market, "asset": asset,
                     "calm": ctx["calm"], "size_q": float(ctx["size_q"][j]),
                     "clv1": float(ctx["clv1"][j]), "r1": float(ctx["r1"][j]),
-                    "on1": float(ctx["on1"][j]), "mk1": ctx["mk1"], "mk5": ctx["mk5"],
+                    "on1": float(ctx["on1"][j]), "id1": float(ctx["id1"][j]),
+                    "mk1": ctx["mk1"], "mk5": ctx["mk5"],
                     "rsi2": float(ctx["rsi2"][j]),
                 })
     merged = all_df.merge(pd.DataFrame(ctx_rows), on=["date", "market", "asset"], how="left") if ctx_rows else all_df
@@ -2007,7 +2024,10 @@ def rebuild_log(db_path=None, log=print):
 
     with closing(sqlite3.connect(db)) as con:
         _ensure(con)
-        con.execute(f"DELETE FROM {TABLE}")
+        if since_date:
+            con.execute(f"DELETE FROM {TABLE} WHERE date >= ?", (since_date,))
+        else:
+            con.execute(f"DELETE FROM {TABLE}")
         con.executemany(
             f"INSERT OR REPLACE INTO {TABLE} VALUES (?,?,?,?,?,?,?,?)",
             [c + (stamp_map.get((c[0], c[2], c[3]), fallback_stamp),) for c in calls],
@@ -2022,7 +2042,10 @@ def rebuild_log(db_path=None, log=print):
             f"UPDATE {TABLE_ALL} SET side = ? WHERE date = ? AND target = ? AND asset = ?",
             side_updates,
         )
-        con.execute(f"UPDATE {TABLE_ALL} SET strong = 0")
+        if since_date:
+            con.execute(f"UPDATE {TABLE_ALL} SET strong = 0 WHERE date >= ?", (since_date,))
+        else:
+            con.execute(f"UPDATE {TABLE_ALL} SET strong = 0")
         con.executemany(
             f"UPDATE {TABLE_ALL} SET strong = 1 WHERE date = ? AND target = ? AND asset = ?",
             list(strong_keys),

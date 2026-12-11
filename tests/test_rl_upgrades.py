@@ -464,6 +464,55 @@ def test_hourly_tracker_and_reconciliation_live(tmp_path):
     assert isinstance(r_recs.json(), list)
 
 
+def test_hourly_tracker_skips_exit_and_scores_wait_pullback_alpha(tmp_path):
+    import sqlite3
+
+    from core import hourly_tracker
+
+    mkt_db = str(tmp_path / "market.db")
+    intra_db = str(tmp_path / "intraday.db")
+
+    with sqlite3.connect(intra_db) as con:
+        con.execute("CREATE TABLE bars_1h (asset TEXT, ts TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL)")
+        con.executemany(
+            "INSERT INTO bars_1h VALUES (?,?,?,?,?,?,?)",
+            [
+                ("AAPL", "2026-12-10T15:00:00+00:00", 100.0, 101.0, 99.5, 100.0, 1000.0),
+                ("AAPL", "2026-12-10T16:00:00+00:00", 100.0, 100.2, 98.5, 99.0, 1000.0),
+                ("MSFT", "2026-12-10T15:00:00+00:00", 100.0, 101.0, 99.5, 100.0, 1000.0),
+                ("MSFT", "2026-12-10T16:00:00+00:00", 100.0, 102.0, 99.9, 101.5, 1000.0),
+            ],
+        )
+
+    recs = {
+        "SMLT": {
+            "date": "2026-12-10", "cat": "ru", "consensus": "EXIT", "side": 0, "prob": 0.45,
+            "dpg": {"action": "EXIT"}, "iql": {"action": "STAY OUT"},
+            "intraday": {"decision": "WAIT PULLBACK", "last_ts": "2026-12-10 15:00", "last_price": 100.0, "wait_adv_bp": 80.0},
+        },
+        "AAPL": {
+            "date": "2026-12-10", "cat": "us", "consensus": "STRONG LONG", "side": 1, "prob": 0.72,
+            "dpg": {"action": "ENTER LONG"}, "iql": {"action": "ENTER LONG"},
+            "intraday": {"decision": "WAIT PULLBACK", "last_ts": "2026-12-10 15:00", "last_price": 100.0, "wait_adv_bp": 75.0},
+        },
+        "MSFT": {
+            "date": "2026-12-10", "cat": "us", "consensus": "STRONG LONG", "side": 1, "prob": 0.71,
+            "dpg": {"action": "ENTER LONG"}, "iql": {"action": "ENTER LONG"},
+            "intraday": {"decision": "WAIT PULLBACK", "last_ts": "2026-12-10 15:00", "last_price": 100.0, "wait_adv_bp": 65.0},
+        },
+    }
+    saved = hourly_tracker.record_live_hourly_recommendations(recs=recs, db_path=mkt_db)
+    assert saved == 2
+
+    reconciled = hourly_tracker.reconcile_hourly_outcomes(db_path=mkt_db, intraday_db_path=intra_db)
+    assert reconciled == 2
+
+    rows = {r["asset"]: r for r in hourly_tracker.latest_hourly_recommendations(db_path=mkt_db, limit=10)}
+    assert "SMLT" not in rows
+    assert rows["AAPL"]["hit"] == 1 and rows["AAPL"]["pnl_bp"] == 100.0
+    assert rows["MSFT"]["hit"] == 0 and rows["MSFT"]["pnl_bp"] == -150.0
+
+
 if __name__ == "__main__":
     fns = [v for k, v in list(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in fns:

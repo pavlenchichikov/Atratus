@@ -37,6 +37,7 @@ STAGE_A_FALLBACK_PATH = os.path.join(BASE_DIR, "timing_policy.json")
 # High-precision causal 1H execution gates (85%+ empirical accuracy on live 1H bars)
 WAIT_MIN_ADV_BP = 50.0
 WAIT_MIN_RNG1H = 0.015
+WAIT_MAX_ADVERSE_DIR_R3H = -0.055
 EXEC_MAX_DIR_R3H = -0.030
 EXEC_MAX_DIR_R1H = 0.0
 EXEC_SHORT_MIN_R3H = 0.045
@@ -702,12 +703,14 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
             is_last_bar = m["bar_idx"] >= m["len_med"] - 1
             dir_r3h = m["q"] * m["r3h"]
             strong_src = m["source"] in ("confluence", "strong_rl", "session_timing")
-            valid_dir = m["q"] != 0 and m["source"] not in ("flat", "session_exit") and m["asset"] not in SKIP_RL_DIRECTIONAL
+            valid_dir = m["q"] != 0 and m["source"] not in ("flat", "session_exit", "rl_exit") and m["asset"] not in SKIP_RL_DIRECTIONAL
             exec_dir_ok = (
                 (m["q"] == 1 and m["r3h"] <= EXEC_MAX_DIR_R3H and m["r1h"] <= EXEC_MAX_DIR_R1H)
                 or (m["q"] == -1 and m["r3h"] >= EXEC_SHORT_MIN_R3H and m["r1h"] <= EXEC_SHORT_MAX_R1H)
             )
-            if valid_dir and (not is_last_bar) and w_sigma > thr and wait_adv_bp >= WAIT_MIN_ADV_BP and m["rng1h"] >= WAIT_MIN_RNG1H:
+            if (valid_dir and (not is_last_bar) and w_sigma > thr
+                    and wait_adv_bp >= WAIT_MIN_ADV_BP and m["rng1h"] >= WAIT_MIN_RNG1H
+                    and dir_r3h >= WAIT_MAX_ADVERSE_DIR_R3H):
                 decision = "WAIT PULLBACK"
                 note = f"high-conviction pullback {wait_adv_bp:+.1f} bp ahead (1H rng {m['rng1h']*100:.1f}%)"
                 out_q = m["q"]
@@ -1088,15 +1091,8 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
                 exec_q = cons_side
                 exec_src = "strong_rl" if cons in ("STRONG LONG", "STRONG SHORT") else "rl_order"
             elif cons == "EXIT":
-                if prev_dpg != 0:
-                    exec_q = -prev_dpg
-                    exec_src = "rl_exit"
-                elif iq_prev != 0:
-                    exec_q = -iq_prev
-                    exec_src = "rl_exit"
-                else:
-                    exec_q = 0
-                    exec_src = "session_exit" if st_act == "EXIT" else "flat"
+                exec_q = 0
+                exec_src = "session_exit" if st_act == "EXIT" else "rl_exit"
             else:
                 exec_q = 0
                 exec_src = "flat"

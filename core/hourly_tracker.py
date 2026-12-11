@@ -117,6 +117,8 @@ def record_live_hourly_recommendations(recs=None, db_path=None):
             cat = str(r.get("cat") or "other").lower()
             consensus = str(r.get("consensus") or "FLAT")
             side = int(r.get("side") or 0)
+            if side == 0 or consensus in ("CONFLICT", "FLAT", "EXIT"):
+                continue
 
             dpg = r.get("dpg") or {}
             iql = r.get("iql") or {}
@@ -215,8 +217,6 @@ def reconcile_hourly_outcomes(db_path=None, intraday_db_path=None, max_rows=1000
 
                 if side != 0:
                     dir_ret = side * next_ret
-                    pnl_bp = round(dir_ret * 10000.0, 1)
-
                     if decision == "WAIT PULLBACK":
                         # Model advised waiting because an intraday pullback was expected:
                         # For BUY (side=+1): pullback means next price dipped lower (better entry) -> HIT!
@@ -226,9 +226,12 @@ def reconcile_hourly_outcomes(db_path=None, intraday_db_path=None, max_rows=1000
                         else:
                             pullback_occurred = (next_close > price) or (next_hi > price * 1.002)
                         hit = 1 if pullback_occurred else 0
+                        saved_ret = max(-dir_ret, 0.002) if pullback_occurred else -dir_ret
+                        pnl_bp = round(saved_ret * 10000.0, 1)
                     else:
                         # EXECUTE NOW or active trade leg: did price move favorably?
                         hit = 1 if dir_ret > 0.0 else 0
+                        pnl_bp = round(dir_ret * 10000.0, 1)
                 else:
                     # FLAT / EXIT: staying out is a hit if market was choppy/negative or move was small
                     hit = 1 if abs(next_ret) < 0.003 else 0
@@ -552,6 +555,27 @@ def cleanup_dummy_hourly_backfill(db_path=None):
         cur = con.execute("DELETE FROM hourly_recommendations_log WHERE intraday_decision = 'EXECUTE NOW' AND wait_adv_bp = 0.0")
         con.commit()
         return cur.rowcount
+
+
+def repair_hourly_accounting(db_path=None, intraday_db_path=None):
+    """Remove non-directional EXIT/FLAT rows and recompute WAIT PULLBACK implementation alpha."""
+    mkt_db = db_path or MARKET_DB
+    intra_db = intraday_db_path or INTRADAY_DB
+    with closing(_connect_db(mkt_db)) as con:
+        ensure_hourly_tables(con)
+        cur_del = con.execute(
+            "DELETE FROM hourly_recommendations_log "
+            "WHERE side = 0 OR consensus IN ('CONFLICT', 'FLAT', 'EXIT')"
+        )
+        deleted = cur_del.rowcount
+        con.execute(
+            "UPDATE hourly_recommendations_log "
+            "SET hit = NULL, pnl_bp = NULL, evaluated_at = NULL "
+            "WHERE intraday_decision = 'WAIT PULLBACK' AND hit IS NOT NULL"
+        )
+        con.commit()
+    reconciled = reconcile_hourly_outcomes(db_path=mkt_db, intraday_db_path=intra_db)
+    return {"deleted": deleted, "reconciled": reconciled}
 
 
 def backfill_recent_hourly_history(target_assets=None, max_sessions=5, db_path=None, intraday_db_path=None):

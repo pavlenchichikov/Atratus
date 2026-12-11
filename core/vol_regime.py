@@ -29,7 +29,7 @@ from contextlib import closing
 
 import numpy as np
 import pandas as pd
-from scipy.special import expit, ndtr
+from scipy.special import expit, logit, ndtr
 
 from core import hybrid_rank as hr
 
@@ -171,11 +171,11 @@ def train(db_path=None, log=print):
     m_lgb = lgb.LGBMClassifier(
         n_estimators=500, learning_rate=0.03, num_leaves=31, min_child_samples=60,
         subsample=0.8, subsample_freq=1, colsample_bytree=0.7, reg_lambda=3.0,
-        class_weight="balanced", verbose=-1, n_jobs=hr.READERS, random_state=0,
+        verbose=-1, n_jobs=hr.READERS, random_state=0,
     ).fit(X[FEATS], y)
     m_cb = CatBoostClassifier(
         iterations=600, learning_rate=0.04, depth=6, l2_leaf_reg=5.0,
-        auto_class_weights="Balanced", verbose=0,
+        verbose=0,
         random_seed=1, allow_writing_files=False, thread_count=hr.READERS,
     ).fit(X[FEATS], y)
     ok_z = X["z"].notna().to_numpy()
@@ -193,7 +193,8 @@ def train(db_path=None, log=print):
         pickle.dump(m_cb, fh)
     with open(os.path.join(MODEL_DIR, "meta.json"), "w", encoding="utf-8") as fh:
         json.dump({"version": VERSION, "trained": dt.date.today().isoformat(), "rows": len(X),
-                   "base_rate": float(X.y.mean()), "features": FEATS, "has_cb": True, "has_hub": True}, fh)
+                   "base_rate": float(X.y.mean()), "features": FEATS, "has_cb": True, "has_hub": True,
+                   "natural_prior": True}, fh)
     if log:
         log("  vol regime v%d trained on %d rows, rough-week base rate %.1f%%" % (VERSION, len(X), X.y.mean() * 100))
 
@@ -254,14 +255,23 @@ def _predict_probs(X_feat, meta):
         p_lgb = lgb.Booster(model_str=fh.read()).predict(X_feat[cols].to_numpy())
     cb_path = os.path.join(MODEL_DIR, "cb.pkl")
     hub_path = os.path.join(MODEL_DIR, "hub.txt")
+    natural_prior = bool(meta.get("natural_prior"))
     if meta.get("has_cb") and os.path.exists(cb_path):
         with open(cb_path, "rb") as fh:
             p_cb = pickle.load(fh).predict_proba(X_feat[cols])[:, 1]
         if meta.get("has_hub") and os.path.exists(hub_path):
             with open(hub_path, encoding="utf-8") as fh:
                 p_hub = ndtr(lgb.Booster(model_str=fh.read()).predict(X_feat[cols].to_numpy()))
+            if natural_prior:
+                prior = float(np.clip(meta.get("base_rate", 0.40), 0.05, 0.95))
+                p_hub_shifted = expit(logit(np.clip(p_hub, 1e-4, 1.0 - 1e-4)) + np.log(prior / (1.0 - prior)))
+                return 0.45 * p_lgb + 0.45 * p_cb + 0.10 * p_hub_shifted
             return _apply_group_calibration(X_feat, 0.40 * p_lgb + 0.40 * p_cb + 0.20 * p_hub)
+        if natural_prior:
+            return 0.5 * (p_lgb + p_cb)
         return _apply_group_calibration(X_feat, 0.5 * (p_lgb + p_cb))
+    if natural_prior:
+        return p_lgb
     return _apply_group_calibration(X_feat, p_lgb)
 
 
