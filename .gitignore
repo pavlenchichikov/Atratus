@@ -191,3 +191,10 @@ hybrid_ru/
 
 # local research: honest-data loaders, harnesses and their databases (2026-10-24), never in Git
 research_local/
+
+# Windows installer build outputs
+installer/stage/
+installer/dist/
+installer/tools/
+installer/Output/
+Atratus-Setup*.exe

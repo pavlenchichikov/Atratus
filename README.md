@@ -13,6 +13,7 @@
 
 > **Disclaimer.** Atratus is a research and educational project. Its outputs are statistical model estimates, **not financial advice or a recommendation to buy or sell any security**. Markets involve substantial risk of loss. See [License & Disclaimer](#license--disclaimer).
 
+[![Download Windows Installer](https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-0078D4?logo=windows&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus-Setup.exe)
 [![Download the Android app](https://img.shields.io/badge/Download-Android%20APK-brightgreen?logo=android&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus.apk)
 
 ---
@@ -130,7 +131,7 @@ python policy_status.py
 uvicorn webapp:app --host 127.0.0.1 --port 8000
 ```
 
-On Windows, `run_gtrade.bat` works directly after cloning, and building **`AtratusHub.exe`** (desktop GUI) and **`AtratusCli.exe`** (interactive TUI) via `launcher\build.bat` provides one-click access to data updates, hourly top-ups, predictions, retraining, health checks, and the web UI.
+On Windows, you can install Atratus directly via **`Atratus-Setup.exe`** from [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) (installs to `%LOCALAPPDATA%\Atratus` with an isolated Python 3.12 `.venv` and CPU/CUDA selection), build the installer locally via `installer\build_installer.bat`, or run `run_gtrade.bat` / build **`AtratusHub.exe`** (desktop GUI) and **`AtratusCli.exe`** (interactive TUI) via `launcher\build.bat`.
 
 ---
 
@@ -206,6 +207,7 @@ run_gtrade.bat          Windows interactive pipeline launcher
 core/                   Shared quantitative library (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, hourly_tracker, dashboard, ...)
 templates/              Jinja2 templates for the FastAPI web UI
 launcher/               Windows desktop (AtratusHub.exe) & CLI (AtratusCli.exe) launcher sources
+installer/              Inno Setup 6 Windows installer & isolated Python bootstrap scripts
 supabase/               SQL schema for mobile/web sync
 tests/                  Pytest unit and integration test suite
 ```

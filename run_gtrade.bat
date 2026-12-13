@@ -11,6 +11,7 @@ REM models/*.keras (Keras 3 zip), and predict would silently lose every neural
 REM member. Flip to `call "%~dp0activate_env.bat"` once the retrain is done.
 REM (The old line here activated "gtrade_gpu", an env that does not exist, and
 REM hid the failure with 2>nul - which is why the GPU sat unused for months.)
+if exist "%~dp0.venv\Scripts\python.exe" set "PATH=%~dp0.venv\Scripts;%PATH%"
 set PY_PATH=python
 where python >nul 2>nul
 if %errorlevel% neq 0 (

@@ -13,6 +13,7 @@
 
 > **Avertissement.** Atratus est un projet de recherche et d'éducation. Ses sorties sont des estimations statistiques de modèles, **et non un conseil financier ni une recommandation d'achat ou de vente d'un titre**. Les marchés comportent un risque substantiel de perte. Voir [Licence et avertissement](#licence-et-avertissement).
 
+[![Télécharger l'installateur Windows](https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-0078D4?logo=windows&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus-Setup.exe)
 [![Télécharger l'application Android](https://img.shields.io/badge/Download-Android%20APK-brightgreen?logo=android&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus.apk)
 
 ---
@@ -130,7 +131,7 @@ python policy_status.py
 uvicorn webapp:app --host 127.0.0.1 --port 8000
 ```
 
-Sous Windows, `run_gtrade.bat` fonctionne directement après clonage, et la compilation de **`AtratusHub.exe`** (interface bureau) et **`AtratusCli.exe`** (menu TUI) via `launcher\build.bat` offre un accès en un clic aux mises à jour de données, compléments horaires, prédictions, réentraînements, diagnostics et à l'interface web.
+Sous Windows, vous pouvez installer Atratus directement via **`Atratus-Setup.exe`** depuis [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) (installation dans `%LOCALAPPDATA%\Atratus` avec Python 3.12 isolé `.venv` et choix CPU/CUDA), compiler l'installateur localement via `installer\build_installer.bat`, ou exécuter `run_gtrade.bat` et **`AtratusHub.exe`** / **`AtratusCli.exe`** (compilés via `launcher\build.bat`).
 
 ---
 
@@ -206,6 +207,7 @@ run_gtrade.bat          Lanceur interactif Windows
 core/                   Bibliothèque quantitative partagée (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, hourly_tracker, dashboard, ...)
 templates/              Gabarits Jinja2 pour l'interface FastAPI
 launcher/               Sources des lanceurs Windows natifs (AtratusHub.exe, AtratusCli.exe)
+installer/              Installateur Windows Inno Setup 6 et scripts d'initialisation Python
 supabase/               Schéma SQL pour la synchronisation web/mobile
 tests/                  Suite de tests unitaires et d'intégration pytest
 ```

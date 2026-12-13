@@ -13,6 +13,7 @@
 
 > **Отказ от ответственности.** Atratus — исследовательский и образовательный проект. Его выводы представляют собой статистические оценки моделей и **не являются финансовой консультацией или рекомендацией к покупке/продаже ценных бумаг**. Операции на финансовых рынках связаны с высоким риском потери капитала. Подробнее в разделе [Лицензия и отказ от ответственности](#лицензия-и-отказ-от-ответственности).
 
+[![Скачать установщик для Windows](https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-0078D4?logo=windows&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus-Setup.exe)
 [![Скачать Android-приложение](https://img.shields.io/badge/Download-Android%20APK-brightgreen?logo=android&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus.apk)
 
 ---
@@ -130,7 +131,7 @@ python policy_status.py
 uvicorn webapp:app --host 127.0.0.1 --port 8000
 ```
 
-В Windows `run_gtrade.bat` работает сразу после клонирования, а сборка **`AtratusHub.exe`** (настольный GUI) и **`AtratusCli.exe`** (консольное TUI-меню) через `launcher\build.bat` даёт запуск в один клик для обновления данных, дозагрузки часовых баров, прогнозов, переобучения, проверок и веб-панели.
+В Windows можно установить Atratus как обычное приложение через **`Atratus-Setup.exe`** со страницы [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) (устанавливается в `%LOCALAPPDATA%\Atratus` с изолированным Python 3.12 `.venv` и выбором CPU/CUDA), собрать установщик локально через `installer\build_installer.bat`, либо запускать `run_gtrade.bat` и **`AtratusHub.exe`** / **`AtratusCli.exe`** (сборка через `launcher\build.bat`).
 
 ---
 
@@ -206,6 +207,7 @@ run_gtrade.bat          Интерактивный bat-лаунчер для Win
 core/                   Общая квантовая библиотека (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, hourly_tracker, dashboard, ...)
 templates/              Jinja2-шаблоны веб-интерфейса FastAPI
 launcher/               Исходники нативных Windows-лаунчеров (AtratusHub.exe, AtratusCli.exe)
+installer/              Установщик Windows (Inno Setup 6) и bootstrap изолированного Python
 supabase/               SQL-схема для синхронизации веба и мобильного клиента
 tests/                  Набор модульных и интеграционных тестов pytest
 ```

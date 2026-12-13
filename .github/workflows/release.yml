@@ -1,0 +1,77 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (without leading v, e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $v = "${{ inputs.version }}".TrimStart("v")
+          } else {
+            $v = "${{ github.ref_name }}".TrimStart("v")
+          }
+          if (-not $v) { $v = "1.0.0" }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          $hasIscc = $iscc -or (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -or (Test-Path "C:\Program Files\Inno Setup 6\ISCC.exe")
+          if (-not $hasIscc) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build Windows installer
+        shell: cmd
+        run: installer\build_installer.bat ${{ steps.ver.outputs.version }}
+
+      - name: Verify installer outputs
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $files = @(
+            "installer\dist\Atratus-Setup.exe",
+            "installer\dist\Atratus-Setup-$v.exe"
+          )
+          foreach ($f in $files) {
+            if (-not (Test-Path $f)) { throw "Missing installer output: $f" }
+            Get-Item $f | Select-Object Name, Length
+          }
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Atratus-Windows-Installer-${{ steps.ver.outputs.version }}
+          path: |
+            installer/dist/Atratus-Setup.exe
+            installer/dist/Atratus-Setup-${{ steps.ver.outputs.version }}.exe
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            installer/dist/Atratus-Setup.exe
+            installer/dist/Atratus-Setup-${{ steps.ver.outputs.version }}.exe

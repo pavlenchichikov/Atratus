@@ -13,6 +13,7 @@
 
 > **Haftungsausschluss.** Atratus ist ein Forschungs- und Bildungsprojekt. Die Ausgaben sind statistische Modellschätzungen und **keine Finanzberatung oder Empfehlung zum Kauf oder Verkauf von Wertpapieren**. Finanzmärkte bergen erhebliche Verlustrisiken. Siehe [Lizenz & Haftungsausschluss](#lizenz--haftungsausschluss).
 
+[![Windows-Installer herunterladen](https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-0078D4?logo=windows&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus-Setup.exe)
 [![Android-App herunterladen](https://img.shields.io/badge/Download-Android%20APK-brightgreen?logo=android&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus.apk)
 
 ---
@@ -130,7 +131,7 @@ python policy_status.py
 uvicorn webapp:app --host 127.0.0.1 --port 8000
 ```
 
-Unter Windows funktioniert `run_gtrade.bat` direkt nach dem Klonen; über `launcher\build.bat` gebaute **`AtratusHub.exe`** (Desktop-GUI) und **`AtratusCli.exe`** (TUI-Menü) bieten Ein-Klick-Zugriff auf Datenupdates, Stunden-Top-Ups, Prognosen, Neutraining, Systemprüfungen und das Web-Dashboard.
+Unter Windows lässt sich Atratus direkt über **`Atratus-Setup.exe`** von [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) installieren (Installation in `%LOCALAPPDATA%\Atratus` mit isoliertem Python 3.12 `.venv` und CPU/CUDA-Wahl), lokal per `installer\build_installer.bat` bauen oder über `run_gtrade.bat` bzw. **`AtratusHub.exe`** / **`AtratusCli.exe`** (`launcher\build.bat`) starten.
 
 ---
 
@@ -206,6 +207,7 @@ run_gtrade.bat          Interaktiver Windows-Launcher
 core/                   Gemeinsame Quant-Bibliothek (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, hourly_tracker, dashboard, ...)
 templates/              Jinja2-Vorlagen für die FastAPI-Weboberfläche
 launcher/               Quellcode der nativen Windows-Launcher (AtratusHub.exe, AtratusCli.exe)
+installer/              Inno-Setup-6-Windows-Installer und isoliertes Python-Bootstrap
 supabase/               SQL-Schema für Web-/Mobile-Synchronisation
 tests/                  Pytest-Unit- und Integrationstestsuite
 ```

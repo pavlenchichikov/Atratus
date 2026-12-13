@@ -505,6 +505,21 @@ namespace Atratus.Launcher
 
         public static string ResolvePython(string envType)
         {
+            string overridePy = Environment.GetEnvironmentVariable("ATRATUS_PYTHON");
+            if (!string.IsNullOrEmpty(overridePy) && File.Exists(overridePy))
+            {
+                return overridePy;
+            }
+
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            if (envType == "torch_gpu")
+            {
+                string localGpuVenv = Path.Combine(baseDir, @".venv_gpu\Scripts\python.exe");
+                if (File.Exists(localGpuVenv)) return localGpuVenv;
+            }
+            string localVenv = Path.Combine(baseDir, @".venv\Scripts\python.exe");
+            if (File.Exists(localVenv)) return localVenv;
+
             string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
             if (envType == "torch_gpu")
