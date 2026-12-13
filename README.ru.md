@@ -35,14 +35,16 @@
 
 Atratus разделяет прогнозирование направления, фильтрацию сделок, тайминг входа и управление размером позиции, чтобы каждый слой валидировался независимо на отложенной выборке и сверялся с фактическими результатами в SQLite (`market.db`, `intraday.db`).
 
-- **Session Split v4 и политика тайминга (`core/session_split.py`, `core/session_timing.py`, `train_timing.py`)**
-  Основной движок радара (`~20–25 с` на всю вселенную). Разделяет дневное движение на ночной гэп (`overnight`), внутридневную сессию (`intraday`) и полный день (`day`) по **8 рынкам** (`US`, `EU`, `RUS`, `FOREX`, `CRYPTO`, `COMMOD`, `INDICES`, `ETFS`) на базе ансамбля из 5 древесных голов (`LightGBM`, `ExtraTrees`, `LGBM-Huber`, `CatBoostClassifier`, `CatBoost-Huber` + валютная carry-модель на ставках BIS для `FOREX`) и нейросетей PyTorch (`Transformer` + `GRU`), с причинными фильтрами волатильности/z-score и правилами `ENTER / HOLD / EXIT / STAY_OUT`.
-- **Режим волатильности v2 и прогноз диапазона (`core/vol_regime.py`)**
-  Пулированный ансамбль `LightGBM + CatBoost` для прогноза 5-дневного всплеска волатильности (дисперсии Паркинсона, Роджерса–Сатчелла, ночных гэпов, VIX и группового состояния) совместно с HAR-оценкой дневного диапазона для управления стопами и размером позиции.
+- **Session Split v4 и политика тайминга (`core/session_split.py`, `core/session_timing.py`, `core/timing_policy.py`, `train_timing.py`)**
+  Основной движок радара (`~20–25 с` на всю вселенную). Разделяет дневное движение на ночной гэп (`overnight`), внутридневную сессию (`intraday`) и полный день (`day`) по **8 рынкам** (`US`, `EU`, `RUS`, `FOREX`, `CRYPTO`, `COMMOD`, `INDICES`, `ETFS`) на базе ансамбля из 5 древесных голов (`LightGBM`, `ExtraTrees`, `LGBM-Huber`, `CatBoostClassifier`, `CatBoost-Huber` + валютная carry-модель на ставках BIS для `FOREX`) и нейросетей PyTorch (`Transformer` + `GRU`), с причинными фильтрами волатильности/z-score и правилами `ENTER / HOLD / EXIT / STAY_OUT` (`timing_policy_session.json`).
+- **Режим волатильности v4 и прогноз диапазона (`core/vol_regime.py`)**
+  98 причинных HAR-CJ-признаков (бистепенная вариация, разложение скачков, дисперсии Паркинсона, Роджерса–Сатчелла, Гармана–Класса, Янга–Чжана, EWMA, VIX и кросс-секционное состояние группы/рынка) в глобальном ансамбле `LightGBM + CatBoost + Huber` плюс 8 групповых моделей (`grp_<G>.txt`) с откалиброванными порогами (`<= 0.22` спокойно / `>= 0.78` турбулентно), совместно с HAR-оценкой дневного диапазона для управления стопами и размером позиции.
 - **Торговые уровни Sniper (`train_levels.py`, `core/levels.py`)**
   Преобразует активные сигналы `BUY` / `SELL` в ATR-зоны входа, трейлинг/безубыточные стопы, цели тейк-профита и размер позиции, ограниченный риском до стопа (`levels_policy.json`). Уровни отображаются на `/levels`, `/radar`, `/today`, `/intraday` и `/asset/{name}` с живой сверкой по факту в `level_log`.
-- **Universal Reinforcement Learning (`train_rl.py`, `core/timing_dpg.py`, `core/timing_iql.py`, `core/intraday_exec_rl.py`)**
+- **Universal Reinforcement Learning (`train_rl.py`, `core/timing_dpg.py`, `core/timing_iql.py`, `core/intraday_exec_rl.py`, `core/rl_recommendations.py`, `core/hourly_tracker.py`)**
   Объединяет три кросс-рыночные 1H-политики по всей вселенной активов: непрерывные полосы бездействия Шрива–Сонера (DPG), офлайн-оценки преимущества и сайзинга Double-IQL и оптимальную остановку Снелла на конечном горизонте (`EXECUTE NOW` / `WAIT PULLBACK`) с почасовой сверкой в `hourly_recommendations_log`.
+- **Движок конфлюэнции (`core/confluence_engine.py`)**
+  Объединяет Session Split, Session Timing, Hybrid Rank, Volatility Regime и 1H RL-исполнение в высокоуверенные синергетические сигналы для дашборда.
 - **Теханализ с контролем BH-FDR (`ta_scan.py`, `ta_scan_hourly.py`, `core/ta/`)**
   Проверяет графические паттерны, свечные формации, уровни поддержки/сопротивления и трендовые правила через отложенную OOS-валидацию и поправку Бенджамини–Хохберга (FDR). В живые сигналы попадают только статистически подтверждённые правила (`ta_signal_stats`, `ta_signal_log`).
 - **Кросс-секционные и фундаментальные модели (`core/hybrid_rank.py`, `core/rel_model.py`, `core/guru.py`, `guru_tracker.py`)**
@@ -56,7 +58,7 @@ Atratus разделяет прогнозирование направления
 
 ## Веб-интерфейс
 
-Запуск FastAPI-панели (без импорта TensorFlow при отдаче страниц; читает предрасчитанные таблицы SQLite с TTL/mtime и SWR HTML-кэшированием, поддерживает мгновенное переключение **EN / RU**):
+Запуск FastAPI-панели (читает предрасчитанные таблицы SQLite с TTL/mtime и SWR HTML-кэшированием, поддерживает мгновенное переключение **EN / RU**):
 
 ```bash
 uvicorn webapp:app --host 0.0.0.0 --port 8000
@@ -95,13 +97,15 @@ uvicorn webapp:app --host 0.0.0.0 --port 8000
 ### Требования
 
 - Python `3.10+` (рекомендуется `3.12`; CUDA GPU опционально для обучения нейросетей и RL)
-- Лаунчеры для Windows (`AtratusHub.exe`, `AtratusCli.exe`, `run_gtrade.bat`) или любая POSIX-оболочка
+- Лаунчеры для Windows (`run_gtrade.bat` работает сразу после клонирования; `AtratusHub.exe` и `AtratusCli.exe` собираются локально через `launcher\build.bat`) или любая POSIX-оболочка
 
 ### Установка
 
 ```bash
 git clone https://github.com/pavlenchichikov/Atratus.git
 cd Atratus
+# Опционально — CPU-версия PyTorch перед requirements (для машин без CUDA 13.2):
+# pip install "torch>=2.5,<3" --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt
 cp .env.example .env
 ```
@@ -126,7 +130,7 @@ python policy_status.py
 uvicorn webapp:app --host 127.0.0.1 --port 8000
 ```
 
-В Windows **`AtratusHub.exe`** (настольный GUI), **`AtratusCli.exe`** (консольное TUI-меню) или `run_gtrade.bat` дают запуск в один клик для обновления данных, дозагрузки часовых баров, прогнозов, переобучения, проверок и веб-панели. Пересборка лаунчеров выполняется через `launcher\build.bat`.
+В Windows `run_gtrade.bat` работает сразу после клонирования, а сборка **`AtratusHub.exe`** (настольный GUI) и **`AtratusCli.exe`** (консольное TUI-меню) через `launcher\build.bat` даёт запуск в один клик для обновления данных, дозагрузки часовых баров, прогнозов, переобучения, проверок и веб-панели.
 
 ---
 
@@ -142,9 +146,9 @@ uvicorn webapp:app --host 127.0.0.1 --port 8000
 | `python guru_report.py` / `python guru_tracker.py` | Фундаментальный скоринг (Lynch, Buffett, Graham, Munger) и 60-дневная сверка |
 | `python -m core.session_split --train` | Ежемесячное переобучение кросс-секционных моделей Session Split v4 по 8 рынкам |
 | `python -m core.hybrid_rank --train` | Ежемесячное переобучение 5-дневного стека Hybrid Rank v2 (деревья + Transformer/GRU) |
-| `python -m core.vol_regime --train` | Ежемесячное переобучение 5-дневной модели Volatility Regime v2 (`LightGBM + CatBoost`) |
+| `python -m core.vol_regime --train` | Ежемесячное переобучение 5-дневной модели Volatility Regime v4 (`LightGBM + CatBoost + Huber` + 8 групповых моделей) |
 | `python train_levels.py` | Подбор и OOS-проверка параметров Sniper ATR-уровней входа/стопа/тейка |
-| `python train_timing.py` | Обучение и проверка сессионных и тайминг-политик |
+| `python train_timing.py --signal session --by-market` | Обучение и проверка сессионных политик тайминга по 8 рынкам (`timing_policy_session.json`) |
 | `python train_rl.py` | Обучение кросс-рыночных RL-политик DPG, Double-IQL и 1H Snell |
 | `python policy_status.py` | Формирование `policy_status.json` (сравнение OOS и живых результатов) |
 | `python backtest.py` | Отложенная оценка портфеля и активов (PnL, Sharpe, Brier, alpha) |
@@ -158,18 +162,16 @@ uvicorn webapp:app --host 127.0.0.1 --port 8000
 
 - `.env` — локальные секреты (токен и chat ID Telegram, опциональный `SOCKS5_PROXY`, ключи Supabase; см. `.env.example`, не коммитится).
 - `config.py` — вселенная активов (`FULL_ASSET_MAP`, `ASSET_TYPES`, `SECTOR_MAP`), источники данных и базовые пороги.
-- `adopted_genome.json` — активные настройки признаков и гиперпараметров (`core/adopted.py`).
+- `timing_policy_session.json` — активные правила и пороги сессионной политики тайминга по 8 рынкам.
+- `models/session_split/research_config.json` — конфигурация причинных фильтров и порогов для Session Split.
 - `levels_policy.json` — параметры Sniper-уровней и список квалифицированных активов.
-- `auto_trader_config.json` — параметры бумажной симуляции торговли.
+- `auto_trader_config.json` — параметры бумажной / what-if симуляции торговли (создаётся из `auto_trader_config.example.json`).
 
 Основные переменные окружения:
 
 | Переменная | Описание |
 | --- | --- |
 | `GTRADE_ASSETS=BTC,ETH,NVDA` | Ограничить обучение или прогноз выбранным списком тикеров |
-| `GTRADE_WORKERS` / `GTRADE_MAX_FOLDS` | Число воркеров и ограничение фолдов walk-forward |
-| `GTRADE_ADAPTIVE_NETS=1` | Масштабировать ёмкость нейросетей под длину истории актива |
-| `GTRADE_FORCE_PROMOTE=1` | Принудительное обновление чемпиона после смены набора признаков |
 | `GTRADE_TIMING_POLICY=1` | Включить слой тайминг-политики (`GTRADE_TIMING_STAGE=a|b|shadow`) |
 | `GTRADE_LEVELS_OBJECTIVE` | Целевая функция оптимизации уровней (`sniper80`, `equity`, `rate`) |
 | `SOCKS5_PROXY` / `GTRADE_PROXY_MODE` | Опциональный прокси (`auto`, `on`, `off`) с прямым фолбэком |
@@ -201,7 +203,7 @@ alert_bot.py            Почасовые уведомления в Telegram
 push_signals.py         Публикация снимков в Supabase (веб + Android APK)
 scheduler.py            Фоновый планировщик загрузки, прогнозов и проверок
 run_gtrade.bat          Интерактивный bat-лаунчер для Windows
-core/                   Общая квантовая библиотека (features, session_split, levels, ta, dashboard, ...)
+core/                   Общая квантовая библиотека (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, hourly_tracker, dashboard, ...)
 templates/              Jinja2-шаблоны веб-интерфейса FastAPI
 launcher/               Исходники нативных Windows-лаунчеров (AtratusHub.exe, AtratusCli.exe)
 supabase/               SQL-схема для синхронизации веба и мобильного клиента

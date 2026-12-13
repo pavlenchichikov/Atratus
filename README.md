@@ -11,7 +11,7 @@
 
 **Multi-asset quantitative signal and execution-policy engine.** Covers **846 instruments across 35 market groups and 21 sectors** (US, European, and Russian equities, crypto, forex, commodities, global indices, rates, volatility, and ETFs) with cross-sectional session models, statistically validated technical analysis, continuous-action reinforcement learning, volatility-regime and tail-risk controls, and a bilingual (EN/RU) FastAPI dashboard. Signals and risk analytics only — execution remains manual.
 
-> **Disclaimer.** Atratus is a research and educational project. Its outputs are statistical model estimates, **not financial advice or a recommendation to buy or sell any security**. Markets involve substantial risk of loss. See [Disclaimer](#disclaimer).
+> **Disclaimer.** Atratus is a research and educational project. Its outputs are statistical model estimates, **not financial advice or a recommendation to buy or sell any security**. Markets involve substantial risk of loss. See [License & Disclaimer](#license--disclaimer).
 
 [![Download the Android app](https://img.shields.io/badge/Download-Android%20APK-brightgreen?logo=android&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus.apk)
 
@@ -35,14 +35,16 @@
 
 Atratus separates directional forecasting from trade filtering, entry timing, and risk sizing so each layer is independently validated out of sample and reconciled against realized outcomes in SQLite (`market.db`, `intraday.db`).
 
-- **Session Split v4 & Timing Policy (`core/session_split.py`, `core/session_timing.py`, `train_timing.py`)**
-  Primary radar engine (`~20–25s` full-universe scan). Decomposes daily moves into overnight gaps, intraday sessions, and full-day moves across **8 markets** (`US`, `EU`, `RUS`, `FOREX`, `CRYPTO`, `COMMOD`, `INDICES`, `ETFS`) using a 5-head tree ensemble (`LightGBM`, `ExtraTrees`, `LGBM-Huber`, `CatBoostClassifier`, `CatBoost-Huber` + BIS carry currency model for `FOREX`) blended with PyTorch sequence models (`Transformer` + `GRU`), causal volatility/z-score gates, and held-out `ENTER / HOLD / EXIT / STAY_OUT` timing rules.
-- **Volatility Regime v2 & Range Forecasting (`core/vol_regime.py`)**
-  Pooled `LightGBM + CatBoost` ensemble predicting 5-day turbulence regimes (Parkinson, Rogers-Satchell, overnight jump variance, VIX, and same-day group state) alongside HAR daily range estimates for stop sizing and risk gating.
+- **Session Split v4 & Timing Policy (`core/session_split.py`, `core/session_timing.py`, `core/timing_policy.py`, `train_timing.py`)**
+  Primary radar engine (`~20–25s` full-universe scan). Decomposes daily moves into overnight gaps, intraday sessions, and full-day moves across **8 markets** (`US`, `EU`, `RUS`, `FOREX`, `CRYPTO`, `COMMOD`, `INDICES`, `ETFS`) using a 5-head tree ensemble (`LightGBM`, `ExtraTrees`, `LGBM-Huber`, `CatBoostClassifier`, `CatBoost-Huber` + BIS carry currency model for `FOREX`) blended with PyTorch sequence models (`Transformer` + `GRU`), causal volatility/z-score gates, and held-out `ENTER / HOLD / EXIT / STAY_OUT` timing rules (`timing_policy_session.json`).
+- **Volatility Regime v4 & Range Forecasting (`core/vol_regime.py`)**
+  98 causal HAR-CJ features (bipower variation, jump decomposition, Parkinson, Rogers-Satchell, Garman-Klass, Yang-Zhang, EWMA, VIX, and cross-sectional group/market state) fed into a global `LightGBM + CatBoost + Huber` ensemble plus 8 per-group specialist models (`grp_<G>.txt`) with calibrated regime thresholds (`<= 0.22` calm / `>= 0.78` rough), alongside HAR daily range estimates for stop sizing and risk gating.
 - **Sniper Trade Levels (`train_levels.py`, `core/levels.py`)**
   Converts active `BUY` / `SELL` calls into ATR entry zones, trailing/breakeven stops, take-profit targets, and stop-bounded position sizes (`levels_policy.json`). Levels are surfaced across `/levels`, `/radar`, `/today`, `/intraday`, and `/asset/{name}`, with live fact reconciliation against `level_log`.
-- **Universal Reinforcement Learning (`train_rl.py`, `core/timing_dpg.py`, `core/timing_iql.py`, `core/intraday_exec_rl.py`)**
+- **Universal Reinforcement Learning (`train_rl.py`, `core/timing_dpg.py`, `core/timing_iql.py`, `core/intraday_exec_rl.py`, `core/rl_recommendations.py`, `core/hourly_tracker.py`)**
   Coordinates three cross-market 1H policies across the full asset map: continuous Shreve-Soner no-trade bands (DPG), offline Double-IQL advantage/sizing estimates, and finite-horizon Snell Envelope optimal stopping (`EXECUTE NOW` vs `WAIT PULLBACK`), reconciled hourly in `hourly_recommendations_log`.
+- **Confluence Engine (`core/confluence_engine.py`)**
+  Unifies Session Split, Session Timing, Hybrid Rank, Volatility Regime, and 1H RL execution into high-conviction confluence signals surfaced on the dashboard.
 - **Stage-2 BH-FDR Technical Analysis (`ta_scan.py`, `ta_scan_hourly.py`, `core/ta/`)**
   Screens chart patterns, candlestick structures, support/resistance clusters, and trend systems through strict out-of-sample holdout validation and Benjamini-Hochberg FDR control. Only statistically proven rules reach live signals (`ta_signal_stats`, `ta_signal_log`).
 - **Cross-Sectional & Fundamental Overlays (`core/hybrid_rank.py`, `core/rel_model.py`, `core/guru.py`, `guru_tracker.py`)**
@@ -56,7 +58,7 @@ Atratus separates directional forecasting from trade filtering, entry timing, an
 
 ## Web Interface
 
-Start the FastAPI dashboard (no TensorFlow import at serve time; reads precomputed SQLite tables with TTL/mtime and SWR HTML caching, plus instant client-side **EN / RU** switching):
+Start the FastAPI dashboard (reads precomputed SQLite tables with TTL/mtime and SWR HTML caching, plus instant client-side **EN / RU** switching):
 
 ```bash
 uvicorn webapp:app --host 0.0.0.0 --port 8000
@@ -95,13 +97,15 @@ All dashboard views expose matching JSON endpoints under `/api/...`, auto-refres
 ### Requirements
 
 - Python `3.10+` (`3.12` recommended; CUDA GPU optional for neural/RL training)
-- Windows desktop/CLI launchers (`AtratusHub.exe`, `AtratusCli.exe`, `run_gtrade.bat`) or any POSIX shell
+- Windows launchers (`run_gtrade.bat` out of the box; `AtratusHub.exe` and `AtratusCli.exe` built locally via `launcher\build.bat`) or any POSIX shell
 
 ### Installation
 
 ```bash
 git clone https://github.com/pavlenchichikov/Atratus.git
 cd Atratus
+# Optional CPU-only PyTorch before requirements (on machines without CUDA 13.2):
+# pip install "torch>=2.5,<3" --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt
 cp .env.example .env
 ```
@@ -126,7 +130,7 @@ python policy_status.py
 uvicorn webapp:app --host 127.0.0.1 --port 8000
 ```
 
-On Windows, **`AtratusHub.exe`** (desktop GUI), **`AtratusCli.exe`** (interactive TUI), or `run_gtrade.bat` provide one-click access to data updates, hourly top-ups, predictions, retraining, health checks, and the web UI. Launchers can be rebuilt anytime via `launcher\build.bat`.
+On Windows, `run_gtrade.bat` works directly after cloning, and building **`AtratusHub.exe`** (desktop GUI) and **`AtratusCli.exe`** (interactive TUI) via `launcher\build.bat` provides one-click access to data updates, hourly top-ups, predictions, retraining, health checks, and the web UI.
 
 ---
 
@@ -142,9 +146,9 @@ On Windows, **`AtratusHub.exe`** (desktop GUI), **`AtratusCli.exe`** (interactiv
 | `python guru_report.py` / `python guru_tracker.py` | Fundamental value scoring (Lynch, Buffett, Graham, Munger) and 60-day track-record reconciliation |
 | `python -m core.session_split --train` | Monthly refit of Session Split v4 cross-sectional models across all 8 markets |
 | `python -m core.hybrid_rank --train` | Monthly refit of 5-day cross-sectional Hybrid Rank v2 (trees + Transformer/GRU) |
-| `python -m core.vol_regime --train` | Monthly refit of 5-day Volatility Regime v2 (`LightGBM + CatBoost`) |
+| `python -m core.vol_regime --train` | Monthly refit of 5-day Volatility Regime v4 (`LightGBM + CatBoost + Huber` + 8 group specialists) |
 | `python train_levels.py` | Fits and out-of-sample gates Sniper ATR entry/stop/target level parameters |
-| `python train_timing.py` | Fits and gates session-split and timing policies |
+| `python train_timing.py --signal session --by-market` | Fits and gates the 8-market session timing policy (`timing_policy_session.json`) |
 | `python train_rl.py` | Trains cross-market DPG, Double-IQL, and 1H Snell execution policies |
 | `python policy_status.py` | Computes `policy_status.json` (backtest vs live reconciliation + policy audit) |
 | `python backtest.py` | Out-of-sample portfolio & per-asset evaluation (PnL, Sharpe, Brier, alpha) |
@@ -158,18 +162,16 @@ On Windows, **`AtratusHub.exe`** (desktop GUI), **`AtratusCli.exe`** (interactiv
 
 - `.env` — local secrets (Telegram bot token/chat ID, optional `SOCKS5_PROXY`, Supabase credentials; see `.env.example`, never committed).
 - `config.py` — asset universe (`FULL_ASSET_MAP`, `ASSET_TYPES`, `SECTOR_MAP`), data sources, and base thresholds.
-- `adopted_genome.json` — active feature/hyperparameter overrides loaded automatically via `core/adopted.py`.
+- `timing_policy_session.json` — active 8-market session timing policy rules and thresholds.
+- `models/session_split/research_config.json` — causal filter and threshold configuration for Session Split.
 - `levels_policy.json` — active Sniper trade-level parameters and qualified asset list.
-- `auto_trader_config.json` — paper-trading simulation parameters.
+- `auto_trader_config.json` — paper-trading / what-if simulation parameters (copy from `auto_trader_config.example.json`).
 
 Common environment switches:
 
 | Variable | Description |
 | --- | --- |
 | `GTRADE_ASSETS=BTC,ETH,NVDA` | Restrict training or scoring to a specific subset of tickers |
-| `GTRADE_WORKERS` / `GTRADE_MAX_FOLDS` | Parallel worker count and walk-forward fold cap |
-| `GTRADE_ADAPTIVE_NETS=1` | Scale neural network capacity to per-asset history length |
-| `GTRADE_FORCE_PROMOTE=1` | Force champion promotion after feature-set changes |
 | `GTRADE_TIMING_POLICY=1` | Enable timing policy overlay (`GTRADE_TIMING_STAGE=a|b|shadow`) |
 | `GTRADE_LEVELS_OBJECTIVE` | Levels optimization objective (`sniper80`, `equity`, `rate`) |
 | `SOCKS5_PROXY` / `GTRADE_PROXY_MODE` | Optional proxy routing (`auto`, `on`, `off`) with direct fallback |
@@ -201,7 +203,7 @@ alert_bot.py            Hourly Telegram signal notifications
 push_signals.py         Supabase snapshot publisher (web + Android APK)
 scheduler.py            Background data/predict/health scheduler
 run_gtrade.bat          Windows interactive pipeline launcher
-core/                   Shared quantitative library (features, session_split, levels, ta, dashboard, ...)
+core/                   Shared quantitative library (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, hourly_tracker, dashboard, ...)
 templates/              Jinja2 templates for the FastAPI web UI
 launcher/               Windows desktop (AtratusHub.exe) & CLI (AtratusCli.exe) launcher sources
 supabase/               SQL schema for mobile/web sync

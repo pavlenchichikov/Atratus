@@ -1,19 +1,20 @@
 """Volatility regime: will an asset's next 5 days be rougher than its usual year?
 
-A pooled LightGBM + CatBoost ensemble over every asset of the universe. Label: the mean squared daily
-log return of the next 5 bars above the asset's median 22-day level of the past year. Inputs (v2, 32 cols):
-realised variance over 1/5/22/66 bars, Parkinson high-low variance over 1/5/22 bars, Rogers-Satchell
-drift-independent variance over 5/22 bars, overnight jump variance, 1/5/22/66-day & 5-day-max deviations
-against the yearly median, dollar-volume surge, downside share, 5/22-day returns, volatility of volatility,
-VIX and its 5-day change, same-day cross-sectional group volatility state (group median d1/d5/d22/dpk,
-share of hot members, asset d5 vs group), the group and the weekday.
+A pooled global LightGBM + CatBoost + Huber ensemble plus 8 per-group specialist LGBMs
+(`grp_<G>.txt`) over every asset of the universe (natural prior, calibrated active bands
+CALM <= 0.22 / ROUGH >= 0.78). Label: the mean squared daily log return of the next 5 bars
+above the asset's median 22-day level of the past year.
 
-Walk-forward verified on both 2016-2021 and 2022-2026 (~904k OOS rows across 8 groups):
-    v1 -> v2: AUC 0.715 -> 0.724 (2016-21) and 0.699 -> 0.708 (2022-26);
-              overall accuracy 69.5% -> 70.0% and 66.9% -> 67.5%;
-              turbulent-week accuracy +0.83 pp (2016-21) and +1.61 pp (2022-26).
-Direction is not predicted: this is for sizing and stops (a rough week calls for a smaller position and a
-wider stop). Logged every day, scored 5 bars later.
+Inputs (v4, 98 causal HAR-CJ features): realized variance over 1/5/22/66 bars, bipower
+variation and jump decomposition, median/quantile variance, Parkinson high-low variance,
+Rogers-Satchell drift-independent variance, Garman-Klass and Yang-Zhang estimators, EWMA
+volatility, overnight jump variance, deviations against the yearly median, causal realized 5d
+rough rates, dollar-volume surge, downside share, multi-horizon returns, volatility of
+volatility, VIX and its 5-day change, and date-aligned cross-sectional group/global state,
+alongside the group code and weekday.
+
+Direction is not predicted: this is for sizing and stops (a rough week calls for a smaller
+position and a wider stop). Logged every day, scored 5 bars later.
 
     python -m core.vol_regime            # the forward record
     python -m core.vol_regime --train    # refit (monthly, a few minutes on the CPU)
