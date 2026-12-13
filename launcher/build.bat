@@ -1,4 +1,5 @@
 @echo off
+setlocal
 title Build Atratus Executable Launchers
 color 0B
 set SCRIPT_DIR=%~dp0
@@ -43,3 +44,4 @@ echo  Both executables built successfully!
 echo   - AtratusHub.exe  (Desktop GUI Dashboard)
 echo   - AtratusCli.exe  (Interactive TUI Terminal)
 echo =======================================================
+endlocal
