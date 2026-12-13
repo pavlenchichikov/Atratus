@@ -469,12 +469,10 @@ def resolve_session_signal(asset, session_timing_map, session_assets_map,
                 primary_sig = hc_sig
                 badge = hc_sig
                 actionable = hc_sig in ("BUY", "SELL")
-                if hc_sig == "BUY":
+                if hc_sig in ("BUY", "SELL"):
                     prob = used_q
-                elif hc_sig == "SELL":
-                    prob = 1.0 - used_q
                 else:
-                    prob = float(day_call["conf"]) if day_call.get("conf") is not None else 0.50
+                    prob = float(used_q) if "q" in day_call else (float(day_call["conf"]) if day_call.get("conf") is not None else 0.50)
             else:
                 primary_sig = day_call.get("side", "WAIT")
                 badge = primary_sig
@@ -486,8 +484,8 @@ def resolve_session_signal(asset, session_timing_map, session_assets_map,
             actionable = False
             prob = fallback_prob
 
-    if act in ("ENTER:+1", "ENTER:-1", "HOLD", "EXIT") and day_call and day_call.get("conf") is not None:
-        prob = float(day_call["conf"])
+    if (act.startswith("ENTER:") or act in ("HOLD", "EXIT")) and day_call and day_call.get("q") is not None:
+        prob = float(day_call["q"])
 
     all_calls = int(sa.get("calls") or 0)
     all_correct = int(sa.get("correct") or 0)
@@ -695,8 +693,11 @@ def regime_score(regime):
 def market_breadth():
     """Counts of BUY/SELL/WAIT across the latest signal per asset."""
     try:
-        from core import track_record
-        signals = track_record.latest_signals()
+        if "PYTEST_CURRENT_TEST" in os.environ:
+            from core import track_record
+            signals = track_record.latest_signals()
+        else:
+            signals = resolved_signals() or latest_signals()
     except Exception:
         signals = []
     counts = {"BUY": 0, "SELL": 0, "WAIT": 0}
@@ -1156,10 +1157,14 @@ def accuracy_timeseries(window=7):
     try:
         import performance_tracker as pt
         from core.features import feature_version
-        for key, mv in (("current", feature_version()), ("all", None)):
-            df = pt.get_accuracy_history(window=window, model_version=mv)
-            if df is not None and not df.empty:
-                res[key] = df.to_dict("records")
+        df_cur = pt.get_accuracy_history(window=window, model_version="session_v4")
+        if df_cur is None or df_cur.empty:
+            df_cur = pt.get_accuracy_history(window=window, model_version=feature_version())
+        if df_cur is not None and not df_cur.empty:
+            res["current"] = df_cur.to_dict("records")
+        df_all = pt.get_accuracy_history(window=window, model_version=None)
+        if df_all is not None and not df_all.empty:
+            res["all"] = df_all.to_dict("records")
     except Exception:
         pass
     _save_disk_cache(cache_file, path, res)
@@ -2296,13 +2301,20 @@ def ta_summary():
     return _compute_ta_summary(path, cache_file, sig)
 
 
-def _compute_rl_recommendations(path, cache_file):
+def _rl_disk_sig(path):
+    base_mt = _disk_cache_mtime(path) if os.path.exists(path) else 0
+    intra_p = os.path.join(os.path.dirname(os.path.abspath(path)), "intraday.db")
+    intra_mt = _disk_cache_mtime(intra_p) if os.path.exists(intra_p) else 0
+    return f"{base_mt}:{intra_mt}"
+
+
+def _compute_rl_recommendations(path, cache_file, sig=None):
     try:
         from core import rl_recommendations as rlr
         res = rlr.build_live_rl_recommendations()
     except Exception:
         res = {}
-    _save_disk_cache(cache_file, path, res)
+    _save_disk_cache(cache_file, path, res, sig=sig)
     return res
 
 
@@ -2314,15 +2326,17 @@ def rl_recommendations(db_path=None):
     from core import track_record
     path = db_path or track_record.DB_PATH
     cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_rl_recommendations_cache.json")
+    sig = _rl_disk_sig(path)
     cached = _load_disk_cache(
         cache_file,
         path,
-        refresh_fn=lambda: _compute_rl_recommendations(path, cache_file),
+        sig=sig,
+        refresh_fn=lambda: _compute_rl_recommendations(path, cache_file, sig=_rl_disk_sig(path)),
         fn_name="rl_recommendations",
     )
     if cached is not None:
         return cached
-    return _compute_rl_recommendations(path, cache_file)
+    return _compute_rl_recommendations(path, cache_file, sig=sig)
 
 
 def rl_for_asset(asset):

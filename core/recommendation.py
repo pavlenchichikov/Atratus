@@ -502,16 +502,19 @@ def _load_multi_context(db_path):
                     continue
                 n_grp = int(rows[0].get("n") or len(rows))
                 k_cut = max(3, round(n_grp * 0.15))
+                k_strong = max(2, round(n_grp * 0.05))
                 for r in rows:
                     rk = int(r.get("rank") or 0)
                     pct_rank = 1.0 - float(max(0, rk - 1)) / max(1.0, float(n_grp - 1))
                     if r.get("pick") == 1 or (r.get("third") == "top" and 1 <= rk <= k_cut):
                         ctx["hybrid"][r["asset"]] = {
-                            "pick": "TOP", "side": 1, "prob": pct_rank, "rank": rk, "n": n_grp,
+                            "pick": "TOP", "side": 1, "prob": pct_rank, "conf": pct_rank,
+                            "strong": (1 <= rk <= k_strong), "rank": rk, "n": n_grp,
                         }
                     elif r.get("third") == "bottom" and rk > (n_grp - k_cut):
                         ctx["hybrid"][r["asset"]] = {
-                            "pick": "BOT", "side": -1, "prob": pct_rank, "rank": rk, "n": n_grp,
+                            "pick": "BOT", "side": -1, "prob": pct_rank, "conf": 1.0 - pct_rank,
+                            "strong": (rk > (n_grp - k_strong)), "rank": rk, "n": n_grp,
                         }
         elif isinstance(raw_groups, list):
             for grp in raw_groups:
@@ -627,7 +630,7 @@ def synthesize_multi_engine(asset, ta_events, rl_rec, multi_ctx):
         cons = rl_rec.get("consensus") or ""
         intra = rl_rec.get("intraday") or {}
         rl_exec = intra.get("decision") if intra.get("available") else None
-        rl_strong = cons in ("STRONG LONG", "STRONG SHORT") or rl_exec == "EXECUTE NOW"
+        rl_strong = cons in ("STRONG LONG", "STRONG SHORT")
         e_txt = (" · 1H %s" % rl_exec) if rl_exec in ("EXECUTE NOW", "WAIT PULLBACK") else ""
         pillars.append({
             "key": "rl",
@@ -637,12 +640,16 @@ def synthesize_multi_engine(asset, ta_events, rl_rec, multi_ctx):
         })
 
     if hy and hy.get("side"):
-        p_txt = (" %.0f%%" % (float(hy["prob"]) * 100)) if hy.get("prob") is not None else ""
+        hy_conf = hy.get("conf") if hy.get("conf") is not None else hy.get("prob")
+        p_txt = (" %.0f%%" % (float(hy_conf) * 100)) if hy_conf is not None else ""
+        hy_strong = bool(hy.get("strong")) if "strong" in hy else (
+            float(hy.get("prob") or 0.5) >= 0.58 or float(hy.get("prob") or 0.5) <= 0.42
+        )
         pillars.append({
             "key": "hybrid",
             "label": "Hybrid 5d %s%s" % (hy["pick"], p_txt),
             "side": int(hy["side"]),
-            "strong": float(hy.get("prob") or 0.5) >= 0.58 or float(hy.get("prob") or 0.5) <= 0.42,
+            "strong": hy_strong,
         })
 
     if gu and gu.get("side"):
@@ -729,17 +736,18 @@ def synthesize_multi_engine(asset, ta_events, rl_rec, multi_ctx):
                 "headline": "ENTER LONG" if ss_side > 0 else "ENTER SHORT",
                 "reason": "Session Policy (%s strong%s, 87.6%% live win)%s" % (c_tgt, q_txt, extra),
                 "side": ss_side,
-                "hold": 5,
+                "hold": 1,
                 "record": {"hit": sp_hit or 0.876, "n": sp_n or 298, "lower": None, "pooled": True, "source": "session_policy"},
                 "source_tag": "session_policy",
             }, sources_summary
 
-    # Priority 2: Multi-Factor Consensus (>= 2 independent pillars agree, >= 1 fundamental/cross-sectional/analyst/session, 0 opposing strong pillars, no risk veto)
+    # Priority 2: Multi-Factor Consensus (>= 3 aligned pillars or >= 2 strong pillars, >= 1 fundamental/cs/analyst/session, 0 opposing strong pillars)
     if not risk_veto:
         for cand_side, same_list, opp_list in ((1, long_p, short_p), (-1, short_p, long_p)):
             fundamental_or_cs = [p for p in same_list if p["key"] in ("hybrid", "guru", "analyst", "session_split", "session_policy")]
             opp_s = [p for p in opp_list if p["strong"]]
-            if len(same_list) >= 2 and len(fundamental_or_cs) >= 1 and not opp_s and any(p["strong"] for p in same_list):
+            strong_same = sum(1 for p in same_list if p["strong"])
+            if (len(same_list) >= 3 or (len(same_list) >= 2 and strong_same >= 2)) and len(fundamental_or_cs) >= 1 and not opp_s:
                 labels = " + ".join(p["label"] for p in same_list[:4])
                 has_ss = any(p["key"] == "session_split" for p in same_list)
                 est_hit = 0.876 if has_ss else (0.785 if len(same_list) >= 3 else 0.724)

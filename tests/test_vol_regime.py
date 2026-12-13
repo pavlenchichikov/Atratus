@@ -57,7 +57,7 @@ def test_group_vol_context_attaches_same_day_cross_sectional_state():
     f1 = vr.features(b1, "US").iloc[[-2]].assign(date="2025-05-01", asset="A1", grp="US")
     f2 = vr.features(b2, "US").iloc[[-2]].assign(date="2025-05-01", asset="A2", grp="US")
     panel = vr._attach_group_vol(pd.concat([f1, f2], ignore_index=True))
-    assert len(vr.FEATS) == 32
+    assert len(vr.FEATS) == 98
     assert panel["grp_d5"].notna().all() and panel["rel_d5"].notna().all()
     assert abs(panel["rel_d5"].sum()) < 1e-9
 

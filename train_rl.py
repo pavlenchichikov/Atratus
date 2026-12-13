@@ -346,25 +346,26 @@ def train_step_dpg(train_set, val_set):
         X_pad[i, :v_lens[i]] = x
     pos_pad, _, centers_pad = np_pol.forward_panel(X_pad, lengths=v_lens, return_matrices=True)
 
-    best_cfg = {"entry_center": 0.35, "tp_atr_mult": 0.0, "max_hold": 28}
+    best_cfg = {"entry_center": 0.45, "tp_atr_mult": 0.55, "max_hold": 15}
     best_score = -1e18
     metrics = None
     best_sides = None
-    for ec in (0.35, 0.45, 0.55):
-        for tp_m in (0.0, 0.65, 0.75):
-            cand_sides = dpg.apply_dpg_swing_panel(
-                val_set, pos_pad, centers_pad, v_keys, v_lens,
-                anchor_pol=anchor_pol, entry_center=ec, tp_atr_mult=tp_m, max_hold=28,
-            )
-            m = _eval_daily_holdout(cand_sides, val_set)
-            wr = float(m.get("trade_win_rate") or 0.0)
-            tr_n = int(m.get("closed_trades") or 0)
-            score = (1000.0 if wr >= 0.80 else 0.0) + wr * 100.0 + 0.005 * min(tr_n, 25000) + 0.1 * m["net_bp_per_bar"]
-            if score > best_score:
-                best_score = score
-                best_cfg = {"entry_center": ec, "tp_atr_mult": tp_m, "max_hold": 28}
-                metrics = m
-                best_sides = cand_sides
+    for ec in (0.40, 0.45, 0.55):
+        for tp_m in (0.0, 0.55, 0.65):
+            for max_h in (15, 22):
+                cand_sides = dpg.apply_dpg_swing_panel(
+                    val_set, pos_pad, centers_pad, v_keys, v_lens,
+                    anchor_pol=anchor_pol, entry_center=ec, tp_atr_mult=tp_m, max_hold=max_h,
+                )
+                m = _eval_daily_holdout(cand_sides, val_set)
+                wr = float(m.get("trade_win_rate") or 0.0)
+                tr_n = int(m.get("closed_trades") or 0)
+                score = (1000.0 if wr >= 0.80 else 0.0) + wr * 100.0 + 0.005 * min(tr_n, 25000) + 0.1 * m["net_bp_per_bar"]
+                if score > best_score:
+                    best_score = score
+                    best_cfg = {"entry_center": ec, "tp_atr_mult": tp_m, "max_hold": max_h}
+                    metrics = m
+                    best_sides = cand_sides
 
     with open(os.path.join(RL_MODEL_DIR, "dpg_universal_meta.json"), "w", encoding="utf-8") as fh:
         json.dump(best_cfg, fh, indent=2)

@@ -40,6 +40,7 @@ WAIT_MIN_RNG1H = 0.015
 WAIT_MAX_ADVERSE_DIR_R3H = -0.055
 EXEC_MAX_DIR_R3H = -0.030
 EXEC_MAX_DIR_R1H = 0.0
+EXEC_MAX_WAIT_ADV_BP = 10.0
 EXEC_SHORT_MIN_R3H = 0.045
 EXEC_SHORT_MAX_R1H = 0.001
 
@@ -334,24 +335,20 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=160):
         ov_cs = {}
         if "session_split_all" in existing_tables:
             try:
-                if assets:
-                    ph = ",".join("?" for _ in assets)
-                    ss_rows = con.execute(
-                        f"SELECT date, market, target, asset, prob, q FROM session_split_all "
-                        f"WHERE target IN ('day', 'overnight') AND asset IN ({ph}) ORDER BY asset, date",
-                        tuple(assets),
-                    ).fetchall()
-                else:
-                    ss_rows = con.execute(
-                        "SELECT date, market, target, asset, prob, q FROM session_split_all "
-                        "WHERE target IN ('day', 'overnight') ORDER BY asset, date"
-                    ).fetchall()
+                # Always load full cross-sectional market buckets so z_edge never collapses when assets is a subset
+                ss_rows = con.execute(
+                    "SELECT date, market, target, asset, prob, q FROM session_split_all "
+                    "WHERE target IN ('day', 'overnight') ORDER BY asset, date"
+                ).fetchall()
                 day_tuples = [(d, m, a, p, q) for d, m, t, a, p, q in ss_rows if t == "day"]
                 ov_tuples = [(d, m, a, p, q) for d, m, t, a, p, q in ss_rows if t == "overnight"]
                 day_cs = _compute_cs_z_lookup(day_tuples)
                 ov_cs = _compute_cs_z_lookup(ov_tuples)
+                asset_filter = set(assets) if assets else None
                 for d, m, a, p, q in day_tuples:
-                    sess_day_by_asset.setdefault(str(a), []).append((str(d)[:10], str(m), p, q))
+                    a_str = str(a)
+                    if asset_filter is None or a_str in asset_filter:
+                        sess_day_by_asset.setdefault(a_str, []).append((str(d)[:10], str(m), p, q))
             except sqlite3.Error:
                 sess_day_by_asset = {}
 
@@ -715,7 +712,7 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
                 note = f"high-conviction pullback {wait_adv_bp:+.1f} bp ahead (1H rng {m['rng1h']*100:.1f}%)"
                 out_q = m["q"]
                 side_lbl = "BUY" if m["q"] > 0 else "SELL"
-            elif valid_dir and strong_src and exec_dir_ok:
+            elif valid_dir and strong_src and exec_dir_ok and wait_adv_bp <= EXEC_MAX_WAIT_ADV_BP:
                 decision = "EXECUTE NOW"
                 note = f"completed 3H pullback ({dir_r3h*100:+.1f}%) on strong consensus"
                 out_q = m["q"]
@@ -1046,29 +1043,36 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
 
         # Unified Consensus and Execution Direction across RL and Sessions
         if session_q == 1:
-            if s_dpg == 1 and s_iql == 1:
+            if s_dpg == -1 and s_iql == -1:
+                cons, cons_side, rank = "CONFLICT", 0, 3
+                exec_src, exec_q = "flat", 0
+            elif s_dpg == 1 and s_iql == 1:
                 cons, cons_side, rank = "STRONG LONG", 1, 0
-                exec_src = "confluence"
+                exec_src, exec_q = "confluence", 1
             elif s_dpg == 1 or s_iql == 1:
                 src_tag = "DPG" if s_dpg == 1 else "IQL"
                 cons, cons_side, rank = f"RL LONG ({src_tag})", 1, 1
-                exec_src = "rl_order"
+                # Eligible for strong confluence when neither RL model opposes session_q
+                exec_src = "confluence" if (s_dpg >= 0 and s_iql >= 0) else "rl_order"
+                exec_q = 1
             else:
                 cons, cons_side, rank = "LONG (Session)", 1, 2
-                exec_src = "session_timing"
-            exec_q = 1
+                exec_src, exec_q = "session_timing", 1
         elif session_q == -1:
-            if s_dpg == -1 and s_iql == -1:
+            if s_dpg == 1 and s_iql == 1:
+                cons, cons_side, rank = "CONFLICT", 0, 3
+                exec_src, exec_q = "flat", 0
+            elif s_dpg == -1 and s_iql == -1:
                 cons, cons_side, rank = "STRONG SHORT", -1, 0
-                exec_src = "confluence"
+                exec_src, exec_q = "confluence", -1
             elif s_dpg == -1 or s_iql == -1:
                 src_tag = "DPG" if s_dpg == -1 else "IQL"
                 cons, cons_side, rank = f"RL SHORT ({src_tag})", -1, 1
-                exec_src = "rl_order"
+                exec_src = "confluence" if (s_dpg <= 0 and s_iql <= 0) else "rl_order"
+                exec_q = -1
             else:
                 cons, cons_side, rank = "SHORT (Session)", -1, 2
-                exec_src = "session_timing"
-            exec_q = -1
+                exec_src, exec_q = "session_timing", -1
         else:
             # Session timing has no active leg (STAY_OUT, EXIT, or unmapped): preserve genuine RL signals
             if s_dpg == 1 and s_iql == 1:

@@ -534,10 +534,11 @@ def update_actuals():
                             c_col = tcols.get("close", "Close")
                             h_sel = f'"{tcols["high"]}"' if "high" in tcols else "NULL"
                             l_sel = f'"{tcols["low"]}"' if "low" in tcols else "NULL"
+                            pend_start = (pd.Timestamp(min_pend_by_asset[asset]) - pd.Timedelta(days=45)).strftime("%Y-%m-%d")
                             raw = cur.execute(
                                 f'SELECT substr(Date, 1, 10), {h_sel}, {l_sel}, "{c_col}" '
                                 f'FROM "{tbl}" WHERE Date >= ? ORDER BY Date',
-                                (min_pend_by_asset[asset],),
+                                (pend_start,),
                             ).fetchall()
                             dedup = {}
                             for dk, hv, lv, cv in raw:
@@ -572,19 +573,16 @@ def update_actuals():
                 if not has_future:
                     continue
                 today_close = cs[pos]
-                next_close = cs[pos + 1]
-                if today_close == 0:
-                    continue
-                ret = (next_close - today_close) / today_close
                 from config import MOEX_ASSETS
                 j = pos + 1
                 if asset in MOEX_ASSETS:
                     while j < len(ds) and datetime.strptime(ds[j], "%Y-%m-%d").weekday() >= 5:
                         j += 1
-                if j < len(ds):
-                    nh, nl = hs[j], ls[j]
-                else:
-                    nh, nl = None, None
+                if j >= len(ds) or today_close == 0:
+                    continue
+                next_close = cs[j]
+                ret = (next_close - today_close) / today_close
+                nh, nl = hs[j], ls[j]
                 if signal == "WAIT" or (m_ver == "session_v4" and t_act == "HOLD"):
                     correct = None
                 elif m_ver == "session_v4" and nh is not None and nl is not None and nh > nl:

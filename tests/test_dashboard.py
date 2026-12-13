@@ -347,12 +347,15 @@ def test_news_digest_passes_filters(monkeypatch):
              fetch_summaries=True):
         seen["lang"] = lang_filter
         seen["cat"] = category_filter
-        return [{"title": "A", "weighted_score": 0.5},
-                {"title": "B", "weighted_score": 0.2}]
+        return [
+            {"title": "Skip", "lang": "en", "category": "macro", "weighted_score": 0.9},
+            {"title": "A", "lang": "ru", "category": "macro", "weighted_score": 0.5},
+            {"title": "B", "lang": "ru", "category": "macro", "weighted_score": 0.2},
+        ]
 
     monkeypatch.setattr(news_analyzer, "fetch_authority_digest", fake)
     items = dash.news_digest(lang="ru", category="macro", limit=1)
-    assert seen == {"lang": "ru", "cat": "macro"}
+    assert seen == {"lang": "all", "cat": "all"}
     assert len(items) == 1 and items[0]["title"] == "A"
 
 
@@ -486,3 +489,80 @@ def test_disk_cache_mtime_ignores_empty_wal_file(tmp_path):
     wal.write_bytes(b"wal-data")
     os.utime(wal, (m0 + 200.0, m0 + 200.0))
     assert dash._disk_cache_mtime(db) > m0
+
+
+def test_resolve_session_signal_keeps_sell_probability_below_half():
+    dash.cache_clear()
+    session_assets = {
+        "AAA": {
+            "market": "US",
+            "today": [{"target": "day", "side": "SELL", "q": 0.08, "conf": 0.92, "strong": 1}],
+        },
+        "BBB": {
+            "market": "US",
+            "today": [{"target": "day", "side": "SELL", "q": 0.12, "conf": 0.88, "strong": 1}],
+        },
+    }
+    res_sell = dash.resolve_session_signal("AAA", {}, session_assets)
+    assert res_sell["primary_sig"] == "SELL"
+    assert res_sell["prob"] == 0.08
+    assert dash.expected_move(res_sell["prob"], 0.02) < 0.0
+
+    session_timing = {
+        "BBB": {"action": "ENTER:-1", "pos": -1, "held": 1, "hits": 1, "acc": 1.0},
+    }
+    res_enter_short = dash.resolve_session_signal("BBB", session_timing, session_assets)
+    assert res_enter_short["primary_sig"] == "SELL"
+    assert res_enter_short["prob"] == 0.12
+    assert dash.expected_move(res_enter_short["prob"], 0.02) < 0.0
+
+
+def test_confluence_storm_gate_timing_filter_and_rl_alignment(monkeypatch):
+    from core import confluence_engine, hybrid_rank, vol_regime
+
+    dash.cache_clear()
+    monkeypatch.setattr(hybrid_rank, "latest", lambda db_path=None: {
+        "US": [
+            {"asset": "CALM_BUY", "rank": 1, "score": 0.9},
+            {"asset": "OPP_TIME", "rank": 2, "score": 0.8},
+            {"asset": "STORM_ASSET", "rank": 3, "score": 0.7},
+            {"asset": "TAIL", "rank": 4, "score": 0.1},
+        ],
+    })
+    monkeypatch.setattr(vol_regime, "latest", lambda db_path=None: {
+        "counts": {"normal": 70, "calm": 15, "rough": 15},
+    })
+    monkeypatch.setattr(dash, "vol_storm_map", lambda db_path=None: {
+        "CALM_BUY": 0.30,
+        "OPP_TIME": 0.25,
+        "STORM_ASSET": 0.82,
+    })
+    monkeypatch.setattr(dash, "rl_recommendations", lambda db_path=None: {
+        "CALM_BUY": {
+            "side": -1,
+            "intraday": {"available": True, "decision": "EXECUTE NOW", "wait_adv_bp": -5.0},
+        },
+    })
+
+    sessions_data = {
+        "timing": {
+            "assets": {
+                "CALM_BUY": {"action": "FLAT", "pos": 0, "held": 0, "net_bp": None},
+                "OPP_TIME": {"action": "HOLD", "pos": -1, "held": 3, "net_bp": 40.0},
+                "STORM_ASSET": {"action": "FLAT", "pos": 0, "held": 0, "net_bp": None},
+            },
+        },
+        "assets": {
+            "CALM_BUY": {"market": "US", "today": [{"target": "day", "side": "BUY", "conf": 0.90, "strong": True}]},
+            "OPP_TIME": {"market": "US", "today": [{"target": "day", "side": "BUY", "conf": 0.92, "strong": True}]},
+            "STORM_ASSET": {"market": "US", "today": [{"target": "day", "side": "BUY", "conf": 0.95, "strong": True}]},
+        },
+    }
+
+    res = confluence_engine.get_high_conviction_confluence(sessions_data=sessions_data)
+    assert res["market_storm"] is False
+    assets_out = [s["asset"] for s in res["signals"]]
+    assert assets_out == ["CALM_BUY"]
+    # RL side (-1) disagrees with BUY, so EXECUTE NOW must NOT be attached
+    assert res["signals"][0]["exec_action"] == "FLAT"
+    assert res["signals"][0]["wait_advantage_bp"] == 0.0

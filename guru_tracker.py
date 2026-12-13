@@ -263,8 +263,8 @@ def update_actuals():
             if cached is None:
                 continue
             dates_arr, highs_arr, lows_arr, closes_arr = cached
-            idx = int(np.searchsorted(dates_arr, str(date_str)[:10]))
-            if idx >= len(dates_arr):
+            idx = int(np.searchsorted(dates_arr, str(date_str)[:10], side="right")) - 1
+            if idx < 0 or idx >= len(dates_arr):
                 continue
             price_0 = closes_arr[idx]
             if price_0 <= 0:
@@ -497,6 +497,9 @@ def get_guru_leaderboard(days=30, horizon="5d"):
             WHERE date >= ? AND council_verdict != 'HOLD' AND {col_correct} IS NOT NULL""",
         _engine(), params=(cutoff,),
     )
+    non_eq = _non_equity_assets()
+    if not df.empty and non_eq:
+        df = df[~df["asset"].isin(non_eq)]
 
     if df.empty:
         return pd.DataFrame(columns=["Asset", "Predictions", "Correct", "Accuracy", "Avg_Return"])

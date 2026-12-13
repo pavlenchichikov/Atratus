@@ -294,7 +294,7 @@ async def _html_page_cache_middleware(request: Request, call_next):
     is_asset_card = path.startswith("/asset/")
     if request.method == "GET" and (path in _CACHED_HTML_PATHS or is_asset_card):
         db_mt = dashboard._disk_cache_mtime(track_record.DB_PATH)
-        if path == "/intraday":
+        if path in ("/", "/rl", "/today", "/sessions", "/intraday") or is_asset_card:
             intra_mt = dashboard._disk_cache_mtime(os.path.join(BASE_DIR, "intraday.db"))
             sig = (db_mt, intra_mt)
         else:
@@ -1633,8 +1633,8 @@ def api_intraday_reconcile():
     reconciled = hourly_tracker.reconcile_hourly_outcomes()
     recorded = hourly_tracker.record_live_hourly_recommendations(recs=recs)
     try:
-        dashboard.hourly_performance.clear()
-        dashboard.hourly_recommendations.clear()
+        dashboard.cache_clear("hourly_performance", "hourly_recommendations")
+        _clear_html_cache()
     except Exception:
         pass
     summary = dashboard.hourly_performance()
@@ -2785,8 +2785,22 @@ async def api_reconcile():
     from starlette.concurrency import run_in_threadpool
 
     import performance_tracker
+    def _reconcile_all():
+        res = performance_tracker.update_actuals()
+        for extra_fn in (
+            performance_tracker.update_level_outcomes,
+            performance_tracker.update_recommendation_outcomes,
+            performance_tracker.update_ta_outcomes,
+        ):
+            try:
+                extra_fn()
+            except Exception:
+                pass
+        dashboard.cache_clear()
+        _clear_html_cache()
+        return res
     try:
-        return await run_in_threadpool(performance_tracker.update_actuals)
+        return await run_in_threadpool(_reconcile_all)
     except Exception as exc:
         return {"error": "Reconcile failed: " + str(exc)[:140]}
 
@@ -2841,6 +2855,8 @@ def api_guru_recalculate(asset: str):
         council['pct'], council['verdict'], data_source, price,
         raw_scores=analysis.get('raw_scores'),
     )
+    dashboard.cache_clear("guru_latest", "guru_for_asset", "guru_accuracy", "recommendations")
+    _clear_html_cache()
     return {
         "asset": asset, "verdict": council['verdict'], "pct": council['pct'],
         "source": data_source, "date": datetime.now().strftime("%Y-%m-%d"),
@@ -2869,6 +2885,8 @@ def _run_guru_recalc():
         with _guru_recalc_lock:
             _guru_recalc.update(updated=res["updated"], skipped=res["skipped"],
                                 errors=res["errors"])
+        dashboard.cache_clear("guru_latest", "guru_for_asset", "guru_accuracy", "recommendations")
+        _clear_html_cache()
     except Exception as exc:
         with _guru_recalc_lock:
             _guru_recalc["error"] = str(exc)[:200]

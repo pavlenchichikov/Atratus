@@ -53,17 +53,30 @@ GROUP_CALIBRATION = {
 DB_PATH = hr.DB_PATH
 MODEL_DIR = os.path.join(hr.BASE_DIR, "models", "vol_regime")
 TABLE = "vol_regime_log"
-VERSION = 2
+VERSION = 4
 H = 5
 REFIT_DAYS = 30
 STEP = 2                       # every 2nd day in training
-ROUGH, CALM = 0.65, 0.35       # probability bands shown as rough / calm
+ROUGH, CALM = 0.78, 0.22       # probability bands shown as rough / calm
 GROUPS = ("US", "EU", "RUS", "ETFS", "INDICES", "FOREX", "COMMOD", "CRYPTO")
-GROUP_FEATS = ["grp_d1", "grp_d5", "grp_d22", "grp_dpk", "grp_hot", "rel_d5"]
+GROUP_FEATS = [
+    "grp_d1", "grp_d5", "grp_d22", "grp_dpk", "grp_hot", "rel_d5",
+    "grp_gk5", "grp_yz5", "grp_ewm3", "grp_rr22", "grp_ry10", "grp_ry20", "grp_ry60",
+    "grp_d5_d22", "rk_d5", "rk_gk5", "mkt_all_d5", "mkt_all_hot", "mkt_all_ry20",
+    "mkt_all_ry60", "rel_gk5",
+    "grp_bv5", "grp_bv22", "grp_jump5", "mkt_all_bv5", "rel_bv5",
+]
 FEATS = [
     "lrv1", "lrv5", "lrv22", "lrv66", "lpk1", "lpk5", "lpk22", "neg5", "ret5", "ret22", "vov",
     "d22", "d5", "dpk", "vix", "vix5", "grp_code", "dow",
     "lrs5", "lrs22", "lon5", "d1", "dmax5", "d66", "vol_surge", "abs_ret5",
+    "yz5", "yz22", "gk5", "gk22", "ewm3", "ewm10", "ewm40", "ewm3_10", "ewm10_40",
+    "d5_d22", "d1_d5", "d22_d66", "pk_rv_ratio", "rs_rv_ratio",
+    "real_y5_m10", "real_y5_m20", "real_y5_m60", "rough_rate5", "rough_rate22", "rough_rate66",
+    "z_d5", "z_d22", "q_lrv5_250", "q_lpk5_250", "dd22", "dd66", "max_abs_r5",
+    "ar_ratio", "moy", "dom", "vix_d250", "vix_d22", "vix_vol22",
+    "bv5", "bv22", "bv66", "jump5", "jump22", "med_r2_5", "med_r2_10", "med_r2_22",
+    "q75_r2_22", "ewm_bv5", "ewm_bv20", "dn_v5", "dn_v22",
     *GROUP_FEATS,
 ]
 
@@ -103,30 +116,85 @@ def features(d, grp, vix=None):
     f["d1"] = f.lrv1 - med
     f["dmax5"] = f.lrv1.rolling(5).max() - med
     f["d66"] = f.lrv66 - med
+    co = np.log(c / o).where(lambda x: x.abs() < 0.35)
+    on = np.log(o / c.shift(1)).where(lambda x: x.abs() < 0.35)
+    gk = (0.5 * np.log(h / lo) ** 2 - (2 * np.log(2) - 1) * (co ** 2)).clip(lower=0).where(h >= lo)
+    k_yz5 = 0.34 / (1.34 + 6.0 / 4.0)
+    yz5_v = on.rolling(5).var() + k_yz5 * co.rolling(5).var() + (1.0 - k_yz5) * rs.rolling(5).mean()
+    k_yz22 = 0.34 / (1.34 + 23.0 / 21.0)
+    yz22_v = on.rolling(22).var() + k_yz22 * co.rolling(22).var() + (1.0 - k_yz22) * rs.rolling(22).mean()
+    f["yz5"], f["yz22"] = lg(yz5_v.clip(lower=0)) - med, lg(yz22_v.clip(lower=0)) - med
+    f["gk5"], f["gk22"] = lg(gk.rolling(5).mean()) - med, lg(gk.rolling(22).mean()) - med
+    f["ewm3"] = lg(r2.ewm(span=3, min_periods=2).mean()) - med
+    f["ewm10"] = lg(r2.ewm(span=10, min_periods=5).mean()) - med
+    f["ewm40"] = lg(r2.ewm(span=40, min_periods=20).mean()) - med
+    f["ewm3_10"] = f["ewm3"] - f["ewm10"]
+    f["ewm10_40"] = f["ewm10"] - f["ewm40"]
+    f["d5_d22"] = f["d5"] - f["d22"]
+    f["d1_d5"] = f["d1"] - f["d5"]
+    f["d22_d66"] = f["d22"] - f["d66"]
+    f["pk_rv_ratio"] = f["lpk5"] - f["lrv5"]
+    f["rs_rv_ratio"] = f["lrs5"] - f["d5"]
+    real_y5 = (f["lrv5"] > med.shift(5)).astype(float)
+    f["real_y5_m10"] = real_y5.rolling(10, min_periods=3).mean()
+    f["real_y5_m20"] = real_y5.rolling(20, min_periods=5).mean()
+    f["real_y5_m60"] = real_y5.rolling(60, min_periods=15).mean()
+    f["rough_rate5"] = (f["lrv1"] > med).rolling(5).mean()
+    f["rough_rate22"] = (f["lrv1"] > med).rolling(22).mean()
+    f["rough_rate66"] = (f["lrv5"] > med).rolling(66).mean()
+    sd66 = f["lrv5"].rolling(66, min_periods=22).std() + 1e-4
+    f["z_d5"] = f["d5"] / sd66
+    f["z_d22"] = f["d22"] / sd66
+    f["q_lrv5_250"] = f["lrv5"].rolling(250, min_periods=120).rank(pct=True)
+    f["q_lpk5_250"] = f["lpk5"].rolling(250, min_periods=120).rank(pct=True)
+    f["dd22"] = np.log(c / c.rolling(22).max())
+    f["dd66"] = np.log(c / c.rolling(66).max())
+    f["max_abs_r5"] = r.abs().rolling(5).max()
+    f["ar_ratio"] = np.log((r.abs().rolling(5).mean() + 1e-5) / (r.abs().rolling(22).mean() + 1e-5))
+    ar = r.abs()
+    bv = (np.pi / 2.0) * ar * ar.shift(1)
+    r_dn2 = r.clip(upper=0.0) ** 2
+    f["bv5"], f["bv22"], f["bv66"] = lg(bv.rolling(5).mean()) - med, lg(bv.rolling(22).mean()) - med, lg(bv.rolling(66).mean()) - med
+    f["jump5"] = (f["d5"] - f["bv5"]).clip(-3.0, 3.0)
+    f["jump22"] = (f["d22"] - f["bv22"]).clip(-3.0, 3.0)
+    f["med_r2_5"] = lg(r2.rolling(5).median()) - med
+    f["med_r2_10"] = lg(r2.rolling(10).median()) - med
+    f["med_r2_22"] = lg(r2.rolling(22).median()) - med
+    f["q75_r2_22"] = lg(r2.rolling(22).quantile(0.75)) - med
+    f["ewm_bv5"] = lg(bv.ewm(span=5, min_periods=3).mean()) - med
+    f["ewm_bv20"] = lg(bv.ewm(span=20, min_periods=10).mean()) - med
+    f["dn_v5"] = lg(r_dn2.rolling(5).mean()) - med
+    f["dn_v22"] = lg(r_dn2.rolling(22).mean()) - med
+    f = f.copy()
     if "volume" in d.columns:
         lv = np.log(d.volume.where(d.volume > 0) * c)
         f["vol_surge"] = lv - lv.rolling(22, min_periods=10).median()
     else:
         f["vol_surge"] = np.nan
     f["abs_ret5"] = f.ret5.abs()
-    for gc in GROUP_FEATS:
-        f[gc] = np.nan
+    f = pd.concat([f, pd.DataFrame(np.nan, index=d.index, columns=GROUP_FEATS)], axis=1)
     if vix is not None:
         v = vix.reindex(d.index).ffill(limit=5)
-        f["vix"], f["vix5"] = np.log(v), np.log(v / v.shift(5))
+        lvx = np.log(v)
+        f["vix"], f["vix5"] = lvx, np.log(v / v.shift(5))
+        f["vix_d250"] = lvx - lvx.rolling(250, min_periods=120).median()
+        f["vix_d22"] = lvx - lvx.rolling(22, min_periods=10).mean()
+        f["vix_vol22"] = np.log(v / v.shift(1)).rolling(22).std()
     else:
-        f["vix"], f["vix5"] = np.nan, np.nan
+        f["vix"] = f["vix5"] = f["vix_d250"] = f["vix_d22"] = f["vix_vol22"] = np.nan
     f["grp_code"] = GROUPS.index(grp) if grp in GROUPS else -1
     f["dow"] = d.index.dayofweek
+    f["moy"] = d.index.month
+    f["dom"] = d.index.day
     nxt = sum(r2.shift(-k) for k in range(1, H + 1)) / H
     f["y"] = (lg(nxt) > med).astype(float).where(nxt.notna() & med.notna())
-    z = ((lg(nxt) - med) / (f.lrv5.rolling(66, min_periods=22).std() + 1e-4)).clip(-3.0, 3.0)
+    z = ((lg(nxt) - med) / sd66).clip(-3.0, 3.0)
     f["z"] = z.where(nxt.notna() & med.notna())
     return f.replace([np.inf, -np.inf], np.nan)
 
 
 def _attach_group_vol(df):
-    """Populate same-day cross-sectional group volatility state across `(date, grp)`."""
+    """Populate same-day cross-sectional group and global volatility state across `(date, grp)`."""
     if df.empty or "date" not in df.columns or "grp" not in df.columns:
         return df
     out = df.copy()
@@ -137,6 +205,26 @@ def _attach_group_vol(df):
     out["grp_dpk"] = out.groupby(gk)["dpk"].transform("median")
     out["grp_hot"] = out.groupby(gk)["d5"].transform(lambda s: float((s > 0.0).mean()) if len(s) else np.nan)
     out["rel_d5"] = out["d5"] - out["grp_d5"]
+    out["grp_gk5"] = out.groupby(gk)["gk5"].transform("median")
+    out["grp_yz5"] = out.groupby(gk)["yz5"].transform("median")
+    out["grp_ewm3"] = out.groupby(gk)["ewm3"].transform("median")
+    out["grp_rr22"] = out.groupby(gk)["rough_rate22"].transform("mean")
+    out["grp_ry10"] = out.groupby(gk)["real_y5_m10"].transform("mean")
+    out["grp_ry20"] = out.groupby(gk)["real_y5_m20"].transform("mean")
+    out["grp_ry60"] = out.groupby(gk)["real_y5_m60"].transform("mean")
+    out["grp_d5_d22"] = out["grp_d5"] - out["grp_d22"]
+    out["rk_d5"] = out.groupby(gk)["d5"].rank(pct=True)
+    out["rk_gk5"] = out.groupby(gk)["gk5"].rank(pct=True)
+    out["mkt_all_d5"] = out.groupby("date")["d5"].transform("median")
+    out["mkt_all_hot"] = out.groupby("date")["d5"].transform(lambda s: float((s > 0.0).mean()) if len(s) else np.nan)
+    out["mkt_all_ry20"] = out.groupby("date")["real_y5_m20"].transform("mean")
+    out["mkt_all_ry60"] = out.groupby("date")["real_y5_m60"].transform("mean")
+    out["rel_gk5"] = out["gk5"] - out["grp_gk5"]
+    out["grp_bv5"] = out.groupby(gk)["bv5"].transform("median")
+    out["grp_bv22"] = out.groupby(gk)["bv22"].transform("median")
+    out["grp_jump5"] = out.groupby(gk)["jump5"].transform("median")
+    out["mkt_all_bv5"] = out.groupby("date")["bv5"].transform("median")
+    out["rel_bv5"] = out["bv5"] - out["grp_bv5"]
     return out
 
 
@@ -147,16 +235,18 @@ def _asset_rows(args):
         vix = _vix(con)
     if d is None:
         return None
-    f = features(d, g, vix).iloc[::STEP]
+    d = d[d.index >= "2015-01-01"]
+    if len(d) < 260:
+        return None
+    f = features(d, g, vix)
     f = f.dropna(subset=["y", "lrv22", "med"])
     if f.empty:
         return None
-    f = f.assign(date=f.index.strftime("%Y-%m-%d"), grp=g)
-    return f
+    return f.assign(date=f.index.strftime("%Y-%m-%d"), grp=g)
 
 
 def train(db_path=None, log=print):
-    """Pooled LightGBM + CatBoost fit on every member's history; saves models and metadata."""
+    """Pooled LightGBM + CatBoost + Huber + Group Specialist fit on history; saves models and metadata."""
     from concurrent.futures import ProcessPoolExecutor
 
     import lightgbm as lgb
@@ -166,24 +256,30 @@ def train(db_path=None, log=print):
         for p in ex.map(_asset_rows, [(db_path or DB_PATH, a, g) for a, g in hr.members().items()], chunksize=8):
             if p is not None and len(p):
                 parts.append(p)
-    X = _attach_group_vol(pd.concat(parts, ignore_index=True))
+    X_all = _attach_group_vol(pd.concat(parts, ignore_index=True))
+    keep_dates = set(sorted(X_all["date"].unique())[::STEP])
+    X = X_all[X_all["date"].isin(keep_dates)].reset_index(drop=True)
     y = X.y.astype(int)
+    max_dt = pd.Timestamp(X["date"].max())
+    age_yr = ((max_dt - pd.to_datetime(X["date"])).dt.days.to_numpy(dtype=float) / 365.25).clip(min=0.0)
+    w_rec = np.exp(-np.log(2.0) * age_yr / 4.0)
+
     m_lgb = lgb.LGBMClassifier(
-        n_estimators=500, learning_rate=0.03, num_leaves=31, min_child_samples=60,
-        subsample=0.8, subsample_freq=1, colsample_bytree=0.7, reg_lambda=3.0,
+        n_estimators=550, learning_rate=0.03, num_leaves=47, min_child_samples=80,
+        subsample=0.8, subsample_freq=1, colsample_bytree=0.55, reg_lambda=5.0,
         verbose=-1, n_jobs=hr.READERS, random_state=0,
-    ).fit(X[FEATS], y)
+    ).fit(X[FEATS], y, sample_weight=w_rec)
     m_cb = CatBoostClassifier(
-        iterations=600, learning_rate=0.04, depth=6, l2_leaf_reg=5.0,
+        iterations=650, learning_rate=0.04, depth=6, l2_leaf_reg=6.0,
         verbose=0,
         random_seed=1, allow_writing_files=False, thread_count=hr.READERS,
-    ).fit(X[FEATS], y)
+    ).fit(X[FEATS], y, sample_weight=w_rec)
     ok_z = X["z"].notna().to_numpy()
     m_hub = lgb.LGBMRegressor(
-        objective="huber", alpha=1.0, n_estimators=500, learning_rate=0.03, num_leaves=31,
-        min_child_samples=60, subsample=0.8, subsample_freq=1, colsample_bytree=0.7,
-        reg_lambda=3.0, verbose=-1, n_jobs=hr.READERS, random_state=2,
-    ).fit(X.loc[ok_z, FEATS], X.loc[ok_z, "z"])
+        objective="huber", alpha=1.0, n_estimators=450, learning_rate=0.03, num_leaves=31,
+        min_child_samples=80, subsample=0.8, subsample_freq=1, colsample_bytree=0.55,
+        reg_lambda=5.0, verbose=-1, n_jobs=hr.READERS, random_state=2,
+    ).fit(X.loc[ok_z, FEATS], X.loc[ok_z, "z"], sample_weight=w_rec[ok_z])
     os.makedirs(MODEL_DIR, exist_ok=True)
     with open(os.path.join(MODEL_DIR, "lgb.txt"), "w", encoding="utf-8") as fh:   # non-ASCII repo path
         fh.write(m_lgb.booster_.model_to_string())
@@ -191,12 +287,26 @@ def train(db_path=None, log=print):
         fh.write(m_hub.booster_.model_to_string())
     with open(os.path.join(MODEL_DIR, "cb.pkl"), "wb") as fh:
         pickle.dump(m_cb, fh)
+    has_grp = []
+    for g in GROUPS:
+        gm = (X["grp"] == g).to_numpy()
+        if int(gm.sum()) < 500:
+            continue
+        mg = lgb.LGBMClassifier(
+            n_estimators=350, learning_rate=0.03, num_leaves=23, min_child_samples=60,
+            subsample=0.8, subsample_freq=1, colsample_bytree=0.55, reg_lambda=6.0,
+            verbose=-1, n_jobs=hr.READERS, random_state=3,
+        ).fit(X.loc[gm, FEATS], y.iloc[gm], sample_weight=w_rec[gm])
+        with open(os.path.join(MODEL_DIR, f"grp_{g}.txt"), "w", encoding="utf-8") as fh:
+            fh.write(mg.booster_.model_to_string())
+        has_grp.append(g)
     with open(os.path.join(MODEL_DIR, "meta.json"), "w", encoding="utf-8") as fh:
         json.dump({"version": VERSION, "trained": dt.date.today().isoformat(), "rows": len(X),
                    "base_rate": float(X.y.mean()), "features": FEATS, "has_cb": True, "has_hub": True,
-                   "natural_prior": True}, fh)
+                   "has_grp": bool(has_grp), "grp_models": has_grp, "natural_prior": True}, fh)
     if log:
-        log("  vol regime v%d trained on %d rows, rough-week base rate %.1f%%" % (VERSION, len(X), X.y.mean() * 100))
+        log("  vol regime v%d trained on %d rows (%d grp specialists), rough-week base rate %.1f%%"
+            % (VERSION, len(X), len(has_grp), X.y.mean() * 100))
 
 
 def _meta():
@@ -265,14 +375,31 @@ def _predict_probs(X_feat, meta):
             if natural_prior:
                 prior = float(np.clip(meta.get("base_rate", 0.40), 0.05, 0.95))
                 p_hub_shifted = expit(logit(np.clip(p_hub, 1e-4, 1.0 - 1e-4)) + np.log(prior / (1.0 - prior)))
-                return 0.45 * p_lgb + 0.45 * p_cb + 0.10 * p_hub_shifted
-            return _apply_group_calibration(X_feat, 0.40 * p_lgb + 0.40 * p_cb + 0.20 * p_hub)
-        if natural_prior:
-            return 0.5 * (p_lgb + p_cb)
-        return _apply_group_calibration(X_feat, 0.5 * (p_lgb + p_cb))
-    if natural_prior:
-        return p_lgb
-    return _apply_group_calibration(X_feat, p_lgb)
+                p_glb = 0.45 * p_lgb + 0.45 * p_cb + 0.10 * p_hub_shifted
+            else:
+                p_glb = _apply_group_calibration(X_feat, 0.40 * p_lgb + 0.40 * p_cb + 0.20 * p_hub)
+        elif natural_prior:
+            p_glb = 0.5 * (p_lgb + p_cb)
+        else:
+            p_glb = _apply_group_calibration(X_feat, 0.5 * (p_lgb + p_cb))
+    elif natural_prior:
+        p_glb = p_lgb
+    else:
+        p_glb = _apply_group_calibration(X_feat, p_lgb)
+
+    if meta.get("has_grp") and "grp" in X_feat.columns:
+        out = np.asarray(p_glb, dtype=float).copy()
+        grps = X_feat["grp"].astype(str).to_numpy()
+        X_mat = X_feat[cols].to_numpy()
+        for g in (meta.get("grp_models") or GROUPS):
+            mask = grps == g
+            g_path = os.path.join(MODEL_DIR, f"grp_{g}.txt")
+            if np.any(mask) and os.path.exists(g_path):
+                with open(g_path, encoding="utf-8") as fh:
+                    p_g = lgb.Booster(model_str=fh.read()).predict(X_mat[mask])
+                out[mask] = 0.70 * out[mask] + 0.30 * p_g
+        return out
+    return p_glb
 
 
 def rebuild_log(db_path=None, log=print):
@@ -337,7 +464,7 @@ def record(db_path=None, log=print, refit=True):
             d = hr._bars(con, a)
             if d is None:
                 continue
-            f = features(d.iloc[-400:], g, vix).iloc[-1:]
+            f = features(d.iloc[-450:], g, vix).iloc[-1:]
             if f.lrv22.isna().any() or f.med.isna().any():
                 continue
             f = f.assign(date=str(f.index[0].date()), asset=a, grp=g)
@@ -397,8 +524,11 @@ def record_summary(db_path=None):
     def one(x):
         from sklearn.metrics import roc_auc_score
         auc = roc_auc_score(x.rough, x.prob) if x.rough.nunique() == 2 else None
+        conf = (x.prob <= CALM) | (x.prob >= ROUGH)
         return {"rows": len(x), "correct": int(x.correct.sum()), "missed": int(len(x) - x.correct.sum()),
-                "acc": float(x.correct.mean()), "auc": auc, "base": float(x.rough.mean())}
+                "acc": float(x.correct.mean()), "auc": auc, "base": float(x.rough.mean()),
+                "confident_rows": int(conf.sum()),
+                "confident_acc": float(x.loc[conf, "correct"].mean()) if conf.any() else None}
     return {"groups": [dict(grp=g, **one(x)) for g, x in s.groupby("grp")], "total": one(s)}
 
 

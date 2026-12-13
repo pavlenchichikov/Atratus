@@ -38,17 +38,18 @@ def get_high_conviction_confluence(db_path=None, sessions_data: dict | None = No
             asset = r.get("asset")
             rank = r.get("rank", n // 2)
             # Normalized rank 0..1 (1 = best)
-            pct = 1.0 - (rank / max(1, n))
+            pct = (n - rank) / max(1, n - 1) if n > 1 else 1.0
             hr_ranks[asset] = {"grp": grp, "pct": pct, "score": r.get("score", 0.0)}
 
     # 3. Fetch Vol Regime latest counts directly (avoids full historical record_summary rescoring)
     from core import vol_regime as vr_mod
     vol_latest = vr_mod.latest(db_path) or {}
     vol_counts = vol_latest.get("counts", {})
-    # Check if market is under general storm
+    # Check if market is under general storm based on rough-regime share
     total_vol = sum(vol_counts.values()) or 1
-    calm_frac = vol_counts.get("calm", 0) / total_vol
-    market_storm = calm_frac < 0.40  # severe storm alert
+    rough_frac = vol_counts.get("rough", 0) / total_vol
+    market_storm = rough_frac >= 0.35
+    storm_map = dashboard.vol_storm_map(db_path) or {}
 
     # 4. Fetch 1H Intraday Execution RL recommendations
     rl_recs = dashboard.rl_recommendations(db_path) or {}
@@ -60,6 +61,8 @@ def get_high_conviction_confluence(db_path=None, sessions_data: dict | None = No
     confluent_signals = []
 
     for asset, info in assets_dict.items():
+        if storm_map.get(asset, 0.0) >= 0.78:
+            continue
         today_calls = info.get("today", [])
         if not today_calls:
             continue
@@ -74,6 +77,8 @@ def get_high_conviction_confluence(db_path=None, sessions_data: dict | None = No
             side = c.get("side")  # BUY, SELL, or WAIT
             if side not in ("BUY", "SELL"):
                 continue
+            if (side == "BUY" and timing_pos < 0) or (side == "SELL" and timing_pos > 0):
+                continue
             conf = c.get("conf", 0.5)
             target = c.get("target")
             is_strong = c.get("strong", False)
@@ -81,6 +86,8 @@ def get_high_conviction_confluence(db_path=None, sessions_data: dict | None = No
             # Check Hybrid Rank alignment
             hr_info = hr_ranks.get(asset, {})
             hr_pct = hr_info.get("pct", 0.5)
+            if hr_info and ((side == "BUY" and hr_pct < 0.25) or (side == "SELL" and hr_pct > 0.75)):
+                continue
 
             # Confluence check:
             # For BUY: hybrid rank should be in upper half (preferably top 30%)
@@ -90,13 +97,19 @@ def get_high_conviction_confluence(db_path=None, sessions_data: dict | None = No
             if not aligned and not is_strong:
                 continue
 
-            # Intraday 1H Execution advice
+            # Intraday 1H Execution advice (only attach when RL direction agrees and 1H is available)
+            exp_side = 1 if side == "BUY" else -1
             rl_asset = rl_items.get(asset, {})
-            rl_exec = rl_asset.get("intraday", {})
-            exec_action = rl_exec.get("decision") or rl_exec.get("action") or "EXECUTE NOW"
-            wait_bp = rl_exec.get("wait_adv_bp")
-            if wait_bp is None:
-                wait_bp = rl_exec.get("wait_advantage_bp", 0.0)
+            rl_exec = rl_asset.get("intraday") or {}
+            if rl_asset.get("side") == exp_side and rl_exec.get("available"):
+                raw_dec = rl_exec.get("decision") or rl_exec.get("action")
+                exec_action = raw_dec if raw_dec in ("EXECUTE NOW", "WAIT PULLBACK") else "FLAT"
+                wait_bp = rl_exec.get("wait_adv_bp")
+                if wait_bp is None:
+                    wait_bp = rl_exec.get("wait_advantage_bp", 0.0)
+            else:
+                exec_action = "FLAT"
+                wait_bp = 0.0
 
             # Conviction score (0..100)
             conviction_score = round(conf * 100)

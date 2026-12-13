@@ -1100,13 +1100,15 @@ def fit_session_policy(train_by_asset, budget=90, seed=42, val_by_asset=None, pa
         acc = st["trade_hit"] if st["closed_trades"] > 0 else st["hit"]
         tbp = st["trade_bp"]
         pf = st["profit_factor"]
-        hit_floor = 0.64 if tp_atr > 0.0 else 0.53
+        hit_floor = 0.72 if tp_atr > 0.0 else 0.53
+        pf_floor = (1.15 if is_forex else 1.18) if tp_atr > 0.0 else 1.15
+        nb_floor = 0.00015 if is_forex else 0.0003
         if (st["closed_trades"] < min_t or acc < hit_floor or tbp <= bp_floor
-                or pf < 1.25 or st["nb_held"] <= 0.0003 or st["win_frac"] < 0.50):
+                or pf < pf_floor or st["nb_held"] <= nb_floor or st["win_frac"] < 0.50):
             pen = (-1.0
                    + 0.25 * min(1.0, st["closed_trades"] / max(1, min_t))
                    + 1.5 * (acc - hit_floor)
-                   + 0.20 * (min(pf, 2.0) - 1.25)
+                   + 0.20 * (min(pf, 2.0) - pf_floor)
                    + 15.0 * float(np.clip(tbp, -0.05, 0.02))
                    + 15.0 * float(np.clip(st["nb_held"], -0.02, 0.01)))
             return min(-0.10, pen)
@@ -1160,11 +1162,12 @@ def fit_session_policy(train_by_asset, budget=90, seed=42, val_by_asset=None, pa
         if has_halves and tr_f > 0.0 and va_f > 0.0:
             s1 = eval_session_slice(tr_h1, params, fast=True)
             s2 = eval_session_slice(tr_h2, params, fast=True)
-            h_floor = 0.64 if float(params.get("take_profit_atr") or 0.0) > 0.0 else 0.53
+            h_floor = 0.72 if float(params.get("take_profit_atr") or 0.0) > 0.0 else 0.53
+            h_pf_floor = (1.15 if is_forex else 1.18) if float(params.get("take_profit_atr") or 0.0) > 0.0 else 1.15
             if (s1["closed_trades"] < min_sub or s2["closed_trades"] < min_sub
                     or s1["trade_hit"] < h_floor or s2["trade_hit"] < h_floor
                     or s1["trade_bp"] <= 0.0 or s2["trade_bp"] <= 0.0
-                    or s1["profit_factor"] < 1.25 or s2["profit_factor"] < 1.25):
+                    or s1["profit_factor"] < h_pf_floor or s2["profit_factor"] < h_pf_floor):
                 sel -= 0.25
             else:
                 w1 = _wilson_lb(s1["trade_wins"], s1["closed_trades"], z=1.2816)
@@ -1218,9 +1221,9 @@ def gate_session_policy(test_by_asset, params):
     p_map = params.params if hasattr(params, "params") else (params or {})
     tp_mode = float(p_map.get("take_profit_atr") or 0.0) > 0.0
     eff_hit = st["trade_hit"] if tp_mode else st["hit"]
-    hit_floor = 0.64 if tp_mode else 0.53
-    pf_floor = 1.25 if tp_mode else 1.15
-    nb_floor = 0.0003 if tp_mode else 0.0002
+    hit_floor = 0.72 if tp_mode else 0.53
+    pf_floor = (1.15 if is_forex else 1.18) if tp_mode else 1.15
+    nb_floor = (0.00015 if is_forex else 0.0003) if tp_mode else (0.0001 if is_forex else 0.0002)
     beats_flip = (base["verdict"] == "ADOPT") or (st["nb_held"] > ref_st["nb_held"] + 0.0002)
     beats_tp_base = (not tp_mode) or (
         st["trade_bp"] > tp_ref["trade_bp"] + bp_floor
@@ -1288,7 +1291,7 @@ def save_session_policy(params, gate, by_market, gates, path=None, input_kind=No
         report["input"] = input_kind
     with open(os.path.join(os.path.dirname(path), "timing_report_session.json"), "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=1)
-    default_caps = {"RUS": 12, "US": 12, "EU": 8, "ETFS": 8, "INDICES": 5, "COMMOD": 5, "CRYPTO": 5, "FOREX": 5}
+    default_caps = {"RUS": 18, "US": 18, "EU": 10, "ETFS": 10, "INDICES": 6, "COMMOD": 6, "CRYPTO": 8, "FOREX": 8}
     adopted = {}
     for m, g in gates.items():
         if g["verdict"] != "ADOPT":

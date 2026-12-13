@@ -606,7 +606,7 @@ def score_today(db_path=None):
             ps.append(_pred_net(net.eval(), X, S))
         probs.append(np.mean(ps, 0))
     p_n = 0.25 * probs[0] + 0.75 * probs[1]
-    df["score"] = combine(df, 0.35 * p_l + 0.65 * p_e, p_e, p_n, p_hub=p_h, p_cb=p_c).to_numpy()
+    df["score"] = combine(df, p_l, p_e, p_n, p_hub=p_h, p_cb=p_c).to_numpy()
     return df.reset_index(drop=True)
 
 
@@ -615,8 +615,11 @@ def stale(meta=None):
     meta = meta if meta is not None else _meta()
     if meta is None or meta.get("version", 1) < VERSION:
         return True
-    if not (os.path.exists(os.path.join(MODEL_DIR, "hub.txt"))
-            and os.path.exists(os.path.join(MODEL_DIR, "cb.pkl"))):
+    cb_ok = (
+        os.path.exists(os.path.join(MODEL_DIR, "cbc.pkl"))
+        or os.path.exists(os.path.join(MODEL_DIR, "cb.pkl"))
+    )
+    if not (os.path.exists(os.path.join(MODEL_DIR, "hub.txt")) and cb_ok):
         return True
     return (dt.date.today() - dt.date.fromisoformat(meta["trained"])).days > REFIT_DAYS
 
@@ -735,7 +738,7 @@ def rebuild_log(db_path=None, log=print):
                 ps.append(_pred_net(net.eval(), X, S))
             probs.append(np.mean(ps, 0))
         p_n = 0.25 * probs[0] + 0.75 * probs[1]
-        sub["new_score"] = combine(sub, 0.35 * p_l + 0.65 * p_e, p_e, p_n, p_hub=p_h, p_cb=p_c).to_numpy()
+        sub["new_score"] = combine(sub, p_l, p_e, p_n, p_hub=p_h, p_cb=p_c).to_numpy()
         score_map = {(r.date, r.asset): float(r.new_score) for r in sub.itertuples()}
         df["new_score"] = [score_map.get((r.date, r.asset), float(r.score)) for r in df.itertuples()]
     else:

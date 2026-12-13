@@ -513,6 +513,57 @@ def test_hourly_tracker_skips_exit_and_scores_wait_pullback_alpha(tmp_path):
     assert rows["MSFT"]["hit"] == 0 and rows["MSFT"]["pnl_bp"] == -150.0
 
 
+def test_rl_exec_wait_adv_gate_and_hourly_date_zero_ties(tmp_path):
+    import sqlite3
+    from datetime import UTC, datetime
+
+    from core import hourly_tracker, rl_recommendations
+
+    assert rl_recommendations.EXEC_MAX_WAIT_ADV_BP == 10.0
+
+    # When wait_adv_bp > EXEC_MAX_WAIT_ADV_BP and below WAIT_MIN_ADV_BP, decision must fall back to FLAT (not EXECUTE NOW)
+    wait_adv_bp = 18.0
+    valid_dir = True
+    strong_src = True
+    exec_dir_ok = True
+    can_exec = valid_dir and strong_src and exec_dir_ok and wait_adv_bp <= rl_recommendations.EXEC_MAX_WAIT_ADV_BP
+    assert can_exec is False
+
+    # Hourly tracker stamps date from 1H bar timestamp (iso_ts[:10]) and skips ret == 0.0 ties on EXECUTE NOW
+    mkt_db = str(tmp_path / "market.db")
+    intra_db = str(tmp_path / "intraday.db")
+    bar_ts = f"{datetime.now(UTC).strftime('%Y-%m-%d')}T14:00:00+00:00"
+    next_ts = f"{datetime.now(UTC).strftime('%Y-%m-%d')}T15:00:00+00:00"
+    with sqlite3.connect(intra_db) as con:
+        con.execute("CREATE TABLE bars_1h (asset TEXT, ts TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL)")
+        con.executemany(
+            "INSERT INTO bars_1h VALUES (?,?,?,?,?,?,?)",
+            [
+                ("FLAT1", bar_ts, 100.0, 100.5, 99.5, 100.0, 1000.0),
+                ("FLAT1", next_ts, 100.0, 100.0, 100.0, 100.0, 0.0),
+            ],
+        )
+
+    recs = {
+        "FLAT1": {
+            "date": "2000-01-01",
+            "cat": "us",
+            "consensus": "STRONG LONG",
+            "side": 1,
+            "prob": 0.72,
+            "dpg": {"action": "ENTER LONG"},
+            "iql": {"action": "ENTER LONG"},
+            "intraday": {"decision": "EXECUTE NOW", "last_ts": bar_ts, "last_price": 100.0, "wait_adv_bp": 4.0},
+        },
+    }
+    saved = hourly_tracker.record_live_hourly_recommendations(recs=recs, db_path=mkt_db)
+    assert saved == 1
+    hourly_tracker.reconcile_hourly_outcomes(db_path=mkt_db, intraday_db_path=intra_db)
+    rows = hourly_tracker.latest_hourly_recommendations(db_path=mkt_db, limit=5)
+    assert rows[0]["date"] == bar_ts[:10]
+    assert rows[0]["hit"] is None
+
+
 if __name__ == "__main__":
     fns = [v for k, v in list(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in fns:

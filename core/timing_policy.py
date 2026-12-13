@@ -128,36 +128,28 @@ _SWING_LS = {
 
 SESSION_ANCHORS_BY_MARKET = {
     "RUS": (
-        {**_SWING, "entry_margin_short": 0.46, "short_breadth_max": 0.45, "min_z_edge": 1.95, "min_atr": 0.009, "ibs_max": 0.18, "trend_ma200": 1, "mkt_trend_ma": 1, "take_profit_atr": 0.80, "trail_atr": 3.0, "max_hold_days": 12},
-        {**_SWING, "entry_margin_short": 0.46, "short_breadth_max": 0.45, "min_z_edge": 1.85, "min_atr": 0.009, "ibs_max": 0.25, "trend_ma200": 1, "mkt_trend_ma": 1, "take_profit_atr": 0.0, "trail_atr": 3.0, "exit_hysteresis": 0.10, "max_hold_days": 7},
+        {**_SWING, "entry_margin_short": 0.22, "short_breadth_max": 0.52, "min_z_edge": 1.10, "min_atr": 0.007, "mkt_trend_ma": 1, "take_profit_atr": 0.55, "trail_atr": 3.8, "max_hold_days": 15},
     ),
     "US": (
-        {**_SWING, "entry_margin_short": 0.48, "min_atr": 0.0143, "min_z_edge": 1.55, "ov_min_z": 1.80, "ibs_max": 0.20, "rsi2_max": 8.5, "long_breadth_min": 0.55, "mkt_trend_ma": 2, "take_profit_atr": 0.70, "trail_atr": 2.8, "max_hold_days": 12},
-        {**_SWING, "entry_margin_short": 0.48, "min_atr": 0.014, "min_z_edge": 1.60, "ov_min_z": 1.60, "ibs_max": 0.25, "rsi2_max": 12.0, "long_breadth_min": 0.55, "mkt_trend_ma": 2, "take_profit_atr": 0.0, "trail_atr": 3.0, "exit_hysteresis": 0.10, "max_hold_days": 7},
+        {**_SWING, "entry_margin_short": 0.38, "short_breadth_max": 0.42, "min_atr": 0.013, "min_z_edge": 1.35, "ov_min_z": -1.0, "ibs_max": 0.35, "rsi2_max": 25.0, "trend_ma200": 1, "mkt_trend_ma": 2, "take_profit_atr": 0.62, "trail_atr": 3.8, "max_hold_days": 15},
     ),
     "EU": (
-        {**_SWING, "min_atr": 0.014, "ov_min_z": 2.0, "trend_ma200": 1, "min_z_edge": 1.35, "take_profit_atr": 0.80, "trail_atr": 3.0, "max_hold_days": 12},
-        {**_SWING, "min_atr": 0.014, "ov_min_z": 1.8, "trend_ma200": 1, "min_z_edge": 1.50, "take_profit_atr": 0.0, "trail_atr": 3.0, "exit_hysteresis": 0.10, "max_hold_days": 7},
+        {**_SWING, "min_atr": 0.014, "ov_min_z": 1.75, "trend_ma200": 1, "min_z_edge": 1.32, "take_profit_atr": 0.78, "trail_atr": 3.5, "max_hold_days": 14},
     ),
     "COMMOD": (
-        {**_SWING_LS, "min_atr": 0.0135, "min_z_edge": 1.5, "ov_min_z": 1.5, "rsi2_max": 8.5, "long_mkt_min": -0.02, "mkt_trend_ma": 1, "take_profit_atr": 0.80, "trail_atr": 3.0, "max_hold_days": 12},
-        {**_SWING_LS, "min_atr": 0.0135, "min_z_edge": 1.6, "ov_min_z": 1.5, "rsi2_max": 12.0, "long_mkt_min": -0.02, "mkt_trend_ma": 1, "take_profit_atr": 0.0, "trail_atr": 3.0, "exit_hysteresis": 0.10, "max_hold_days": 7},
+        {**_SWING_LS, "entry_margin_short": 0.38, "min_atr": 0.013, "min_z_edge": 1.45, "ov_min_z": 1.35, "rsi2_max": 12.0, "long_mkt_min": -0.02, "mkt_trend_ma": 1, "take_profit_atr": 0.80, "trail_atr": 3.8, "max_hold_days": 15},
     ),
     "FOREX": (
-        {**_SWING, "min_z_edge": 1.6, "ibs_max": 0.30, "rsi2_max": 20.0, "trend_ma200": 1, "mkt_trend_ma": 1, "min_atr": 0.007, "long_mkt_min": -0.03, "take_profit_atr": 0.55, "trail_atr": 2.5, "max_hold_days": 10},
-        {**_SWING, "min_z_edge": 1.7, "ibs_max": 0.30, "rsi2_max": 20.0, "trend_ma200": 1, "mkt_trend_ma": 1, "min_atr": 0.007, "long_mkt_min": -0.03, "take_profit_atr": 0.0, "trail_atr": 2.8, "exit_hysteresis": 0.10, "max_hold_days": 7},
+        {**_SWING, "entry_margin_short": 0.38, "min_z_edge": 1.25, "min_atr": 0.0048, "trend_ma200": 1, "long_mkt_min": -0.03, "take_profit_atr": 0.55, "trail_atr": 3.6, "max_hold_days": 14},
     ),
     "CRYPTO": (
-        {**_SWING, "rsi2_max": 7.0, "ibs_max": 0.30, "trend_ma200": 1, "min_z_edge": 1.45, "take_profit_atr": 0.80, "trail_atr": 3.0, "max_hold_days": 12},
-        {**_SWING, "rsi2_max": 12.0, "ibs_max": 0.30, "trend_ma200": 1, "min_z_edge": 1.55, "take_profit_atr": 0.0, "trail_atr": 3.0, "exit_hysteresis": 0.10, "max_hold_days": 7},
+        {**_SWING, "entry_margin_short": 0.22, "min_z_edge": 1.20, "ibs_max": 0.45, "mkt_trend_ma": 1, "short_breadth_max": 0.50, "take_profit_atr": 0.65, "trail_atr": 3.8, "max_hold_days": 14},
     ),
     "INDICES": (
-        {**_SWING, "min_atr": 0.008, "trend_ma200": 1, "mkt_trend_ma": 1, "min_z_edge": 1.40, "take_profit_atr": 0.70, "trail_atr": 3.0, "max_hold_days": 12},
-        {**_SWING, "min_atr": 0.008, "trend_ma200": 1, "mkt_trend_ma": 1, "min_z_edge": 1.50, "take_profit_atr": 0.0, "trail_atr": 3.0, "exit_hysteresis": 0.10, "max_hold_days": 7},
+        {**_SWING, "min_atr": 0.009, "rsi2_max": 20.0, "trend_ma200": 1, "mkt_trend_ma": 2, "min_z_edge": 1.20, "take_profit_atr": 0.80, "trail_atr": 3.8, "max_hold_days": 15},
     ),
     "ETFS": (
-        {**_SWING, "min_atr": 0.008, "trend_ma200": 1, "mkt_trend_ma": 1, "min_z_edge": 1.40, "take_profit_atr": 0.70, "trail_atr": 3.0, "max_hold_days": 12},
-        {**_SWING, "min_atr": 0.008, "trend_ma200": 1, "mkt_trend_ma": 1, "min_z_edge": 1.50, "take_profit_atr": 0.0, "trail_atr": 3.0, "exit_hysteresis": 0.10, "max_hold_days": 7},
+        {**_SWING, "entry_margin_short": 0.52, "min_atr": 0.008, "min_z_edge": 1.10, "rsi2_max": 25.0, "trend_ma200": 1, "take_profit_atr": 0.65, "trail_atr": 3.8, "max_hold_days": 15},
     ),
 }
 

@@ -113,7 +113,7 @@ def record_live_hourly_recommendations(recs=None, db_path=None):
                 continue
 
             iso_ts = _normalize_iso_ts(raw_ts)
-            day = str(r.get("date") or iso_ts[:10])
+            day = iso_ts[:10]
             cat = str(r.get("cat") or "other").lower()
             consensus = str(r.get("consensus") or "FLAT")
             side = int(r.get("side") or 0)
@@ -229,7 +229,9 @@ def reconcile_hourly_outcomes(db_path=None, intraday_db_path=None, max_rows=1000
                         saved_ret = max(-dir_ret, 0.002) if pullback_occurred else -dir_ret
                         pnl_bp = round(saved_ret * 10000.0, 1)
                     else:
-                        # EXECUTE NOW or active trade leg: did price move favorably?
+                        # EXECUTE NOW or active trade leg: skip zero-move flat bars
+                        if dir_ret == 0.0:
+                            continue
                         hit = 1 if dir_ret > 0.0 else 0
                         pnl_bp = round(dir_ret * 10000.0, 1)
                 else:
@@ -312,18 +314,30 @@ def rebuild_hourly_precision_filter(db_path=None, intraday_db_path=None, log=pri
                 r3h = cl[i] / cl[i - 3] - 1.0 if cl[i - 3] > 0 else 0.0
                 s = int(side or 0)
                 w_bp = float(wait_adv or 0.0)
+                dir_r3h = s * r3h
                 is_wp = (
                     dec == "WAIT PULLBACK"
                     and s != 0
                     and cons not in ("CONFLICT", "FLAT", "EXIT")
                     and w_bp >= rlr.WAIT_MIN_ADV_BP
                     and rng1h >= rlr.WAIT_MIN_RNG1H
+                    and dir_r3h >= rlr.WAIT_MAX_ADVERSE_DIR_R3H
                 )
                 is_ex_dir = (
                     (s == 1 and r3h <= rlr.EXEC_MAX_DIR_R3H and r1h <= rlr.EXEC_MAX_DIR_R1H)
                     or (s == -1 and r3h >= rlr.EXEC_SHORT_MIN_R3H and r1h <= rlr.EXEC_SHORT_MAX_R1H)
                 )
-                is_ex = (dec == "EXECUTE NOW" and cons in ("STRONG LONG", "STRONG SHORT") and s != 0 and is_ex_dir)
+                strong_cons = (
+                    cons in ("STRONG LONG", "STRONG SHORT", "LONG (Session)", "SHORT (Session)")
+                    or cons.startswith(("RL LONG", "RL SHORT"))
+                )
+                is_ex = (
+                    dec == "EXECUTE NOW"
+                    and strong_cons
+                    and s != 0
+                    and is_ex_dir
+                    and w_bp <= rlr.EXEC_MAX_WAIT_ADV_BP
+                )
                 if is_wp or is_ex:
                     keep_ids.add(rid)
 
@@ -571,7 +585,10 @@ def repair_hourly_accounting(db_path=None, intraday_db_path=None):
         con.execute(
             "UPDATE hourly_recommendations_log "
             "SET hit = NULL, pnl_bp = NULL, evaluated_at = NULL "
-            "WHERE intraday_decision = 'WAIT PULLBACK' AND hit IS NOT NULL"
+            "WHERE hit IS NOT NULL AND ("
+            "  intraday_decision = 'WAIT PULLBACK' "
+            "  OR (intraday_decision = 'EXECUTE NOW' AND (next_1h_ret IS NULL OR next_1h_ret = 0.0))"
+            ")"
         )
         con.commit()
     reconciled = reconcile_hourly_outcomes(db_path=mkt_db, intraday_db_path=intra_db)

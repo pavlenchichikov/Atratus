@@ -1210,8 +1210,8 @@ def refresh_hourly(log=print):
 def _bar_filter_context(p, F, ms, cols, Fn, i, sz_model=None):
     """Causal per-asset and market-regime features at bar `i` used by `apply_rules`."""
     from core import timing_policy as tp
-    vol = ms["m_vol20"].iloc[:i + 1]                                      # past only
-    calm = bool(vol.rank(pct=True).iloc[-1] < 1 / 3) if vol.notna().sum() >= 250 else False
+    vol = ms["m_vol20"].iloc[max(0, i - 249):i + 1]                  # trailing 250-bar window (window-invariant)
+    calm = bool(vol.rank(pct=True).iloc[-1] < 1 / 3) if vol.notna().sum() >= 60 else False
     size_q = (pd.Series(sz_model.predict(Fn)).rank(pct=True).to_numpy()
               if sz_model is not None else np.full(len(cols), np.nan))
     c_tail = p["C"].iloc[max(0, i - 30):i + 1, cols]
@@ -1363,6 +1363,26 @@ def apply_rules(today):
             pick &= (d.size_q < 1 / 3) & (d.clv1 <= 0.30)
         elif eflt == "gap_up_fade" and {"on1", "id1", "clv1"} <= set(d.columns):
             pick &= (d.on1 > 0.005) & (d.id1 < 0.0) & (d.clv1 >= 0.75)
+        elif eflt == "mk5_pos_os" and {"mk5", "rsi2"} <= set(d.columns):
+            pick &= (d.mk5 > 0) & (d.rsi2.fillna(50.0) <= 25.0)
+        elif eflt == "mk5_neg_ob" and {"mk5", "rsi2"} <= set(d.columns):
+            pick &= (d.mk5 < 0) & (d.rsi2.fillna(50.0) >= 75.0)
+        elif eflt == "mk1_neg_clv_hi" and {"mk1", "clv1"} <= set(d.columns):
+            pick &= (d.mk1 < 0) & (d.clv1 >= 0.70)
+        elif eflt == "mk1_pos_clv_lo" and {"mk1", "clv1"} <= set(d.columns):
+            pick &= (d.mk1 > 0) & (d.clv1 <= 0.30)
+        elif eflt == "clv_hi_ob" and {"clv1", "rsi2"} <= set(d.columns):
+            pick &= (d.clv1 >= 0.75) & (d.rsi2.fillna(50.0) >= 75.0)
+        elif eflt == "clv_lo_os" and {"clv1", "rsi2"} <= set(d.columns):
+            pick &= (d.clv1 <= 0.25) & (d.rsi2.fillna(50.0) <= 25.0)
+        elif eflt == "calm_lv45":
+            pick &= d.calm.astype(bool) & (d.size_q <= 0.45)
+        elif eflt == "r1_neg_lv50" and "r1" in d.columns:
+            pick &= (d.r1 < 0) & (d.size_q <= 0.50)
+        elif eflt == "r1_pos_lv50" and "r1" in d.columns:
+            pick &= (d.r1 > 0) & (d.size_q <= 0.50)
+        elif eflt == "on1_pos_lv50" and "on1" in d.columns:
+            pick &= (d.on1 > 0) & (d.size_q <= 0.50)
         if ov.get("min_z") is not None and "z" in d.columns:
             pick &= d.z.abs() >= float(ov["min_z"])
         if ov.get("max_rsi2") is not None and "rsi2" in d.columns and side == "BUY":
@@ -1747,8 +1767,13 @@ def _ordinary_rules_sides(frame, ord_rules, db_path=None, panels_map=None, stron
         vq_m = r_df.where(M).rolling(20, min_periods=10).std().rank(axis=1, pct=True).fillna(0.5).to_numpy(dtype=np.float64)
         xm_r1 = r_df.sub(mk_s, axis=0).fillna(0.0).to_numpy(dtype=np.float64)
         mk1_np = mk_s.to_numpy(dtype=np.float64)
+        mk5_np = mk_s.rolling(5, min_periods=2).sum().fillna(0.0).to_numpy(dtype=np.float64)
         rng_df = (H_df - L_df).where(lambda v: v > 0)
         clv1_m = ((C - L_df) / rng_df).where(M).fillna(0.5).to_numpy(dtype=np.float64)
+        dC_df = C.diff()
+        up_r2 = dC_df.clip(lower=0).ewm(alpha=0.5, adjust=False, min_periods=2).mean()
+        dn_r2 = (-dC_df).clip(lower=0).ewm(alpha=0.5, adjust=False, min_periods=2).mean()
+        rsi2_m = (100.0 - 100.0 / (1.0 + up_r2 / dn_r2.replace(0, np.nan))).fillna(50.0).to_numpy(dtype=np.float64)
         on1_m = on_df.where(M).fillna(0.0).to_numpy(dtype=np.float64)
         id1_m = id_df.where(M).fillna(0.0).to_numpy(dtype=np.float64)
 
@@ -1791,6 +1816,10 @@ def _ordinary_rules_sides(frame, ord_rules, db_path=None, panels_map=None, stron
                     f_mask = mk1_np[ri] < 0.0
                 elif flt == "r1_neg":
                     f_mask = xm_r1[ri, ci] < 0.0
+                elif flt == "r1_pos":
+                    f_mask = xm_r1[ri, ci] > 0.0
+                elif flt == "on1_pos":
+                    f_mask = on1_m[ri, ci] > 0.0
                 elif flt == "lowvol35":
                     f_mask = vq_m[ri, ci] <= 0.35
                 elif flt == "highvol65":
@@ -1805,6 +1834,26 @@ def _ordinary_rules_sides(frame, ord_rules, db_path=None, panels_map=None, stron
                     f_mask = clv1_m[ri, ci] <= 0.30
                 elif flt == "gap_up_fade":
                     f_mask = (on1_m[ri, ci] > 0.005) & (id1_m[ri, ci] < 0.0) & (clv1_m[ri, ci] >= 0.75)
+                elif flt == "mk5_pos_os":
+                    f_mask = (mk5_np[ri] > 0.0) & (rsi2_m[ri, ci] <= 25.0)
+                elif flt == "mk5_neg_ob":
+                    f_mask = (mk5_np[ri] < 0.0) & (rsi2_m[ri, ci] >= 75.0)
+                elif flt == "mk1_neg_clv_hi":
+                    f_mask = (mk1_np[ri] < 0.0) & (clv1_m[ri, ci] >= 0.70)
+                elif flt == "mk1_pos_clv_lo":
+                    f_mask = (mk1_np[ri] > 0.0) & (clv1_m[ri, ci] <= 0.30)
+                elif flt == "clv_hi_ob":
+                    f_mask = (clv1_m[ri, ci] >= 0.75) & (rsi2_m[ri, ci] >= 75.0)
+                elif flt == "clv_lo_os":
+                    f_mask = (clv1_m[ri, ci] <= 0.25) & (rsi2_m[ri, ci] <= 25.0)
+                elif flt == "calm_lv45":
+                    f_mask = calm_s[ri] & (vq_m[ri, ci] <= 0.45)
+                elif flt == "r1_neg_lv50":
+                    f_mask = (xm_r1[ri, ci] < 0.0) & (vq_m[ri, ci] <= 0.50)
+                elif flt == "r1_pos_lv50":
+                    f_mask = (xm_r1[ri, ci] > 0.0) & (vq_m[ri, ci] <= 0.50)
+                elif flt == "on1_pos_lv50":
+                    f_mask = (on1_m[ri, ci] > 0.0) & (vq_m[ri, ci] <= 0.50)
                 else:
                     f_mask = np.ones(len(p_ok), dtype=bool)
                 hit = p_ok[q_mask & f_mask]
@@ -2182,8 +2231,10 @@ def vs_old(db_path=None, scored_df=None):
     s = s[s.target == s.groupby("market").target.transform(lambda t: "day" if (t == "day").any() else "overnight")]
     with closing(sqlite3.connect(db_path or DB_PATH)) as con:
         try:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(prediction_log)").fetchall()}
+            mv_filter = " AND COALESCE(model_version, '') != 'session_v4'" if "model_version" in cols else ""
             old = pd.read_sql("SELECT date, asset, sig_shown side, actual_next_ret ret FROM prediction_log "
-                              "WHERE actual_next_ret IS NOT NULL AND actual_next_ret != 0", con)
+                              "WHERE actual_next_ret IS NOT NULL AND actual_next_ret != 0" + mv_filter, con)
         except Exception:
             return []
     old = old.merge(s[["date", "asset", "market"]], on=["date", "asset"])

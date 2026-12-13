@@ -720,6 +720,7 @@ def apply_dpg_swing(
         rsi_i = float(rsi2[i]) if rsi2 is not None and not np.isnan(rsi2[i]) else None
         ma200_i = bool(ma200[i] > 0.5) if ma200 is not None and not np.isnan(ma200[i]) else True
         ze_i = float(z_edge[i]) if z_edge is not None and not np.isnan(z_edge[i]) else None
+        mma50_i = bool(mkt_ma50[i] > 0.5) if mkt_ma50 is not None and not np.isnan(mkt_ma50[i]) else True
 
         anc_act, anc_reason = "STAY_OUT", "none"
         if rules_pol is not None:
@@ -728,7 +729,6 @@ def apply_dpg_swing(
             zo_i = float(z_ov[i]) if z_ov is not None and not np.isnan(z_ov[i]) else None
             mb_i = float(mkt_br[i]) if mkt_br is not None and not np.isnan(mkt_br[i]) else None
             ab50_i = bool(ma50[i] > 0.5) if ma50 is not None and not np.isnan(ma50[i]) else None
-            mma50_i = bool(mkt_ma50[i] > 0.5) if mkt_ma50 is not None and not np.isnan(mkt_ma50[i]) else None
             mma200_i = bool(mkt_ma200[i] > 0.5) if mkt_ma200 is not None and not np.isnan(mkt_ma200[i]) else None
             mb50_i = float(mkt_br50[i]) if mkt_br50 is not None and not np.isnan(mkt_br50[i]) else None
             anc_act, anc_reason, st = tp.policy_step(
@@ -751,14 +751,14 @@ def apply_dpg_swing(
                         seg_ret = 0.0
                         seg_peak = 0.0
                         entered = True
-                if not entered and abs(c_val) >= entry_center and atr_i >= 0.008:
+                if not entered and abs(c_val) >= entry_center and atr_i >= 0.009:
                     d = 1 if c_val > 0 else -1
-                    if d == 1 and mkt != "CRYPTO" and ma200_i and ((rsi_i is not None and rsi_i <= 12.0) or (ibs_i is not None and ibs_i <= 0.22)) and (ze_i is not None and ze_i >= 1.15):
+                    if d == 1 and mkt != "CRYPTO" and ma200_i and mma50_i and ((rsi_i is not None and rsi_i <= 12.0) or (ibs_i is not None and ibs_i <= 0.22)) and (ze_i is not None and ze_i >= 1.45):
                         cur_pos = 1
                         days_held = 0
                         seg_ret = 0.0
                         seg_peak = 0.0
-                    elif d == -1 and ((rsi_i is not None and rsi_i >= 85.0) or (ibs_i is not None and ibs_i >= 0.78)) and (ze_i is not None and ze_i <= -0.9):
+                    elif d == -1 and (not mma50_i) and ((rsi_i is not None and rsi_i >= 85.0) or (ibs_i is not None and ibs_i >= 0.78)) and (ze_i is not None and ze_i <= -1.45):
                         cur_pos = -1
                         days_held = 0
                         seg_ret = 0.0
