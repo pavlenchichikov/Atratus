@@ -488,6 +488,35 @@ def record(db_path=None, log=print, refit=True):
     return max(r[0] for r in out), n
 
 
+def _label_y_for_asset(con, asset, since):
+    """Fast target label Series `y` for one asset without computing all 98 model features."""
+    from core.track_record import _table_name
+    try:
+        d = pd.read_sql(
+            f'SELECT Date, close FROM "{_table_name(asset)}" WHERE Date >= ?',
+            con, params=(since,),
+        )
+    except Exception:
+        return None
+    if not d.empty:
+        d["Date"] = pd.to_datetime(d["Date"].astype(str).str[:10])
+        d = d.drop_duplicates("Date", keep="last").sort_values("Date")
+        d = d[(d["Date"].dt.weekday < 5) & (d["close"] > 0)].set_index("Date")
+    if len(d) < 300:
+        d_full = hr._bars(con, asset)
+        if d_full is None:
+            return None
+        c = d_full.close
+    else:
+        c = pd.to_numeric(d["close"], errors="coerce")
+    r = np.log(c / c.shift(1)).where(lambda x: x.abs() < 0.4)
+    r2 = r ** 2
+    lrv22 = np.log(r2.rolling(22).mean() + 1e-8)
+    med = lrv22.rolling(250, min_periods=120).median()
+    nxt = sum(r2.shift(-k) for k in range(1, H + 1)) / H
+    return (np.log(nxt + 1e-8) > med).astype(float).where(nxt.notna() & med.notna())
+
+
 def scored(db_path=None):
     """Logged rows whose 5 bars have passed: rough = the next 5 days' variance above the asset's yearly
     median 22-day level at the logged day; correct = (prob >= 0.5) == rough."""
@@ -498,16 +527,17 @@ def scored(db_path=None):
             return pd.DataFrame()
         if log.empty:
             return log
+        since = (pd.Timestamp(log.date.min()) - pd.Timedelta(days=500)).strftime("%Y-%m-%d")
         frames = {}
         for a in log.asset.unique():
-            d = hr._bars(con, a)
-            if d is not None:
-                frames[a] = features(d, "US")[["y"]]
+            y = _label_y_for_asset(con, a, since)
+            if y is not None:
+                frames[a] = y
     ys = []
     for a, t in zip(log.asset, log.date):
         f = frames.get(a)
         ts = pd.Timestamp(t)
-        ys.append(f.y.get(ts, np.nan) if f is not None else np.nan)
+        ys.append(f.get(ts, np.nan) if f is not None else np.nan)
     log["rough"] = ys
     log = log.dropna(subset=["rough"])
     if log.empty:

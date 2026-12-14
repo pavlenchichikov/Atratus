@@ -54,8 +54,27 @@ THRESHOLDS_PATH = os.path.join(MODEL_DIR, "tuned_thresholds.json")
 # MODEL_DIR like the two paths above.
 PAYOFF_STATS_PATH = os.path.join(BASE_DIR, "payoff_stats.json")
 
+def _wait_http_idle_sync(min_gap: float = 1.2, max_wait: float = 6.0):
+    """Yield the GIL while a user is actively navigating tabs."""
+    deadline = time.monotonic() + max_wait
+    while dashboard.http_idle_seconds() < min_gap:
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.15)
+
+
+async def _wait_http_idle_async(min_gap: float = 1.2, max_wait: float = 6.0):
+    """Async wait until no interactive HTTP click happened in the last `min_gap` seconds."""
+    import asyncio
+    deadline = time.monotonic() + max_wait
+    while dashboard.http_idle_seconds() < min_gap:
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(0.15)
+
+
 def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
-    """Warm disk-cached accessors in parallel once at startup off the request path."""
+    """Warm disk-cached accessors sequentially on a background thread off the request path."""
 
     def safe_call(fn):
         try:
@@ -76,25 +95,23 @@ def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
             dates_key = tuple(sorted((t["asset"], t["date"]) for t in recs.values()))
             safe_call(lambda: dashboard.ta_today_counts(dates_key))
 
-    # Tier 1: Fast radar essentials first so `/` renders immediately, then heavier caches
+    # Tier 1: Fast radar essentials first so `/` renders immediately, then heavier caches.
+    # Warm `resolved_signals` before `market_breadth` so breadth reuses the cached result.
     tier1 = [
         lambda: dashboard.latest_signals(track_record.DB_PATH),
+        lambda: dashboard.session_split(track_record.DB_PATH),
+        lambda: dashboard.resolved_signals(track_record.DB_PATH),
         dashboard.global_regime,
         dashboard.market_breadth,
         dashboard.market_sentiment,
-        dashboard.top_movers,
         _warm_radar,
-        lambda: dashboard.resolved_signals(track_record.DB_PATH),
         lambda: dashboard.range_index(track_record.DB_PATH),
         lambda: dashboard.tail_index(track_record.DB_PATH),
         dashboard.top_leaderboard,
         dashboard.leaderboard_chance,
         lambda: dashboard.rl_recommendations(track_record.DB_PATH),
         lambda: dashboard.rl_accuracy(track_record.DB_PATH),
-        lambda: dashboard.session_split(track_record.DB_PATH),
     ]
-    # Warm sequentially on the background daemon thread with brief yields so incoming
-    # HTTP requests are never starved by GIL contention.
     for fn in tier1:
         safe_call(fn)
         time.sleep(0.015)
@@ -105,8 +122,9 @@ def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
     # Independent background thread for RSS news (does not hold per-key locks)
     threading.Thread(target=lambda: safe_call(dashboard.news_digest), name="warm-news", daemon=True).start()
 
-    # Tier 2: Pre-warm all remaining tabs so every first click opens immediately
+    # Tier 2: Pre-warm remaining tabs while yielding whenever the user is clicking around
     tier2 = [
+        dashboard.top_movers,
         lambda: dashboard.recommendations(track_record.DB_PATH),
         _warm_ta_today,
         lambda: dashboard.confluence_signals(track_record.DB_PATH),
@@ -128,11 +146,11 @@ def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
         lambda: dashboard.levels_sheet(db_path=track_record.DB_PATH),
         dashboard.guru_latest,
         dashboard.guru_accuracy,
-        _portfolio_snapshot,
         _research_snapshot,
         _analyst_intraday_board,
     ]
     for fn in tier2:
+        _wait_http_idle_sync()
         safe_call(fn)
         time.sleep(0.015)
 
@@ -143,6 +161,7 @@ def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
             a for a, r in sorted(recs.items(), key=lambda kv: (kv[1].get("rank", 9), kv[0]))[:12]
         ]
         for a in top_assets:
+            _wait_http_idle_sync()
             safe_call(lambda asset=a: dashboard.ta_asset_panel(asset, db_path=track_record.DB_PATH))
             safe_call(lambda asset=a: dashboard.intraday_for_asset(asset))
             time.sleep(0.03)
@@ -151,7 +170,7 @@ def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
 
 
 async def _warm_html_on_loop(tier1_flag: threading.Event, all_done_flag: threading.Event):
-    """Pre-render HTML cache in two stages on uvicorn's loop so main tabs are hot within seconds."""
+    """Pre-render HTML cache in two stages on uvicorn's loop without starving user clicks."""
     import asyncio
 
     async def _render_path(path: str):
@@ -177,7 +196,9 @@ async def _warm_html_on_loop(tier1_flag: threading.Event, all_done_flag: threadi
 
     while not tier1_flag.is_set():
         await asyncio.sleep(0.15)
-    for path in ("/", "/today", "/sessions", "/rl"):
+    for path in ("/", "/today", "/sessions", "/rl", "/intraday"):
+        if path != "/":
+            await _wait_http_idle_async()
         await _render_path(path)
 
     while not all_done_flag.is_set():
@@ -185,9 +206,10 @@ async def _warm_html_on_loop(tier1_flag: threading.Event, all_done_flag: threadi
     for path in (
         "/radar", "/hybrid", "/sectors", "/levels", "/ta", "/performance",
         "/models", "/portfolio", "/strength", "/correlations", "/market",
-        "/guru", "/news", "/intraday", "/analyst", "/risk", "/research",
+        "/guru", "/news", "/analyst", "/risk", "/research",
         "/experience", "/whatif",
     ):
+        await _wait_http_idle_async()
         await _render_path(path)
 
 
@@ -241,12 +263,64 @@ _HTML_CACHE_TTL = 3600.0
 _HTML_ASSET_TTL = 900.0
 
 
+_ACCESSOR_HTML_PATHS: dict[str, tuple[str, ...]] = {
+    "latest_signals": ("/", "/radar", "/today", "/sessions", "/market", "/performance"),
+    "session_split": ("/", "/radar", "/today", "/sessions", "/market", "/performance"),
+    "rl_recommendations": ("/", "/radar", "/today", "/rl", "/intraday", "/research"),
+    "rl_accuracy": ("/", "/radar", "/today", "/rl", "/intraday", "/research"),
+    "rl_status": ("/", "/radar", "/today", "/rl", "/intraday", "/research"),
+    "recommendations": ("/today", "/radar", "/"),
+    "confluence_signals": ("/today", "/radar", "/"),
+    "vol_regime": ("/risk", "/market"),
+    "range_index": ("/", "/radar", "/risk"),
+    "tail_index": ("/", "/radar", "/risk"),
+    "hybrid_rank": ("/hybrid", "/today"),
+    "rel_strength": ("/strength",),
+    "rel_model": ("/strength",),
+    "sector_momentum": ("/sectors", "/market"),
+    "sector_heatmap": ("/sectors", "/market"),
+    "correlation_stress": ("/correlations", "/portfolio"),
+    "correlation_heatmap": ("/correlations", "/portfolio"),
+    "portfolio_manager": ("/correlations", "/portfolio"),
+    "ta_summary": ("/ta", "/performance", "/today", "/research"),
+    "ta_live_summary": ("/ta", "/performance", "/today", "/research"),
+    "ta_today_counts": ("/ta", "/performance", "/today", "/research"),
+    "levels_sheet": ("/levels", "/today", "/radar", "/"),
+    "guru_latest": ("/guru",),
+    "guru_accuracy": ("/guru",),
+    "news_digest": ("/news",),
+    "accuracy_timeseries": ("/performance", "/models", "/research"),
+    "performance_extras": ("/performance", "/models", "/research"),
+    "accuracy_panels": ("/performance", "/models", "/research"),
+    "signal_noise": ("/performance", "/models", "/research"),
+    "global_regime": ("/", "/radar", "/market"),
+    "market_breadth": ("/", "/radar", "/market"),
+    "market_sentiment": ("/", "/radar", "/market"),
+    "top_movers": ("/", "/radar", "/market"),
+}
+
+
 def _clear_html_cache():
     _HTML_CACHE.clear()
     _HTML_REFRESHING.clear()
 
 
-dashboard.register_clear_hook(_clear_html_cache)
+def _mark_html_stale(fn_name=None):
+    """Mark affected HTML cache entries stale for SWR instead of dropping cached HTML."""
+    if not fn_name:
+        _clear_html_cache()
+        return
+    affected = _ACCESSOR_HTML_PATHS.get(fn_name)
+    targets = set(affected) if affected is not None else None
+    for k in list(_HTML_CACHE.keys()):
+        path = k[0]
+        if targets is None or path in targets or (path.startswith("/asset/") and affected is None):
+            entry = _HTML_CACHE.get(k)
+            if entry is not None:
+                _HTML_CACHE[k] = (0.0, (), entry[2], entry[3])
+
+
+dashboard.register_clear_hook(_mark_html_stale)
 
 
 async def _refresh_html_in_background(path: str, query: str):

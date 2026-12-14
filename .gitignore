@@ -75,6 +75,8 @@ _auto_loop_report.txt
 # templates) stay tracked; live config is seeded from them on a fresh clone.
 *.json
 !*.example.json
+_*_cache.npz
+_*.tmp.npz
 
 # The journal maintenance pass writes its result beside the original as
 # <name>.json.new and keeps a dated copy of both files, so neither is caught by

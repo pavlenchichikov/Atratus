@@ -51,6 +51,11 @@ def touch_http():
     _LAST_HTTP_TS = time.monotonic()
 
 
+def http_idle_seconds() -> float:
+    """Seconds elapsed since the last interactive user HTTP request."""
+    return max(0.0, time.monotonic() - _LAST_HTTP_TS)
+
+
 def _lock_for(key):
     with _KEY_LOCKS_GUARD:
         lock = _KEY_LOCKS.get(key)
@@ -219,10 +224,13 @@ _DISK_REFRESHING: set[str] = set()
 _DISK_REFRESH_LOCK = threading.Lock()
 
 
-def _notify_clear_hooks():
+def _notify_clear_hooks(fn_name=None):
     for fn in _CLEAR_HOOKS:
         try:
-            fn()
+            try:
+                fn(fn_name)
+            except TypeError:
+                fn()
         except Exception:
             pass
 
@@ -318,9 +326,11 @@ def _load_disk_cache(cache_file, db_path, *, sig=None, refresh_fn=None, fn_name=
                         finally:
                             _TLS.recomputing_disk = False
                         if fresh is not None:
-                            if eff_name:
+                            if eff_name in ("latest_signals", "session_split"):
                                 _evict_fn_cache(eff_name, "resolved_signals")
-                            _notify_clear_hooks()
+                            elif eff_name:
+                                _evict_fn_cache(eff_name)
+                            _notify_clear_hooks(eff_name)
                     except Exception:
                         pass
                     finally:
@@ -943,17 +953,7 @@ def session_split(db_path=None):
     return _compute_session_split(path, cache_file)
 
 
-@ttl_cache(1800, stale_ok=True)
-def vol_regime(db_path=None):
-    """{"latest": newest day's roughest assets + regime counts, "record": forward record}; empty on failure.
-    Persisted to disk cache keyed on market.db modification time for instant startup."""
-    from core import track_record
-    path = db_path or track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_vol_regime_cache.json")
-    cached = _load_disk_cache(cache_file, path)
-    if cached is not None:
-        return cached
-
+def _compute_vol_regime(path, cache_file):
     try:
         from core import hybrid_rank as hr
         from core import vol_regime as vr
@@ -963,6 +963,24 @@ def vol_regime(db_path=None):
         res = {"latest": {"rows": [], "counts": {}, "date": None}, "record": {}}
     _save_disk_cache(cache_file, path, res)
     return res
+
+
+@ttl_cache(1800, stale_ok=True)
+def vol_regime(db_path=None):
+    """{"latest": newest day's roughest assets + regime counts, "record": forward record}; empty on failure.
+    Persisted to disk cache keyed on market.db modification time with non-blocking SWR."""
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_vol_regime_cache.json")
+    cached = _load_disk_cache(
+        cache_file,
+        path,
+        refresh_fn=lambda: _compute_vol_regime(path, cache_file),
+        fn_name="vol_regime",
+    )
+    if cached is not None:
+        return cached
+    return _compute_vol_regime(path, cache_file)
 
 
 @ttl_cache(1800, stale_ok=True)
@@ -1698,31 +1716,92 @@ def tail_index(db_path=None):
     return _compute_tail_index(path, cache_file)
 
 
+def _save_corr_npz(cache_file, db_path, corr):
+    import numpy as np
+    mtime = _disk_cache_mtime(db_path) if os.path.exists(db_path) else 0.0
+    tmp_file = f"{cache_file[:-4]}.{threading.get_ident()}.tmp.npz"
+    try:
+        cols = np.asarray([str(c) for c in corr.columns], dtype=str)
+        vals = corr.to_numpy(dtype=np.float32, copy=False)
+        np.savez_compressed(tmp_file, cols=cols, vals=vals, mtime=np.array(float(mtime), dtype=np.float64))
+        os.replace(tmp_file, cache_file)
+    except Exception:
+        try:
+            if os.path.exists(tmp_file):
+                os.remove(tmp_file)
+        except Exception:
+            pass
+
+
+def _refresh_corr_npz(cache_file, path):
+    from config import FULL_ASSET_MAP
+    from portfolio import PortfolioManager
+    pm = PortfolioManager(FULL_ASSET_MAP)
+    corr = pm.get_correlation_matrix()
+    if corr is not None and not corr.empty:
+        _save_corr_npz(cache_file, path, corr)
+    return corr
+
+
 @ttl_cache(1800, stale_ok=True)
 def portfolio_manager(db_path=None):
     """Cached PortfolioManager with its correlation matrix pre-warmed.
 
     Building the correlation matrix reads every asset's recent returns from
     market.db (read-only - safe while training runs, which never writes there),
-    so it is cached 30 min and persisted to disk keyed on market.db mtime.
+    so it is cached 30 min and persisted to compressed .npz on disk with non-blocking SWR.
     Returns None if the manager cannot be built.
     """
     from core import track_record
     path = db_path or track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_portfolio_corr_cache.json")
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_portfolio_corr_cache.npz")
     try:
+        import numpy as np
         import pandas as pd
 
         from config import FULL_ASSET_MAP
         from portfolio import PortfolioManager
         pm = PortfolioManager(FULL_ASSET_MAP)
-        cached = _load_disk_cache(cache_file, path)
-        if cached is not None and isinstance(cached, dict):
-            pm._corr_cache = pd.DataFrame(cached)
-            return pm
+
+        if "PYTEST_CURRENT_TEST" not in os.environ and os.path.exists(cache_file) and os.path.exists(path):
+            try:
+                with np.load(cache_file, allow_pickle=False) as z:
+                    cols = [str(c) for c in z["cols"]]
+                    vals = z["vals"].astype(np.float64, copy=False)
+                    have_mt = float(z["mtime"])
+                pm._corr_cache = pd.DataFrame(vals, index=cols, columns=cols)
+                want_mt = float(_disk_cache_mtime(path))
+                if have_mt != want_mt:
+                    norm = os.path.normcase(os.path.abspath(cache_file))
+                    with _DISK_REFRESH_LOCK:
+                        should_start = norm not in _DISK_REFRESHING
+                        if should_start:
+                            _DISK_REFRESHING.add(norm)
+                    if should_start:
+                        def _bg():
+                            try:
+                                for _ in range(10):
+                                    gap = http_idle_seconds()
+                                    if gap >= 1.2:
+                                        break
+                                    time.sleep(max(0.15, 1.2 - gap))
+                                corr = _refresh_corr_npz(cache_file, path)
+                                if corr is not None and not corr.empty:
+                                    _evict_fn_cache("portfolio_manager")
+                                    _notify_clear_hooks("portfolio_manager")
+                            except Exception:
+                                pass
+                            finally:
+                                with _DISK_REFRESH_LOCK:
+                                    _DISK_REFRESHING.discard(norm)
+                        _submit_swr(_bg)
+                return pm
+            except Exception:
+                pass
+
         corr = pm.get_correlation_matrix()
-        if corr is not None and not corr.empty:
-            _save_disk_cache(cache_file, path, corr.to_dict())
+        if corr is not None and not corr.empty and "PYTEST_CURRENT_TEST" not in os.environ:
+            _save_corr_npz(cache_file, path, corr)
         return pm
     except Exception:
         return None
@@ -2283,7 +2362,7 @@ def _compute_ta_summary(path, cache_file, sig):
     return res
 
 
-@ttl_cache(1800, stale_ok=False)
+@ttl_cache(1800, stale_ok=True)
 def ta_summary():
     from core import track_record
     path = track_record.DB_PATH
@@ -2293,8 +2372,9 @@ def ta_summary():
         cache_file,
         path,
         sig=sig,
+        refresh_fn=lambda: _compute_ta_summary(path, cache_file, _ta_stats_sig(path)),
         fn_name="ta_summary",
-        allow_stale=False,
+        allow_stale=True,
     )
     if cached is not None:
         return cached
