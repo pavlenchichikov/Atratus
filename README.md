@@ -111,6 +111,25 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
+### First-Time Setup (Initial Data & Model Training)
+
+Trained model weights (`models/`) and SQLite databases (`market.db`, `intraday.db`) are not bundled in Git or the desktop installers. Before running `predict.py` for the first time, fetch historical quotes and train the base models once (all steps are also available from `AtratusHub.exe` on Windows or the macOS Control Hub):
+
+```bash
+# 1. Fetch initial daily/weekly and 1H history
+python data_engine.py
+python intraday_fetch.py --new
+
+# 2. Train the initial model stack and policies (one-time before first predict)
+python -m core.session_split --train
+python -m core.session_split --oof
+python -m core.hybrid_rank --train
+python -m core.vol_regime --train
+python train_levels.py
+python train_timing.py --signal session --by-market
+python train_rl.py
+```
+
 ### Run the Daily Workflow
 
 ```bash

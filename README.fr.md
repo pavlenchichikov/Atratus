@@ -111,6 +111,25 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
+### Configuration initiale (données et entraînement des modèles)
+
+Les poids entraînés (`models/`) et les bases SQLite (`market.db`, `intraday.db`) ne sont pas inclus dans Git ni dans les installateurs. Avant le premier lancement de `predict.py`, téléchargez l'historique des cours et entraînez les modèles de base une première fois (toutes ces étapes sont aussi accessibles via `AtratusHub.exe` sous Windows ou le Control Hub sur macOS) :
+
+```bash
+# 1. Téléchargement initial de l'historique quotidien/hebdomadaire et 1H
+python data_engine.py
+python intraday_fetch.py --new
+
+# 2. Entraînement initial des modèles et politiques (une fois avant le premier predict)
+python -m core.session_split --train
+python -m core.session_split --oof
+python -m core.hybrid_rank --train
+python -m core.vol_regime --train
+python train_levels.py
+python train_timing.py --signal session --by-market
+python train_rl.py
+```
+
 ### Exécuter le flux quotidien
 
 ```bash

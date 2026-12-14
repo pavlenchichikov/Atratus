@@ -111,6 +111,25 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
+### Первичная настройка (загрузка истории и обучение моделей)
+
+Веса обученных моделей (`models/`) и базы SQLite (`market.db`, `intraday.db`) не входят в репозиторий и десктопные установщики. Перед первым запуском `predict.py` нужно один раз загрузить историю котировок и обучить базовые модели (эти шаги также доступны из меню `AtratusHub.exe` на Windows или macOS Control Hub):
+
+```bash
+# 1. Первичная загрузка дневной/недельной и 1H-истории
+python data_engine.py
+python intraday_fetch.py --new
+
+# 2. Первичное обучение моделей и политик (выполняется один раз до первого predict)
+python -m core.session_split --train
+python -m core.session_split --oof
+python -m core.hybrid_rank --train
+python -m core.vol_regime --train
+python train_levels.py
+python train_timing.py --signal session --by-market
+python train_rl.py
+```
+
 ### Ежедневный запуск
 
 ```bash
