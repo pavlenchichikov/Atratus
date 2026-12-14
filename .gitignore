@@ -198,3 +198,4 @@ installer/dist/
 installer/tools/
 installer/Output/
 Atratus-Setup*.exe
+Atratus-macOS*.dmg

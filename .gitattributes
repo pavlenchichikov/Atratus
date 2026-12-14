@@ -6,6 +6,9 @@
 *.bat  text eol=crlf
 *.cmd  text eol=crlf
 
+# Shell scripts always require LF even when edited/checked out on Windows.
+*.sh   text eol=lf
+
 # Binary artifacts: never touch.
 *.cbm  binary
 *.keras binary

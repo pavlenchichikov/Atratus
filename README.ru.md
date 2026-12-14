@@ -14,6 +14,7 @@
 > **Отказ от ответственности.** Atratus — исследовательский и образовательный проект. Его выводы представляют собой статистические оценки моделей и **не являются финансовой консультацией или рекомендацией к покупке/продаже ценных бумаг**. Операции на финансовых рынках связаны с высоким риском потери капитала. Подробнее в разделе [Лицензия и отказ от ответственности](#лицензия-и-отказ-от-ответственности).
 
 [![Скачать установщик для Windows](https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-0078D4?logo=windows&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus-Setup.exe)
+[![Скачать для macOS](https://img.shields.io/badge/Download-macOS%20(.dmg)-111111?logo=apple&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus-macOS.dmg)
 
 ---
 
@@ -132,6 +133,8 @@ uvicorn webapp:app --host 127.0.0.1 --port 8000
 
 В Windows можно установить Atratus как обычное приложение через **`Atratus-Setup.exe`** со страницы [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) (устанавливается в `%LOCALAPPDATA%\Atratus` с изолированным Python 3.12 `.venv` и выбором CPU/CUDA), собрать установщик локально через `installer\build_installer.bat`, либо запускать `run_gtrade.bat` и **`AtratusHub.exe`** / **`AtratusCli.exe`** (сборка через `launcher\build.bat`).
 
+На macOS откройте **`Atratus-macOS.dmg`** со страницы [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) и перетащите `Atratus.app` в `Applications` (изолированный Python 3.12 `.venv` и данные хранятся в `~/Library/Application Support/Atratus`; локальная сборка — `bash installer/macos/build_dmg.sh`). Для неподписанной сборки при первом запуске снимите карантин: `xattr -dr com.apple.quarantine /Applications/Atratus.app`.
+
 ---
 
 ## Ежедневный пайплайн и обучение
@@ -206,7 +209,7 @@ run_gtrade.bat          Интерактивный bat-лаунчер для Win
 core/                   Общая квантовая библиотека (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, hourly_tracker, dashboard, ...)
 templates/              Jinja2-шаблоны веб-интерфейса FastAPI
 launcher/               Исходники нативных Windows-лаунчеров (AtratusHub.exe, AtratusCli.exe)
-installer/              Установщик Windows (Inno Setup 6) и bootstrap изолированного Python
+installer/              Установщики Windows (Inno Setup 6) и macOS (.dmg / Atratus.app) + bootstrap Python
 supabase/               SQL-схема для синхронизации веба и мобильного клиента
 tests/                  Набор модульных и интеграционных тестов pytest
 ```

@@ -14,6 +14,7 @@
 > **Disclaimer.** Atratus is a research and educational project. Its outputs are statistical model estimates, **not financial advice or a recommendation to buy or sell any security**. Markets involve substantial risk of loss. See [License & Disclaimer](#license--disclaimer).
 
 [![Download Windows Installer](https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-0078D4?logo=windows&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus-Setup.exe)
+[![Download macOS Installer](https://img.shields.io/badge/Download-macOS%20(.dmg)-111111?logo=apple&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus-macOS.dmg)
 
 ---
 
@@ -132,6 +133,8 @@ uvicorn webapp:app --host 127.0.0.1 --port 8000
 
 On Windows, you can install Atratus directly via **`Atratus-Setup.exe`** from [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) (installs to `%LOCALAPPDATA%\Atratus` with an isolated Python 3.12 `.venv` and CPU/CUDA selection), build the installer locally via `installer\build_installer.bat`, or run `run_gtrade.bat` / build **`AtratusHub.exe`** (desktop GUI) and **`AtratusCli.exe`** (interactive TUI) via `launcher\build.bat`.
 
+On macOS, open **`Atratus-macOS.dmg`** from [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) and drag `Atratus.app` into `Applications` (isolated Python 3.12 `.venv` and data are stored in `~/Library/Application Support/Atratus`, or build locally via `bash installer/macos/build_dmg.sh`). For unsigned builds, clear quarantine once if prompted: `xattr -dr com.apple.quarantine /Applications/Atratus.app`.
+
 ---
 
 ## Daily Pipeline & Training
@@ -206,7 +209,7 @@ run_gtrade.bat          Windows interactive pipeline launcher
 core/                   Shared quantitative library (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, hourly_tracker, dashboard, ...)
 templates/              Jinja2 templates for the FastAPI web UI
 launcher/               Windows desktop (AtratusHub.exe) & CLI (AtratusCli.exe) launcher sources
-installer/              Inno Setup 6 Windows installer & isolated Python bootstrap scripts
+installer/              Windows (Inno Setup 6) & macOS (.dmg / Atratus.app) installers and Python bootstrap
 supabase/               SQL schema for mobile/web sync
 tests/                  Pytest unit and integration test suite
 ```
