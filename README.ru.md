@@ -14,7 +14,6 @@
 > **Отказ от ответственности.** Atratus — исследовательский и образовательный проект. Его выводы представляют собой статистические оценки моделей и **не являются финансовой консультацией или рекомендацией к покупке/продаже ценных бумаг**. Операции на финансовых рынках связаны с высоким риском потери капитала. Подробнее в разделе [Лицензия и отказ от ответственности](#лицензия-и-отказ-от-ответственности).
 
 [![Скачать установщик для Windows](https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-0078D4?logo=windows&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus-Setup.exe)
-[![Скачать Android-приложение](https://img.shields.io/badge/Download-Android%20APK-brightgreen?logo=android&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus.apk)
 
 ---
 

@@ -14,7 +14,6 @@
 > **Haftungsausschluss.** Atratus ist ein Forschungs- und Bildungsprojekt. Die Ausgaben sind statistische Modellschätzungen und **keine Finanzberatung oder Empfehlung zum Kauf oder Verkauf von Wertpapieren**. Finanzmärkte bergen erhebliche Verlustrisiken. Siehe [Lizenz & Haftungsausschluss](#lizenz--haftungsausschluss).
 
 [![Windows-Installer herunterladen](https://img.shields.io/badge/Download-Windows%20Installer%20(.exe)-0078D4?logo=windows&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus-Setup.exe)
-[![Android-App herunterladen](https://img.shields.io/badge/Download-Android%20APK-brightgreen?logo=android&logoColor=white&style=for-the-badge)](https://github.com/pavlenchichikov/Atratus/releases/latest/download/Atratus.apk)
 
 ---
 
