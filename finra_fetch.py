@@ -25,7 +25,7 @@ BACKFILL_DAYS = 750
 
 DDL = """
 CREATE TABLE IF NOT EXISTS finra_shvol (
-    date TEXT, asset TEXT, short REAL, total REAL, short_exempt REAL DEFAULT 0.0,
+    date TEXT, asset TEXT, short REAL, total REAL,
     PRIMARY KEY (date, asset)
 )
 """
@@ -51,8 +51,8 @@ def symbol_map():
     return out
 
 
-def parse(text, sym2table):
-    """[(date, table, short, total, short_exempt)] for our symbols in one FINRA file."""
+def parse(text, sym2table, include_exempt=False):
+    """[(date, table, short, total)] (or 5-tuple with short_exempt when include_exempt=True)."""
     rows = []
     for line in (text or "").splitlines()[1:]:
         p = line.split("|")
@@ -60,8 +60,11 @@ def parse(text, sym2table):
             continue
         try:
             d = "%s-%s-%s" % (p[0][:4], p[0][4:6], p[0][6:8])
-            ex = float(p[3]) if p[3] else 0.0
-            rows.append((d, sym2table[p[1]], float(p[2]), float(p[4]), ex))
+            if include_exempt:
+                ex = float(p[3]) if p[3] else 0.0
+                rows.append((d, sym2table[p[1]], float(p[2]), float(p[4]), ex))
+            else:
+                rows.append((d, sym2table[p[1]], float(p[2]), float(p[4])))
         except ValueError:
             continue
     return rows
@@ -76,7 +79,7 @@ def _fetch_day(day, sym2table):
         return []
     if r.status_code != 200:
         return []                      # a holiday, or not published yet
-    return parse(r.text, sym2table)
+    return parse(r.text, sym2table, include_exempt=True)
 
 
 def update(days=None, db_path=None, workers=8, log=print):
