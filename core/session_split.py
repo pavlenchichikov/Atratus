@@ -220,6 +220,17 @@ MICRO = ["low52", "ibs_r1", "on_id5", "on_id20", "gk_ratio", "vol_slope"]
 IDIO = ["beta60", "idio1", "idio5", "r2_60"]
 COT = ["cot_net", "cot_chg4", "cot_z52"]
 HITRATE = ["onup20", "onup60", "idup20", "idup60", "rup20", "rup60"]
+FINRA = ["finra_sr", "finra_sr_z60", "finra_sr_d5", "finra_squeeze"]
+MOEX_MACRO = ["rvi_z20", "rgbi_r5", "cnyrub_r5", "rvi_d5"]
+HOURLY_INTRA = ["ih_last1", "ih_last3", "ih_first", "ih_vwap", "ih_vtail2", "ih_hi_pos", "ih_lo_pos", "ih_last1_5"]
+LEADLAG = ["ll_sp500_h", "ll_oil_h", "ll_gold_h", "ll_fx_h"]
+CRYPTO_PERP = ["perp_fr", "perp_fr_z30", "perp_oi_chg5", "perp_taker"]
+CRYPTO_MACRO = ["fng_lvl", "fng_d14", "stbl_r7", "stbl_r30"]
+VOL_SURFACE = ["vix_term", "skew_z60", "credit_20d", "yc_10y3m", "cyc_def_20d", "rusfar_d20"]
+MOEX_MICRO = ["moex_ats_z20", "moex_vwap_d", "moex_legal_d", "moex_tr_z20"]
+CRYPTO_OFI = ["ofi_1d", "ofi_5d", "perp_basis", "perp_basis_z20", "cry_ats_z20"]
+COT_PRO = ["cotp_smart", "cotp_fast", "cotp_div", "cotp_div_z52"]
+MACRO_BETA = ["mb_imp1", "mb_res1", "mb_res5", "mb_b_cred", "mb_b_rate"]
 HOURLY = ["h_last1", "h_last3", "h_first", "vwap", "mvwap", "eve", "aft", "open1", "hrv_rel", "hi_pos", "lo_pos",
           "vtail2", "last1_5", "last1_20", "eve_5", "vwap_5"]
 EXTRA = {
@@ -309,6 +320,557 @@ def hourly(names, idx, db_path=None):
     W["eve_5"] = W["eve"].fillna(0).rolling(5).sum()
     W["vwap_5"] = W["vwap"].rolling(5, min_periods=3).mean()
     return W
+
+
+def finra_frames(C, r, db_path=None):
+    """Causal FINRA consolidated daily short-sale volume features for US equities & ETFs.
+
+    FINRA publishes CNMSshvol after the US close on date d, so row d is known before d+1 opens.
+    """
+    empty = {k: pd.DataFrame(np.nan, index=C.index, columns=C.columns) for k in FINRA}
+    tmap = {col.lower().replace("^", "").replace(".", "").replace("-", ""): col for col in C.columns}
+    if not tmap:
+        return empty
+    try:
+        with closing(sqlite3.connect("file:%s?mode=ro" % (db_path or DB_PATH), uri=True)) as con:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='finra_shvol'"
+            ).fetchone()
+            if not exists:
+                return empty
+            raw = pd.read_sql(
+                "SELECT date, asset, short, total FROM finra_shvol WHERE date >= ?",
+                con,
+                params=[str(C.index[0].date())],
+            )
+    except Exception:
+        return empty
+    if raw.empty:
+        return empty
+    raw["col"] = raw["asset"].astype(str).str.lower().map(tmap)
+    raw = raw.dropna(subset=["col"])
+    if raw.empty:
+        return empty
+    raw["date"] = pd.to_datetime(raw["date"]).dt.normalize()
+    raw["sr"] = pd.to_numeric(raw["short"], errors="coerce") / pd.to_numeric(raw["total"], errors="coerce").replace(0, np.nan)
+    sr = raw.pivot_table(index="date", columns="col", values="sr", aggfunc="last").reindex(index=C.index, columns=C.columns)
+    sr_mean60 = sr.rolling(60, min_periods=20).mean()
+    sr_std60 = sr.rolling(60, min_periods=20).std().replace(0, np.nan)
+    sr_z60 = ((sr - sr_mean60) / sr_std60).clip(-4.0, 4.0)
+    sr_d5 = sr - sr.rolling(5, min_periods=3).mean()
+    squeeze = r * sr_z60.clip(-3.0, 3.0)
+    return {
+        "finra_sr": sr,
+        "finra_sr_z60": sr_z60,
+        "finra_sr_d5": sr_d5,
+        "finra_squeeze": squeeze,
+    }
+
+
+def moex_macro_frames(C, db_path=None):
+    """Causal MOEX macro regime features (RVI Russian VIX, RGBI OFZ index, CNYRUB) broadcast across RUS."""
+    empty = {k: pd.DataFrame(np.nan, index=C.index, columns=C.columns) for k in MOEX_MACRO}
+    try:
+        with closing(sqlite3.connect("file:%s?mode=ro" % (db_path or DB_PATH), uri=True)) as con:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='moex_macro'"
+            ).fetchone()
+            if not exists:
+                return empty
+            raw = pd.read_sql(
+                "SELECT date, series, close FROM moex_macro WHERE series IN ('RVI', 'RGBI', 'CNYRUB') AND date >= ?",
+                con,
+                params=[str(C.index[0].date())],
+            )
+    except Exception:
+        return empty
+    if raw.empty:
+        return empty
+    raw["date"] = pd.to_datetime(raw["date"]).dt.normalize()
+    wide = raw.pivot_table(index="date", columns="series", values="close", aggfunc="last").sort_index().ffill(limit=5)
+    out = {}
+    if "RVI" in wide.columns:
+        rvi = wide["RVI"].reindex(C.index).ffill(limit=5)
+        rvi_z = (rvi - rvi.rolling(20, min_periods=10).mean()) / (rvi.rolling(20, min_periods=10).std() + 1e-6)
+        rvi_d5 = np.log(rvi / rvi.shift(5).replace(0, np.nan))
+    else:
+        rvi_z = pd.Series(np.nan, index=C.index)
+        rvi_d5 = pd.Series(np.nan, index=C.index)
+    rgbi_r5 = (
+        np.log(wide["RGBI"] / wide["RGBI"].shift(5).replace(0, np.nan)).reindex(C.index).ffill(limit=5)
+        if "RGBI" in wide.columns else pd.Series(np.nan, index=C.index)
+    )
+    cny_r5 = (
+        np.log(wide["CNYRUB"] / wide["CNYRUB"].shift(5).replace(0, np.nan)).reindex(C.index).ffill(limit=5)
+        if "CNYRUB" in wide.columns else pd.Series(np.nan, index=C.index)
+    )
+    for k, s in (("rvi_z20", rvi_z), ("rgbi_r5", rgbi_r5), ("cnyrub_r5", cny_r5), ("rvi_d5", rvi_d5)):
+        out[k] = pd.DataFrame(np.broadcast_to(s.to_numpy()[:, None], C.shape), index=C.index, columns=C.columns)
+    return out
+
+
+_MARKET_TZ = {
+    "RUS": "Europe/Moscow",
+    "EU": "Europe/Berlin",
+    "US": "America/New_York",
+    "ETFS": "America/New_York",
+    "INDICES": "America/New_York",
+    "CRYPTO": "UTC",
+    "FOREX": "UTC",
+    "COMMOD": "UTC",
+}
+
+
+def hourly_universal(names, idx, market="US", db_path=None):
+    """Universal 1H intraday microstructure from intraday.db for any market (zero look-ahead)."""
+    empty = {k: pd.DataFrame(np.nan, index=idx, columns=names) for k in HOURLY_INTRA}
+    if not names or len(idx) == 0:
+        return empty
+    intra_path = db_path or INTRA_DB
+    if not os.path.exists(intra_path):
+        return empty
+    try:
+        with closing(sqlite3.connect("file:%s?mode=ro" % intra_path, uri=True)) as con:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bars_1h'"
+            ).fetchone()
+            if not exists:
+                return empty
+            h = pd.read_sql(
+                "SELECT asset, ts, open, high, low, close, volume FROM bars_1h WHERE asset IN (%s) AND ts >= ?"
+                % ",".join("?" * len(names)),
+                con,
+                params=[*names, str(idx[0].date())],
+            )
+    except Exception:
+        return empty
+    if h.empty:
+        return empty
+    tz = _MARKET_TZ.get(market, "UTC")
+    t = pd.to_datetime(h.ts, utc=True)
+    h["date"] = t.dt.tz_convert(tz).dt.tz_localize(None).dt.normalize()
+    h = h[h.close > 0].sort_values(["asset", "ts"])
+    if h.empty:
+        return empty
+    key = ["asset", "date"]
+    h["pv"] = h.close * h.volume.fillna(0)
+    g = h.groupby(key)
+    n = g.close.transform("size")
+    pos = g.cumcount()
+    h["pos"] = pos / (n - 1).replace(0, np.nan)
+    hb = h.dropna(subset=["high", "low"])
+    last = g.close.last()
+    back = lambda k: h[pos == n - 1 - k].groupby(key).close.last()
+    vol = g.volume.sum().replace(0, np.nan)
+    out = {
+        "ih_last1": np.log(last / back(1)),
+        "ih_last3": np.log(last / back(3)),
+        "ih_first": np.log(g.close.first() / g.open.first().replace(0, np.nan)),
+        "ih_vwap": np.log(last / (g.pv.sum() / vol)),
+        "ih_vtail2": h[pos >= n - 2].groupby(key).volume.sum() / vol,
+        "ih_hi_pos": hb.loc[hb.groupby(key).high.idxmax()].set_index(key).pos if not hb.empty else pd.Series(dtype=float),
+        "ih_lo_pos": hb.loc[hb.groupby(key).low.idxmin()].set_index(key).pos if not hb.empty else pd.Series(dtype=float),
+    }
+    W = {k: v.where(np.isfinite(v)).unstack(0).reindex(index=idx, columns=names) for k, v in out.items()}
+    W["ih_last1_5"] = W["ih_last1"].rolling(5, min_periods=3).sum()
+    return W
+
+
+_MARKET_CLOSE_UTC = {
+    "RUS": 15,
+    "EU": 16,
+    "US": 20,
+    "ETFS": 20,
+    "INDICES": 20,
+    "COMMOD": 21,
+    "FOREX": 22,
+    "CRYPTO": 23,
+}
+
+
+def hourly_leadlag_frames(C, market, db_path=None):
+    """Causal cross-market 24h lead-lag returns sampled strictly at the target market's UTC close hour."""
+    empty = {k: pd.DataFrame(np.nan, index=C.index, columns=C.columns) for k in LEADLAG}
+    intra_path = db_path or INTRA_DB
+    if not os.path.exists(intra_path) or C.empty:
+        return empty
+    drivers = {
+        "ll_sp500_h": ("SP500", "SPY"),
+        "ll_oil_h": ("BRENT", "OIL"),
+        "ll_gold_h": ("GOLD", "GLD"),
+        "ll_fx_h": ("EURUSD", "DXY"),
+    }
+    wanted = sorted({a for pair in drivers.values() for a in pair})
+    try:
+        with closing(sqlite3.connect("file:%s?mode=ro" % intra_path, uri=True)) as con:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bars_1h'"
+            ).fetchone()
+            if not exists:
+                return empty
+            h = pd.read_sql(
+                "SELECT asset, ts, close FROM bars_1h WHERE asset IN (%s) AND ts >= ?"
+                % ",".join("?" * len(wanted)),
+                con,
+                params=[*wanted, str((C.index[0] - pd.Timedelta(days=5)).date())],
+            )
+    except Exception:
+        return empty
+    if h.empty:
+        return empty
+    t = pd.to_datetime(h.ts, utc=True)
+    h["date"] = t.dt.tz_localize(None).dt.normalize()
+    h["hr"] = t.dt.hour
+    cutoff = _MARKET_CLOSE_UTC.get(market, 20)
+    # Strictly closed hourly bars at or before the target market's close hour -> zero look-ahead
+    h = h[(h.close > 0) & (h.hr <= cutoff)].sort_values(["asset", "ts"])
+    daily_close = h.groupby(["date", "asset"]).close.last().unstack("asset").sort_index().ffill(limit=3)
+    out = {}
+    for feat_name, cands in drivers.items():
+        s = None
+        for cand in cands:
+            if cand in daily_close.columns and daily_close[cand].notna().sum() >= 10:
+                s = np.log(daily_close[cand] / daily_close[cand].shift(1).replace(0, np.nan))
+                break
+        if s is None:
+            out[feat_name] = empty[feat_name]
+        else:
+            aligned = s.reindex(C.index).ffill(limit=2).clip(-0.15, 0.15)
+            out[feat_name] = pd.DataFrame(
+                np.broadcast_to(aligned.to_numpy()[:, None], C.shape), index=C.index, columns=C.columns
+            )
+    return out
+
+
+def crypto_perp_frames(C, db_path=None):
+    """Causal crypto perpetual futures positioning features (funding rate, OI change, taker ratio)."""
+    empty = {k: pd.DataFrame(np.nan, index=C.index, columns=C.columns) for k in CRYPTO_PERP}
+    try:
+        with closing(sqlite3.connect("file:%s?mode=ro" % (db_path or DB_PATH), uri=True)) as con:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='crypto_perp'"
+            ).fetchone()
+            if not exists:
+                return empty
+            raw = pd.read_sql(
+                "SELECT date, asset, funding_8h_sum, open_interest, taker_buy_ratio FROM crypto_perp WHERE date >= ?",
+                con,
+                params=[str(C.index[0].date())],
+            )
+    except Exception:
+        return empty
+    if raw.empty:
+        return empty
+    raw["date"] = pd.to_datetime(raw["date"]).dt.normalize()
+    fr = raw.pivot_table(index="date", columns="asset", values="funding_8h_sum", aggfunc="last").reindex(index=C.index, columns=C.columns)
+    oi = raw.pivot_table(index="date", columns="asset", values="open_interest", aggfunc="last").reindex(index=C.index, columns=C.columns)
+    tk = raw.pivot_table(index="date", columns="asset", values="taker_buy_ratio", aggfunc="last").reindex(index=C.index, columns=C.columns)
+    fr_z30 = ((fr - fr.rolling(30, min_periods=7).mean()) / (fr.rolling(30, min_periods=7).std() + 1e-8)).clip(-4.0, 4.0)
+    oi_chg5 = np.log(oi / oi.shift(5).replace(0, np.nan)).clip(-1.0, 1.0)
+    return {
+        "perp_fr": fr,
+        "perp_fr_z30": fr_z30,
+        "perp_oi_chg5": oi_chg5,
+        "perp_taker": tk - 1.0,
+    }
+
+
+def latest_finra_crowding(db_path=None):
+    """Read-only latest FINRA short-volume z60 map `{ASSET_UPPER: {'short_ratio': float, 'z60': float, 'crowding': str}}`."""
+    try:
+        with closing(sqlite3.connect("file:%s?mode=ro" % (db_path or DB_PATH), uri=True)) as con:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='finra_shvol'"
+            ).fetchone()
+            if not exists:
+                return {}
+            max_d = con.execute("SELECT MAX(date) FROM finra_shvol").fetchone()[0]
+            if not max_d:
+                return {}
+            since = (pd.Timestamp(max_d) - pd.Timedelta(days=110)).strftime("%Y-%m-%d")
+            raw = pd.read_sql(
+                "SELECT date, asset, short, total FROM finra_shvol WHERE date >= ? ORDER BY asset, date",
+                con,
+                params=[since],
+            )
+    except Exception:
+        return {}
+    if raw.empty:
+        return {}
+    raw["sr"] = pd.to_numeric(raw["short"], errors="coerce") / pd.to_numeric(raw["total"], errors="coerce").replace(0, np.nan)
+    out = {}
+    for asset, g in raw.groupby("asset"):
+        sr = g["sr"].dropna()
+        if len(sr) < 15:
+            continue
+        last_sr = float(sr.iloc[-1])
+        mu = float(sr.tail(60).mean())
+        sd = float(sr.tail(60).std())
+        z = (last_sr - mu) / (sd + 1e-6) if sd > 0 else 0.0
+        tag = "HEAVY_SHORT" if z >= 1.75 else ("LOW_SHORT" if z <= -1.25 else "NEUTRAL")
+        out[str(asset).upper()] = {
+            "short_ratio": round(last_sr, 3),
+            "z60": round(z, 2),
+            "crowding": tag,
+        }
+    return out
+
+
+def macro_surface_frames(C, market=None, db_path=None):
+    """Causal multi-year volatility surface, credit/yield stress, crypto liquidity & MOEX RUSFAR frames."""
+    keys = CRYPTO_MACRO + VOL_SURFACE
+    empty = {k: pd.DataFrame(np.nan, index=C.index, columns=C.columns) for k in keys}
+    try:
+        import macro_stress_fetch
+        mf = macro_stress_fetch.macro_stress_frame(db_path or DB_PATH)
+    except Exception:
+        return empty
+    if mf.empty:
+        return empty
+    # Shift US-close global series by 1 bar for RUS/EU to guarantee zero look-ahead
+    g_shift = 1 if str(market or "").upper() in ("RUS", "EU") else 0
+    mapping = {
+        "fng_lvl": ("crypto_fng", 0),
+        "fng_d14": ("crypto_fng_d14", 0),
+        "stbl_r7": ("stablecoin_r7", 0),
+        "stbl_r30": ("stablecoin_r30", 0),
+        "vix_term": ("vix_term_ratio", g_shift),
+        "skew_z60": ("skew_z60", g_shift),
+        "credit_20d": ("credit_spread_20d", g_shift),
+        "yc_10y3m": ("yc_10y3m", g_shift),
+        "cyc_def_20d": ("cyc_def_20d", g_shift),
+        "rusfar_d20": ("moex_rusfar_d20", 0),
+    }
+    out = {}
+    for feat_k, (src_col, sh) in mapping.items():
+        if src_col not in mf.columns:
+            out[feat_k] = empty[feat_k]
+            continue
+        s = mf[src_col].shift(sh) if sh > 0 else mf[src_col]
+        aligned = s.reindex(C.index, method="ffill", limit=5).to_numpy()
+        out[feat_k] = pd.DataFrame(np.broadcast_to(aligned[:, None], C.shape), index=C.index, columns=C.columns)
+    return out
+
+
+def moex_micro_frames(C, db_path=None):
+    """Causal MOEX TQBR per-stock microstructure (average trade size, close vs VWAP, evening impulse)."""
+    empty = {k: pd.DataFrame(np.nan, index=C.index, columns=C.columns) for k in MOEX_MICRO}
+    try:
+        with closing(sqlite3.connect("file:%s?mode=ro" % (db_path or DB_PATH), uri=True)) as con:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='moex_micro'"
+            ).fetchone()
+            if not exists:
+                return empty
+            raw = pd.read_sql(
+                "SELECT date, asset, numtrades, value, waprice, legal_close, close "
+                "FROM moex_micro WHERE date >= ?",
+                con,
+                params=[str(C.index[0].date())],
+            )
+    except Exception:
+        return empty
+    if raw.empty:
+        return empty
+    raw["date"] = pd.to_datetime(raw["date"]).dt.normalize()
+    raw["nt"] = pd.to_numeric(raw["numtrades"], errors="coerce").where(lambda x: x > 0)
+    raw["val"] = pd.to_numeric(raw["value"], errors="coerce").where(lambda x: x > 0)
+    raw["wap"] = pd.to_numeric(raw["waprice"], errors="coerce").where(lambda x: x > 0)
+    raw["leg"] = pd.to_numeric(raw["legal_close"], errors="coerce").where(lambda x: x > 0)
+    raw["cl"] = pd.to_numeric(raw["close"], errors="coerce").where(lambda x: x > 0)
+    raw["ats"] = np.log(raw["val"] / raw["nt"])
+    raw["lnt"] = np.log(raw["nt"])
+    raw["vwap_d"] = np.log(raw["cl"] / raw["wap"]).clip(-0.15, 0.15)
+    raw["legal_d"] = np.log(raw["cl"] / raw["leg"]).clip(-0.15, 0.15)
+    piv = lambda col: raw.pivot_table(index="date", columns="asset", values=col, aggfunc="last").reindex(index=C.index, columns=C.columns)
+    ats = piv("ats")
+    lnt = piv("lnt")
+    return {
+        "moex_ats_z20": ((ats - ats.rolling(20, min_periods=10).mean()) / (ats.rolling(20, min_periods=10).std() + 1e-6)).clip(-4.0, 4.0),
+        "moex_vwap_d": piv("vwap_d"),
+        "moex_legal_d": piv("legal_d"),
+        "moex_tr_z20": ((lnt - lnt.rolling(20, min_periods=10).mean()) / (lnt.rolling(20, min_periods=10).std() + 1e-6)).clip(-4.0, 4.0),
+    }
+
+
+def crypto_ofi_frames(C, db_path=None):
+    """Causal Binance multi-year per-coin Order Flow Imbalance (OFI), Perp-Spot Basis & whale trade size."""
+    empty = {k: pd.DataFrame(np.nan, index=C.index, columns=C.columns) for k in CRYPTO_OFI}
+    try:
+        with closing(sqlite3.connect("file:%s?mode=ro" % (db_path or DB_PATH), uri=True)) as con:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='crypto_ofi'"
+            ).fetchone()
+            if not exists:
+                return empty
+            raw = pd.read_sql(
+                "SELECT date, asset, spot_close, perp_close, total_vol, taker_buy_vol, quote_vol, num_trades "
+                "FROM crypto_ofi WHERE date >= ?",
+                con,
+                params=[str(C.index[0].date())],
+            )
+    except Exception:
+        return empty
+    if raw.empty:
+        return empty
+    raw["date"] = pd.to_datetime(raw["date"]).dt.normalize()
+    tv = pd.to_numeric(raw["total_vol"], errors="coerce").replace(0, np.nan)
+    tb = pd.to_numeric(raw["taker_buy_vol"], errors="coerce")
+    sp = pd.to_numeric(raw["spot_close"], errors="coerce").where(lambda x: x > 0)
+    pp = pd.to_numeric(raw["perp_close"], errors="coerce").where(lambda x: x > 0)
+    qv = pd.to_numeric(raw["quote_vol"], errors="coerce").where(lambda x: x > 0)
+    nt = pd.to_numeric(raw["num_trades"], errors="coerce").where(lambda x: x > 0)
+    raw["ofi"] = (2.0 * (tb / tv) - 1.0).clip(-1.0, 1.0)
+    raw["basis"] = np.log(pp / sp).clip(-0.05, 0.05)
+    raw["ats"] = np.log(qv / nt)
+    piv = lambda col: raw.pivot_table(index="date", columns="asset", values=col, aggfunc="last").reindex(index=C.index, columns=C.columns)
+    ofi = piv("ofi")
+    basis = piv("basis")
+    ats = piv("ats")
+    return {
+        "ofi_1d": ofi,
+        "ofi_5d": ofi.rolling(5, min_periods=3).mean(),
+        "perp_basis": basis,
+        "perp_basis_z20": ((basis - basis.rolling(20, min_periods=10).mean()) / (basis.rolling(20, min_periods=10).std() + 1e-6)).clip(-4.0, 4.0),
+        "cry_ats_z20": ((ats - ats.rolling(20, min_periods=10).mean()) / (ats.rolling(20, min_periods=10).std() + 1e-6)).clip(-4.0, 4.0),
+    }
+
+
+def cot_pro_frames(C, db_path=None):
+    """Causal CFTC Disaggregated (Commodities) & TFF (FX/Indices/BTC) smart vs fast money positioning."""
+    empty = {k: pd.DataFrame(np.nan, index=C.index, columns=C.columns) for k in COT_PRO}
+    try:
+        with closing(sqlite3.connect("file:%s?mode=ro" % (db_path or DB_PATH), uri=True)) as con:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cot_pro'"
+            ).fetchone()
+            if not exists:
+                return empty
+            raw = pd.read_sql("SELECT asset, available_date, smart_net, fast_net FROM cot_pro", con)
+    except Exception:
+        return empty
+    if raw.empty:
+        return empty
+    raw["avail"] = pd.to_datetime(raw["available_date"]).dt.normalize() + pd.Timedelta(days=1)
+    by_a = dict(tuple(raw.groupby("asset")))
+    sm_d, fa_d, dv_d, zv_d = {}, {}, {}, {}
+    for col in C.columns:
+        c = by_a.get(col)
+        sign = 1.0
+        if c is None and len(col) == 6:
+            inv = col[3:] + col[:3]
+            if inv in by_a:
+                c = by_a[inv]
+                sign = -1.0
+        if c is None or c.empty:
+            continue
+        c = c.sort_values("avail").drop_duplicates("avail", keep="last").set_index("avail")
+        sm = sign * pd.to_numeric(c["smart_net"], errors="coerce")
+        fa = sign * pd.to_numeric(c["fast_net"], errors="coerce")
+        div = sm - fa
+        z52 = ((div - div.rolling(52, min_periods=16).mean()) / (div.rolling(52, min_periods=16).std() + 1e-6)).clip(-4.0, 4.0)
+        sm_d[col] = sm.reindex(C.index, method="ffill", limit=12)
+        fa_d[col] = fa.reindex(C.index, method="ffill", limit=12)
+        dv_d[col] = div.reindex(C.index, method="ffill", limit=12)
+        zv_d[col] = z52.reindex(C.index, method="ffill", limit=12)
+    if not sm_d:
+        return empty
+    return {
+        "cotp_smart": pd.DataFrame(sm_d, index=C.index).reindex(columns=C.columns),
+        "cotp_fast": pd.DataFrame(fa_d, index=C.index).reindex(columns=C.columns),
+        "cotp_div": pd.DataFrame(dv_d, index=C.index).reindex(columns=C.columns),
+        "cotp_div_z52": pd.DataFrame(zv_d, index=C.index).reindex(columns=C.columns),
+    }
+
+
+def macro_beta_frames(C, r, market=None, db_path=None):
+    """Per-asset causal 60d rolling macro-factor sensitivity, implied macro return & residual alpha."""
+    empty = {k: pd.DataFrame(np.nan, index=C.index, columns=C.columns) for k in MACRO_BETA}
+    mkt = str(market or "US").upper()
+    g_shift = 1 if mkt in ("RUS", "EU") else 0
+    try:
+        with closing(sqlite3.connect("file:%s?mode=ro" % (db_path or DB_PATH), uri=True)) as con:
+            has_ms = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='macro_stress'"
+            ).fetchone()
+            if not has_ms:
+                return empty
+            ms_raw = pd.read_sql("SELECT date, series, close FROM macro_stress", con)
+            moex_raw = pd.DataFrame()
+            if mkt == "RUS" and con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='moex_macro'"
+            ).fetchone():
+                moex_raw = pd.read_sql(
+                    "SELECT date, series, close FROM moex_macro WHERE series IN ('RGBI', 'CNYRUB')",
+                    con,
+                )
+    except Exception:
+        return empty
+    if ms_raw.empty:
+        return empty
+    w = ms_raw.pivot_table(index="date", columns="series", values="close", aggfunc="last").sort_index()
+    w.index = pd.to_datetime(w.index)
+    w = w.ffill(limit=5)
+    if not moex_raw.empty:
+        wm = moex_raw.pivot_table(index="date", columns="series", values="close", aggfunc="last").sort_index()
+        wm.index = pd.to_datetime(wm.index)
+        w = w.join(wm.ffill(limit=5), how="outer").ffill(limit=5)
+
+    def _lret(col, sh=0):
+        if col not in w.columns:
+            return pd.Series(0.0, index=C.index)
+        s = np.log(w[col] / w[col].shift(1).replace(0, np.nan)).clip(-0.12, 0.12)
+        if sh > 0:
+            s = s.shift(sh)
+        return s.reindex(C.index).fillna(0.0)
+
+    def _diff(col, sh=0):
+        if col not in w.columns:
+            return pd.Series(0.0, index=C.index)
+        s = (w[col] - w[col].shift(1)).clip(-1.0, 1.0) * 0.01
+        if sh > 0:
+            s = s.shift(sh)
+        return s.reindex(C.index).fillna(0.0)
+
+    if mkt == "RUS":
+        f1 = _lret("RGBI", 0)
+        f2 = _lret("CNYRUB", 0)
+        f3 = _lret("GOLD", 1) - _lret("DXY", 1)
+    elif mkt == "EU":
+        f1 = _lret("HYG", 1) - _lret("IEF", 1)
+        f2 = _diff("ECB_2Y", 0)
+        f3 = _lret("DXY", 1)
+    elif mkt == "CRYPTO":
+        f1 = _lret("STABLECOIN_MCAP", 0)
+        f2 = _lret("SPY", 0)
+        f3 = _lret("DXY", 0)
+    else:
+        f1 = _lret("HYG", g_shift) - _lret("IEF", g_shift)
+        f2 = _diff("TNX", g_shift)
+        f3 = _lret("DXY", g_shift)
+
+    # Strictly causal 60d rolling betas shifted by 1 day before multiplying by day-t macro shock
+    def _beta(f_s):
+        v = f_s.rolling(60, min_periods=25).var().replace(0, np.nan)
+        return r.rolling(60, min_periods=25).cov(f_s).div(v, axis=0).clip(-4.0, 4.0)
+
+    b1 = _beta(f1)
+    b2 = _beta(f2)
+    b3 = _beta(f3)
+    imp1 = (
+        b1.shift(1).mul(f1, axis=0).fillna(0.0)
+        + b2.shift(1).mul(f2, axis=0).fillna(0.0)
+        + b3.shift(1).mul(f3, axis=0).fillna(0.0)
+    ).clip(-0.15, 0.15)
+    res1 = (r - imp1).where(r.notna())
+    res5 = res1.rolling(5, min_periods=3).sum()
+    return {
+        "mb_imp1": imp1.where(r.notna()),
+        "mb_res1": res1,
+        "mb_res5": res5,
+        "mb_b_cred": b1,
+        "mb_b_rate": b2,
+    }
 
 
 def cot_frames(C, db_path=None):
@@ -535,6 +1097,26 @@ def extra_frames(p, db_path=None):
         E["r2_60"] = r.rolling(60, min_periods=30).corr(mk) ** 2
     if need & set(COT):
         E.update(cot_frames(C, p.get("db_path") or DB_PATH))
+    if need & set(FINRA):
+        E.update(finra_frames(C, r, p.get("db_path") or DB_PATH))
+    if need & set(MOEX_MACRO):
+        E.update(moex_macro_frames(C, p.get("db_path") or DB_PATH))
+    if need & set(HOURLY_INTRA):
+        E.update(hourly_universal(list(C.columns), C.index, market or "US", db_path))
+    if need & set(LEADLAG):
+        E.update(hourly_leadlag_frames(C, market or "US", db_path))
+    if need & set(CRYPTO_PERP):
+        E.update(crypto_perp_frames(C, p.get("db_path") or DB_PATH))
+    if need & (set(CRYPTO_MACRO) | set(VOL_SURFACE)):
+        E.update(macro_surface_frames(C, market, p.get("db_path") or DB_PATH))
+    if need & set(MOEX_MICRO):
+        E.update(moex_micro_frames(C, p.get("db_path") or DB_PATH))
+    if need & set(CRYPTO_OFI):
+        E.update(crypto_ofi_frames(C, p.get("db_path") or DB_PATH))
+    if need & set(COT_PRO):
+        E.update(cot_pro_frames(C, p.get("db_path") or DB_PATH))
+    if need & set(MACRO_BETA):
+        E.update(macro_beta_frames(C, r, market, p.get("db_path") or DB_PATH))
     if need & set(HITRATE):
         E["onup20"] = (on > 0).astype(float).where(on.notna()).rolling(20, min_periods=10).mean()
         E["onup60"] = (on > 0).astype(float).where(on.notna()).rolling(60, min_periods=20).mean()
@@ -569,7 +1151,12 @@ def _effective_extra(market, target):
     if groups is None:
         return EXTRA.get((market, target), [])
     gmap = {"RANGE": RANGE, "PERSIST": PERSIST, "VOLUME": VOLUME, "MOMENTS": MOMENTS,
-            "LAGS": LAGS, "MICRO": MICRO, "IDIO": IDIO, "HOURLY": HOURLY, "COT": COT, "HITRATE": HITRATE}
+            "LAGS": LAGS, "MICRO": MICRO, "IDIO": IDIO, "HOURLY": HOURLY, "COT": COT,
+            "HITRATE": HITRATE, "FINRA": FINRA, "MOEX_MACRO": MOEX_MACRO,
+            "HOURLY_INTRA": HOURLY_INTRA, "LEADLAG": LEADLAG, "CRYPTO_PERP": CRYPTO_PERP,
+            "CRYPTO_MACRO": CRYPTO_MACRO, "VOL_SURFACE": VOL_SURFACE,
+            "MOEX_MICRO": MOEX_MICRO, "CRYPTO_OFI": CRYPTO_OFI,
+            "COT_PRO": COT_PRO, "MACRO_BETA": MACRO_BETA}
     cols, seen = [], set()
     for g in groups:
         for c in gmap.get(g, ()):

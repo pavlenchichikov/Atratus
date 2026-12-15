@@ -52,6 +52,10 @@ EXEC_FEATURE_NAMES = (
     "f_dow",
     "sig_strength",
     "q_sign",
+    "macro_stress_c",
+    "liq_credit_c",
+    "flow_crowd_c",
+    "event_risk_f",
 )
 
 CB_STAGE_PARAMS = {
@@ -84,8 +88,8 @@ def _safe(arr, default=0.0):
     return np.where(np.isfinite(a), a, default)
 
 
-def build_session_State_matrix(df_sess, q, sig_strength):
-    """Build `(H, 20)` causal feature matrix for one session's hourly bars and order `q in {-1, +1}`."""
+def build_session_State_matrix(df_sess, q, sig_strength, ctx=None):
+    """Build `(H, 24)` causal feature matrix for one session's hourly bars and order `q in {-1, +1}`."""
     q = float(q)
     bar_idx = _safe(df_sess["bar_idx"], 0.0)
     f_pos = np.clip(_safe(df_sess["f_pos"], 0.5), 0.0, 2.0)
@@ -99,6 +103,13 @@ def build_session_State_matrix(df_sess, q, sig_strength):
     d_hi = _safe(df_sess["f_d_prev_hi"], 0.0)
     d_lo = _safe(df_sess["f_d_prev_lo"], 0.0)
     q_d_prev_ext = d_lo if q > 0 else (-d_hi)
+
+    n_h = len(df_sess)
+    c_dict = ctx or {}
+    ms_v = float(np.clip(c_dict.get("macro_stress_c", 0.0), -1.0, 1.0))
+    lq_v = float(np.clip(c_dict.get("liq_credit_c", 0.0), -1.0, 1.0))
+    fl_v = float(np.clip(c_dict.get("flow_crowd_c", 0.0), -1.0, 1.0))
+    ev_v = float(np.clip(c_dict.get("event_risk_f", 0.0), 0.0, 1.0))
 
     X = np.column_stack([
         (bar_idx == 0).astype(float),
@@ -119,8 +130,12 @@ def build_session_State_matrix(df_sess, q, sig_strength):
         np.clip(_safe(df_sess["f_path_eff"], 0.5), 0.0, 1.0),
         np.clip(_safe(df_sess["f_vol_rel"], 1.0), 0.0, 8.0),
         _safe(df_sess["f_dow"], 2.0) / 4.0,
-        np.full(len(df_sess), float(sig_strength)),
-        np.full(len(df_sess), q),
+        np.full(n_h, float(sig_strength)),
+        np.full(n_h, q),
+        np.full(n_h, ms_v),
+        np.full(n_h, lq_v),
+        np.full(n_h, fl_v),
+        np.full(n_h, ev_v),
     ])
     return X.astype(np.float32)
 
@@ -170,6 +185,11 @@ def extract_execution_episodes(
     sig_dates = sig_df["sig_date"].to_numpy()
     sig_probs = sig_df["prob"].to_numpy()
     sig_orders = sig_df["order"].to_numpy() if "order" in sig_df else None
+    try:
+        from core import macro_context as mc
+        ctx_arrays = mc.get_store().features_for_dates(asset, market or "US", sig_dates)
+    except Exception:
+        ctx_arrays = None
 
     episodes = []
     for sess_date, grp in fr.groupby("session", sort=True):
@@ -217,7 +237,12 @@ def extract_execution_episodes(
             continue
 
         sig_strength = abs(prob_prev - 0.5) * 2.0
-        X = build_session_State_matrix(grp, q=q, sig_strength=sig_strength)
+        ctx = (
+            {k: float(ctx_arrays[k][pos_idx]) for k in ctx_arrays}
+            if ctx_arrays is not None
+            else None
+        )
+        X = build_session_State_matrix(grp, q=q, sig_strength=sig_strength, ctx=ctx)
         episodes.append({
             "asset": asset,
             "market": market,
@@ -370,6 +395,18 @@ def fit_backward_stopping_fqi(
     return final_model
 
 
+def _slice_exec_X(model, X):
+    """Slice trailing context columns if a legacy saved model expects fewer input features."""
+    try:
+        m = getattr(model, "a", None) or getattr(model, "q_a", None) or model
+        fnames = getattr(m, "feature_names_", None)
+        if fnames and X.shape[1] > len(fnames):
+            return X[:, :len(fnames)]
+    except Exception:
+        pass
+    return X
+
+
 class IntradayStoppingPolicy:
     """Causal Optimal Stopping Execution Policy over session hourly bars.
 
@@ -387,7 +424,8 @@ class IntradayStoppingPolicy:
         n = episode["n_bars"]
         if n <= 1:
             return 0
-        preds = self.model.predict(episode["X"][:-1])
+        X_in = _slice_exec_X(self.model, episode["X"][:-1])
+        preds = self.model.predict(X_in)
         for h, w in enumerate(preds):
             if float(w) <= self.wait_threshold:
                 return h
@@ -414,7 +452,7 @@ class IntradayStoppingPolicy:
         if not chunks:
             return [0 for _ in episodes]
 
-        all_preds = self.model.predict(np.vstack(chunks))
+        all_preds = self.model.predict(_slice_exec_X(self.model, np.vstack(chunks)))
         chosen = []
         for idx, ep in enumerate(episodes):
             lo, hi = slices[idx]

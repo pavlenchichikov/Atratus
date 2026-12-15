@@ -85,6 +85,17 @@
     <div class="stat"><span class="stat-label">Target</span><span class="stat-value mono">{% if ticket.target is defined and ticket.target %}{{ "%.4g"|format(ticket.target) }}{% else %}-{% endif %}</span><span class="help">Profit target objective for this session trade.</span></div>
     <div class="stat"><span class="stat-label">Typical move / hold</span><span class="stat-value mono">{% if ticket.move is defined and ticket.move %}{{ "%.1f"|format(ticket.move * 100) }}%{% else %}-{% endif %} / {{ ticket.hold if ticket.hold is defined else '-' }}d</span><span class="help">Expected percentage move magnitude and holding duration.</span></div>
     <div class="stat"><span class="stat-label">Entry record</span><span class="stat-value mono">{% if ticket.record is defined and ticket.record and ticket.record.hit is defined and ticket.record.hit is not none %}{{ "%.0f"|format(ticket.record.hit * 100) }}% (n={{ ticket.record.n }}{% if ticket.record.pooled %}, all assets{% endif %}, {{ ticket.record.source }}){% else %}-{% endif %}{% if ticket.acc_needed is defined and ticket.acc_needed %}, needs {{ "%.0f"|format(ticket.acc_needed * 100) }}%{% endif %}</span><span class="help">Historical accuracy record of this signal type.</span></div>
+    {% if structural and (structural.room_to_barrier_r is not none or structural.har_q90_pct is not none) %}
+    <div class="stat"><span class="stat-label">S/R Room &amp; HAR q90</span><span class="stat-value mono {{ 't-sell' if structural.blocked_by_sr or structural.tight_vs_har else 't-buy' }}">
+      {% if structural.room_to_barrier_r is not none %}{{ "%.2f"|format(structural.room_to_barrier_r) }}R{% if structural.blocked_by_sr %} (blocked){% endif %}{% else %}-{% endif %}
+      {% if structural.har_q90_pct is not none %} &middot; HAR q90 {{ "%.1f"|format(structural.har_q90_pct) }}%{% if structural.tight_vs_har %} (tight stop){% endif %}{% endif %}
+    </span><span class="help">Distance to nearest swing S/R barrier in R-multiples and stop adequacy vs HAR q90 range.</span></div>
+    {% endif %}
+    {% if (event_shield and (event_shield.event_risk != 'NONE' or event_shield.pead_window)) or flow_tag %}
+    <div class="stat"><span class="stat-label">Event Shield &amp; Flow</span><span class="stat-value mono {{ 't-sell' if event_shield and event_shield.event_risk == 'HIGH' else 't-buy' if event_shield and event_shield.pead_window else '' }}">
+      {% if event_shield and event_shield.note %}{{ event_shield.note }}{% endif %}{% if event_shield and event_shield.note and flow_tag %} &middot; {% endif %}{% if flow_tag %}{{ flow_tag }}{% endif %}
+    </span><span class="help">Scheduled Earnings/Ex-Div/Macro events and FINRA/Perp positioning flow.</span></div>
+    {% endif %}
     {% if rec_now %}<div class="stat"><span class="stat-label">Now (hourly)</span><span class="stat-value mono">{{ rec_now.state|replace('_', ' ') }}{% if rec_now.price is not none %} at {{ "%.4g"|format(rec_now.price) }}{% endif %}{% if rec_now.stale %} (stale{% if rec_now.ts %}, {{ rec_now.ts }}{% endif %}, refresh the hourly bars){% endif %}</span><span class="help">Intraday execution progress tracking hourly bars.</span></div>{% endif %}
   </div>
   <details><summary>All model outputs</summary>

@@ -25,19 +25,26 @@ BACKFILL_DAYS = 750
 
 DDL = """
 CREATE TABLE IF NOT EXISTS finra_shvol (
-    date TEXT, asset TEXT, short REAL, total REAL,
+    date TEXT, asset TEXT, short REAL, total REAL, short_exempt REAL DEFAULT 0.0,
     PRIMARY KEY (date, asset)
 )
 """
 
 
+def _ensure_schema(con):
+    con.execute(DDL)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(finra_shvol)").fetchall()}
+    if "short_exempt" not in cols:
+        con.execute("ALTER TABLE finra_shvol ADD COLUMN short_exempt REAL DEFAULT 0.0")
+
+
 def symbol_map():
-    """{FINRA symbol: market.db table} for the US names of the asset map."""
+    """{FINRA symbol: market.db table} for the US equities and ETFs of the asset map."""
     from config import FULL_ASSET_MAP, radar_category
 
     out = {}
     for name, sym in FULL_ASSET_MAP.items():
-        if radar_category(name) != "us" or any(c in sym for c in "=^") or "." in sym:
+        if radar_category(name) not in ("us", "etfs") or any(c in sym for c in "=^") or "." in sym:
             continue
         table = name.lower().replace("^", "").replace(".", "").replace("-", "")
         out[sym.replace("-", ".")] = table
@@ -45,7 +52,7 @@ def symbol_map():
 
 
 def parse(text, sym2table):
-    """[(date, table, short, total)] for our symbols in one FINRA file."""
+    """[(date, table, short, total, short_exempt)] for our symbols in one FINRA file."""
     rows = []
     for line in (text or "").splitlines()[1:]:
         p = line.split("|")
@@ -53,7 +60,8 @@ def parse(text, sym2table):
             continue
         try:
             d = "%s-%s-%s" % (p[0][:4], p[0][4:6], p[0][6:8])
-            rows.append((d, sym2table[p[1]], float(p[2]), float(p[4])))
+            ex = float(p[3]) if p[3] else 0.0
+            rows.append((d, sym2table[p[1]], float(p[2]), float(p[4]), ex))
         except ValueError:
             continue
     return rows
@@ -75,7 +83,7 @@ def update(days=None, db_path=None, workers=8, log=print):
     """Fetch the missing days; returns how many rows were stored."""
     con = sqlite3.connect(db_path or DB_PATH)
     try:
-        con.execute(DDL)
+        _ensure_schema(con)
         last = con.execute("SELECT MAX(date) FROM finra_shvol").fetchone()[0]
     finally:
         con.close()
@@ -94,8 +102,11 @@ def update(days=None, db_path=None, workers=8, log=print):
     con = sqlite3.connect(db_path or DB_PATH)
     try:
         with con:
-            con.execute(DDL)
-            con.executemany("INSERT OR REPLACE INTO finra_shvol VALUES (?,?,?,?)", rows)
+            _ensure_schema(con)
+            con.executemany(
+                "INSERT OR REPLACE INTO finra_shvol (date, asset, short, total, short_exempt) VALUES (?,?,?,?,?)",
+                rows,
+            )
     finally:
         con.close()
     log("  FINRA: %d row(s) over %d day(s) asked, %s..%s"

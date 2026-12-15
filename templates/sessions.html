@@ -76,9 +76,9 @@
 
 <section class="panel fade">
   <div class="panel-head">
-    <h2>High-Conviction Confluence (65–75%+)</h2>
+    <h2>High-Conviction Confluence v2 (Calibrated Multi-Engine)</h2>
     {% if confluence and confluence.high_conviction %}
-    <span class="count mono">{{ confluence.high_conviction | length }} / {{ confluence.total }}</span>
+    <span class="count mono">{{ confluence.high_conviction | length }} / {{ confluence.total }}{% if confluence.tier1 %} &middot; Tier-1: {{ confluence.tier1 | length }}{% endif %}</span>
     {% endif %}
   </div>
   {% if confluence and confluence.high_conviction %}
@@ -88,35 +88,38 @@
       <th>Market</th>
       <th>Side</th>
       <th>Target</th>
+      <th>Tier</th>
+      <th class="num">Cal. P(win)</th>
       <th class="num">Conviction</th>
-      <th class="num">Model Conf</th>
       <th>Sector / Group</th>
       <th>Timing Policy</th>
       <th>1H RL Exec</th>
-      <th class="num">Wait Edge</th>
+      <th>Synergy &amp; Shield</th>
     </tr></thead>
     <tbody>
-      {% for s in confluence.high_conviction[:25] %}
+      {% for s in confluence.high_conviction[:30] %}
       <tr>
         <td><a class="asset-link {{ 't-buy' if s.side == 'BUY' else 't-sell' }}" href="/asset/{{ s.asset }}"><b>{{ s.asset }}</b></a></td>
         <td>{{ s.market }}</td>
         <td><span class="chip chip-{{ s.side }}">{{ s.side }}</span></td>
         <td class="dim mono">{{ s.target }}</td>
-        <td class="num mono {{ 't-buy' if s.conviction_score >= 80 else '' }}"><b>{{ s.conviction_score }}%</b></td>
-        <td class="num mono">{{ "%.0f"|format(s.confidence * 100) }}%</td>
+        <td class="mono"><span class="chip {{ 'chip-BUY' if s.tier == 'TIER_1' else 'chip-WAIT' }}">{{ s.tier or 'TIER_2' }}</span></td>
+        <td class="num mono {{ 't-buy' if (s.calibrated_prob or 0) >= 0.80 else '' }}"><b>{% if s.calibrated_prob is not none %}{{ "%.1f"|format(s.calibrated_prob * 100) }}%{% else %}{{ "%.0f"|format(s.confidence * 100) }}%{% endif %}</b></td>
+        <td class="num mono {{ 't-buy' if s.conviction_score >= 80 else '' }}">{{ s.conviction_score }}%</td>
         <td class="dim mono">{{ s.hr_group }} (top {{ "%.0f"|format(100 - s.hr_percentile) }}%)</td>
         <td class="mono {{ 't-buy' if s.timing_action == 'LONG' else 't-sell' if s.timing_action == 'SHORT' else 'dim' }}">{{ s.timing_action }}</td>
-        <td><span class="chip {{ 'chip-WAIT' if 'WAIT' in s.exec_action else 'chip-BUY' if s.side == 'BUY' else 'chip-SELL' }}">{{ s.exec_action }}</span></td>
-        <td class="num mono {{ 't-buy' if s.wait_advantage_bp > 0 else 'dim' }}">
-          {% if s.wait_advantage_bp > 0 %}+{{ "%.1f"|format(s.wait_advantage_bp) }} bp{% else %}-{% endif %}
+        <td><span class="chip {{ 'chip-WAIT' if 'WAIT' in s.exec_action else 'chip-BUY' if s.side == 'BUY' else 'chip-SELL' }}">{{ s.exec_action }}</span>{% if s.wait_advantage_bp > 0 %} <span class="dim mono">+{{ "%.0f"|format(s.wait_advantage_bp) }}bp</span>{% endif %}</td>
+        <td class="dim" style="font-size:12px">
+          {% if s.confluence_reasons %}{{ s.confluence_reasons | join(" · ") }}{% endif %}
+          {% if s.risk_flags %}<span class="t-sell"> [{{ s.risk_flags | join(", ") }}]</span>{% endif %}
         </td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
-  <p class="dim">Cross-model high-conviction synergy: unites day-ahead session probability (q/z tail dispersion &ge; 1.5),
-    Hybrid Rank sector momentum, market volatility filter (calm vs storm veto), and intraday 1H Snell RL execution timing.
-    Filters out market noise to deliver high precision (65–75%+) by trading only when all independent engines confirm direction.</p>
+  <p class="dim">Multi-engine calibrated confluence: unifies Session Split v4, Session Timing Policy, Hybrid Rank v2,
+    Proven TA (BH-FDR), Model Rank, Guru Council, FINRA/Perp flow overlays, Volatility Term Structure &amp; MOEX RVI/RGBI stress,
+    Event &amp; Dividend Calendar Shield, 1H Snell RL execution, and Rolling Drift Quarantine.</p>
   {% else %}
   <p class="empty">No high-conviction confluence signals currently passing all filters.</p>
   {% endif %}

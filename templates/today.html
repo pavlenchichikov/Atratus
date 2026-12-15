@@ -84,7 +84,9 @@
     <tbody>
     {% for t in tickets %}
       <tr data-asset="{{ t.asset }}">
-        <td><a class="asset-link" href="/asset/{{ t.asset }}">{{ t.asset }}</a> <span class="dim">{{ t.cat }}</span></td>
+        <td><a class="asset-link" href="/asset/{{ t.asset }}">{{ t.asset }}</a> <span class="dim">{{ t.cat }}</span>
+          {% if t.event_risk in ('HIGH', 'MED') %}<div class="{{ 't-sell' if t.event_risk == 'HIGH' else 't-wait' }} mono" style="font-size:11px;" title="{{ t.event_note }}">{{ t.event_note }}</div>{% elif t.pead_window %}<div class="t-buy mono" style="font-size:11px;">PEAD drift</div>{% endif %}
+          {% if t.flow_tag %}<div class="dim mono" style="font-size:10px;">{{ t.flow_tag }}</div>{% endif %}</td>
         <td><b class="rec rec-{{ t.headline|replace(' ', '-')|lower }}">{{ t.headline }}</b>
           <div class="dim">{{ t.reason }}</div></td>
         <td class="mono">{% if t.rl %}<b class="{{ 't-buy' if t.rl.side > 0 else 't-sell' if t.rl.side < 0 else 'dim' }}">{{ t.rl.consensus }}</b><div class="dim">DPG {{ t.rl.dpg.action }} &middot; IQL {{ t.rl.iql.action }}{% if t.rl.intraday and t.rl.intraday.available and t.rl.side != 0 %} &middot; 1H {{ t.rl.intraday.decision }}{% endif %}</div>{% else %}-{% endif %}</td>

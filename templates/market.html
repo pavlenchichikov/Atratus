@@ -7,6 +7,39 @@
   is built from VIX, the S&amp;P 500 trend and the dollar (DXY). Sentiment is a
   composite fear and greed index from volatility, market momentum and signal breadth.</p>
 
+{% if macro_stress and (macro_stress.global.available or macro_stress.moex.available) %}
+{% set gs = macro_stress.global %}
+{% set ms = macro_stress.moex %}
+<section class="panel fade" id="macro-stress-panel">
+  <div class="panel-head">
+    <h2>Leading Macro Stress &amp; Liquidity</h2>
+    <span class="chip {{ 'chip-SELL' if gs.backwardation or ms.rus_storm else 'chip-BUY' if gs.regime == 'CALM' else 'chip-WAIT' }}">{{ gs.regime or 'ACTIVE' }}</span>
+  </div>
+  <div class="statgrid">
+    <div class="stat">
+      <span class="stat-label">VIX Curve (9D / 3M)</span>
+      <span class="stat-value mono {{ 't-sell' if gs.backwardation else 't-buy' }}">{{ "%.3f"|format(gs.vix_term_ratio) if gs.vix_term_ratio is not none else '-' }}</span>
+      <span class="stat-sub mono">{{ 'Backwardation (storm lead)' if gs.backwardation else 'Contango (normal)' }}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Credit &amp; Yield Curve</span>
+      <span class="stat-value mono {{ 't-sell' if (gs.credit_spread_20d or 0) < -0.5 else 't-buy' }}">{{ "%+.2f"|format(gs.credit_spread_20d) ~ "%" if gs.credit_spread_20d is not none else '-' }}</span>
+      <span class="stat-sub mono">HYG/IEF 20d{% if gs.yc_10y3m is not none %} &middot; 10Y-3M {{ "%+.2f"|format(gs.yc_10y3m) }}%{% endif %}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">MOEX RVI &amp; Liquidity</span>
+      <span class="stat-value mono {{ 't-sell' if ms.rus_storm else '' }}">{{ "%.1f"|format(ms.rvi) if ms.rvi is not none else '-' }}</span>
+      <span class="stat-sub mono">{% if ms.rgbi_r5_pct is not none %}RGBI 5d {{ "%+.2f"|format(ms.rgbi_r5_pct) }}%{% endif %}{% if gs.moex_rusfar is not none %} &middot; RUSFAR {{ "%.2f"|format(gs.moex_rusfar) }}%{% endif %}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Crypto Liquidity &amp; FNG</span>
+      <span class="stat-value mono {{ 't-sell' if (gs.crypto_fng or 50) <= 25 else 't-buy' if (gs.crypto_fng or 50) >= 65 else '' }}">{{ "%.0f"|format(gs.crypto_fng) if gs.crypto_fng is not none else '-' }}</span>
+      <span class="stat-sub mono">Fear &amp; Greed{% if gs.stablecoin_r30_pct is not none %} &middot; Stables 30d {{ "%+.2f"|format(gs.stablecoin_r30_pct) }}%{% endif %}</span>
+    </div>
+  </div>
+</section>
+{% endif %}
+
 <div class="risk-layout">
   <section class="panel fade">
     <div class="panel-head"><h2>Regime: bullish / bearish</h2></div>

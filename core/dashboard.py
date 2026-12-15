@@ -367,6 +367,7 @@ def _compute_global_regime(path, cache_file):
     return res
 
 
+
 @ttl_cache(300, stale_ok=True)
 def global_regime(db_path=None):
     """Global market regime dict; safe default on any failure."""
@@ -386,6 +387,7 @@ def _compute_latest_signals(path, cache_file):
     res = track_record.latest_signals(db_path=path)
     _save_disk_cache(cache_file, path, res)
     return res
+
 
 
 @ttl_cache(30, stale_ok=True, db_keyed=True)
@@ -629,6 +631,7 @@ def _compute_price_sparks(assets_tuple, days, path, cache_file):
     return res
 
 
+
 @ttl_cache(1800, stale_ok=True)
 def price_sparks(assets_tuple, days=30, db_path=None):
     """Cached price series for sparklines with non-blocking disk SWR."""
@@ -651,6 +654,7 @@ def _compute_stale_assets(max_age_days, path, cache_file):
     res = track_record.stale_assets(max_age_days=max_age_days, db_path=path)
     _save_disk_cache(cache_file, path, res)
     return res
+
 
 
 @ttl_cache(300, stale_ok=True)
@@ -836,6 +840,7 @@ def sector_momentum(weeks=4, db_path=None):
     return res
 
 
+
 @ttl_cache(1800, stale_ok=True)
 def rel_model(db_path=None):
     """{"rows": {asset: {h: newest model-rank row}}, "record": {h: forward record},
@@ -857,6 +862,7 @@ def rel_model(db_path=None):
         res = {"rows": {}, "record": {}, "synergy": {"rows": [], "current": {}}}
     _save_disk_cache(cache_file, path, res)
     return res
+
 
 
 @ttl_cache(1800, stale_ok=True)
@@ -881,6 +887,7 @@ def hybrid_rank(db_path=None):
         res = {"groups": {}, "record": {}, "recent": [], "meta": None}
     _save_disk_cache(cache_file, path, res)
     return res
+
 
 
 def _compute_session_split(path, cache_file):
@@ -937,6 +944,7 @@ def _compute_session_split(path, cache_file):
     return res
 
 
+
 @ttl_cache(1800, stale_ok=True, db_keyed=True)
 def session_split(db_path=None):
     """{"calls": newest calls per rule, "record": forward record, "recent": last scored calls,
@@ -963,6 +971,7 @@ def _compute_vol_regime(path, cache_file):
         res = {"latest": {"rows": [], "counts": {}, "date": None}, "record": {}}
     _save_disk_cache(cache_file, path, res)
     return res
+
 
 
 @ttl_cache(1800, stale_ok=True)
@@ -1003,6 +1012,7 @@ def rel_strength(db_path=None):
         res = {"rows": {}, "paper": {"months": [], "total": None}, "sizes": {}}
     _save_disk_cache(cache_file, path, res)
     return res
+
 
 
 @ttl_cache(900, stale_ok=True)
@@ -1063,6 +1073,7 @@ def sector_heatmap(weeks=8, db_path=None):
         res = empty
     _save_disk_cache(cache_file, path, res)
     return res
+
 
 
 @ttl_cache(600, stale_ok=True)
@@ -1187,6 +1198,7 @@ def accuracy_timeseries(window=7):
         pass
     _save_disk_cache(cache_file, path, res)
     return res
+
 
 
 @ttl_cache(300)
@@ -1918,6 +1930,7 @@ def _compute_recommendations(path, cache_file):
     return res
 
 
+
 @ttl_cache(1800, stale_ok=True)
 def recommendations(db_path=None):
     """Every asset's recommendation ticket (core.recommendation). Heavy: it reads
@@ -2435,6 +2448,7 @@ def _compute_rl_status(path, cache_file):
     return res
 
 
+
 @ttl_cache(600, stale_ok=True)
 def rl_status():
     """Freshness, readiness, and OOS metrics of the universal RL model suite."""
@@ -2460,6 +2474,7 @@ def _compute_rl_accuracy(path, cache_file):
         res = {"strong": {}, "all": {}, "dpg": {}, "iql": {}, "intraday": {}, "by_asset": {}}
     _save_disk_cache(cache_file, path, res)
     return res
+
 
 
 @ttl_cache(1800, stale_ok=True)
@@ -2536,3 +2551,63 @@ def confluence_signals(db_path=None):
     return res
 
 
+@ttl_cache(120, stale_ok=True, db_keyed=True)
+def macro_stress(db_path=None):
+    """Cached leading volatility term structure (VIX9D/VIX3M), credit/yields, crypto liquidity & MOEX RVI/RGBI."""
+    from core import track_record
+    from core import vol_regime as vr_mod
+    path = db_path or track_record.DB_PATH
+    try:
+        return vr_mod.leading_stress_summary(path)
+    except Exception:
+        return {"global": {"available": False}, "moex": {"available": False}}
+
+
+@ttl_cache(120, stale_ok=True, db_keyed=True)
+def event_flow_maps(db_path=None):
+    """Cached Event/Dividend Shield + FINRA short-crowding + Crypto Perp positioning maps."""
+    from core import session_split as ss_mod
+    from core import track_record
+    path = db_path or track_record.DB_PATH
+    events, finra, perp = {}, {}, {}
+    try:
+        import event_calendar_fetch
+        events = event_calendar_fetch.load_event_map(db_path=path) or {}
+    except Exception:
+        events = {}
+    try:
+        finra = ss_mod.latest_finra_crowding(path) or {}
+    except Exception:
+        finra = {}
+    try:
+        import crypto_perp_fetch
+        perp = crypto_perp_fetch.latest_crypto_perp(path) or {}
+    except Exception:
+        perp = {}
+    return {"events": events, "finra": finra, "perp": perp}
+
+
+def event_and_flow_for_asset(asset, market=None, db_path=None):
+    """Fast O(1) lookup of Event/Dividend Shield and FINRA/Crypto Perp flow for one asset."""
+    maps = event_flow_maps(db_path)
+    a_up = str(asset or "").upper()
+    mkt_up = str(market or "").upper()
+    ev = {"event_risk": "NONE", "pead_window": False, "days_to_earnings": None, "days_to_exdiv": None, "note": ""}
+    try:
+        import event_calendar_fetch
+        ev = event_calendar_fetch.event_for_asset(a_up, mkt_up, maps.get("events") or {})
+    except Exception:
+        pass
+    flow_tag = ""
+    flow_crowding = "NEUTRAL"
+    f_info = (maps.get("finra") or {}).get(a_up)
+    p_info = (maps.get("perp") or {}).get(a_up)
+    if f_info:
+        flow_crowding = f_info.get("crowding", "NEUTRAL")
+        flow_tag = f"FINRA {flow_crowding} (z={f_info.get('z60', 0):+.1f}, sr={f_info.get('short_ratio', 0)*100:.0f}%)"
+    elif p_info:
+        flow_crowding = p_info.get("crowding", "NEUTRAL")
+        fr_bp = p_info.get("funding_daily_bp")
+        fr_s = f"{fr_bp:+.1f}bp" if fr_bp is not None else "n/a"
+        flow_tag = f"PERP {flow_crowding} (fund {fr_s}, OI5d {p_info.get('oi_chg5_pct', 0):+.1f}%)"
+    return {"event": ev, "flow_tag": flow_tag, "flow_crowding": flow_crowding}

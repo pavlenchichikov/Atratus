@@ -62,6 +62,7 @@ _SERIES_SEQ_KEYS = (
     "dates", "probs", "atr", "close", "taleb_hi", "next_ret", "cs_rank",
     "ibs", "rsi2", "above_ma50", "above_ma200", "z_edge", "z_ov",
     "mkt_r21", "mkt_breadth", "mkt_above_ma50", "mkt_above_ma200", "mkt_breadth50",
+    "macro_stress_c", "liq_credit_c", "flow_crowd_c", "event_risk_f",
 )
 
 

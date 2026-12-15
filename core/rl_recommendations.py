@@ -122,6 +122,17 @@ def _attach_market_regime_series(series_by_asset):
             s["mkt_above_ma200"] = np.ones(n, dtype=bool)
             s["mkt_breadth50"] = np.full(n, 0.5, dtype=float)
         s.pop("_close_series", None)
+    try:
+        from core import macro_context as mc
+        store = mc.get_store()
+        for asset, s in series_by_asset.items():
+            ctx = store.features_for_dates(asset, s.get("market") or "US", s["dates"])
+            s.update(ctx)
+    except Exception:
+        for s in series_by_asset.values():
+            n = len(s.get("dates") or ())
+            for k in ("macro_stress_c", "liq_credit_c", "flow_crowd_c", "event_risk_f"):
+                s.setdefault(k, np.zeros(n, dtype=np.float32))
     return series_by_asset
 
 
@@ -638,7 +649,13 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
             grp = fr[fr["session"] == last_sess]
             last_row = grp.iloc[-1]
             sigma_h = float(last_row["f_sigma_h"]) if pd.notna(last_row["f_sigma_h"]) and last_row["f_sigma_h"] > 1e-6 else 0.005
-            X_sess = ier.build_session_State_matrix(grp, q=q, sig_strength=sig_strength)
+            try:
+                from core import macro_context as mc
+                _c = mc.get_store().features_for_dates(asset, "", [str(last_sess)[:10]])
+                _ctx = {k: float(v[-1]) for k, v in _c.items() if len(v)}
+            except Exception:
+                _ctx = None
+            X_sess = ier.build_session_State_matrix(grp, q=q, sig_strength=sig_strength, ctx=_ctx)
             bar_idx = int(last_row["bar_idx"])
             len_med = max(round(float(last_row["len_med"]) if pd.notna(last_row["len_med"]) else 8.0), bar_idx + 1)
             r_open_bp = float(last_row["f_r_open"] * sigma_h * 10000.0) if pd.notna(last_row["f_r_open"]) else 0.0
@@ -692,7 +709,8 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
                 pending_meta.append(meta_or_err)
 
     if pending_X:
-        preds = np.atleast_1d(intraday_pol.model.predict(np.asarray(pending_X, dtype=np.float32)))
+        X_in = ier._slice_exec_X(intraday_pol.model, np.asarray(pending_X, dtype=np.float32))
+        preds = np.atleast_1d(intraday_pol.model.predict(X_in))
         thr = intraday_pol.wait_threshold
         for w_val, m in zip(preds, pending_meta):
             w_sigma = float(w_val)

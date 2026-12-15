@@ -563,6 +563,52 @@ def record_summary(db_path=None):
     return {"groups": [dict(grp=g, **one(x)) for g, x in s.groupby("grp")], "total": one(s)}
 
 
+def leading_stress_summary(db_path=None):
+    """Causal leading storm gauges: global VIX9D/VIX3M + HYG/IEF credit spread and MOEX RVI/RGBI."""
+    target_db = db_path or DB_PATH
+    global_stress = {"available": False, "regime": "UNKNOWN", "backwardation": False, "stress_score": None}
+    try:
+        import macro_stress_fetch
+        global_stress = macro_stress_fetch.latest_macro_stress(target_db)
+    except Exception:
+        pass
+
+    moex_stress = {"available": False, "rvi": None, "rvi_z20": None, "rgbi_r5_pct": None, "rus_storm": False}
+    try:
+        with closing(sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)) as con:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='moex_macro'"
+            ).fetchone()
+            if exists:
+                raw = pd.read_sql(
+                    "SELECT date, series, close FROM moex_macro "
+                    "WHERE series IN ('RVI', 'RGBI') ORDER BY date DESC LIMIT 120",
+                    con,
+                )
+                if not raw.empty:
+                    wide = raw.pivot_table(index="date", columns="series", values="close", aggfunc="last").sort_index()
+                    if "RVI" in wide.columns and len(wide["RVI"].dropna()) >= 10:
+                        rvi = wide["RVI"].dropna()
+                        last_rvi = float(rvi.iloc[-1])
+                        mu = float(rvi.tail(20).mean())
+                        sd = float(rvi.tail(20).std())
+                        rvi_z = (last_rvi - mu) / (sd + 1e-6) if sd > 0 else 0.0
+                        moex_stress["available"] = True
+                        moex_stress["rvi"] = round(last_rvi, 2)
+                        moex_stress["rvi_z20"] = round(rvi_z, 2)
+                        moex_stress["rus_storm"] = bool(rvi_z >= 1.8 or last_rvi >= 45.0)
+                    if "RGBI" in wide.columns and len(wide["RGBI"].dropna()) >= 6:
+                        rgbi = wide["RGBI"].dropna()
+                        r5 = float(np.log(rgbi.iloc[-1] / rgbi.iloc[-6]))
+                        moex_stress["rgbi_r5_pct"] = round(r5 * 100.0, 2)
+                        if r5 <= -0.025:
+                            moex_stress["rus_storm"] = True
+    except Exception:
+        pass
+
+    return {"global": global_stress, "moex": moex_stress}
+
+
 def latest(db_path=None, limit=20):
     """The newest day's roughest assets (prob desc) and the count per regime."""
     with closing(sqlite3.connect(db_path or DB_PATH)) as con:
@@ -573,7 +619,8 @@ def latest(db_path=None, limit=20):
     if d.empty:
         return {"rows": [], "counts": {}, "date": None}
     return {"rows": d.sort_values("prob", ascending=False).head(limit).to_dict("records"),
-            "counts": d.regime.value_counts().to_dict(), "date": d.date.iloc[0]}
+            "counts": d.regime.value_counts().to_dict(), "date": d.date.iloc[0],
+            "macro_stress": leading_stress_summary(db_path)}
 
 
 def main(argv=None):

@@ -4,6 +4,39 @@
 
 <h1 class="fade">Risk</h1>
 
+{% if macro_stress and (macro_stress.global.available or macro_stress.moex.available) %}
+{% set gs = macro_stress.global %}
+{% set ms = macro_stress.moex %}
+<section class="panel fade" id="risk-macro-stress-panel">
+  <div class="panel-head">
+    <h2>Leading Macro Stress &amp; Liquidity</h2>
+    <span class="chip {{ 'chip-SELL' if gs.backwardation or ms.rus_storm else 'chip-BUY' if gs.regime == 'CALM' else 'chip-WAIT' }}">{{ gs.regime or 'ACTIVE' }}</span>
+  </div>
+  <div class="statgrid">
+    <div class="stat">
+      <span class="stat-label">VIX9D / VIX3M</span>
+      <span class="stat-value mono {{ 't-sell' if gs.backwardation else 't-buy' }}">{{ "%.3f"|format(gs.vix_term_ratio) if gs.vix_term_ratio is not none else '-' }}</span>
+      <span class="stat-sub mono">{{ 'Backwardation' if gs.backwardation else 'Contango' }} &middot; score {{ "%.2f"|format(gs.stress_score) if gs.stress_score is not none else '-' }}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Credit HYG/IEF (20d)</span>
+      <span class="stat-value mono {{ 't-sell' if (gs.credit_spread_20d or 0) < -0.5 else 't-buy' }}">{{ "%+.2f"|format(gs.credit_spread_20d) ~ "%" if gs.credit_spread_20d is not none else '-' }}</span>
+      <span class="stat-sub mono">{% if gs.yc_10y3m is not none %}10Y-3M {{ "%+.2f"|format(gs.yc_10y3m) }}%{% else %}credit spread{% endif %}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">MOEX RVI / RGBI</span>
+      <span class="stat-value mono {{ 't-sell' if ms.rus_storm else '' }}">{{ "%.1f"|format(ms.rvi) if ms.rvi is not none else '-' }}</span>
+      <span class="stat-sub mono">{% if ms.rgbi_r5_pct is not none %}RGBI 5d {{ "%+.2f"|format(ms.rgbi_r5_pct) }}%{% endif %}{% if gs.moex_rusfar is not none %} &middot; RUSFAR {{ "%.2f"|format(gs.moex_rusfar) }}%{% endif %}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Crypto FNG / Stables</span>
+      <span class="stat-value mono {{ 't-sell' if (gs.crypto_fng or 50) <= 25 else 't-buy' if (gs.crypto_fng or 50) >= 65 else '' }}">{{ "%.0f"|format(gs.crypto_fng) if gs.crypto_fng is not none else '-' }}</span>
+      <span class="stat-sub mono">{% if gs.stablecoin_r30_pct is not none %}30d flow {{ "%+.2f"|format(gs.stablecoin_r30_pct) }}%{% else %}crypto sentiment{% endif %}</span>
+    </div>
+  </div>
+</section>
+{% endif %}
+
 <div class="risk-layout">
   <section class="panel fade">
     <div class="panel-head">

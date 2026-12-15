@@ -48,6 +48,10 @@ DPG_FEATURE_NAMES = (
     "rsi2_c",
     "trend_ma200_c",
     "z_edge_c",
+    "macro_stress_c",
+    "liq_credit_c",
+    "flow_crowd_c",
+    "event_risk_f",
 )
 NUM_DPG_FEATURES = len(DPG_FEATURE_NAMES)
 
@@ -88,6 +92,12 @@ def extract_dpg_features(series):
     else:
         z_edge_c = cs_rank_c.copy()
 
+    def _ctx_col(key):
+        arr = series.get(key)
+        if arr is not None and len(arr) == n_len:
+            return np.clip(np.nan_to_num(np.asarray(arr, dtype=float), nan=0.0), -1.0, 1.0)
+        return np.zeros(n_len, dtype=float)
+
     X = np.column_stack([
         signed_prob,
         signed_margin,
@@ -101,6 +111,10 @@ def extract_dpg_features(series):
         rsi2_c,
         trend_ma200_c,
         z_edge_c,
+        _ctx_col("macro_stress_c"),
+        _ctx_col("liq_credit_c"),
+        _ctx_col("flow_crowd_c"),
+        _ctx_col("event_risk_f"),
     ])
     return X.astype(np.float32)
 

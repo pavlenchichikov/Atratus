@@ -50,6 +50,10 @@ IQL_STATE_NAMES = (
     "ibs_f",
     "rsi2_f",
     "z_edge_f",
+    "macro_stress_c",
+    "liq_credit_c",
+    "flow_crowd_c",
+    "event_risk_f",
 )
 IQL_FEATURE_NAMES = IQL_STATE_NAMES + ("action",)
 
@@ -91,6 +95,7 @@ def iql_series_features(series):
     for k in (
         "mkt_r21", "z_edge", "mkt_breadth", "above_ma50", "z_ov",
         "ibs", "rsi2", "above_ma200", "mkt_above_ma50", "mkt_above_ma200", "mkt_breadth50",
+        "macro_stress_c", "liq_credit_c", "flow_crowd_c", "event_risk_f",
     ):
         val = series.get(k)
         feat[k] = np.asarray(val) if val is not None else None
@@ -237,6 +242,10 @@ def iql_state_only_row(feat, i, st, anchor_act):
     ibs_v = _opt_float(feat.get("ibs"), i)
     rsi2_v = _opt_float(feat.get("rsi2"), i)
     z_v = _opt_float(feat.get("z_edge"), i)
+    ms_v = _opt_float(feat.get("macro_stress_c"), i)
+    lq_v = _opt_float(feat.get("liq_credit_c"), i)
+    fl_v = _opt_float(feat.get("flow_crowd_c"), i)
+    ev_v = _opt_float(feat.get("event_risk_f"), i)
     return [
         float(feat["prob"][i]),
         float(feat["prob_d1"][i]),
@@ -257,7 +266,23 @@ def iql_state_only_row(feat, i, st, anchor_act):
         0.5 if ibs_v is None else ibs_v,
         0.5 if rsi2_v is None else rsi2_v / 100.0,
         0.0 if z_v is None else float(np.clip(z_v / 3.0, -1.0, 1.0)),
+        0.0 if ms_v is None else float(np.clip(ms_v, -1.0, 1.0)),
+        0.0 if lq_v is None else float(np.clip(lq_v, -1.0, 1.0)),
+        0.0 if fl_v is None else float(np.clip(fl_v, -1.0, 1.0)),
+        0.0 if ev_v is None else float(np.clip(ev_v, 0.0, 1.0)),
     ]
+
+
+def _expected_iql_state_dim(model, cur_state_dim):
+    """Return expected state dim (feature_count - 1) of a CatBoost or DoubleQ model for backward compat."""
+    try:
+        m = getattr(model, "a", None) or getattr(model, "q_a", None) or model
+        fnames = getattr(m, "feature_names_", None)
+        if fnames and len(fnames) >= 2:
+            return min(int(cur_state_dim), len(fnames) - 1)
+    except Exception:
+        pass
+    return int(cur_state_dim)
 
 
 def iql_state_action_row(feat, i, st, anchor_act, action):
@@ -520,7 +545,9 @@ class IqlPolicy:
             return ACT_NO, "anchor"
 
         s_vec = iql_state_only_row(feat, i, st, a_anc)
-        pair = np.asarray([s_vec + [0.0], s_vec + [1.0]], dtype=float)
+        n_state = _expected_iql_state_dim(self.model, len(s_vec))
+        s_in = s_vec[:n_state]
+        pair = np.asarray([s_in + [0.0], s_in + [1.0]], dtype=float)
         q_vals = self.model.predict(pair)
         alt = 1 - a_anc
         if float(q_vals[alt] - q_vals[a_anc]) > self.margin_delta:
@@ -618,10 +645,12 @@ class IqlPolicy:
                             last_q[idx] = {"q0": 0.0, "q1": 0.0, "a_anc": ACT_NO}
                     else:
                         s_vec = iql_state_only_row(f, i, st, a_anc)
+                        n_state = _expected_iql_state_dim(self.model, len(s_vec))
+                        s_in = s_vec[:n_state]
                         free_indices.append(idx)
                         free_anc.append(a_anc)
-                        pair_rows.append(s_vec + [0.0])
-                        pair_rows.append(s_vec + [1.0])
+                        pair_rows.append(s_in + [0.0])
+                        pair_rows.append(s_in + [1.0])
 
             if free_indices:
                 q_flat = self.model.predict(np.asarray(pair_rows, dtype=float)).reshape(len(free_indices), 2)

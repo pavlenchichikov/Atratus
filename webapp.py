@@ -1466,6 +1466,11 @@ def today_page(request: Request, cat: str = "all", source: str = "all",
     for t in tickets:
         bar = last.get(t["asset"])
         t["now"] = recommendation.intraday_state(t, [bar]) if bar else None
+        ef = dashboard.event_and_flow_for_asset(t["asset"], t.get("cat"))
+        t["event_risk"] = (ef.get("event") or {}).get("event_risk", "NONE")
+        t["event_note"] = (ef.get("event") or {}).get("note", "")
+        t["pead_window"] = bool((ef.get("event") or {}).get("pead_window", False))
+        t["flow_tag"] = ef.get("flow_tag", "")
         lv = lv_map.get(t["asset"])
         if lv:
             if t.get("entry_low") is None and lv.get("entry_low") is not None:
@@ -1996,6 +2001,20 @@ def asset_page(request: Request, name: str):
     else:
         rel_synergy = None
 
+    _range_fc = levels_mod.range_forecast(bars60, weekdays_only=moex)
+    _struct_ov = (
+        levels_mod.structural_overlay(
+            asset_levels.get("close"),
+            asset_levels.get("stop"),
+            acting_side,
+            bars=bars60,
+            har_forecast=_range_fc,
+        )
+        if asset_levels and acting_side in (1, -1)
+        else None
+    )
+    _ef_asset = dashboard.event_and_flow_for_asset(name, radar_category(name))
+
     return templates.TemplateResponse(request, "asset.html", {
         "ta": ta,
         "ticket": ticket,
@@ -2004,7 +2023,11 @@ def asset_page(request: Request, name: str):
         "asset": name,
         "ticker": FULL_ASSET_MAP[name],
         "levels": asset_levels,
-        "range": levels_mod.range_forecast(bars60, weekdays_only=moex),
+        "range": _range_fc,
+        "structural": _struct_ov,
+        "event_shield": _ef_asset.get("event"),
+        "flow_tag": _ef_asset.get("flow_tag"),
+        "flow_crowding": _ef_asset.get("flow_crowding"),
         "moves": moves,
         "close": history[-1]["close"] if history else None,
         "levels_policy": levels_mod.policy_evidence(),
@@ -2235,6 +2258,7 @@ def risk_page(request: Request):
         "full_asset_map": sorted(FULL_ASSET_MAP),
         "tail_top": _tail_top(),
         "vol_regime": dashboard.vol_regime(),
+        "macro_stress": dashboard.macro_stress(),
     })
 
 
@@ -2251,8 +2275,19 @@ def _levels_equity(risk=None):
 def levels_page(request: Request):
     risk = _risk_snapshot()
     equity = _levels_equity(risk)
+    lv_rows = [dict(r) for r in (dashboard.levels_sheet(equity) or [])]
+    for r in lv_rows:
+        try:
+            side_i = 1 if str(r.get("signal", "")).upper() in ("BUY", "LONG") else (-1 if str(r.get("signal", "")).upper() in ("SELL", "SHORT") else int(r.get("side") or 0))
+            if side_i in (1, -1) and r.get("close") and r.get("stop"):
+                b_hist = track_record.price_history(r["asset"], limit=120) or []
+                r["structural"] = levels_mod.structural_overlay(r["close"], r["stop"], side_i, bars=b_hist)
+            else:
+                r["structural"] = None
+        except Exception:
+            r["structural"] = None
     return templates.TemplateResponse(request, "levels.html", {
-        "rows": dashboard.levels_sheet(equity),
+        "rows": lv_rows,
         "positions": dashboard.my_positions(equity),
         "fact": dashboard.levels_fact_record(limit=60, db_path=track_record.DB_PATH),
         "today": datetime.now().strftime("%Y-%m-%d"),
@@ -2694,6 +2729,7 @@ def market_page(request: Request):
         "tail": _tail_counts(),
         "tail_top": _tail_top(5),
         "stress": dashboard.correlation_stress(),
+        "macro_stress": dashboard.macro_stress(),
     })
 
 
@@ -2742,6 +2778,11 @@ def sessions_page(request: Request):
 @app.get("/api/confluence")
 def api_confluence():
     return dashboard.confluence_signals()
+
+
+@app.get("/api/macro_stress")
+def api_macro_stress():
+    return dashboard.macro_stress()
 
 
 @app.get("/correlations", response_class=HTMLResponse)

@@ -28,6 +28,12 @@ DEFAULT_CONFIG = {
         "regime_check": {"script": "regime_detector.py", "interval_hours": 6, "enabled": True},
         "rl_retrain": {"script": "train_rl.py", "interval_hours": 168, "enabled": True},
         "hourly_update": {"script": "intraday_fetch.py", "args": ["--top-up"], "interval_hours": 1, "enabled": True},
+        "macro_stress": {"script": "macro_stress_fetch.py", "args": ["--range", "1y"], "interval_hours": 12, "enabled": True},
+        "crypto_perp": {"script": "crypto_perp_fetch.py", "args": ["--days", "30"], "interval_hours": 6, "enabled": True},
+        "crypto_ofi": {"script": "crypto_ofi_fetch.py", "args": ["--days", "30"], "interval_hours": 6, "enabled": True},
+        "moex_micro": {"script": "moex_micro_fetch.py", "interval_hours": 12, "enabled": True},
+        "cftc_pro": {"script": "cftc_pro_fetch.py", "args": ["--since", "2025-01-01"], "interval_hours": 24, "enabled": True},
+        "event_calendar": {"script": "event_calendar_fetch.py", "interval_hours": 24, "enabled": True},
     }
 }
 

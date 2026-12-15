@@ -250,6 +250,7 @@
         <th class="num" title="How often the next session reached the zone's best edge (the bottom for a long, the top for a short) on this asset's past days, each counted in its own expected range">Fill at edge</th>
         <th class="num">Stop</th>
         <th class="num">Target</th>
+        <th class="num">S/R Room / HAR</th>
         <th class="num">Size</th>
         <th>Bound by</th>
         <th class="num">Held</th>
@@ -276,6 +277,13 @@
           {%- if r.get("target") is not none -%}
             {{ "%.4f"|format(r.target) }}{% if r.get("rr") %} <span class="dim">({{ "%.1f"|format(r.rr) }}R)</span>{% endif %}
           {%- else -%}-{%- endif -%}
+        </td>
+        <td class="num mono">
+          {%- set st = r.get("structural") -%}
+          {%- if st and st.room_to_barrier_r is not none -%}
+            <span class="{{ 't-sell' if st.blocked_by_sr else 't-buy' }}">{{ "%.1f"|format(st.room_to_barrier_r) }}R{% if st.blocked_by_sr %} !{% endif %}</span>
+            {%- if st.tight_vs_har %}<div class="t-sell" style="font-size:10px;">tight vs HAR</div>{% endif -%}
+          {%- else -%}<span class="dim">-</span>{%- endif -%}
         </td>
         <td class="num mono">
           {%- if halted -%}-

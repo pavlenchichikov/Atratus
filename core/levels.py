@@ -646,3 +646,86 @@ def resolve_trade(side, entry_low, entry_high, stop, bars, sides, leg_cost,
                 "exit_price": float(exit_price), "exit_reason": reason,
                 "bars_held": held, "ret_net": float(gross - 2 * leg_cost)}
     return None                    # still running, or not enough bars yet
+
+
+def swing_sr_levels(bars, lookback=120, window=5):
+    """Extract causal recent swing high/low support & resistance price clusters from OHLC bars."""
+    if not bars or len(bars) < (2 * window + 3):
+        return []
+    sub = bars[-lookback:] if len(bars) > lookback else bars
+    highs = [float(b["high"]) for b in sub]
+    lows = [float(b["low"]) for b in sub]
+    levels = []
+    n = len(sub)
+    for i in range(window, n - window):
+        hi = highs[i]
+        lo = lows[i]
+        if hi == max(highs[i - window : i + window + 1]):
+            levels.append(hi)
+        if lo == min(lows[i - window : i + window + 1]):
+            levels.append(lo)
+    if not levels:
+        return []
+    # Cluster nearby levels within 0.8% into a single zone median
+    levels.sort()
+    clusters = [[levels[0]]]
+    for lv in levels[1:]:
+        if abs(lv - clusters[-1][-1]) / max(1e-9, clusters[-1][-1]) <= 0.008:
+            clusters[-1].append(lv)
+        else:
+            clusters.append([lv])
+    return [sum(c) / len(c) for c in clusters if len(c) >= 1]
+
+
+def structural_overlay(close, stop, side, bars=None, sr_levels=None, har_forecast=None):
+    """Non-destructive HAR-range & S/R Room-to-Target structural quality check for a trade setup.
+
+    Returns additive diagnostics without altering the core ATR/policy stop contract:
+    - `har_typical_pct`, `har_q90_pct`, `har_stop_ratio`, `tight_vs_har`, `har_adjusted_stop`
+    - `nearest_support`, `nearest_resistance`, `room_to_barrier_r`, `blocked_by_sr`
+    """
+    out = {
+        "har_typical_pct": None,
+        "har_q90_pct": None,
+        "har_stop_ratio": None,
+        "tight_vs_har": False,
+        "har_adjusted_stop": None,
+        "nearest_support": None,
+        "nearest_resistance": None,
+        "room_to_barrier_r": None,
+        "blocked_by_sr": False,
+    }
+    if not close or close <= 0 or side not in (1, -1):
+        return out
+
+    risk = abs(float(close) - float(stop)) if stop is not None else 0.0
+    rf = har_forecast if har_forecast is not None else (range_forecast(bars) if bars else None)
+    if rf and rf.get("q90"):
+        q90 = float(rf["q90"])
+        typ = float(rf.get("typical") or 0.0)
+        out["har_typical_pct"] = round(typ * 100.0, 2)
+        out["har_q90_pct"] = round(q90 * 100.0, 2)
+        if risk > 0 and q90 > 0:
+            stop_pct = risk / float(close)
+            ratio = stop_pct / q90
+            out["har_stop_ratio"] = round(ratio, 2)
+            if ratio < 0.75:
+                out["tight_vs_har"] = True
+                adj_dist = max(risk, 0.85 * q90 * float(close))
+                out["har_adjusted_stop"] = round(float(close) - side * adj_dist, 6)
+
+    lvls = list(sr_levels) if sr_levels is not None else (swing_sr_levels(bars) if bars else [])
+    if lvls:
+        below = [lv for lv in lvls if lv < close * 0.997]
+        above = [lv for lv in lvls if lv > close * 1.003]
+        sup = max(below) if below else None
+        res = min(above) if above else None
+        out["nearest_support"] = round(sup, 6) if sup is not None else None
+        out["nearest_resistance"] = round(res, 6) if res is not None else None
+        barrier = res if side > 0 else sup
+        if barrier is not None and risk > 0:
+            room = abs(barrier - float(close)) / risk
+            out["room_to_barrier_r"] = round(room, 2)
+            if room < 0.75:
+                out["blocked_by_sr"] = True
+    return out

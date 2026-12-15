@@ -1452,11 +1452,47 @@ def main():
         moex_macro_fetch.update()
         return '  MOEX    : gauges updated'
 
-    with ThreadPoolExecutor(max_workers=3) as ex_p1:
+    def _run_macro_stress():
+        import macro_stress_fetch
+        n = macro_stress_fetch.update(range_str='1y', log=None)
+        return f'  Macro   : volatility curve & credit stress updated ({n} rows)'
+
+    def _run_crypto_perp():
+        import crypto_perp_fetch
+        n = crypto_perp_fetch.update(days=30, log=None)
+        return f'  Crypto  : perpetual positioning updated ({n} rows)'
+
+    def _run_event_calendar():
+        import event_calendar_fetch
+        n = event_calendar_fetch.update(include_equities=True, max_equities=350, log=None)
+        return f'  Events  : earnings/dividends/macro calendar updated ({n} rows)'
+
+    def _run_cftc_pro():
+        import cftc_pro_fetch
+        nc, ne = cftc_pro_fetch.update(since='2025-01-01', log=None)
+        return f'  CFTCPro : Disagg/TFF ({nc}) + ECB yields ({ne})'
+
+    def _run_crypto_ofi():
+        import crypto_ofi_fetch
+        n = crypto_ofi_fetch.update(days=30, log=None)
+        return f'  CryOFI  : Binance OFI & Perp-Spot basis updated ({n} rows)'
+
+    def _run_moex_micro():
+        import moex_micro_fetch
+        n = moex_micro_fetch.update(log=None)
+        return f'  MOEXMic : TQBR microstructure updated ({n} rows)'
+
+    with ThreadPoolExecutor(max_workers=6) as ex_p1:
         f_p1 = {
             ex_p1.submit(_run_breadth): 'Breadth',
             ex_p1.submit(_run_finra): 'FINRA',
             ex_p1.submit(_run_moex_gauges): 'MOEX gauges',
+            ex_p1.submit(_run_macro_stress): 'Macro stress',
+            ex_p1.submit(_run_crypto_perp): 'Crypto perps',
+            ex_p1.submit(_run_event_calendar): 'Event calendar',
+            ex_p1.submit(_run_cftc_pro): 'CFTC Pro & ECB',
+            ex_p1.submit(_run_crypto_ofi): 'Crypto OFI',
+            ex_p1.submit(_run_moex_micro): 'MOEX Micro',
         }
         for fut in as_completed(f_p1):
             lbl = f_p1[fut]
