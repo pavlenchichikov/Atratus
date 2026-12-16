@@ -113,12 +113,22 @@ cp .env.example .env
 
 ### Configuration initiale (données et entraînement des modèles)
 
-Les poids entraînés (`models/`) et les bases SQLite (`market.db`, `intraday.db`) ne sont pas inclus dans Git ni dans les installateurs. Avant le premier lancement de `predict.py`, téléchargez l'historique des cours et entraînez les modèles de base une première fois (toutes ces étapes sont aussi accessibles via `AtratusHub.exe` sous Windows ou le Control Hub sur macOS) :
+Les poids entraînés (`models/`) et les bases SQLite (`market.db`, `intraday.db`) ne sont pas inclus dans Git ni dans les installateurs. Avant le premier lancement de `predict.py`, téléchargez l'historique complet de toutes les sources (cours, largeur de marché, FINRA US+ETF, MOEX macro/micro, surface CBOE/crédit/liquidité, CFTC Disagg/TFF + BCE, Binance OFI/perps, calendrier d'événements et barres 1H) puis entraînez les modèles de base une première fois (également accessibles via `AtratusHub.exe` ou le Control Hub macOS) :
 
 ```bash
-# 1. Téléchargement initial de l'historique quotidien/hebdomadaire et 1H
+# 1. Téléchargement initial des cours et sources auxiliaires multi-années
+#    (sur une base vide, data_engine.py télécharge automatiquement tout l'historique)
 python data_engine.py
 python intraday_fetch.py --new
+
+# Optionnel : backfill profond explicite sur une base existante
+# python macro_stress_fetch.py --range 15y
+# python cftc_pro_fetch.py --since 2010-01-01
+# python crypto_ofi_fetch.py --days 2500
+# python crypto_perp_fetch.py --days 90
+# python moex_micro_fetch.py
+# python finra_fetch.py --days 750
+# python event_calendar_fetch.py
 
 # 2. Entraînement initial des modèles et politiques (une fois avant le premier predict)
 python -m core.session_split --train
@@ -133,7 +143,7 @@ python train_rl.py
 ### Exécuter le flux quotidien
 
 ```bash
-# 1. Récupérer les cotations quotidiennes/hebdomadaires, la largeur de marché et le volume court FINRA
+# 1. Récupérer les cotations, la largeur de marché, FINRA, MOEX, CBOE/crédit, CFTC/BCE, Binance OFI/perps et le calendrier
 python data_engine.py
 
 # 2. Compléter les barres 1H et réconcilier les recommandations RL horaires
@@ -160,7 +170,7 @@ Sur macOS, ouvrez **`Atratus-macOS.dmg`** depuis [GitHub Releases](https://githu
 
 | Commande | Rôle |
 | --- | --- |
-| `python data_engine.py` | Mises à jour incrémentales Yahoo Finance, MOEX ISS et Binance + largeur de marché et FINRA |
+| `python data_engine.py` | Mises à jour incrémentales Yahoo Finance, MOEX ISS et Binance + largeur, FINRA US+ETF, MOEX macro/micro, stress CBOE/crédit, CFTC Disagg/TFF + BCE, Binance OFI/perps et calendrier d'événements (backfill complet automatique au premier lancement) |
 | `python intraday_fetch.py --top-up` | Complément incrémental OHLCV 1H dans `intraday.db` + réconciliation RL horaire (`--reconcile-only` pour la réconciliation seule) |
 | `python predict.py` | Scoring complet de l'univers, filtrage live-gate, niveaux de trading et consensus RL |
 | `python performance_tracker.py` | Réconcilie `prediction_log`, `level_log`, `recommendation_log` et les résultats TA |

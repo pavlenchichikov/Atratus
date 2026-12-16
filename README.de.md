@@ -113,12 +113,22 @@ cp .env.example .env
 
 ### Ersteinrichtung (Historiendaten & Ersttraining)
 
-Trainierte Modellgewichte (`models/`) und SQLite-Datenbanken (`market.db`, `intraday.db`) sind nicht im Git-Repository oder den Installern enthalten. Laden Sie vor dem ersten Aufruf von `predict.py` einmalig die historischen Kurse herunter und trainieren Sie die Basismodelle (alle Schritte lassen sich auch bequem über `AtratusHub.exe` unter Windows oder den macOS Control Hub starten):
+Trainierte Modellgewichte (`models/`) und SQLite-Datenbanken (`market.db`, `intraday.db`) sind nicht im Git-Repository oder den Installern enthalten. Laden Sie vor dem ersten Aufruf von `predict.py` einmalig die vollständige Historie aller Datenquellen herunter (Kurse, Marktbreite, FINRA US+ETF, MOEX Makro/Mikro, CBOE/Kredit/Liquidität, CFTC Disagg/TFF + EZB, Binance OFI/Perps, Event-/Dividendenkalender und 1H-Kerzen) und trainieren Sie die Basismodelle (auch über `AtratusHub.exe` oder den macOS Control Hub verfügbar):
 
 ```bash
-# 1. Initialen Tages-/Wochen- und 1H-Verlauf herunterladen
+# 1. Initialen Tages-/Wochen-Verlauf & mehrjährige Zusatzdaten laden
+#    (bei leerer DB führt data_engine.py automatisch den vollständigen Backfill aus)
 python data_engine.py
 python intraday_fetch.py --new
+
+# Optional: expliziter tiefer Backfill beim Nachrüsten einer bestehenden DB
+# python macro_stress_fetch.py --range 15y
+# python cftc_pro_fetch.py --since 2010-01-01
+# python crypto_ofi_fetch.py --days 2500
+# python crypto_perp_fetch.py --days 90
+# python moex_micro_fetch.py
+# python finra_fetch.py --days 750
+# python event_calendar_fetch.py
 
 # 2. Initiales Training des Modell-Stacks und der Policies (einmalig vor dem ersten predict)
 python -m core.session_split --train
@@ -133,7 +143,7 @@ python train_rl.py
 ### Täglichen Workflow ausführen
 
 ```bash
-# 1. Tages-/Wochenkurse, Marktbreite und FINRA-Short-Volumen laden
+# 1. Kurse, Marktbreite, FINRA, MOEX, CBOE/Kredit, CFTC/EZB, Binance OFI/Perps & Eventkalender laden
 python data_engine.py
 
 # 2. 1H-Kerzen nachladen und stündliche RL-Empfehlungen abgleichen
@@ -160,7 +170,7 @@ Unter macOS **`Atratus-macOS.dmg`** von [GitHub Releases](https://github.com/pav
 
 | Befehl | Aufgabe |
 | --- | --- |
-| `python data_engine.py` | Inkrementelle Kursupdates (Yahoo Finance, MOEX ISS, Binance) + Marktbreite & FINRA |
+| `python data_engine.py` | Inkrementelle Kursupdates (Yahoo Finance, MOEX ISS, Binance) + Marktbreite, FINRA US+ETF, MOEX Makro/Mikro, CBOE/Kreditstress, CFTC Disagg/TFF + EZB, Binance OFI/Perps und Eventkalender (automatischer Erst-Backfill bei leerer DB) |
 | `python intraday_fetch.py --top-up` | Inkrementelles 1H-OHLCV-Top-Up in `intraday.db` + stündlicher RL-Abgleich (`--reconcile-only` nur Abgleich) |
 | `python predict.py` | Vollständiges Universum-Scoring, Live-Gate-Filterung, Handelslevels und RL-Konsens |
 | `python performance_tracker.py` | Abgleich von `prediction_log`, `level_log`, `recommendation_log` und TA-Ergebnissen |

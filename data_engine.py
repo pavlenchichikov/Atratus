@@ -1452,15 +1452,34 @@ def main():
         moex_macro_fetch.update()
         return '  MOEX    : gauges updated'
 
+    def _table_needs_backfill(table_name, min_rows=50):
+        import sqlite3
+        try:
+            con = sqlite3.connect(os.path.join(BASE_DIR, "market.db"), timeout=15.0)
+            try:
+                ex = con.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table_name,)
+                ).fetchone()
+                if not ex:
+                    return True
+                cnt = con.execute(f'SELECT COUNT(*) FROM "{table_name}"').fetchone()[0]
+                return int(cnt or 0) < min_rows
+            finally:
+                con.close()
+        except Exception:
+            return True
+
     def _run_macro_stress():
         import macro_stress_fetch
-        n = macro_stress_fetch.update(range_str='1y', log=None)
-        return f'  Macro   : volatility curve & credit stress updated ({n} rows)'
+        rng = '15y' if _table_needs_backfill('macro_stress', 2000) else '1y'
+        n = macro_stress_fetch.update(range_str=rng, log=None)
+        return f'  Macro   : volatility curve & credit stress updated ({n} rows, range={rng})'
 
     def _run_crypto_perp():
         import crypto_perp_fetch
-        n = crypto_perp_fetch.update(days=30, log=None)
-        return f'  Crypto  : perpetual positioning updated ({n} rows)'
+        days = 90 if _table_needs_backfill('crypto_perp', 200) else 30
+        n = crypto_perp_fetch.update(days=days, log=None)
+        return f'  Crypto  : perpetual positioning updated ({n} rows, {days}d)'
 
     def _run_event_calendar():
         import event_calendar_fetch
@@ -1469,13 +1488,15 @@ def main():
 
     def _run_cftc_pro():
         import cftc_pro_fetch
-        nc, ne = cftc_pro_fetch.update(since='2025-01-01', log=None)
-        return f'  CFTCPro : Disagg/TFF ({nc}) + ECB yields ({ne})'
+        since = '2010-01-01' if _table_needs_backfill('cot_pro', 1000) else '2025-01-01'
+        nc, ne = cftc_pro_fetch.update(since=since, log=None)
+        return f'  CFTCPro : Disagg/TFF ({nc}) + ECB yields ({ne}) [since {since}]'
 
     def _run_crypto_ofi():
         import crypto_ofi_fetch
-        n = crypto_ofi_fetch.update(days=30, log=None)
-        return f'  CryOFI  : Binance OFI & Perp-Spot basis updated ({n} rows)'
+        days = 2500 if _table_needs_backfill('crypto_ofi', 2000) else 30
+        n = crypto_ofi_fetch.update(days=days, log=None)
+        return f'  CryOFI  : Binance OFI & Perp-Spot basis updated ({n} rows, {days}d)'
 
     def _run_moex_micro():
         import moex_micro_fetch

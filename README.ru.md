@@ -113,12 +113,22 @@ cp .env.example .env
 
 ### Первичная настройка (загрузка истории и обучение моделей)
 
-Веса обученных моделей (`models/`) и базы SQLite (`market.db`, `intraday.db`) не входят в репозиторий и десктопные установщики. Перед первым запуском `predict.py` нужно один раз загрузить историю котировок и обучить базовые модели (эти шаги также доступны из меню `AtratusHub.exe` на Windows или macOS Control Hub):
+Веса обученных моделей (`models/`) и базы SQLite (`market.db`, `intraday.db`) не входят в репозиторий и десктопные установщики. Перед первым запуском `predict.py` нужно один раз скачать полную историю по всем источникам данных (дневные/недельные котировки, ширина рынка, `FINRA US+ETF`, `MOEX macro/TQBR`, кривая `CBOE/кредит/ликвидность`, `CFTC Disagg/TFF + ЕЦБ`, `Binance OFI/perps`, календарь событий/дивидендов и 1H-бары) и обучить базовые модели (эти шаги также доступны из меню `AtratusHub.exe` на Windows или macOS Control Hub):
 
 ```bash
-# 1. Первичная загрузка дневной/недельной и 1H-истории
+# 1. Первичная загрузка всех дневных/недельных котировок и мультигодовых источников
+#    (при пустой БД data_engine.py автоматически делает полный мультигодовой бэкфилл)
 python data_engine.py
 python intraday_fetch.py --new
+
+# Опционально: принудительный глубокий бэкфилл при обновлении уже существующей БД
+# python macro_stress_fetch.py --range 15y
+# python cftc_pro_fetch.py --since 2010-01-01
+# python crypto_ofi_fetch.py --days 2500
+# python crypto_perp_fetch.py --days 90
+# python moex_micro_fetch.py
+# python finra_fetch.py --days 750
+# python event_calendar_fetch.py
 
 # 2. Первичное обучение моделей и политик (выполняется один раз до первого predict)
 python -m core.session_split --train
@@ -133,7 +143,7 @@ python train_rl.py
 ### Ежедневный запуск
 
 ```bash
-# 1. Загрузка дневных/недельных котировок, ширины рынка и FINRA short volume
+# 1. Обновление котировок, ширины рынка, FINRA, MOEX macro/micro, CBOE/кредита, CFTC/ЕЦБ, Binance OFI/perps и календаря событий
 python data_engine.py
 
 # 2. Дозагрузка 1H-баров и сверка почасовых RL-рекомендаций
@@ -160,7 +170,7 @@ uvicorn webapp:app --host 127.0.0.1 --port 8000
 
 | Команда | Назначение |
 | --- | --- |
-| `python data_engine.py` | Инкрементальное обновление котировок Yahoo Finance, MOEX ISS и Binance + ширина рынка и FINRA short volume |
+| `python data_engine.py` | Инкрементальное обновление котировок Yahoo Finance, MOEX ISS и Binance + ширина рынка, FINRA US+ETF, MOEX macro/micro, CBOE/кредитный стресс, CFTC Disagg/TFF + ЕЦБ, Binance OFI/perps и календарь событий (при первом запуске автоматически качает полную историю) |
 | `python intraday_fetch.py --top-up` | Дозагрузка 1H OHLCV в `intraday.db` + почасовая сверка RL (`--reconcile-only` только для сверки) |
 | `python predict.py` | Скоринг всей вселенной, фильтрация live-gate, торговые уровни и RL-консенсус |
 | `python performance_tracker.py` | Сверка `prediction_log`, `level_log`, `recommendation_log` и TA-сигналов |

@@ -113,12 +113,22 @@ cp .env.example .env
 
 ### First-Time Setup (Initial Data & Model Training)
 
-Trained model weights (`models/`) and SQLite databases (`market.db`, `intraday.db`) are not bundled in Git or the desktop installers. Before running `predict.py` for the first time, fetch historical quotes and train the base models once (all steps are also available from `AtratusHub.exe` on Windows or the macOS Control Hub):
+Trained model weights (`models/`) and SQLite databases (`market.db`, `intraday.db`) are not bundled in Git or the desktop installers. Before running `predict.py` for the first time, download the full historical dataset across all data sources (quotes, breadth, FINRA US+ETF short volume, MOEX macro & TQBR microstructure, CBOE/credit/liquidity stress, CFTC Disaggregated/TFF + ECB yields, Binance OFI/perps, event/dividend calendar, and 1H bars) and train the base models once (all steps are also available from `AtratusHub.exe` on Windows or the macOS Control Hub):
 
 ```bash
-# 1. Fetch initial daily/weekly and 1H history
+# 1. Fetch all initial daily/weekly quotes & multi-year auxiliary datasets
+#    (on an empty DB, data_engine.py automatically pulls full multi-year history)
 python data_engine.py
 python intraday_fetch.py --new
+
+# Optional: run individual deep backfills explicitly if refreshing an existing DB
+# python macro_stress_fetch.py --range 15y
+# python cftc_pro_fetch.py --since 2010-01-01
+# python crypto_ofi_fetch.py --days 2500
+# python crypto_perp_fetch.py --days 90
+# python moex_micro_fetch.py
+# python finra_fetch.py --days 750
+# python event_calendar_fetch.py
 
 # 2. Train the initial model stack and policies (one-time before first predict)
 python -m core.session_split --train
@@ -133,7 +143,7 @@ python train_rl.py
 ### Run the Daily Workflow
 
 ```bash
-# 1. Fetch daily/weekly quotes, market breadth, and FINRA short volume
+# 1. Fetch daily/weekly quotes, breadth, FINRA, MOEX micro/macro, CBOE/credit, CFTC/ECB, Binance OFI/perps & events
 python data_engine.py
 
 # 2. Top up 1H bars and reconcile hourly RL recommendations
@@ -160,7 +170,7 @@ On macOS, open **`Atratus-macOS.dmg`** from [GitHub Releases](https://github.com
 
 | Command | Role |
 | --- | --- |
-| `python data_engine.py` | Incremental Yahoo Finance, MOEX ISS, and Binance quote updates + breadth & FINRA short volume |
+| `python data_engine.py` | Incremental Yahoo Finance, MOEX ISS, and Binance quote updates + breadth, FINRA US+ETF short volume, MOEX macro/micro, CBOE/credit stress, CFTC Disagg/TFF + ECB yields, Binance OFI/perps, and event/dividend calendar (auto-backfills on first run) |
 | `python intraday_fetch.py --top-up` | Incremental 1H OHLCV top-up into `intraday.db` + hourly RL fact reconciliation (`--reconcile-only` for reconciliation alone) |
 | `python predict.py` | Full-universe scoring, live-gate filtering, trade levels, and RL consensus |
 | `python performance_tracker.py` | Reconciles `prediction_log`, `level_log`, `recommendation_log`, and TA outcomes |
