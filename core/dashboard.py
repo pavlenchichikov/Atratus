@@ -2415,7 +2415,7 @@ def _compute_rl_recommendations(path, cache_file, sig=None):
     return res
 
 
-@ttl_cache(1800, stale_ok=True)
+@ttl_cache(1800, stale_ok=True, db_keyed=True)
 def rl_recommendations(db_path=None):
     """Universal RL recommendations (DPG + Offline IQL + Intraday 1H Stopping)
     across EVERY asset in the project.
