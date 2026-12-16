@@ -2395,19 +2395,23 @@ def ta_summary():
 
 
 def _rl_disk_sig(path):
+    base_dir = os.path.dirname(os.path.abspath(path))
     base_mt = _disk_cache_mtime(path) if os.path.exists(path) else 0
-    intra_p = os.path.join(os.path.dirname(os.path.abspath(path)), "intraday.db")
+    intra_p = os.path.join(base_dir, "intraday.db")
     intra_mt = _disk_cache_mtime(intra_p) if os.path.exists(intra_p) else 0
-    return f"{base_mt}:{intra_mt}"
+    rl_st_p = os.path.join(base_dir, "models", "rl", "rl_status.json")
+    rl_mt = int(os.path.getmtime(rl_st_p)) if os.path.exists(rl_st_p) else 0
+    return f"{base_mt}:{intra_mt}:{rl_mt}"
 
 
 def _compute_rl_recommendations(path, cache_file, sig=None):
     try:
         from core import rl_recommendations as rlr
-        res = rlr.build_live_rl_recommendations()
+        res = rlr.build_live_rl_recommendations(db_path=path)
     except Exception:
         res = {}
-    _save_disk_cache(cache_file, path, res, sig=sig)
+    if res:
+        _save_disk_cache(cache_file, path, res, sig=sig)
     return res
 
 
@@ -2427,7 +2431,7 @@ def rl_recommendations(db_path=None):
         refresh_fn=lambda: _compute_rl_recommendations(path, cache_file, sig=_rl_disk_sig(path)),
         fn_name="rl_recommendations",
     )
-    if cached is not None:
+    if cached:
         return cached
     return _compute_rl_recommendations(path, cache_file, sig=sig)
 
