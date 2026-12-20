@@ -72,6 +72,81 @@ def _overnight_map(today):
     return ov_map
 
 
+def _confirmed_sides_for_day(con, today_part, day):
+    """Return `{asset: +1|-1}` for assets with causal multi-engine confirmation on `day`
+    (Strong Session Rule, Proven/Validated TA signal, or Hybrid 5d + Model Rank 5d dual top/bottom 18%)."""
+    confirmed = {}
+    if "strong" in today_part.columns and "side" in today_part.columns:
+        for r in today_part.itertuples():
+            if int(getattr(r, "strong", 0) or 0) == 1:
+                sd = str(getattr(r, "side", "")).upper()
+                if sd in ("BUY", "SELL"):
+                    confirmed[str(r.asset)] = 1 if sd == "BUY" else -1
+    try:
+        from core import session_split as ss
+        if {"size_q", "calm"} <= set(today_part.columns):
+            for c in ss.apply_rules(today_part):
+                confirmed[str(c[3])] = 1 if c[4] == "BUY" else -1
+    except Exception:
+        pass
+
+    min_d = (pd.Timestamp(day) - pd.Timedelta(days=6)).strftime("%Y-%m-%d")
+    hyb_q, rm_q = {}, {}
+    try:
+        for a, rk, n in con.execute(
+            "SELECT h.asset, h.rank, h.n FROM hybrid_rank_log h "
+            "JOIN (SELECT asset, MAX(date) AS md FROM hybrid_rank_log WHERE date <= ? AND date >= ? GROUP BY asset) m "
+            "ON h.asset = m.asset AND h.date = m.md",
+            (day, min_d),
+        ):
+            hyb_q[str(a)] = 1.0 - float(int(rk or 1) - 1) / max(1.0, float(int(n or 1) - 1))
+    except sqlite3.Error:
+        pass
+    try:
+        for a, rk, n in con.execute(
+            "SELECT r.asset, r.rank, r.n FROM rel_model_log r "
+            "JOIN (SELECT asset, MAX(date) AS md FROM rel_model_log WHERE h = 5 AND date <= ? AND date >= ? GROUP BY asset) m "
+            "ON r.asset = m.asset AND r.date = m.md WHERE r.h = 5",
+            (day, min_d),
+        ):
+            rm_q[str(a)] = 1.0 - float(int(rk or 1) - 1) / max(1.0, float(int(n or 1) - 1))
+    except sqlite3.Error:
+        pass
+
+    for a, hq in hyb_q.items():
+        rq = rm_q.get(a)
+        if rq is None or a in confirmed:
+            continue
+        if hq >= 0.82 and rq >= 0.82:
+            confirmed[a] = 1
+        elif hq <= 0.18 and rq <= 0.18:
+            confirmed[a] = -1
+
+    try:
+        for a, net_s in con.execute(
+            "SELECT asset, SUM(side) FROM ta_signal_log WHERE date = ? AND horizon IN (1, 5) GROUP BY asset",
+            (day,),
+        ):
+            if a and net_s and str(a) not in confirmed:
+                confirmed[str(a)] = 1 if int(net_s) > 0 else -1
+    except sqlite3.Error:
+        pass
+    return confirmed
+
+
+def _core_liquid_set():
+    """Core first-tier liquid universe (blue-chips & primary macro/FX/crypto tickers) prioritized under max_open."""
+    try:
+        from config import RADAR_GROUPS
+        core = set()
+        for members in (RADAR_GROUPS or {}).values():
+            for name in list(members)[:40]:
+                core.add(str(name))
+        return core
+    except Exception:
+        return set()
+
+
 def step(today, db_path=None, log=print):
     """One decision per name with today's day probability (a session_split score_today frame). Returns the
     number of rows written; nothing when no session policy is fitted."""
@@ -82,6 +157,7 @@ def step(today, db_path=None, log=print):
         return 0
     day_rows = today[today.target == "day"]
     ov_map = _overnight_map(today)
+    core_set = _core_liquid_set()
     stamp = dt.datetime.now().isoformat(timespec="seconds")
     out = []
     with closing(sqlite3.connect(db_path or ss.DB_PATH)) as con:
@@ -101,6 +177,8 @@ def step(today, db_path=None, log=print):
                         out.append((day, market, r.asset, float(r.prob), "EXIT", "retired", 0,
                                     json.dumps(dict(tp.FRESH_STATE)), stamp))
                 continue
+            mkt_all = today[today.market == market]
+            conf_sides = _confirmed_sides_for_day(con, mkt_all, day)
             fr = ss.frames(db_path or ss.DB_PATH, market, pd.Timestamp(day) - pd.Timedelta(days=ss.HISTORY_DAYS))
             C = fr["C"]
             H = fr.get("H")
@@ -113,6 +191,10 @@ def step(today, db_path=None, log=print):
             mkt_r21_s = tp.session_mkt_r21(C)
             mkt_now = (float(mkt_r21_s.loc[day])
                        if day in mkt_r21_s.index and pd.notna(mkt_r21_s.loc[day]) else 0.0)
+            mkt_med_r1 = C.pct_change(fill_method=None).median(axis=1)
+            mkt_r5_s = (1.0 + mkt_med_r1).rolling(5, min_periods=2).apply(np.prod, raw=True) - 1.0
+            mkt_r5_now = (float(mkt_r5_s.loc[day])
+                          if day in mkt_r5_s.index and pd.notna(mkt_r5_s.loc[day]) else 0.0)
             mkt_br_s = tp.session_mkt_breadth20(C)
             breadth_now = (float(mkt_br_s.loc[day])
                            if day in mkt_br_s.index and pd.notna(mkt_br_s.loc[day]) else None)
@@ -152,14 +234,25 @@ def step(today, db_path=None, log=print):
                 above_ma200_now = bool(tp.session_above_ma200(c).iloc[-1]) if len(c) else True
                 rsi2_now = float(tp.session_rsi2(c).iloc[-1]) if len(c) > 1 else 50.0
                 ibs_now = None
+                brk_hi20 = False
+                brk_lo20 = False
                 if H is not None and L is not None and r.asset in H and r.asset in L:
-                    ibs_s = tp.session_ibs(c, H[r.asset].loc[:day].reindex(c.index),
-                                           L[r.asset].loc[:day].reindex(c.index))
+                    h_ser = H[r.asset].loc[:day].reindex(c.index)
+                    l_ser = L[r.asset].loc[:day].reindex(c.index)
+                    ibs_s = tp.session_ibs(c, h_ser, l_ser)
                     if ibs_s is not None and len(ibs_s) and pd.notna(ibs_s.iloc[-1]):
                         ibs_now = float(ibs_s.iloc[-1])
+                    if len(c) >= 22:
+                        hi20_prev = float(h_ser.iloc[-21:-1].max())
+                        lo20_prev = float(l_ser.iloc[-21:-1].min())
+                        if np.isfinite(hi20_prev) and float(c.iloc[-1]) > hi20_prev:
+                            brk_hi20 = True
+                        if np.isfinite(lo20_prev) and float(c.iloc[-1]) < lo20_prev:
+                            brk_lo20 = True
                 tr_val = tail_rank(c)
                 taleb_hi = bool(tr_val is not None and tr_val > TALEB_HI)
-                sig_in = float(q_map[r.asset]) if use_q else float(r.prob)
+                q_now = float(q_map[r.asset])
+                sig_in = q_now if use_q else float(r.prob)
                 z_edge = float(z_map[r.asset])
                 ov = ov_map.get((str(market), str(r.asset), day))
                 z_ov_now = None
@@ -176,18 +269,42 @@ def step(today, db_path=None, log=print):
                         elif day_dir * ov_dir < 0.0 and abs(ov_dir) >= 0.30:
                             sig_in = float(0.5 + 0.5 * day_dir)
                             z_edge = float(z_edge * 0.5)
+
+                c_side = conf_sides.get(str(r.asset), 0)
+                min_q_conf = 0.84 if market in ("US", "EU", "ETFS", "INDICES") else 0.68
+                is_confirmed = bool(
+                    (c_side == 1 and q_now >= min_q_conf)
+                    or (c_side == -1 and q_now <= (1.0 - min_q_conf))
+                )
+                if is_confirmed:
+                    sig_in = float(np.clip(sig_in + 0.12 * c_side, 0.01, 0.99))
+                    z_edge = float(z_edge + 0.35 * c_side)
+
+                min_q_brk = 0.86 if market in ("US", "EU", "ETFS", "INDICES") else 0.75
+                breakout_ok = bool(
+                    (brk_hi20 and q_now >= min_q_brk and mkt_r5_now >= -0.005)
+                    or (brk_lo20 and q_now <= (1.0 - min_q_brk) and mkt_r5_now <= 0.005)
+                )
+                if breakout_ok and not is_confirmed:
+                    b_dir = 1 if brk_hi20 else -1
+                    sig_in = float(np.clip(sig_in + 0.10 * b_dir, 0.01, 0.99))
+                    z_edge = float(z_edge + 0.25 * b_dir)
+
                 act, reason, st2 = tp.policy_step(pol, sig_in, 0.5, 0.5, atr, taleb_hi,
                                                   market in ("FOREX", "CRYPTO"), st, mkt_r21=mkt_now,
                                                   z_edge=z_edge, mkt_breadth=breadth_now,
                                                   above_ma50=above_ma50_now, z_ov=z_ov_now,
                                                   ibs=ibs_now, rsi2=rsi2_now, above_ma200=above_ma200_now,
                                                   mkt_above_ma50=mkt_a50_now, mkt_above_ma200=mkt_a200_now,
-                                                  mkt_breadth50=br50_now)
+                                                  mkt_breadth50=br50_now, breakout_ok=breakout_ok,
+                                                  confirmed_signal=is_confirmed)
                 label = ("ENTER:%+d" % st2["pos"]) if act == "ENTER" else act
                 mkt_cands.append({
                     "asset": r.asset, "prob": float(r.prob), "act": act,
                     "label": label, "reason": reason, "st2": st2,
                     "prev_pos": prev_pos, "z_edge": z_edge,
+                    "confirmed": int(is_confirmed or breakout_ok),
+                    "core_liquid": int(str(r.asset) in core_set),
                 })
             max_open = int(pol.params.get("max_open_per_side") or 0)
             if max_open > 0 and mkt_cands:
@@ -195,7 +312,7 @@ def step(today, db_path=None, log=print):
                 held_shorts = sum(1 for c in mkt_cands if c["prev_pos"] == -1 and c["st2"]["pos"] == -1)
                 new_longs = sorted(
                     [c for c in mkt_cands if c["prev_pos"] <= 0 and c["st2"]["pos"] == 1 and c["act"] == "ENTER"],
-                    key=lambda c: c["z_edge"], reverse=True,
+                    key=lambda c: (c["confirmed"], c["core_liquid"], c["z_edge"]), reverse=True,
                 )
                 for idx_c, c in enumerate(new_longs):
                     if idx_c >= max(0, max_open - held_longs):
@@ -204,7 +321,7 @@ def step(today, db_path=None, log=print):
                         c["st2"] = dict(tp.FRESH_STATE)
                 new_shorts = sorted(
                     [c for c in mkt_cands if c["prev_pos"] >= 0 and c["st2"]["pos"] == -1 and c["act"] == "ENTER"],
-                    key=lambda c: c["z_edge"],
+                    key=lambda c: (c["confirmed"], c["core_liquid"], -c["z_edge"]), reverse=True,
                 )
                 for idx_c, c in enumerate(new_shorts):
                     if idx_c >= max(0, max_open - held_shorts):

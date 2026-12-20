@@ -2382,7 +2382,7 @@ def _compute_ta_summary(path, cache_file, sig):
     return res
 
 
-@ttl_cache(1800, stale_ok=True)
+@ttl_cache(1800, stale_ok=False, db_keyed=True)
 def ta_summary():
     from core import track_record
     path = track_record.DB_PATH
@@ -2394,7 +2394,7 @@ def ta_summary():
         sig=sig,
         refresh_fn=lambda: _compute_ta_summary(path, cache_file, _ta_stats_sig(path)),
         fn_name="ta_summary",
-        allow_stale=True,
+        allow_stale=False,
     )
     if cached is not None:
         return cached

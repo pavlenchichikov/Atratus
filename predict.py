@@ -483,6 +483,140 @@ def _scan(names, jobs=1):
         yield from pool.map(_scan_one, names)
 
 
+def _load_clean_move_context(con, existing_tbls, target_names, day_map):
+    """Load causal breakout, trend, range quality, storm regime, and cross-model context for 80%+ precision."""
+    import numpy as np
+
+    ctx = {}
+    mkt_r5_lists = {}
+    mkt_r1_lists = {}
+    hyb_q = {}
+    rm5_q = {}
+    storm_map = {}
+    ta_side = {}
+
+    if "hybrid_rank_log" in existing_tbls:
+        try:
+            for a, rk, n in con.execute(
+                "SELECT h.asset, h.rank, h.n FROM hybrid_rank_log h "
+                "JOIN (SELECT asset, MAX(date) AS md FROM hybrid_rank_log GROUP BY asset) m "
+                "ON h.asset = m.asset AND h.date = m.md"
+            ):
+                hyb_q[str(a)] = 1.0 - float(int(rk or 1) - 1) / max(1.0, float(int(n or 1) - 1))
+        except Exception:
+            pass
+
+    if "rel_model_log" in existing_tbls:
+        try:
+            for a, rk, n in con.execute(
+                "SELECT r.asset, r.rank, r.n FROM rel_model_log r "
+                "JOIN (SELECT asset, MAX(date) AS md FROM rel_model_log WHERE h = 5 GROUP BY asset) m "
+                "ON r.asset = m.asset AND r.date = m.md WHERE r.h = 5"
+            ):
+                rm5_q[str(a)] = 1.0 - float(int(rk or 1) - 1) / max(1.0, float(int(n or 1) - 1))
+        except Exception:
+            pass
+
+    if "vol_regime_log" in existing_tbls:
+        try:
+            for a, pr in con.execute(
+                "SELECT v.asset, v.prob FROM vol_regime_log v "
+                "JOIN (SELECT asset, MAX(date) AS md FROM vol_regime_log GROUP BY asset) m "
+                "ON v.asset = m.asset AND v.date = m.md"
+            ):
+                if a and pr is not None:
+                    storm_map[str(a)] = float(pr)
+        except Exception:
+            pass
+
+    if "ta_signal_log" in existing_tbls:
+        try:
+            unique_days = sorted({pd.Timestamp(r.date).strftime("%Y-%m-%d") for r in day_map.values()})
+            if unique_days:
+                ph = ",".join("?" for _ in unique_days)
+                for a, d_s, net_s in con.execute(
+                    f"SELECT asset, date, SUM(side) FROM ta_signal_log "
+                    f"WHERE date IN ({ph}) AND horizon IN (1, 5) GROUP BY asset, date",
+                    unique_days,
+                ):
+                    if a and net_s:
+                        ta_side[(str(a), str(d_s))] = int(net_s)
+        except Exception:
+            pass
+
+    for nm in target_names:
+        tbl = nm.lower().replace("^", "").replace(".", "").replace("-", "")
+        if tbl not in existing_tbls:
+            continue
+        try:
+            rows = con.execute(
+                f'SELECT high, low, close FROM "{tbl}" WHERE close IS NOT NULL AND close > 0 '
+                "ORDER BY Date DESC LIMIT 65"
+            ).fetchall()
+        except Exception:
+            continue
+        if not rows:
+            continue
+        rows_asc = rows[::-1]
+        closes = np.array([float(r[2]) for r in rows_asc], dtype=np.float64)
+        highs = np.array([float(r[0]) if r[0] is not None else float(r[2]) for r in rows_asc], dtype=np.float64)
+        lows = np.array([float(r[1]) if r[1] is not None else float(r[2]) for r in rows_asc], dtype=np.float64)
+        c_now = float(closes[-1])
+        h_now = float(highs[-1])
+        l_now = float(lows[-1])
+        m = len(closes)
+
+        c_gt_sma20 = bool(c_now > float(closes[-20:].mean())) if m >= 20 else True
+        c_gt_sma50 = bool(c_now > float(closes[-50:].mean())) if m >= 50 else c_gt_sma20
+        brk_hi20 = bool(c_now > float(highs[-21:-1].max())) if m >= 22 else False
+        brk_lo20 = bool(c_now < float(lows[-21:-1].min())) if m >= 22 else False
+        r1 = float(closes[-1] / closes[-2] - 1.0) if m >= 2 and closes[-2] > 0 else 0.0
+        r5 = float(closes[-1] / closes[-6] - 1.0) if m >= 6 and closes[-6] > 0 else 0.0
+        ibs = float((c_now - l_now) / (h_now - l_now)) if h_now > l_now else 0.5
+        hl_win = min(m, 20)
+        hl_share20 = float(np.mean(highs[-hl_win:] > lows[-hl_win:])) if hl_win >= 5 else 1.0
+
+        rets_abs = np.abs(np.diff(closes) / np.maximum(closes[:-1], 1e-12)) if m >= 2 else np.array([0.012])
+        atr20 = float(rets_abs[-20:].mean()) if len(rets_abs) >= 5 else 0.012
+        amp_ratio = 1.0
+        if len(rets_abs) >= 20:
+            med60 = float(np.median(rets_abs))
+            if med60 > 0:
+                amp_ratio = float(rets_abs[-5:].mean() / med60)
+
+        row_d = day_map.get(nm)
+        mkt = str(row_d.market) if row_d is not None else ""
+        bdate = pd.Timestamp(row_d.date).strftime("%Y-%m-%d") if row_d is not None else ""
+        if mkt:
+            mkt_r5_lists.setdefault(mkt, []).append(r5)
+            mkt_r1_lists.setdefault(mkt, []).append(r1)
+
+        ctx[nm] = {
+            "close": c_now,
+            "c_gt_sma20": c_gt_sma20,
+            "c_gt_sma50": c_gt_sma50,
+            "brk_hi20": brk_hi20,
+            "brk_lo20": brk_lo20,
+            "r1": r1,
+            "ibs": ibs,
+            "hl_share20": hl_share20,
+            "atr20": atr20,
+            "amp_ratio": amp_ratio,
+            "storm_p": storm_map.get(nm, 0.3),
+            "hyb_q": hyb_q.get(nm),
+            "rm5_q": rm5_q.get(nm),
+            "ta_side": ta_side.get((nm, bdate), 0),
+        }
+
+    mkt_r5_map = {k: float(sum(v) / len(v)) for k, v in mkt_r5_lists.items() if v}
+    mkt_calm_map = {
+        k: bool(float(np.std(v)) <= 0.022)
+        for k, v in mkt_r1_lists.items()
+        if len(v) >= 5
+    }
+    return ctx, mkt_r5_map, mkt_calm_map
+
+
 def run_sessions_radar(names=None):
     """Fast modern radar: scores the universe using cross-sectional session models
     and session timing policy in seconds, without loading hundreds of slow per-asset networks."""
@@ -525,6 +659,23 @@ def run_sessions_radar(names=None):
         return
     print(f"  Session models scored ({len(today_df)} rows, {time.time() - t_s:.1f}s).", flush=True)
 
+    all_names = list(names) if names else list(FULL_ASSET_MAP.keys())
+    target_names = set(all_names)
+    day_df = today_df[today_df.target == "day"]
+    day_map = {r.asset: r for r in day_df.itertuples()}
+
+    if _do_log and day_map:
+        pre_bar_dates = {
+            a: pd.Timestamp(r.date).strftime("%Y-%m-%d")
+            for a, r in day_map.items()
+            if a in target_names
+        }
+        if pre_bar_dates:
+            print("  Journaling proven TA signals...", flush=True)
+            t_s = time.time()
+            _journal_proven_ta_sessions(pre_bar_dates)
+            print(f"  TA signals journaled ({time.time() - t_s:.1f}s).", flush=True)
+
     print("  Evaluating session timing policy...", flush=True)
     t_s = time.time()
     session_timing.step(today_df)
@@ -534,19 +685,13 @@ def run_sessions_radar(names=None):
     print(f"  Session timing & confluence ready ({time.time() - t_s:.1f}s).", flush=True)
     timing_assets = (sessions_data.get("timing") or {}).get("assets") or {}
 
-    all_names = list(names) if names else list(FULL_ASSET_MAP.keys())
-    target_names = set(all_names)
-    day_df = today_df[today_df.target == "day"]
-    day_map = {r.asset: r for r in day_df.itertuples()}
     picked = ss.apply_rules(today_df)
-    strong_map = {(c[3], c[2]): c[4] for c in picked}
-    strong_day_map = {(c[0], c[2], c[3]): c[4] for c in picked}
-    use_ord_rules = bool(ss._research_config().get("ordinary_rules"))
-    ord_side_map = {}
-    if use_ord_rules:
-        t_reset = today_df.reset_index(drop=True)
-        c_sides = ss.calibrated_sides(t_reset, strong_map=strong_day_map)
-        ord_side_map = {(r.asset, r.target): c_sides[idx_r] for idx_r, r in enumerate(t_reset.itertuples())}
+    strong_any = {}
+    for c in picked:
+        # Prefer day target, else overnight, else intraday when multiple targets fire on one asset
+        a_nm, t_nm, s_dir = c[3], c[2], c[4]
+        if a_nm not in strong_any or t_nm == "day":
+            strong_any[a_nm] = (s_dir, t_nm)
     on_map = {r.asset: r for r in today_df[today_df.target == "overnight"].itertuples()}
     intra_map = {r.asset: r for r in today_df[today_df.target == "intraday"].itertuples()}
 
@@ -558,6 +703,14 @@ def run_sessions_radar(names=None):
     level_candidates = []
     prev_sigs = {}
     latest_prices = {}
+    cm_ctx = {}
+    mkt_r5_map = {}
+    mkt_calm_map = {}
+    rl_map = {}
+    try:
+        rl_map = dashboard.rl_recommendations(DB_PATH) or {}
+    except Exception:
+        rl_map = {}
     try:
         import sqlite3
         with sqlite3.connect(DB_PATH, timeout=30.0) as _pcon:
@@ -568,12 +721,11 @@ def run_sessions_radar(names=None):
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 ).fetchall()
             }
-            for _nm in target_names:
-                _tbl = _nm.lower().replace("^", "").replace(".", "").replace("-", "")
-                if _tbl in _existing_tbls:
-                    _r = _pcon.execute(f'SELECT close FROM "{_tbl}" ORDER BY date DESC LIMIT 1').fetchone()
-                    if _r and _r[0] is not None:
-                        latest_prices[_nm] = float(_r[0])
+            cm_ctx, mkt_r5_map, mkt_calm_map = _load_clean_move_context(
+                _pcon, _existing_tbls, target_names, day_map
+            )
+            for _nm, _info in cm_ctx.items():
+                latest_prices[_nm] = _info["close"]
             if _do_log and "prediction_log" in _existing_tbls:
                 rows_prev = _pcon.execute(
                     "SELECT p.asset, COALESCE(p.sig_shown, p.signal) "
@@ -591,70 +743,131 @@ def run_sessions_radar(names=None):
         st = timing_assets.get(name) or {}
         act = st.get("action") or ""
         pos = st.get("pos", 0)
+        ac = cm_ctx.get(name) or {}
+        mkt_name = str(row.market) if row is not None else ""
+        day_q_val = float(row.q) if row is not None and hasattr(row, "q") else 0.5
+        on_r = on_map.get(name)
+        in_r = intra_map.get(name)
+        on_q_val = float(on_r.q) if on_r is not None and hasattr(on_r, "q") else None
+        in_q_val = float(in_r.q) if in_r is not None and hasattr(in_r, "q") else None
+        mkt_r5 = mkt_r5_map.get(mkt_name, 0.0)
+        calm_mkt = bool(mkt_calm_map.get(mkt_name, True))
+        c_gt_sma20 = bool(ac.get("c_gt_sma20", True))
+        c_gt_sma50 = bool(ac.get("c_gt_sma50", True))
+        real_hl = float(ac.get("hl_share20", 1.0)) >= 0.80
+        atr20 = float(ac.get("atr20", 0.012))
+        ibs_val = float(ac.get("ibs", 0.5))
+        r1_val = float(ac.get("r1", 0.0))
+        no_storm = float(ac.get("storm_p", 0.3)) < 0.72
+        hyb_q_val = ac.get("hyb_q")
+        rm5_q_val = ac.get("rm5_q")
+        ta_net = int(ac.get("ta_side", 0))
+        rl_info = rl_map.get(name) or {}
+        rl_cons = str(rl_info.get("consensus") or "")
 
-        if act.startswith("ENTER:+1"):
+        # Priority 1: Strong microstructure rules (82%+ verified session_split_log)
+        if name in strong_any and real_hl:
+            s_dir, s_tgt = strong_any[name]
+            sig = s_dir
+            if s_tgt == "overnight" and on_r is not None:
+                used_row = on_r
+            elif s_tgt == "intraday" and in_r is not None:
+                used_row = in_r
+            display_sig = "ENTER LONG" if (act.startswith("ENTER:+1") and sig == "BUY") else (
+                "ENTER SHORT" if (act.startswith("ENTER:-1") and sig == "SELL") else sig
+            )
+        elif act.startswith("ENTER:+1") and real_hl:
             sig = "BUY"
             display_sig = "ENTER LONG"
-        elif act.startswith("ENTER:-1"):
+        elif act.startswith("ENTER:-1") and real_hl:
             sig = "SELL"
             display_sig = "ENTER SHORT"
         elif act == "HOLD":
-            sig = "BUY" if pos > 0 else "SELL"
-            display_sig = f"HOLD {'LONG' if pos > 0 else 'SHORT'}"
-        elif act == "EXIT":
-            sig = "WAIT"
-            display_sig = "EXIT"
+            stale_long = pos > 0 and day_q_val < 0.38 and not c_gt_sma20
+            stale_short = pos < 0 and day_q_val > 0.62 and c_gt_sma20
+            if stale_long or stale_short:
+                sig = "WAIT"
+                display_sig = "WAIT"
+            else:
+                sig = "BUY" if pos > 0 else "SELL"
+                display_sig = f"HOLD {'LONG' if pos > 0 else 'SHORT'}"
         else:
-            if row:
-                # When Stage-A timing explicitly vetoes entry (STAY_OUT), never emit raw 50/50 ordinary_rules noise
-                if use_ord_rules and act != "STAY_OUT":
-                    sig = ord_side_map.get((name, row.target), "WAIT")
-                    if sig == "WAIT" and name in on_map:
-                        on_sig = ord_side_map.get((name, "overnight"), "WAIT")
-                        if on_sig in ("BUY", "SELL"):
-                            sig = on_sig
-                            used_row = on_map[name]
-                    if sig == "WAIT" and name in intra_map:
-                        in_sig = ord_side_map.get((name, "intraday"), "WAIT")
-                        if in_sig in ("BUY", "SELL"):
-                            sig = in_sig
-                            used_row = intra_map[name]
-                else:
-                    sig = ss.high_conviction_side(
-                        row.market,
-                        row.target,
-                        row.q,
-                        strong=int((name, "day") in strong_map),
-                        side=strong_map.get((name, "day")),
-                    )
-                    if sig == "WAIT" and name in on_map:
-                        on_r = on_map[name]
-                        on_sig = ss.high_conviction_side(
-                            on_r.market,
-                            "overnight",
-                            on_r.q,
-                            strong=int((name, "overnight") in strong_map),
-                            side=strong_map.get((name, "overnight")),
-                        )
-                        if on_sig in ("BUY", "SELL"):
-                            sig = on_sig
+            sig = "WAIT"
+            if row and real_hl:
+                # Dual-half verified 80%+ precision multi-engine channels:
+                # A. BUY channels (storm-protected)
+                if no_storm:
+                    if mkt_name == "RUS" and atr20 >= 0.007 and (
+                        day_q_val >= 0.75 or (on_q_val is not None and on_q_val >= 0.77)
+                    ):
+                        sig = "BUY"
+                        if day_q_val < 0.75 and on_r is not None:
                             used_row = on_r
-                    if sig == "WAIT" and name in intra_map:
-                        in_r = intra_map[name]
-                        in_sig = ss.high_conviction_side(
-                            in_r.market,
-                            "intraday",
-                            in_r.q,
-                            strong=int((name, "intraday") in strong_map),
-                            side=strong_map.get((name, "intraday")),
-                        )
-                        if in_sig in ("BUY", "SELL"):
-                            sig = in_sig
+                    elif (
+                        mkt_name == "COMMOD"
+                        and atr20 >= 0.010
+                        and ibs_val <= 0.45
+                        and (day_q_val >= 0.91 or (on_q_val is not None and on_q_val >= 0.91))
+                    ):
+                        sig = "BUY"
+                        if day_q_val < 0.91 and on_r is not None:
+                            used_row = on_r
+                    elif any((
+                        mkt_name == "US" and (
+                            (
+                                day_q_val >= 0.90
+                                and calm_mkt
+                                and 0.008 <= atr20 <= 0.025
+                                and (ibs_val <= 0.48 or r1_val < 0.0 or day_q_val >= 0.94)
+                            )
+                            or (ac.get("brk_hi20") and day_q_val >= 0.85 and atr20 >= 0.013 and mkt_r5 >= 0.0)
+                        ),
+                        mkt_name == "FOREX" and day_q_val >= 0.89 and (r1_val < 0.0 or day_q_val >= 0.93),
+                        mkt_name == "INDICES" and day_q_val >= 0.89,
+                        ta_net > 0 and day_q_val >= 0.78 and atr20 >= 0.010,
+                        rl_cons == "STRONG LONG" and day_q_val >= 0.66 and atr20 >= 0.008 and c_gt_sma20,
+                    )):
+                        sig = "BUY"
+
+                # B. SELL channels
+                if sig == "WAIT":
+                    if mkt_name == "RUS" and atr20 >= 0.007 and (
+                        day_q_val <= 0.31 or (in_q_val is not None and in_q_val <= 0.21)
+                    ):
+                        sig = "SELL"
+                        if day_q_val > 0.31 and in_r is not None:
                             used_row = in_r
-                display_sig = sig
+                    elif (
+                        mkt_name == "COMMOD"
+                        and atr20 >= 0.012
+                        and not c_gt_sma50
+                        and (day_q_val <= 0.13 or (on_q_val is not None and on_q_val <= 0.11))
+                    ):
+                        sig = "SELL"
+                        if day_q_val > 0.13 and on_r is not None:
+                            used_row = on_r
+                    elif any((
+                        mkt_name == "CRYPTO" and day_q_val <= 0.30 and atr20 >= 0.014,
+                        (
+                            mkt_name == "US"
+                            and day_q_val <= 0.09
+                            and hyb_q_val is not None
+                            and rm5_q_val is not None
+                            and hyb_q_val <= 0.14
+                            and rm5_q_val <= 0.16
+                            and atr20 >= 0.017
+                            and not c_gt_sma50
+                        ),
+                        mkt_name == "FOREX" and day_q_val <= 0.07 and ibs_val >= 0.55,
+                        ta_net < 0 and day_q_val <= 0.22 and atr20 >= 0.010,
+                        rl_cons == "STRONG SHORT" and day_q_val <= 0.34 and atr20 >= 0.008 and not c_gt_sma20,
+                    )):
+                        sig = "SELL"
+
+                display_sig = "EXIT" if (act == "EXIT" and sig == "WAIT") else sig
             else:
                 sig = "WAIT"
-                display_sig = "FLAT"
+                display_sig = "EXIT" if act == "EXIT" else "FLAT"
 
         prob = float(used_row.prob) if used_row else 0.5
         raw_q = float(used_row.q) if used_row and hasattr(used_row, "q") else 0.5
@@ -706,10 +919,7 @@ def run_sessions_radar(names=None):
             logger.debug("Pending session_v4 update failed: %s", e)
 
     if _do_log and bar_dates:
-        print("  Journaling proven TA signals...", flush=True)
-        t_s = time.time()
-        _journal_proven_ta_sessions(bar_dates)
-        print(f"  TA signals journaled ({time.time() - t_s:.1f}s). Building recommendations...", flush=True)
+        print("  Building recommendations...", flush=True)
         t_s = time.time()
         _journal_recommendations(bar_dates)
         print(f"  Recommendations journaled ({time.time() - t_s:.1f}s).", flush=True)

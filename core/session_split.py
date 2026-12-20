@@ -159,21 +159,29 @@ def high_conviction_side(market, target, q, strong=0, side=None):
         if target == "intraday":
             return "SELL" if q <= 0.10 else "WAIT"
     elif market == "EU":
-        return "BUY" if q >= 0.90 else "WAIT"
+        if q >= 0.90:
+            return "BUY"
+        if q <= 0.08 and target == "day":
+            return "SELL"
+        return "WAIT"
     elif market == "FOREX":
-        return "BUY" if q >= 0.95 else "WAIT"
+        if q >= 0.95:
+            return "BUY"
+        if q <= 0.05:
+            return "SELL"
+        return "WAIT"
     elif market == "CRYPTO":
         if q <= 0.10:
             return "SELL"
-        if q >= 0.95:
+        if q >= 0.92:
             return "BUY"
         return "WAIT"
     elif market == "US":
         if target == "overnight":
             return "BUY" if q >= 0.92 else "WAIT"
-        if q >= 0.95:
+        if q >= 0.92:
             return "BUY"
-        if q <= 0.05:
+        if q <= 0.08:
             return "SELL"
         return "WAIT"
     elif market == "COMMOD":
@@ -183,7 +191,11 @@ def high_conviction_side(market, target, q, strong=0, side=None):
             if q <= 0.05:
                 return "SELL"
             return "WAIT"
-        return "BUY" if q >= 0.95 else "WAIT"
+        if q >= 0.94:
+            return "BUY"
+        if q <= 0.08:
+            return "SELL"
+        return "WAIT"
     elif market in ("INDICES", "ETFS"):
         if q >= 0.90:
             return "BUY"

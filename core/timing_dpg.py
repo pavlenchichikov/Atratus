@@ -13,7 +13,7 @@ by repairing two structural flaws in noisy, high-cost financial time series:
    Instead, the network predicts a center `m_t in (-1, 1)` and half-width `w_t >= 0`,
    forming a dynamic hysteresis band `[l_t, u_t]` and updating via:
        a_t = clip(a_{t-1}, l_t, u_t)
-   Accelerated via C++ TorchScript (`@torch.jit.script`) fused recurrent scan +
+   Accelerated via fused PyTorch recurrent scan +
    pre-projected cuBLAS GEMM + 1-pass batched GPU panel evaluation.
 
 Opt-in only (`GTRADE_TIMING_DPG=1`); changes zero existing behavior by default.
@@ -120,7 +120,6 @@ def extract_dpg_features(series):
 
 
 if HAS_TORCH:
-    @torch.jit.script
     def _shreve_soner_scan(
         exog_proj: torch.Tensor,
         w_state: torch.Tensor,
@@ -134,7 +133,7 @@ if HAS_TORCH:
         interior_grad_leak: float,
         is_training: bool,
     ) -> torch.Tensor:
-        """Fused C++ TorchScript scan over `t = 0 .. T-1` on GPU/CPU."""
+        """Recurrent Shreve-Soner no-trade-band scan over `t = 0 .. T-1` on GPU/CPU."""
         B = exog_proj.size(0)
         T = exog_proj.size(1)
         a_prev = a0

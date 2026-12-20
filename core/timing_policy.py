@@ -291,6 +291,7 @@ _TIMING_LABELS = {
     ("STAY_OUT", "trend"): ("policy: against trend filter", True),
     ("STAY_OUT", "pullback"): ("policy: waiting for pullback", True),
     ("STAY_OUT", "volatility"): ("policy: volatility below target threshold", True),
+    ("STAY_OUT", "max_open"): ("policy: market position cap reached", True),
     ("HOLD", "ok"): ("policy: holding", False),
     ("EXIT", "flip"): ("policy: exit - signal flipped", True),
     ("EXIT", "take_profit"): ("policy: exit - take profit target hit", True),
@@ -342,7 +343,8 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
                 risky, state, mkt_r21=None, z_edge=None,
                 mkt_breadth=None, above_ma50=None, z_ov=None,
                 ibs=None, rsi2=None, above_ma200=None,
-                mkt_above_ma50=None, mkt_above_ma200=None, mkt_breadth50=None):
+                mkt_above_ma50=None, mkt_above_ma200=None, mkt_breadth50=None,
+                breakout_ok=False, confirmed_signal=False):
     """One-bar decision. Returns (action, reason, new_state).
 
     `state` keys: see FRESH_STATE. seg_peak/seg_ret are updated by the
@@ -420,24 +422,50 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
         if (int(p.get("trend_ma200") or 0) == 1 and above_ma200 is not None
                 and ((raw == 1 and not bool(above_ma200)) or (raw == -1 and bool(above_ma200)))):
             return "STAY_OUT", "trend", st
+        # Individual leader / breakdown override: do not impose a blanket market-index MA ban when the
+        # asset's own trend (MA50 & MA200) is aligned with the trade AND confirmed by breakout, multi-engine
+        # consensus, or extra cross-sectional z-score conviction.
+        own_trend_ok = (
+            (raw == 1 and bool(above_ma50) and (above_ma200 is None or bool(above_ma200)))
+            or (raw == -1 and above_ma50 is not None and not bool(above_ma50)
+                and (above_ma200 is None or not bool(above_ma200)))
+        )
+        req_z = float(min_z) if (min_z is not None and float(min_z) > 0.0) else 1.15
+        leader_override = own_trend_ok and (
+            bool(breakout_ok)
+            or bool(confirmed_signal)
+            or (z_eff is not None and not math.isnan(float(z_eff)) and raw * float(z_eff) >= req_z + 0.30)
+        )
         mtm = int(p.get("mkt_trend_ma") or 0)
-        if (mtm == 1 and mkt_above_ma50 is not None
+        if (mtm == 1 and mkt_above_ma50 is not None and not leader_override
                 and ((raw == 1 and not bool(mkt_above_ma50)) or (raw == -1 and bool(mkt_above_ma50)))):
             return "STAY_OUT", "regime", st
-        if (mtm == 2 and mkt_above_ma200 is not None
+        if (mtm == 2 and mkt_above_ma200 is not None and not leader_override
                 and ((raw == 1 and not bool(mkt_above_ma200)) or (raw == -1 and bool(mkt_above_ma200)))):
             return "STAY_OUT", "regime", st
         lbr50 = p.get("long_br50_min")
-        if (lbr50 is not None and float(lbr50) > 0.0 and raw == 1
+        if (lbr50 is not None and float(lbr50) > 0.0 and raw == 1 and not leader_override
                 and mkt_breadth50 is not None and not math.isnan(float(mkt_breadth50))
                 and float(mkt_breadth50) < float(lbr50)):
             return "STAY_OUT", "regime", st
+        # Dual-mode entry: pullback filters (IBS / RSI2) apply to strict mean-reversion policies (rsi2_max <= 30),
+        # while wider policies may bypass pullback filters on clean 20d breakouts or trend-aligned confirmations.
+        strict_mr_pol = p.get("rsi2_max") is not None and float(p["rsi2_max"]) <= 30.0
+        bypass_pullback = (not strict_mr_pol) and (
+            bool(breakout_ok)
+            or (
+                bool(confirmed_signal)
+                and ((raw == 1 and bool(above_ma50)) or (raw == -1 and above_ma50 is not None and not bool(above_ma50)))
+            )
+        )
         ibs_m = p.get("ibs_max")
-        if (ibs_m is not None and float(ibs_m) < 0.99 and ibs is not None and not math.isnan(float(ibs))
+        if (not bypass_pullback and ibs_m is not None and float(ibs_m) < 0.99
+                and ibs is not None and not math.isnan(float(ibs))
                 and ((raw == 1 and float(ibs) > float(ibs_m)) or (raw == -1 and float(ibs) < 1.0 - float(ibs_m)))):
             return "STAY_OUT", "pullback", st
         rsi_m = p.get("rsi2_max")
-        if (rsi_m is not None and float(rsi_m) < 99.0 and rsi2 is not None and not math.isnan(float(rsi2))
+        if (not bypass_pullback and rsi_m is not None and float(rsi_m) < 99.0
+                and rsi2 is not None and not math.isnan(float(rsi2))
                 and ((raw == 1 and float(rsi2) > float(rsi_m)) or (raw == -1 and float(rsi2) < 100.0 - float(rsi_m)))):
             return "STAY_OUT", "pullback", st
         if st["streak"] < int(p["confirm_days"]):
@@ -457,9 +485,22 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
         is_flip = raw == -st["pos"]
 
     tp_atr = float(p.get("take_profit_atr") or 0.0)
+    is_pullback_pol = (
+        (p.get("ibs_max") is not None and float(p["ibs_max"]) < 0.99)
+        or (p.get("rsi2_max") is not None and float(p["rsi2_max"]) < 99.0)
+    )
+    min_z_hold = max(1.15, float(p.get("min_z_edge") or 1.15))
+    strong_trend_ride = (
+        not is_pullback_pol
+        and z_eff is not None
+        and not math.isnan(float(z_eff))
+        and st["pos"] * float(z_eff) >= min_z_hold
+        and st["days_held"] < int(p["max_hold_days"])
+        and (st["seg_peak"] - st["seg_ret"]) <= 0.45 * float(p["trail_atr"]) * float(atr_now)
+    )
     if is_flip:
         exit_reason = "flip"
-    elif tp_atr > 0.0 and float(atr_now) > 0.0 and st["seg_ret"] >= tp_atr * float(atr_now):
+    elif tp_atr > 0.0 and float(atr_now) > 0.0 and st["seg_ret"] >= tp_atr * float(atr_now) and not strong_trend_ride:
         exit_reason = "take_profit"
     elif (st["pos"] == 1 and prob < buy_thr - p["exit_hysteresis"]
           or st["pos"] == -1 and prob > sell_thr + p["exit_hysteresis"]):
@@ -602,17 +643,31 @@ class RulesPolicy:
         if int(p.get("trend_ma200") or 0) == 1 and above_ma200 is not None:
             ab200 = np.asarray(above_ma200, dtype=bool)
             can_enter &= ~(((raw == 1) & (~ab200)) | ((raw == -1) & ab200))
+        if above_ma50 is not None:
+            ab50_ov = np.asarray(above_ma50, dtype=bool)
+            ab200_ov = np.ones(n, dtype=bool) if above_ma200 is None else np.asarray(above_ma200, dtype=bool)
+            own_tr = ((raw == 1) & ab50_ov & ab200_ov) | (
+                (raw == -1) & (~ab50_ov) & (np.ones(n, dtype=bool) if above_ma200 is None else (~ab200_ov))
+            )
+        else:
+            own_tr = np.zeros(n, dtype=bool)
+        req_z_v = float(min_z) if (min_z is not None and float(min_z) > 0.0) else 1.15
+        if z_eff is not None:
+            ldr_ov = own_tr & np.isfinite(z_eff) & ((raw * z_eff) >= (req_z_v + 0.30))
+        else:
+            ldr_ov = np.zeros(n, dtype=bool)
+
         mtm = int(p.get("mkt_trend_ma") or 0)
         if mtm == 1 and mkt_above_ma50 is not None:
             ma50 = np.asarray(mkt_above_ma50, dtype=bool)
-            can_enter &= ~(((raw == 1) & (~ma50)) | ((raw == -1) & ma50))
+            can_enter &= ldr_ov | (~(((raw == 1) & (~ma50)) | ((raw == -1) & ma50)))
         if mtm == 2 and mkt_above_ma200 is not None:
             ma200 = np.asarray(mkt_above_ma200, dtype=bool)
-            can_enter &= ~(((raw == 1) & (~ma200)) | ((raw == -1) & ma200))
+            can_enter &= ldr_ov | (~(((raw == 1) & (~ma200)) | ((raw == -1) & ma200)))
         lbr50 = p.get("long_br50_min")
         if lbr50 is not None and float(lbr50) > 0.0 and mkt_breadth50 is not None:
             br50 = np.asarray(mkt_breadth50, dtype=float)
-            can_enter &= ~((raw == 1) & np.isfinite(br50) & (br50 < float(lbr50)))
+            can_enter &= ldr_ov | (~((raw == 1) & np.isfinite(br50) & (br50 < float(lbr50))))
         ibs_m = p.get("ibs_max")
         if ibs_m is not None and float(ibs_m) < 0.99 and ibs is not None:
             ib_a = np.asarray(ibs, dtype=float)
@@ -657,6 +712,18 @@ class RulesPolicy:
         else:
             zfl_l = zfl_s = [False] * n
 
+        is_pullback_pol = (
+            (p.get("ibs_max") is not None and float(p["ibs_max"]) < 0.99)
+            or (p.get("rsi2_max") is not None and float(p["rsi2_max"]) < 99.0)
+        )
+        min_z_hold = max(1.15, float(p.get("min_z_edge") or 1.15))
+        if z_eff is not None and not is_pullback_pol:
+            fin_zh = np.isfinite(z_eff)
+            ride_l = (fin_zh & (z_eff >= min_z_hold)).tolist()
+            ride_s = (fin_zh & ((-z_eff) >= min_z_hold)).tolist()
+        else:
+            ride_l = ride_s = [False] * n
+
         atr_l = atr_a.tolist()
         nr_l = None if next_ret is None else np.asarray(next_ret, dtype=float).tolist()
         raw_l = raw.tolist()
@@ -682,6 +749,7 @@ class RulesPolicy:
             flip_cur = flip_l if pos == 1 else flip_s
             hyst_cur = hyst_l if pos == 1 else hyst_s
             zfl_cur = zfl_l if pos == 1 else zfl_s
+            ride_cur = ride_l if pos == 1 else ride_s
             seg_ret = 0.0
             seg_peak = 0.0
             exited = False
@@ -692,7 +760,13 @@ class RulesPolicy:
                         seg_ret += pos * r_prev
                         seg_peak = max(seg_peak, seg_ret)
                 atr_j = atr_l[j]
-                if flip_cur[j] or (tp_atr > 0.0 and atr_j > 0.0 and seg_ret >= tp_atr * atr_j):
+                tp_hit = (
+                    tp_atr > 0.0
+                    and atr_j > 0.0
+                    and seg_ret >= tp_atr * atr_j
+                    and not (ride_cur[j] and days_held < max_hold and (seg_peak - seg_ret) <= 0.45 * trail_atr * atr_j)
+                )
+                if flip_cur[j] or tp_hit:
                     exit_now = True
                 else:
                     disc_exit = (

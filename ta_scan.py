@@ -250,6 +250,11 @@ def scan(db_path=None, assets=None, horizons=None, jobs=1, holds=None):
         con.execute("CREATE INDEX IF NOT EXISTS ix_ta_sig_asset ON ta_signal_stats (asset, signal, horizon)")
         con.execute("CREATE INDEX IF NOT EXISTS ix_ta_lvl_asset ON ta_level_stats (asset)")
         con.commit()
+    try:
+        from core import dashboard
+        dashboard.cache_clear("ta_summary", "ta_live_summary", "ta_today_counts")
+    except Exception:
+        pass
     proven = sum(r["proven"] for r in sig + lvl)
     return {"signals": len(sig), "levels": len(lvl), "proven": proven, "skipped": skipped,
             "corrupt": corrupt, "rangeless": rangeless,
@@ -701,6 +706,11 @@ def rescore_verdicts(db_path=None):
         con.execute("CREATE INDEX IF NOT EXISTS ix_ta_sig_asset ON ta_signal_stats (asset, signal, horizon)")
         con.execute("CREATE INDEX IF NOT EXISTS ix_ta_lvl_asset ON ta_level_stats (asset)")
         con.commit()
+    try:
+        from core import dashboard
+        dashboard.cache_clear("ta_summary", "ta_live_summary", "ta_today_counts")
+    except Exception:
+        pass
     return {
         "signals": len(sig),
         "levels": len(lvl),
