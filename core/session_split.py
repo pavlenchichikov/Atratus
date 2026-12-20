@@ -85,6 +85,7 @@ import json
 import os
 import pickle
 import sqlite3
+import threading
 from contextlib import closing
 
 import numpy as np
@@ -1820,85 +1821,166 @@ def _bar_filter_context(p, F, ms, cols, Fn, i, sz_model=None):
     }
 
 
-def score_today(db_path=None):
-    """DataFrame (date, market, target, asset, prob, q, z, size_q, calm, ...) for every market's latest full day."""
+def _score_today_cache_key(db_path, meta):
+    """Freshness key for score_today() snapshot: invalidated by new market bars or model meta change,
+    not by unrelated writes to prediction_log / level_log / recommendation_log."""
+    db_file = os.path.abspath(str(db_path or DB_PATH))
+    bellwethers = ("sp500", "imoex", "btc", "eurusd", "gold", "dax")
+    bar_sig = []
+    try:
+        with closing(sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=10.0)) as con:
+            for tbl in bellwethers:
+                try:
+                    row = con.execute(f'SELECT MAX(Date), COUNT(*) FROM "{tbl}"').fetchone()
+                    bar_sig.append((tbl, row[0] if row else None, int(row[1] or 0) if row else 0))
+                except sqlite3.Error:
+                    bar_sig.append((tbl, None, 0))
+    except Exception:
+        bar_sig.append(("fallback_mtime", round(os.path.getmtime(db_file), 3) if os.path.exists(db_file) else 0.0, 0))
+    meta_path = os.path.join(MODEL_DIR, "meta.json")
+    try:
+        meta_mt = round(os.path.getmtime(meta_path), 3) if os.path.exists(meta_path) else 0.0
+    except OSError:
+        meta_mt = 0.0
+    return (
+        db_file,
+        tuple(bar_sig),
+        dt.date.today().isoformat(),
+        meta_mt,
+        int((meta or {}).get("version", VERSION)),
+    )
+
+
+def _score_one_market(market, db_path, meta, start):
+    """Score one market's latest full bar across all parts."""
     import lightgbm as lgb
     import torch
-    meta = _meta()
-    if meta and meta.get("version", 1) != VERSION:
-        return pd.DataFrame()                                          # models of another input set: refit first
-    start = pd.Timestamp(dt.date.today()) - pd.Timedelta(days=HISTORY_DAYS)
-    out = []
-    for market in MARKETS:
-        mm = meta["markets"].get(market) if meta else None
-        p = frames(db_path or DB_PATH, market, start) if mm else None
-        if p is None:
-            continue
-        F, ms, ch = features(p)
-        n = p["M"].sum(axis=1)
-        i = int(np.where(n >= 0.5 * n.iloc[-60:].max())[0][-1])          # the newest day most names share
-        cols, f, X = rows_at(F, ms, p["M"], ch, mm["ch_std"], i, market)
-        if f is None or len(cols) < 10:
-            continue
-        Fn = np.nan_to_num(f)
-        S, _ = hr.scalars(X, (np.array(mm["norm_mean"]), np.array(mm["norm_std"])))
-        base = os.path.join(MODEL_DIR, market)
-        sz_model = None
-        if os.path.exists(base + "_size.txt"):
-            with open(base + "_size.txt", encoding="utf-8") as fh:
-                sz_model = lgb.Booster(model_str=fh.read())
-        ctx = _bar_filter_context(p, F, ms, cols, Fn, i, sz_model)
-        for t in parts(market):
-            if not os.path.exists("%s_%s_lgb.txt" % (base, t)):
-                continue                                               # a part added after the last fit: [SS] refits
-            X_lgb, X_et = _tree_inputs(f[:, target_cols(market, t)], market)
-            with open("%s_%s_lgb.txt" % (base, t), encoding="utf-8") as fh:
-                p_l = lgb.Booster(model_str=fh.read()).predict(X_lgb)
-            with open("%s_%s_et.pkl" % (base, t), "rb") as fh:
-                p_e = pickle.load(fh).predict_proba(X_et)[:, 1]
-            hub_path = "%s_%s_hub.txt" % (base, t)
-            cbh_path = "%s_%s_cbh.pkl" % (base, t)
-            cbc_path = "%s_%s_cbc.pkl" % (base, t)
-            if market in HUBER_MARKETS and os.path.exists(hub_path):
-                with open(hub_path, encoding="utf-8") as fh:
-                    p_h = ndtr(lgb.Booster(model_str=fh.read()).predict(X_lgb))
-                if os.path.exists(cbh_path) and os.path.exists(cbc_path):
-                    with open(cbh_path, "rb") as fh:
-                        p_cbh = ndtr(pickle.load(fh).predict(X_lgb))
-                    with open(cbc_path, "rb") as fh:
-                        p_cbc = pickle.load(fh).predict_proba(X_lgb)[:, 1]
-                    ptree = _blend_trees(p_l, p_e, p_h, p_cbh, p_cbc, market=market, target=t)
-                else:
-                    ptree = _blend_trees(p_l, p_e, p_h, market=market, target=t)
+
+    mm = meta["markets"].get(market) if meta else None
+    p = frames(db_path or DB_PATH, market, start) if mm else None
+    if p is None:
+        return []
+    F, ms, ch = features(p)
+    n = p["M"].sum(axis=1)
+    if n.empty:
+        return []
+    idx_candidates = np.where(n >= 0.5 * n.iloc[-60:].max())[0]
+    if len(idx_candidates) == 0:
+        return []
+    i = int(idx_candidates[-1])          # the newest day most names share
+    cols, f, X = rows_at(F, ms, p["M"], ch, mm["ch_std"], i, market)
+    if f is None or len(cols) < 10:
+        return []
+    Fn = np.nan_to_num(f)
+    S, _ = hr.scalars(X, (np.array(mm["norm_mean"]), np.array(mm["norm_std"])))
+    base = os.path.join(MODEL_DIR, market)
+    sz_model = None
+    if os.path.exists(base + "_size.txt"):
+        with open(base + "_size.txt", encoding="utf-8") as fh:
+            sz_model = lgb.Booster(model_str=fh.read())
+    ctx = _bar_filter_context(p, F, ms, cols, Fn, i, sz_model)
+
+    cur_scores_pair = None
+    if market == "FOREX" and os.path.exists(base + "_cur_lgb.txt"):
+        with open(base + "_cur_lgb.txt", encoding="utf-8") as fh:
+            cur = currency_scores(currency_frames(p, db_path)[0], p["M"].index[i], lgb.Booster(model_str=fh.read()))
+        cur_scores_pair = pair_scores(p["C"].columns[cols], cur)
+
+    mkt_out = []
+    for t in parts(market):
+        if not os.path.exists("%s_%s_lgb.txt" % (base, t)):
+            continue                                               # a part added after the last fit: [SS] refits
+        X_lgb, X_et = _tree_inputs(f[:, target_cols(market, t)], market)
+        with open("%s_%s_lgb.txt" % (base, t), encoding="utf-8") as fh:
+            p_l = lgb.Booster(model_str=fh.read()).predict(X_lgb)
+        with open("%s_%s_et.pkl" % (base, t), "rb") as fh:
+            p_e = pickle.load(fh).predict_proba(X_et)[:, 1]
+        hub_path = "%s_%s_hub.txt" % (base, t)
+        cbh_path = "%s_%s_cbh.pkl" % (base, t)
+        cbc_path = "%s_%s_cbc.pkl" % (base, t)
+        if market in HUBER_MARKETS and os.path.exists(hub_path):
+            with open(hub_path, encoding="utf-8") as fh:
+                p_h = ndtr(lgb.Booster(model_str=fh.read()).predict(X_lgb))
+            if os.path.exists(cbh_path) and os.path.exists(cbc_path):
+                with open(cbh_path, "rb") as fh:
+                    p_cbh = ndtr(pickle.load(fh).predict(X_lgb))
+                with open(cbc_path, "rb") as fh:
+                    p_cbc = pickle.load(fh).predict_proba(X_lgb)[:, 1]
+                ptree = _blend_trees(p_l, p_e, p_h, p_cbh, p_cbc, market=market, target=t)
             else:
-                ptree = _blend_trees(p_l, p_e, market=market, target=t)
-            nets = []
-            for kind in ("tf", "gru"):
-                for s in SEEDS:
-                    net = hr._make(kind, S.shape[1])
-                    net.load_state_dict(torch.load("%s_%s_%s%d.pt" % (base, t, kind, s), map_location="cpu"))
-                    nets.append(hr._pred_net(net.eval(), X, S))
-            w_tree = _effective_w_tree(market, t)
-            prob = w_tree * ptree + (1.0 - w_tree) * np.mean(nets, 0)
-            rank_of = prob
-            if market == "FOREX" and os.path.exists(base + "_cur_lgb.txt"):
-                with open(base + "_cur_lgb.txt", encoding="utf-8") as fh:
-                    cur = currency_scores(currency_frames(p, db_path)[0], p["M"].index[i], lgb.Booster(model_str=fh.read()))
-                ps = pair_scores(p["C"].columns[cols], cur)
-                rk = lambda v: pd.Series(v).rank(pct=True).fillna(0.5).to_numpy()
-                rank_of = (rk(prob) + rk(ps)) / 2
-                prob = np.where(np.isfinite(ps), (prob + (0.5 + 0.5 * ps)) / 2, prob)
-            out.append(pd.DataFrame({"date": p["M"].index[i], "market": market, "target": t,
+                ptree = _blend_trees(p_l, p_e, p_h, market=market, target=t)
+        else:
+            ptree = _blend_trees(p_l, p_e, market=market, target=t)
+        nets = []
+        for kind in ("tf", "gru"):
+            for s in SEEDS:
+                net = hr._make(kind, S.shape[1])
+                pt_path = "%s_%s_%s%d.pt" % (base, t, kind, s)
+                try:
+                    sd = torch.load(pt_path, map_location="cpu", weights_only=True)
+                except TypeError:
+                    sd = torch.load(pt_path, map_location="cpu")
+                net.load_state_dict(sd)
+                nets.append(hr._pred_net(net.eval(), X, S))
+        w_tree = _effective_w_tree(market, t)
+        prob = w_tree * ptree + (1.0 - w_tree) * np.mean(nets, 0)
+        rank_of = prob
+        if cur_scores_pair is not None:
+            ps = cur_scores_pair
+            rk = lambda v: pd.Series(v).rank(pct=True).fillna(0.5).to_numpy()
+            rank_of = (rk(prob) + rk(ps)) / 2
+            prob = np.where(np.isfinite(ps), (prob + (0.5 + 0.5 * ps)) / 2, prob)
+        mkt_out.append(pd.DataFrame({"date": p["M"].index[i], "market": market, "target": t,
                                      "asset": p["C"].columns[cols], "prob": prob,
                                      "q": pd.Series(rank_of).rank(pct=True).to_numpy(),
                                      "z": _cs_z(prob), "size_q": ctx["size_q"], "calm": ctx["calm"],
                                      "clv1": ctx["clv1"], "r1": ctx["r1"], "on1": ctx["on1"],
                                      "id1": ctx["id1"], "mk1": ctx["mk1"], "mk5": ctx["mk5"], "rsi2": ctx["rsi2"]}))
+    return mkt_out
+
+
+def score_today(db_path=None, use_cache=True):
+    """DataFrame (date, market, target, asset, prob, q, z, size_q, calm, ...) for every market's latest full day."""
+    meta = _meta()
+    if meta and meta.get("version", 1) != VERSION:
+        return pd.DataFrame()                                          # models of another input set: refit first
+
+    target_db = db_path or DB_PATH
+    cache_path = os.path.join(os.path.dirname(os.path.abspath(str(target_db))), "_session_score_today_cache.pkl")
+    cache_key = None if "PYTEST_CURRENT_TEST" in os.environ else _score_today_cache_key(target_db, meta)
+    if use_cache and cache_key is not None:
+        try:
+            if os.path.exists(cache_path):
+                with open(cache_path, "rb") as fh:
+                    blob = pickle.load(fh)
+                if isinstance(blob, dict) and blob.get("key") == cache_key and isinstance(blob.get("df"), pd.DataFrame):
+                    return blob["df"].copy()
+        except Exception:
+            pass
+
+    start = pd.Timestamp(dt.date.today()) - pd.Timedelta(days=HISTORY_DAYS)
+    out = []
+    for market in MARKETS:
+        out.extend(_score_one_market(market, target_db, meta, start))
+
     if not out:
         return pd.DataFrame()
     res = pd.concat(out, ignore_index=True)
     ov_sub = res[res.target == "overnight"][["date", "market", "asset", "z"]].rename(columns={"z": "z_ov"})
-    return res.merge(ov_sub, on=["date", "market", "asset"], how="left") if not ov_sub.empty else res
+    final = res.merge(ov_sub, on=["date", "market", "asset"], how="left") if not ov_sub.empty else res
+    if cache_key is not None:
+        tmp_path = f"{cache_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp_path, "wb") as fh:
+                pickle.dump({"key": cache_key, "df": final}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(tmp_path, cache_path)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+    return final
 
 
 def apply_rules(today):

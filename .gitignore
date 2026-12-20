@@ -167,7 +167,6 @@ ab_per_asset.py
 # positioning p 0.61 at h=1 and p 0.50 at h=20), so nothing reads the tables
 # they build. Same rule as the ab_* harnesses: in the repo is for what the
 # product uses.
-build_breadth.py
 cot_fetch.py
 tests/test_breadth.py
 tests/test_cot_fetch.py

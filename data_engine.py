@@ -8,6 +8,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+os.environ.setdefault("GTRADE_NO_SWR", "1")
+
 import pandas as pd
 import requests
 import urllib3
@@ -54,8 +58,8 @@ def _env_int(name, default):
 
 
 # Everything is configurable via the environment, no hardcoded constants.
-DAILY_WORKERS = _env_int("GTRADE_DAILY_WORKERS", 32)
-WEEKLY_WORKERS = _env_int("GTRADE_WEEKLY_WORKERS", 28)
+DAILY_WORKERS = _env_int("GTRADE_DAILY_WORKERS", 48)
+WEEKLY_WORKERS = _env_int("GTRADE_WEEKLY_WORKERS", 48)
 RETRY_SWEEPS = _env_int("GTRADE_RETRY_SWEEPS", 2)   # extra passes over assets with ERROR
 MOEX_RETRIES = _env_int("GTRADE_MOEX_RETRIES", 5)   # attempts per request within a single pass
 
@@ -1503,24 +1507,31 @@ def main():
         n = moex_micro_fetch.update(log=None)
         return f'  MOEXMic : TQBR microstructure updated ({n} rows)'
 
-    with ThreadPoolExecutor(max_workers=6) as ex_p1:
+    def _timed(fn):
+        def _wrap():
+            ts0 = time.time()
+            msg = fn()
+            return f"{msg} ({time.time() - ts0:.1f}s)"
+        return _wrap
+
+    with ThreadPoolExecutor(max_workers=9) as ex_p1:
         f_p1 = {
-            ex_p1.submit(_run_breadth): 'Breadth',
-            ex_p1.submit(_run_finra): 'FINRA',
-            ex_p1.submit(_run_moex_gauges): 'MOEX gauges',
-            ex_p1.submit(_run_macro_stress): 'Macro stress',
-            ex_p1.submit(_run_crypto_perp): 'Crypto perps',
-            ex_p1.submit(_run_event_calendar): 'Event calendar',
-            ex_p1.submit(_run_cftc_pro): 'CFTC Pro & ECB',
-            ex_p1.submit(_run_crypto_ofi): 'Crypto OFI',
-            ex_p1.submit(_run_moex_micro): 'MOEX Micro',
+            ex_p1.submit(_timed(_run_breadth)): 'Breadth',
+            ex_p1.submit(_timed(_run_finra)): 'FINRA',
+            ex_p1.submit(_timed(_run_moex_gauges)): 'MOEX gauges',
+            ex_p1.submit(_timed(_run_macro_stress)): 'Macro stress',
+            ex_p1.submit(_timed(_run_crypto_perp)): 'Crypto perps',
+            ex_p1.submit(_timed(_run_event_calendar)): 'Event calendar',
+            ex_p1.submit(_timed(_run_cftc_pro)): 'CFTC Pro & ECB',
+            ex_p1.submit(_timed(_run_crypto_ofi)): 'Crypto OFI',
+            ex_p1.submit(_timed(_run_moex_micro)): 'MOEX Micro',
         }
         for fut in as_completed(f_p1):
             lbl = f_p1[fut]
             try:
-                print(fut.result())
+                print(fut.result(), flush=True)
             except Exception as exc:
-                print(f'  !! {lbl} failed: {exc}')
+                print(f'  !! {lbl} failed: {exc}', flush=True)
 
     print()
     print('  ANALYTICS & FORWARD RECORDS (parallel)')
@@ -1551,20 +1562,20 @@ def main():
         day, n = session_split.record(refit=False)
         return f'  Session split ({day}): {n} calls logged' if n else '  Session split: today already logged (or no calls)'
 
-    with ThreadPoolExecutor(max_workers=3) as ex_p2:
+    with ThreadPoolExecutor(max_workers=5) as ex_p2:
         f_p2 = {
-            ex_p2.submit(_run_rel_strength): 'Relative strength',
-            ex_p2.submit(_run_vol_regime): 'Volatility regime',
-            ex_p2.submit(_run_rel_model): 'Model rank',
-            ex_p2.submit(_run_hybrid): 'Hybrid rank',
-            ex_p2.submit(_run_session_split): 'Session split',
+            ex_p2.submit(_timed(_run_rel_strength)): 'Relative strength',
+            ex_p2.submit(_timed(_run_vol_regime)): 'Volatility regime',
+            ex_p2.submit(_timed(_run_rel_model)): 'Model rank',
+            ex_p2.submit(_timed(_run_hybrid)): 'Hybrid rank',
+            ex_p2.submit(_timed(_run_session_split)): 'Session split',
         }
         for fut in as_completed(f_p2):
             lbl = f_p2[fut]
             try:
-                print(fut.result())
+                print(fut.result(), flush=True)
             except Exception as exc:
-                print(f'  !! {lbl} failed: {exc}')
+                print(f'  !! {lbl} failed: {exc}', flush=True)
 
     # -- SUMMARY ------------------------------------------------------------
     elapsed = time.time() - t_start

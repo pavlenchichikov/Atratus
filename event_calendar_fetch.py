@@ -181,11 +181,33 @@ def update(
     db_path: str | None = None,
     include_equities: bool = True,
     max_equities: int = 350,
-    workers: int = 12,
+    workers: int = 32,
+    force: bool = False,
+    min_refresh_hours: float = 20.0,
     log=print,
 ) -> int:
     """Populate `event_calendar` in market.db with macro + MOEX + equity event dates."""
     target_db = db_path or DB_PATH
+    stamp_path = os.path.join(os.path.dirname(os.path.abspath(str(target_db))), "_event_calendar_stamp.json")
+    if (
+        include_equities
+        and not force
+        and "PYTEST_CURRENT_TEST" not in os.environ
+        and os.path.exists(stamp_path)
+    ):
+        try:
+            age_h = (dt.datetime.now().timestamp() - os.path.getmtime(stamp_path)) / 3600.0
+            if age_h < float(min_refresh_hours):
+                with closing(sqlite3.connect(target_db, timeout=15.0)) as con:
+                    if _table_exists(con, TABLE):
+                        cnt = int(con.execute(f"SELECT COUNT(*) FROM {TABLE}").fetchone()[0] or 0)
+                        if cnt >= len(MACRO_SCHEDULE):
+                            if log:
+                                log(f"  Event calendar: fresh ({cnt} rows, {age_h:.1f}h old)")
+                            return cnt
+        except Exception:
+            pass
+
     all_rows: list[tuple[str, str, str, str]] = list(MACRO_SCHEDULE)
 
     if include_equities:
@@ -222,6 +244,12 @@ def update(
             all_rows,
         )
         con.commit()
+    if include_equities and "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            with open(stamp_path, "w", encoding="utf-8") as fh:
+                fh.write(dt.datetime.now().isoformat(timespec="seconds"))
+        except OSError:
+            pass
     if log:
         log(f"  Event calendar: {len(all_rows)} rows stored in {TABLE}")
     return len(all_rows)

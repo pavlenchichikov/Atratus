@@ -25,6 +25,13 @@ _LAST_HTTP_TS = 0.0
 _SWR_QUEUE: queue.SimpleQueue = queue.SimpleQueue()
 _SWR_WORKER_STARTED = False
 _SWR_WORKER_LOCK = threading.Lock()
+_SWR_ENABLED = os.environ.get("GTRADE_NO_SWR", "").strip().lower() not in ("1", "true", "yes")
+
+
+def set_swr_enabled(enabled: bool):
+    """Enable or disable background stale-while-revalidate refreshes (disabled in CLI tools)."""
+    global _SWR_ENABLED
+    _SWR_ENABLED = bool(enabled)
 
 
 def _swr_worker_loop():
@@ -305,7 +312,7 @@ def _load_disk_cache(cache_file, db_path, *, sig=None, refresh_fn=None, fn_name=
             raw_fn, c_args, c_kwargs, _ = call_ctx
             eff_fn = lambda: raw_fn(*c_args, **c_kwargs)
 
-        if eff_fn is not None:
+        if eff_fn is not None and _SWR_ENABLED:
             norm = os.path.normcase(os.path.abspath(cache_file))
             with _DISK_REFRESH_LOCK:
                 should_start = norm not in _DISK_REFRESHING

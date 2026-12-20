@@ -11,11 +11,14 @@ import time
 import warnings
 from datetime import datetime
 
-import pandas as pd
-from sqlalchemy import create_engine
-
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+os.environ.setdefault("GTRADE_NO_SWR", "1")
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 warnings.filterwarnings('ignore')
+
+import pandas as pd
+from sqlalchemy import create_engine
 
 _TF_MOD = None
 
@@ -313,20 +316,91 @@ def _journal_ta_events(bar_dates, events):
         logger.warning("Log TA events failed: %s", e)
 
 
+def _eval_ta_chunk(args):
+    """Evaluate validated TA signals for a chunk of assets in a worker process (bypasses Python GIL)."""
+    db_path, chunk, tail_limit, bench_tables = args
+    import sqlite3
+    from contextlib import closing
+
+    from core.ta import signals as ta_signals
+    from core.ta.bench import benchmark_of, with_bench
+    from core.ta.data_check import LEAK_LIMIT, monday_close_leak
+    from core.ta.live import TAIL
+    from core.track_record import _table_name
+
+    rows_out = []
+    with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30.0)) as con_ro:
+        con_ro.execute("PRAGMA cache_size = -16000")
+        con_ro.execute("PRAGMA temp_store = MEMORY")
+        bench_cache = {}
+        for b in bench_tables:
+            try:
+                bdf = pd.read_sql(
+                    f'SELECT * FROM (SELECT * FROM "{_table_name(b)}" ORDER BY Date DESC LIMIT {tail_limit}) '
+                    "ORDER BY Date",
+                    con_ro,
+                )
+                if not bdf.empty:
+                    bdf.index = pd.to_datetime(bdf["Date"]).dt.normalize()
+                    bdf = bdf[~bdf.index.duplicated(keep="last")]
+                    if monday_close_leak(bdf) <= LEAK_LIMIT:
+                        bench_cache[b] = bdf
+            except Exception:
+                continue
+
+        for asset, day, sig_map in chunk:
+            try:
+                df = pd.read_sql(
+                    f'SELECT * FROM (SELECT * FROM "{_table_name(asset)}" ORDER BY Date DESC LIMIT {tail_limit}) '
+                    "ORDER BY Date",
+                    con_ro,
+                )
+            except Exception:
+                continue
+            if df is None or df.empty:
+                continue
+            df.index = pd.to_datetime(df["Date"]).dt.normalize()
+            df = df[~df.index.duplicated(keep="last")]
+            if df.empty or str(df.index[-1].date()) != day:
+                continue
+            if "rs_index" in sig_map:
+                b = benchmark_of(asset)
+                if b and b in bench_cache:
+                    df = with_bench(df, bench_cache[b])
+            d = ta_signals.prepare(df.tail(TAIL))
+            has_vol = float((d["volume"] > 0).mean()) >= 0.9
+            for sig_name, h_pol_map in sig_map.items():
+                s_obj = ta_signals.SIGNALS[sig_name]
+                if s_obj.needs_volume and not has_vol:
+                    continue
+                try:
+                    side = int(s_obj.fn(d).iloc[-1])
+                except Exception:
+                    side = 0
+                if side:
+                    for h, pol in sorted(h_pol_map.items()):
+                        rows_out.append({
+                            "date": day, "asset": asset, "signal": sig_name,
+                            "side": side * pol, "horizon": h,
+                        })
+    return rows_out
+
+
 def _journal_proven_ta_sessions(bar_dates):
-    """Fast daily journaling of dual-half validated & proven non-system TA signals for run_sessions_radar."""
+    """Fast multi-process daily journaling of dual-half validated & proven non-system TA signals."""
     try:
         import sqlite3
+        from concurrent.futures import ProcessPoolExecutor
         from contextlib import closing
 
         import performance_tracker
-        import ta_scan
         from core.ta import signals as ta_signals
+        from core.ta.bench import benchmark_of
         from core.ta.live import TAIL
         from core.track_record import DB_PATH
 
         by_asset = {}
-        with closing(sqlite3.connect(DB_PATH)) as con:
+        with closing(sqlite3.connect(DB_PATH, timeout=30.0)) as con:
             pol_map = _validated_ta_polarity_map(con)
             if not pol_map:
                 return
@@ -335,26 +409,28 @@ def _journal_proven_ta_sessions(bar_dates):
                     by_asset.setdefault(asset, {}).setdefault(sig_name, {})[int(horizon)] = int(pol)
             if not by_asset:
                 return
-            journal_rows = []
-            for asset, sig_map in by_asset.items():
-                day = bar_dates[asset]
-                df = ta_scan._load_with_bench(con, asset) if "rs_index" in sig_map else ta_scan._load(con, asset)
-                if df is None or df.empty or str(df.index[-1].date()) != day:
-                    continue
-                d = ta_signals.prepare(df.tail(TAIL))
-                has_vol = float((d["volume"] > 0).mean()) >= 0.9
-                for sig_name, h_pol_map in sig_map.items():
-                    s_obj = ta_signals.SIGNALS[sig_name]
-                    if s_obj.needs_volume and not has_vol:
-                        continue
-                    try:
-                        side = int(s_obj.fn(d).iloc[-1])
-                    except Exception:
-                        side = 0
-                    if side:
-                        for h, pol in sorted(h_pol_map.items()):
-                            journal_rows.append({"date": day, "asset": asset, "signal": sig_name,
-                                                 "side": side * pol, "horizon": h})
+
+        items = [(asset, bar_dates[asset], sig_map) for asset, sig_map in by_asset.items()]
+        tail_limit = int(TAIL) + 60
+        needed_benches = sorted({
+            benchmark_of(a)
+            for a, _d, sm in items
+            if "rs_index" in sm and benchmark_of(a)
+        })
+
+        n_cpu = os.cpu_count() or 4
+        workers = min(10, max(2, n_cpu - 2), len(items))
+        journal_rows = []
+        if workers > 1 and len(items) >= 24 and "PYTEST_CURRENT_TEST" not in os.environ:
+            chunks = [items[i::workers] for i in range(workers)]
+            tasks = [(DB_PATH, ch, tail_limit, needed_benches) for ch in chunks if ch]
+            with ProcessPoolExecutor(max_workers=len(tasks)) as pool:
+                for part in pool.map(_eval_ta_chunk, tasks):
+                    if part:
+                        journal_rows.extend(part)
+        else:
+            journal_rows = _eval_ta_chunk((DB_PATH, items, tail_limit, needed_benches))
+
         if journal_rows:
             performance_tracker.log_ta_events(journal_rows)
     except Exception as e:
@@ -439,17 +515,23 @@ def run_sessions_radar(names=None):
     from core import dashboard, session_timing
     from core import session_split as ss
 
-    print("  Scoring cross-sectional session models across all markets...")
+    dashboard.set_swr_enabled(False)
+
+    print("  Scoring cross-sectional session models across all markets...", flush=True)
+    t_s = time.time()
     today_df = ss.score_today()
     if today_df is None or today_df.empty:
-        print("  [error] No session scores produced.")
+        print("  [error] No session scores produced.", flush=True)
         return
+    print(f"  Session models scored ({len(today_df)} rows, {time.time() - t_s:.1f}s).", flush=True)
 
-    print("  Evaluating session timing policy...")
+    print("  Evaluating session timing policy...", flush=True)
+    t_s = time.time()
     session_timing.step(today_df)
 
     dashboard.cache_clear("session_split", "latest_signals", "radar_table")
     sessions_data = dashboard.session_split()
+    print(f"  Session timing & confluence ready ({time.time() - t_s:.1f}s).", flush=True)
     timing_assets = (sessions_data.get("timing") or {}).get("assets") or {}
 
     all_names = list(names) if names else list(FULL_ASSET_MAP.keys())
@@ -624,8 +706,13 @@ def run_sessions_radar(names=None):
             logger.debug("Pending session_v4 update failed: %s", e)
 
     if _do_log and bar_dates:
+        print("  Journaling proven TA signals...", flush=True)
+        t_s = time.time()
         _journal_proven_ta_sessions(bar_dates)
+        print(f"  TA signals journaled ({time.time() - t_s:.1f}s). Building recommendations...", flush=True)
+        t_s = time.time()
         _journal_recommendations(bar_dates)
+        print(f"  Recommendations journaled ({time.time() - t_s:.1f}s).", flush=True)
 
     counts = {"BUY": 0, "SELL": 0, "WAIT": 0}
     col_hdr = f"  {'Asset':<10}  {'Signal':<14}  {'Conf(q)':>7}  {'Price':>12}  Action"
