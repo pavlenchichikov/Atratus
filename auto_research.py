@@ -29,7 +29,7 @@ from datetime import datetime
 
 # .env holds this run's LLM settings (GTRADE_AR_LLM_TIMEOUT above all: a local
 # 26B model needs far longer than the 600s SDK default, and without this the
-# file was read by push_signals and ab_genomes but never by the agent that
+# file was read by ab_genomes but never by the agent that
 # actually calls the model - the configured timeout was silently ignored and
 # every call died at ten minutes). load_dotenv does not override variables that
 # are already set, so the launcher menu still wins over the file.

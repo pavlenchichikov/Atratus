@@ -1,0 +1,266 @@
+"""Unit tests for 1m/1s intraday feeds, microstructure models, and `/live` + `/intraday` WebUI."""
+
+from __future__ import annotations
+
+import live_intraday as li
+from core import live_trading as lt
+
+
+def test_binance_1s_and_book_parsers():
+    klines = [
+        [1797847150000, "100.0", "101.0", "99.5", "100.8", "10.0", 1797847150999, "1005.0", 14, "8.0", "804.0", "0"],
+        [1797847151000, "100.8", "101.5", "100.6", "101.2", "20.0", 1797847151999, "2020.0", 25, "15.0", "1515.0", "0"],
+    ]
+    bars = li.parse_binance_klines(klines)
+    assert len(bars) == 2
+    assert bars[0]["close"] == 100.8
+    assert bars[0]["buy_volume"] == 8.0
+    assert bars[1]["trades"] == 25
+
+    books = [{"symbol": "BTCUSDT", "bidPrice": "45000.0", "bidQty": "3.0", "askPrice": "45009.0", "askQty": "1.0"}]
+    q = li.parse_binance_book_tickers(books, {"BTCUSDT": "BTC"}, now_iso="2026-12-21T10:00:00Z")
+    assert len(q) == 1
+    assert q[0]["asset"] == "BTC"
+    assert q[0]["spread_bp"] == 2.0
+
+
+def test_moex_trades_to_1s_aggregates_ofi_and_snapshot():
+    payload = {
+        "trades": {
+            "columns": ["TRADENO", "TRADETIME", "SECID", "PRICE", "QUANTITY", "SYSTIME", "BUYSELL"],
+            "data": [
+                [3, "12:00:01", "SBER", 270.4, 50, "2026-12-21 12:00:01", "B"],
+                [2, "12:00:00", "SBER", 270.2, 30, "2026-12-21 12:00:00", "B"],
+                [1, "12:00:00", "SBER", 270.0, 10, "2026-12-21 12:00:00", "S"],
+            ],
+        }
+    }
+    bars_1s = li.parse_moex_trades_to_1s(payload)
+    assert len(bars_1s) == 2
+    assert bars_1s[0]["open"] == 270.0
+    assert bars_1s[0]["close"] == 270.2
+    assert bars_1s[0]["volume"] == 40.0
+    assert bars_1s[0]["buy_volume"] == 30.0
+    assert bars_1s[0]["trades"] == 2
+
+    snap = {
+        "marketdata": {
+            "columns": ["SECID", "LAST", "BID", "OFFER", "SPREAD", "UPDATETIME", "VOLTODAY", "NUMTRADES", "OPEN", "HIGH", "LOW", "WAPRICE"],
+            "data": [["SBER", 270.4, 270.3, 270.5, 0.2, "12:00:01", 100000, 500, 269.0, 271.0, 268.5, 269.8]],
+        }
+    }
+    qs = li.parse_moex_snapshot(snap, {"SBER": "SBER"}, today_msk="2026-12-21")
+    assert len(qs) == 1
+    assert qs[0]["last"] == 270.4
+    assert qs[0]["waprice"] == 269.8
+
+
+def test_yahoo_1m_parser_and_microstructure_decisions():
+    payload = {
+        "chart": {
+            "result": [
+                {
+                    "meta": {"regularMarketPrice": 199.2, "regularMarketTime": 1797847200},
+                    "timestamp": [1797846000 + 60 * i for i in range(20)],
+                    "indicators": {
+                        "quote": [
+                            {
+                                "open": [200.0 - 0.05 * i for i in range(20)],
+                                "high": [200.3 - 0.05 * i for i in range(20)],
+                                "low": [199.8 - 0.05 * i for i in range(20)],
+                                "close": [200.1 - 0.05 * i for i in range(20)],
+                                "volume": [1000.0 + 20 * i for i in range(20)],
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+    }
+    bars_1m, quote = li.parse_yahoo_1m(payload, "AAPL", "US")
+    assert len(bars_1m) == 20
+    assert quote is not None and quote["asset"] == "AAPL"
+
+    # Buying after an intraday pullback below VWAP with positive 1s buyer flow -> PULLBACK HIT
+    bars_1s = [{"ts": "2026-12-21T10:21:00Z", "open": 199.1, "high": 199.3, "low": 199.0, "close": 199.25, "volume": 100.0, "buy_volume": 85.0, "trades": 12}]
+    micro = lt.compute_microstructure(bars_1m, bars_1s, quote, side=1)
+    assert micro["vwap"] is not None
+    assert micro["vwap_z"] > 0.3
+    assert micro["ofi"] > 0.1
+    assert micro["feed_tf"] == "1s + 1m"
+
+    verdict, score, _reason = lt.decide_live_execution(
+        side=1,
+        base_1h_decision="WAIT PULLBACK",
+        live_wait_bp=5.0,
+        micro=micro,
+        entry_low=198.8,
+        entry_high=199.5,
+        stop=195.0,
+        target=206.0,
+    )
+    assert verdict == "PULLBACK HIT"
+    assert score >= 76.0
+
+    # Wide bid-ask spread triggers WAIT SPREAD guard
+    micro_wide = {**micro, "spread_bp": 65.0}
+    v_sp, _, _ = lt.decide_live_execution(1, "EXECUTE NOW", 0.0, micro_wide, 198.8, 199.5, 195.0, 206.0)
+    assert v_sp == "WAIT SPREAD"
+
+
+def test_live_storage_and_signal_reconciliation(tmp_path):
+    db = str(tmp_path / "intraday_test.db")
+    bars_1m = [
+        {"ts": "2026-12-21T10:00:00Z", "open": 100.0, "high": 100.5, "low": 99.8, "close": 100.0, "volume": 50.0, "buy_volume": 30.0, "trades": 5},
+        {"ts": "2026-12-21T10:16:00Z", "open": 100.2, "high": 101.2, "low": 100.1, "close": 101.0, "volume": 60.0, "buy_volume": 40.0, "trades": 7},
+        {"ts": "2026-12-21T11:05:00Z", "open": 101.0, "high": 102.5, "low": 100.9, "close": 102.0, "volume": 80.0, "buy_volume": 55.0, "trades": 9},
+    ]
+    st = li.store_live_batch(bars_1m_by_asset={"BTC": bars_1m}, db_path=db)
+    assert st["bars_1m"] == 3
+    loaded = li.load_bars("BTC", "1m", limit=10, db_path=db)
+    assert len(loaded) == 3 and loaded[-1]["close"] == 102.0
+
+    # Insert one historical live signal at 10:00:00Z and verify +15m and +60m reconciliation
+    with li.connect_intraday(db, ro=False) as con:
+        con.execute(
+            "INSERT INTO live_signals_log (bucket_ts, recorded_at, asset, market, side, verdict, exec_score, entry_price) "
+            "VALUES ('2026-12-21T10:00:00Z', '2026-12-21T10:00:00Z', 'BTC', 'CRYPTO', 1, 'EXECUTE NOW', 82.0, 100.0)"
+        )
+        con.commit()
+
+    rec = lt.reconcile_live_signals(intraday_db=db)
+    assert rec == 1
+    perf = lt.live_performance_summary(intraday_db=db)
+    assert perf["eval_15m"] == 1 and perf["hit_rate_15m"] == 100.0
+    assert perf["eval_60m"] == 1 and perf["mean_60m_bp"] == 200.0
+
+
+def test_webapp_live_and_intraday_endpoints(tmp_path, monkeypatch):
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+
+    import webapp
+    from core import dashboard, track_record
+
+    db = str(tmp_path / "market.db")
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE prediction_log ("
+        "date TEXT, asset TEXT, signal TEXT, probability REAL, "
+        "actual_next_ret REAL, correct INTEGER, cb_prob REAL, lstm_prob REAL)"
+    )
+    con.commit()
+    con.close()
+    monkeypatch.setattr(track_record, "DB_PATH", db)
+    dashboard.cache_clear()
+
+    client = TestClient(webapp.app)
+    r_live = client.get("/live")
+    assert r_live.status_code == 200
+    assert "Live Trading Monitor" in r_live.text
+
+    r_board = client.get("/api/live/board?refresh=0")
+    assert r_board.status_code == 200
+    body = r_board.json()
+    assert "counts" in body and "rows" in body
+
+    r_chart = client.get("/api/live/chart/BTC?tf=1m&refresh=0")
+    assert r_chart.status_code == 200
+    assert r_chart.json()["asset"] == "BTC"
+
+    r_intra = client.get("/intraday")
+    assert r_intra.status_code == 200
+    assert "Active Intraday Signals Now" in r_intra.text
+
+    r_orl = client.get("/api/live/online_rl")
+    assert r_orl.status_code == 200
+    assert "_GLOBAL" in r_orl.json()["policies"]
+
+    r_rec = client.post("/api/live/reconcile")
+    assert r_rec.status_code == 200
+    assert r_rec.json()["status"] == "ok"
+
+
+def test_online_rl_trust_region_cold_start_and_oos_gated_adoption(tmp_path):
+    from core import live_rl_online as lro
+
+    db = str(tmp_path / "online_rl_test.db")
+    li.ensure_live_schema(db)
+
+    # 1. Cold start (0 trades) -> strict ANCHOR identity, zero behavioral mutation
+    pols0 = lro.load_online_rl_policies(db)
+    g0 = pols0["_GLOBAL"]
+    assert g0["status"] == "ANCHOR"
+    assert g0["snell_thr_bp"] == 14.0
+    assert g0["w_vwap"] == 1.0 and g0["w_ofi"] == 1.0
+    assert lro.score_online_q_residual(g0, 1, 100.0, 101.0, 0.5, 5.0) == 0.0
+
+    # 2. Populate 16 verified transitions where buying below VWAP + positive OFI wins strongly,
+    #    while chasing above VWAP + negative OFI loses -> OOS gate promotes ADOPTED within Trust Region
+    with li.connect_intraday(db, ro=False) as con:
+        for i in range(16):
+            good = (i % 2 == 0)
+            epx = 99.2 if good else 101.2
+            vwap = 100.0
+            ofi = 0.65 if good else -0.55
+            wbp = 4.0 if good else 28.0
+            ret60 = 48.0 if good else -32.0
+            hit60 = 1 if good else 0
+            con.execute(
+                "INSERT INTO live_signals_log "
+                "(bucket_ts, recorded_at, asset, market, side, verdict, exec_score, "
+                "entry_price, vwap, ofi, wait_adv_bp, ret_60m_bp, hit_60m) "
+                "VALUES (?, ?, 'BTC', 'CRYPTO', 1, 'EXECUTE NOW', 75.0, ?, ?, ?, ?, ?, ?)",
+                (f"2026-12-21T10:{i:02d}:00Z", f"2026-12-21T10:{i:02d}:00Z", epx, vwap, ofi, wbp, ret60, hit60),
+            )
+        con.commit()
+
+    res = lro.update_online_rl_policies(db)
+    c_pol = res["markets"]["CRYPTO"]
+    assert c_pol["status"] == "ADOPTED"
+    assert 7.0 <= c_pol["snell_thr_bp"] <= 24.0
+    assert 0.70 <= c_pol["w_vwap"] <= 1.40
+    assert 0.70 <= c_pol["w_ofi"] <= 1.40
+
+    q_good = lro.score_online_q_residual(c_pol, 1, 99.2, 100.0, 0.65, 4.0)
+    q_bad = lro.score_online_q_residual(c_pol, 1, 101.2, 100.0, -0.55, 28.0)
+    assert -12.0 <= q_bad < q_good <= 12.0
+
+    # Negative online expectancy veto protects decide_live_execution from bad entry
+    micro_bad = {"price": 101.2, "vwap_z": -0.3, "ofi": -0.1, "spread_bp": 2.0, "rsi_14m": 55.0}
+    verdict, _, _ = lt.decide_live_execution(
+        side=1,
+        base_1h_decision="EXECUTE NOW",
+        live_wait_bp=5.0,
+        micro=micro_bad,
+        entry_low=100.0,
+        entry_high=101.5,
+        stop=97.0,
+        target=106.0,
+        online_policy=c_pol,
+        online_q_bp=q_bad,
+    )
+    if q_bad < -5.0:
+        assert verdict == "WAIT PULLBACK"
+
+
+def test_online_rl_circuit_breaker_on_drawdown(tmp_path):
+    from core import live_rl_online as lro
+
+    db = str(tmp_path / "cb_test.db")
+    li.ensure_live_schema(db)
+    with li.connect_intraday(db, ro=False) as con:
+        for i in range(8):
+            con.execute(
+                "INSERT INTO live_signals_log "
+                "(bucket_ts, recorded_at, asset, market, side, verdict, exec_score, "
+                "entry_price, vwap, ofi, wait_adv_bp, ret_15m_bp, hit_15m) "
+                "VALUES (?, ?, 'SBER', 'RUS', 1, 'EXECUTE NOW', 72.0, 270.0, 270.0, 0.1, 5.0, -25.0, 0)",
+                (f"2026-12-21T11:{i:02d}:00Z", f"2026-12-21T11:{i:02d}:00Z"),
+            )
+        con.commit()
+
+    res = lro.update_online_rl_policies(db)
+    rus_pol = res["markets"]["RUS"]
+    assert rus_pol["caution_score"] >= 2.0

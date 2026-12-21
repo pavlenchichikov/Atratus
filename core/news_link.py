@@ -117,7 +117,7 @@ def context_row(asset, bars, items):
     otherwise be matched against news from a day it never moved on.
 
     `bars` must be in ascending date order, which is how
-    push_signals.fetch_history_rows returns them.
+    History loaders return them.
     """
     if not bars:
         return None

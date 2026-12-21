@@ -117,7 +117,7 @@ def latest_signals(db_path=None, acc_last_n: int = ACC_LAST_N) -> list:
     `signal` is the DISPLAY value (the live-gated sig_shown when the gate
     suppressed the raw call); `signal_raw` keeps the model's own call and
     `gate_reason` says why they differ. Consumers that act on signals (webapp
-    radar, push_signals) read `signal` and inherit the gate for free."""
+    radar, dashboard) read `signal` and inherit the gate for free."""
     with _connect(db_path) as con:
         gated = "sig_shown" in _plog_cols(con)
         has_timing = "timing_action" in _plog_cols(con)

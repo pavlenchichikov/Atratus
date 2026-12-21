@@ -447,7 +447,7 @@ def test_a_connect_timeout_is_retried_and_blames_the_network(monkeypatch):
 def test_auto_research_reads_the_env_file_for_the_timeout(monkeypatch):
     """The configured timeout has to reach the process that calls the model.
 
-    It did not: .env carried GTRADE_AR_LLM_TIMEOUT=3600 but only push_signals and
+    It did not: .env carried GTRADE_AR_LLM_TIMEOUT=3600 but only ab_genomes and
     ab_genomes loaded the file, so the agent fell back to the 600s default and a
     26B model on CPU was killed at ten minutes every single call.
     """

@@ -1,31 +1,141 @@
 {% extends "base.html" %}
 {% block title %}Intraday - Atratus{% endblock %}
 {% block content %}
-<h1 class="fade">Intraday <span class="dim">patterns on 1-hour bars & hourly RL tracker</span></h1>
+<div style="display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+  <h1 class="fade">Intraday <span class="dim">active intraday signals, 1H RL journal &amp; hourly chart patterns</span></h1>
+  <a href="/live" class="fbtn" style="border-color:var(--buy,#4caf50); color:var(--buy,#4caf50); font-weight:700; text-decoration:none;">
+    &bull; Open Live 1m / 1s Monitor &rarr;
+  </a>
+</div>
 
-<section class="panel fade">
-  <div class="panel-head"><h2>Bars and proofs</h2><span class="dim mono">newest hourly bar {{ last_bar or 'none' }}{% if last_bar %} UTC{% endif %}</span></div>
-  <div class="ta-bar">
-    <button type="button" class="fbtn" id="topup-btn">Update hourly bars</button>
-    <span class="mono" id="topup-state"></span>
+<!-- 1. HERO SECTION: ACTIVE INTRADAY SIGNALS RIGHT NOW -->
+<section class="panel fade" id="active-intraday-panel">
+  <div class="panel-head" style="flex-wrap:wrap; gap:8px;">
+    <h2>1. Active Intraday Signals Now <span class="dim mono">Session Timing + 1H Snell RL + Sniper80 Levels</span></h2>
+    <span class="dim mono">updated {{ active_intraday.updated_at }} UTC &middot; newest 1H bar {{ last_bar or 'none' }}</span>
   </div>
-  <div class="ta-bar">
-    <button type="button" class="fbtn" id="reconcile-btn" style="border-color:var(--accent,#4caf50); font-weight:600;">Reconcile fact now</button>
-    <span class="mono" id="reconcile-state"></span>
+
+  <div class="statgrid">
+    <div class="stat">
+      <span class="stat-label">Execute Now</span>
+      <span class="stat-value mono t-buy">{{ active_intraday.counts.execute_now }}</span>
+      <span class="stat-sub mono">ready for immediate entry</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Wait Pullback</span>
+      <span class="stat-value mono">{{ active_intraday.counts.wait_pullback }}</span>
+      <span class="stat-sub mono">Snell expects better price</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Active Hold</span>
+      <span class="stat-value mono">{{ active_intraday.counts.hold }}</span>
+      <span class="stat-sub mono">open multi-hour / session setups</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Total Active Setups</span>
+      <span class="stat-value mono">{{ active_intraday.counts.total }}</span>
+      <span class="stat-sub mono">click "Live 1m/1s" for streaming chart</span>
+    </div>
   </div>
-  <div class="ta-bar">
-    <button type="button" class="fbtn" id="ta-scan-btn">Rescan hourly</button>
-    <span class="mono dim">{% if meta.scanned_at %}last hourly scan {{ meta.scanned_at }} UTC, {{ meta.assets }} assets{% if meta.bars_through %}, bars through {{ meta.bars_through }}{% endif %}{% else %}no hourly scan yet: nothing is marked proven until one has run{% endif %}</span>
-    <span class="mono" id="ta-scan-state"></span>
+
+  <div class="ta-bar" style="margin-top:14px;">
+    <div class="filters" id="active-intra-filters">
+      <button type="button" class="fbtn active" data-afilter="all">All Active</button>
+      <button type="button" class="fbtn" data-afilter="EXECUTE NOW">Execute Now</button>
+      <button type="button" class="fbtn" data-afilter="WAIT PULLBACK">Wait Pullback</button>
+      <button type="button" class="fbtn" data-afilter="HOLD POSITION">Active Hold</button>
+    </div>
+    <select id="active-intra-mkt" class="fbtn">
+      <option value="">All Markets</option>
+      <option value="RUS">RUS (MOEX)</option>
+      <option value="US">US Equities</option>
+      <option value="CRYPTO">CRYPTO</option>
+      <option value="COMMOD">COMMODITIES</option>
+      <option value="FOREX">FOREX</option>
+      <option value="EU">EU Equities</option>
+      <option value="ETFS">ETFs</option>
+      <option value="INDICES">INDICES</option>
+    </select>
+    <input type="search" id="active-intra-search" class="fbtn" placeholder="Search ticker..." size="14" autocomplete="off">
   </div>
-  <p class="help">Hourly bars do not update on their own: press "Update hourly bars" (or run [4H] in the menu)
-  before reading this tab. "Reconcile fact now" matches hourly model recommendations against actual closed 1H bars in <code>intraday.db</code>, evaluating hits, misses, and realized alpha.</p>
+
+  <div style="overflow-x:auto;">
+    <table class="grid mono" id="active-intraday-table" style="font-size:0.88em;">
+      <thead>
+        <tr>
+          <th>Asset</th>
+          <th>Market</th>
+          <th>Direction</th>
+          <th>What To Do Now</th>
+          <th>Current Price</th>
+          <th>Entry Zone</th>
+          <th>Stop-Loss</th>
+          <th>Take-Profit</th>
+          <th>Snell Wait</th>
+          <th>RL (DPG / IQL)</th>
+          <th>Live Terminal</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if active_intraday.rows %}
+          {% for s in active_intraday.rows %}
+          <tr data-averdict="{{ s.live_verdict }}" data-amkt="{{ s.market }}" data-aasset="{{ s.asset }}">
+            <td><a class="asset-link" href="/asset/{{ s.asset }}"><b>{{ s.asset }}</b></a></td>
+            <td class="dim">{{ s.market }}</td>
+            <td><span class="{{ 't-buy' if s.side > 0 else 't-sell' }}"><b>{{ s.side_label }}</b></span></td>
+            <td>
+              {% if s.live_verdict == 'EXECUTE NOW' %}
+                <span class="chip" style="color:var(--buy,#4caf50); border-color:var(--buy,#4caf50); font-weight:700;">EXECUTE NOW</span>
+              {% elif s.live_verdict == 'WAIT PULLBACK' %}
+                <span class="chip" style="color:#eab308; border-color:#eab308; font-weight:600;">WAIT PULLBACK</span>
+              {% else %}
+                <span class="chip dim">{{ s.live_verdict }}</span>
+              {% endif %}
+            </td>
+            <td><b>{{ "%.5g"|format(s.price) }}</b></td>
+            <td>{{ "%.5g"|format(s.entry_low) }}&ndash;{{ "%.5g"|format(s.entry_high) }}</td>
+            <td class="t-sell">{{ "%.5g"|format(s.stop) }}</td>
+            <td class="t-buy">{{ "%.5g"|format(s.target) }}</td>
+            <td class="{{ 't-buy' if s.wait_adv_bp <= 15 else 'dim' }}">{{ "%+.1f"|format(s.wait_adv_bp) }} bp</td>
+            <td class="dim" style="font-size:0.86em;">{{ s.dpg_action }} / {{ s.iql_action }}</td>
+            <td><a href="/live?asset={{ s.asset }}" class="fbtn" style="padding:2px 8px; font-size:0.82em; text-decoration:none;">Live 1m/1s &rarr;</a></td>
+          </tr>
+          {% endfor %}
+        {% else %}
+          <tr><td colspan="11" class="empty">No active intraday setups right now. Click "Update hourly bars" below to refresh data.</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+  <p class="help">
+    <b>Где смотреть сигналы:</b> таблица выше показывает <b>текущие живые внутридневные сигналы</b>: направление (<code>LONG</code> / <code>SHORT</code>), действие (<b>EXECUTE NOW</b> — входить по рынку/в зоне входа, <b>WAIT PULLBACK</b> — выставить лимит в зону входа и дождаться отката, <b>HOLD POSITION</b> — удерживать открытую позицию) и уровни <code>Entry / Stop / Target</code>. Нажмите <b>Live 1m/1s &rarr;</b> напротив любого актива, чтобы открыть потоковый поминутный и посекундный монитор с графиком <code>VWAP</code> и потоком ордеров <code>OFI</code>.
+  </p>
 </section>
 
-<!-- Hourly Model Recommendations & Fact Reconciliation Section -->
+<!-- DATA MAINTENANCE TOOLBAR -->
+<section class="panel fade">
+  <div class="panel-head"><h2>Data Refresh &amp; Hourly Controls</h2><span class="dim mono">newest hourly bar {{ last_bar or 'none' }}{% if last_bar %} UTC{% endif %}</span></div>
+  <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:center;">
+    <div class="ta-bar" style="margin:0;">
+      <button type="button" class="fbtn" id="topup-btn">Update hourly bars</button>
+      <span class="mono" id="topup-state"></span>
+    </div>
+    <div class="ta-bar" style="margin:0;">
+      <button type="button" class="fbtn" id="reconcile-btn" style="border-color:var(--accent,#4caf50); font-weight:600;">Reconcile fact now</button>
+      <span class="mono" id="reconcile-state"></span>
+    </div>
+    <div class="ta-bar" style="margin:0;">
+      <button type="button" class="fbtn" id="ta-scan-btn">Rescan hourly</button>
+      <span class="mono dim">{% if meta.scanned_at %}last hourly scan {{ meta.scanned_at }} UTC, {{ meta.assets }} assets{% if meta.bars_through %}, bars through {{ meta.bars_through }}{% endif %}{% else %}no hourly scan yet{% endif %}</span>
+      <span class="mono" id="ta-scan-state"></span>
+    </div>
+  </div>
+</section>
+
+<!-- 2. HISTORICAL HOURLY JOURNAL & FACT RECONCILIATION -->
 <section class="panel fade" id="hourly-tracker-panel">
   <div class="panel-head">
-    <h2>Hourly Recommendations & Fact Reconciliation <span class="dim mono">RL &middot; DPG &middot; IQL &middot; 1H Stopping</span></h2>
+    <h2>2. Hourly Recommendations History &amp; Fact Reconciliation <span class="dim mono">RL &middot; DPG &middot; IQL &middot; 1H Stopping</span></h2>
     <span class="dim mono" id="hourly-eval-badge">{{ hourly_summary.evaluated }} evaluated &middot; {{ hourly_summary.pending }} pending next bar</span>
   </div>
 
@@ -52,7 +162,6 @@
     </div>
   </div>
 
-  <!-- Productivity Breakdown -->
   {% if hourly_summary.by_model or hourly_summary.by_cat %}
   <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin: 16px 0;">
     {% if hourly_summary.by_model %}
@@ -97,9 +206,8 @@
   </div>
   {% endif %}
 
-  <!-- Filterable Interactive Table -->
   <div class="panel-head" style="margin-top:20px; border-top:1px solid var(--border); padding-top:14px;">
-    <h2>Hourly Signal Journal & Fact Reconciliation</h2>
+    <h2>Hourly Signal Journal &amp; Fact Reconciliation</h2>
     <span class="dim mono">click an asset to open its card</span>
   </div>
 
@@ -179,11 +287,11 @@
       </tbody>
     </table>
   </div>
-  <p class="help">Every hour after the close of each 1-hour bar (via <code>intraday_fetch.py --top-up</code> or the scheduler), Atratus logs live predictions across all RL and ensemble models and reconciles previous calls against actual subsequent 1H price action. A <b>HIT</b> is recorded when the directional move is realized or when a <code>WAIT PULLBACK</code> signal correctly anticipates an intraday retracement before entry. <b>PnL (bp)</b> represents the realized directional return in basis points (1 bp = 0.01%).</p>
 </section>
 
+<!-- 3. HOURLY CHART PATTERNS (TA FOUND NOW) -->
 <section class="panel fade">
-  <div class="panel-head"><h2>Found now</h2><span class="dim mono" id="ta-found-note"></span></div>
+  <div class="panel-head"><h2>3. Hourly Chart Patterns (Found now)</h2><span class="dim mono" id="ta-found-note"></span></div>
   <div class="ta-bar">
     <span class="dim">breakout within the last</span>
     <div class="filters">{% for n in (1, 8, 24) %}<button type="button" class="fbtn{% if n == 8 %} active{% endif %}" data-found-days="{{ n }}">{{ n }} h</button>{% endfor %}</div>
@@ -199,14 +307,6 @@
     <div class="panel-head"><h2 id="found-preview-title"></h2><span class="dim mono">click a row to draw its pattern; the asset link opens its card</span></div>
     <div class="ta-wrap"><div id="found-preview-chart" class="ta-chart"></div><div id="found-preview-list" class="ta-found-list"></div></div>
   </div>
-  <p class="help">Every chart, candle and bar pattern that broke out in the last hourly bars (bars, not clock
-  hours: a market that is closed adds none). Proven = across all assets (or the asset's class) its trades beat
-  random entries at the same hour of day on bars of the same direction and size, in both halves of history. The
-  edge is in HOURLY ATR per trade, several times smaller in price than a daily pattern's. A candle marked
-  (reversed) is the signal taken against the textbook reading, tested as a signal of its own. The entry is the
-  breakout bar's level, known only when that hour has closed. The asset link opens its hourly chart with the
-  pattern drawn. Trend systems and hour-of-day effects were measured on hourly bars and do not pay; they are
-  not shown.</p>
 </section>
 
 <script src="/static/echarts.min.js"></script>
@@ -214,8 +314,40 @@
 <script src="/static/js/ta_found.js"></script>
 
 <script>
-// Hourly Reconciliation and Interactive Filtering Logic
 (function() {
+  // Active Intraday Signals Top Table Filtering
+  const aBtns = document.querySelectorAll('#active-intra-filters button');
+  const aMkt = document.getElementById('active-intra-mkt');
+  const aSearch = document.getElementById('active-intra-search');
+  const aRows = document.querySelectorAll('#active-intraday-table tbody tr[data-aasset]');
+  let aVerdict = 'all';
+
+  function filterActiveRows() {
+    const m = (aMkt ? aMkt.value : '').toUpperCase();
+    const q = (aSearch ? aSearch.value.trim() : '').toUpperCase();
+    aRows.forEach(tr => {
+      const v = (tr.getAttribute('data-averdict') || '');
+      const mk = (tr.getAttribute('data-amkt') || '').toUpperCase();
+      const as = (tr.getAttribute('data-aasset') || '').toUpperCase();
+      const okV = (aVerdict === 'all') || (v === aVerdict);
+      const okM = (!m) || (mk === m);
+      const okQ = (!q) || as.includes(q);
+      tr.style.display = (okV && okM && okQ) ? '' : 'none';
+    });
+  }
+
+  aBtns.forEach(b => {
+    b.addEventListener('click', function() {
+      aBtns.forEach(x => x.classList.remove('active'));
+      this.classList.add('active');
+      aVerdict = this.getAttribute('data-afilter') || 'all';
+      filterActiveRows();
+    });
+  });
+  if (aMkt) aMkt.addEventListener('change', filterActiveRows);
+  if (aSearch) aSearch.addEventListener('input', filterActiveRows);
+
+  // Hourly Reconciliation and History Filtering
   const reconcileBtn = document.getElementById('reconcile-btn');
   const reconcileState = document.getElementById('reconcile-state');
 
@@ -238,11 +370,10 @@
     });
   }
 
-  // Interactive Table Filtering
   const filterBtns = document.querySelectorAll('#hourly-outcome-filters button');
   const catFilter = document.getElementById('hourly-cat-filter');
   const searchInput = document.getElementById('hourly-asset-search');
-  const rows = document.querySelectorAll('#hourly-recs-table tbody tr');
+  const rows = document.querySelectorAll('#hourly-recs-table tbody tr[data-asset]');
 
   let activeOutcome = 'all';
 
@@ -255,15 +386,10 @@
       const cat = (tr.getAttribute('data-cat') || '').toUpperCase();
       const asset = (tr.getAttribute('data-asset') || '').toUpperCase();
 
-      let matchOutcome = (activeOutcome === 'all') || (outcome === activeOutcome);
-      let matchCat = !activeCat || (cat === activeCat);
-      let matchSearch = !query || asset.includes(query);
-
-      if (matchOutcome && matchCat && matchSearch) {
-        tr.style.display = '';
-      } else {
-        tr.style.display = 'none';
-      }
+      const matchOutcome = (activeOutcome === 'all') || (outcome === activeOutcome);
+      const matchCat = !activeCat || (cat === activeCat);
+      const matchSearch = !query || asset.includes(query);
+      tr.style.display = (matchOutcome && matchCat && matchSearch) ? '' : 'none';
     });
   }
 

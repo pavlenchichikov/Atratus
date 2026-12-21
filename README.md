@@ -186,13 +186,12 @@ On macOS, open **`Atratus-macOS.dmg`** from [GitHub Releases](https://github.com
 | `python backtest.py` | Out-of-sample portfolio & per-asset evaluation (PnL, Sharpe, Brier, alpha) |
 | `python db_check.py` / `python model_health.py` | Read-only SQLite integrity audit and model coverage diagnostics |
 | `python alert_bot.py` / `python scheduler.py` | Hourly Telegram signal bot and background pipeline scheduler |
-| `python push_signals.py` | Publishes latest snapshots to Supabase for web and Android clients |
 
 ---
 
 ## Configuration
 
-- `.env` — local secrets (Telegram bot token/chat ID, optional `SOCKS5_PROXY`, Supabase credentials; see `.env.example`, never committed).
+- `.env` — local secrets (Telegram bot token/chat ID, optional `SOCKS5_PROXY`; see `.env.example`, never committed).
 - `config.py` — asset universe (`FULL_ASSET_MAP`, `ASSET_TYPES`, `SECTOR_MAP`), data sources, and base thresholds.
 - `timing_policy_session.json` — active 8-market session timing policy rules and thresholds.
 - `models/session_split/research_config.json` — causal filter and threshold configuration for Session Split.
@@ -232,14 +231,12 @@ correlation_alert.py    Cross-asset correlation matrix, stress index, and shift 
 guru_report.py          Fundamental value scoring (Lynch, Buffett, Graham, Munger)
 guru_tracker.py         60-day Guru Council track record & calibration
 alert_bot.py            Hourly Telegram signal notifications
-push_signals.py         Supabase snapshot publisher (web + Android APK)
 scheduler.py            Background data/predict/health scheduler
 run_gtrade.bat          Windows interactive pipeline launcher
 core/                   Shared quantitative library (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, hourly_tracker, dashboard, ...)
 templates/              Jinja2 templates for the FastAPI web UI
 launcher/               Windows desktop (AtratusHub.exe) & CLI (AtratusCli.exe) launcher sources
 installer/              Windows (Inno Setup 6) & macOS (.dmg / Atratus.app) installers and Python bootstrap
-supabase/               SQL schema for mobile/web sync
 tests/                  Pytest unit and integration test suite
 ```
 

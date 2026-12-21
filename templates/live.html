@@ -1,0 +1,633 @@
+{% extends "base.html" %}
+{% block title %}Live Monitor (1m/1s) - Atratus{% endblock %}
+{% block content %}
+<div style="display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+  <h1 class="fade" style="margin-bottom:4px;">Live Trading Monitor <span class="dim">1m &amp; 1s streams &middot; Sub-Hourly Snell &middot; VWAP &amp; OFI</span></h1>
+  <div class="mono" style="display:flex; align-items:center; gap:10px; font-size:0.86em;">
+    <span id="live-pulse-dot" style="display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--buy,#4caf50); box-shadow:0 0 8px var(--buy,#4caf50);"></span>
+    <span id="live-updated-label" class="dim">UTC {{ board.updated_at }}</span>
+  </div>
+</div>
+
+<!-- Top KPI Summary Cards -->
+<section class="panel fade" style="padding-bottom:14px;">
+  <div class="statgrid">
+    <div class="stat">
+      <span class="stat-label">Execute Now / Pullback Hit</span>
+      <span class="stat-value mono t-buy" id="live-kpi-exec">{{ board.counts.execute_now + board.counts.pullback_hit }}</span>
+      <span class="stat-sub mono" id="live-kpi-exec-sub">{{ board.counts.execute_now }} immediate &middot; {{ board.counts.pullback_hit }} pullback ready</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Wait Pullback / Spread</span>
+      <span class="stat-value mono" id="live-kpi-wait">{{ board.counts.wait_pullback }}</span>
+      <span class="stat-sub mono">awaiting better intraday fill</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Hold / Level Alerts</span>
+      <span class="stat-value mono" id="live-kpi-hold">{{ board.counts.hold }} / <span class="{{ 't-buy' if board.counts.alerts else 'dim' }}">{{ board.counts.alerts }}</span></span>
+      <span class="stat-sub mono">active holds &middot; TP/SL proximity</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Live Forward Journal</span>
+      <span class="stat-value mono {{ 't-buy' if board.perf.hit_rate_15m >= 55 else '' }}" id="live-kpi-perf">
+        {% if board.perf.eval_15m > 0 %}{{ board.perf.hit_rate_15m }}%{% else %}LIVE{% endif %}
+      </span>
+      <span class="stat-sub mono" id="live-kpi-perf-sub">{{ board.perf.total }} logged &middot; 15m {{ "%+.1f"|format(board.perf.mean_15m_bp) }} bp</span>
+    </div>
+  </div>
+
+  <!-- Control Toolbar -->
+  <div class="ta-bar" style="margin-top:14px; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+    <div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px;">
+      <div class="filters" id="live-verdict-filters">
+        <button type="button" class="fbtn active" data-vfilter="all">All Active</button>
+        <button type="button" class="fbtn" data-vfilter="enter">Enter Now</button>
+        <button type="button" class="fbtn" data-vfilter="wait">Wait Pullback</button>
+        <button type="button" class="fbtn" data-vfilter="alerts">TP / SL Alerts</button>
+      </div>
+      <select id="live-market-select" class="fbtn">
+        <option value="ALL">All Markets</option>
+        <option value="CRYPTO">CRYPTO (Binance 1s + 1m + L1)</option>
+        <option value="RUS">RUS (MOEX 1s Ticks + 1m + L1)</option>
+        <option value="US">US Equities (1m + Pre/Post)</option>
+        <option value="ETFS">ETFs (1m + Pre/Post)</option>
+        <option value="FOREX">FOREX (1m)</option>
+        <option value="COMMOD">COMMODITIES (1m)</option>
+        <option value="EU">EU Equities (1m)</option>
+        <option value="INDICES">INDICES (1m)</option>
+      </select>
+      <input type="search" id="live-search" class="fbtn" placeholder="Filter ticker..." size="13" autocomplete="off">
+    </div>
+
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+      <span class="dim mono" style="font-size:0.84em;">Auto-stream:</span>
+      <select id="live-interval-select" class="fbtn mono">
+        <option value="3000">3 sec</option>
+        <option value="5000" selected>5 sec</option>
+        <option value="15000">15 sec</option>
+        <option value="0">Paused</option>
+      </select>
+      <button type="button" class="fbtn" id="live-refresh-btn" style="border-color:var(--buy,#4caf50); font-weight:600;">Refresh Stream Now</button>
+      <a href="/intraday" class="fbtn" style="text-decoration:none;">1H Intraday Log</a>
+    </div>
+  </div>
+</section>
+
+<!-- Live Candlestick (1s / 1m) + VWAP + Sniper80 Levels Chart Terminal -->
+<section class="panel fade" id="live-chart-panel">
+  <div class="panel-head" style="flex-wrap:wrap; gap:10px;">
+    <div>
+      <h2 id="live-chart-title" style="display:inline-block; margin-right:10px;">Live Terminal Chart</h2>
+      <span class="dim mono" id="live-chart-meta">click any asset below to inspect 1s / 1m bars, VWAP &amp; execution zones</span>
+    </div>
+    <div style="display:flex; align-items:center; gap:8px;">
+      <div class="filters" id="live-tf-btns">
+        <button type="button" class="fbtn" data-tf="1s">1s (Ticks)</button>
+        <button type="button" class="fbtn active" data-tf="1m">1m (Minutes)</button>
+      </div>
+      <a id="live-open-card" href="#" class="fbtn mono" style="text-decoration:none; font-size:0.85em;">Asset Card &rarr;</a>
+    </div>
+  </div>
+  <div id="live-echarts" style="width:100%; height:330px;"></div>
+</section>
+
+<!-- Live Execution Signals Table -->
+<section class="panel fade">
+  <div class="panel-head">
+    <h2>Real-Time Intraday Signals &amp; Microstructure Execution</h2>
+    <span class="dim mono" id="live-row-count">{{ board.rows|length }} active streams</span>
+  </div>
+
+  <div style="overflow-x:auto;">
+    <table class="grid mono" id="live-board-table" style="font-size:0.88em;">
+      <thead>
+        <tr>
+          <th>Asset</th>
+          <th>Mkt</th>
+          <th>Side</th>
+          <th>Live Action</th>
+          <th>Score</th>
+          <th>Last Price</th>
+          <th>Bid / Ask (Spr)</th>
+          <th>VWAP (&Delta;z)</th>
+          <th>OFI (Flow)</th>
+          <th>Snell Wait</th>
+          <th>Entry Zone</th>
+          <th>Stop / Target (R:R)</th>
+          <th>5m / Sess</th>
+          <th>Feed</th>
+        </tr>
+      </thead>
+      <tbody id="live-board-tbody">
+        {% for r in board.rows %}
+        <tr class="live-row" data-asset="{{ r.asset }}" data-market="{{ r.market }}" data-verdict="{{ r.live_verdict }}" style="cursor:pointer;">
+          <td><b style="color:var(--fg,#fff);">{{ r.asset }}</b></td>
+          <td class="dim">{{ r.market }}</td>
+          <td><span class="{{ 't-buy' if r.side > 0 else 't-sell' }}"><b>{{ r.side_label }}</b></span></td>
+          <td>
+            {% if r.live_verdict in ('EXECUTE NOW', 'PULLBACK HIT') %}
+              <span class="chip" style="color:var(--buy,#4caf50); border-color:var(--buy,#4caf50); font-weight:700;" title="{{ r.reason }}">{{ r.live_verdict }}</span>
+            {% elif r.live_verdict in ('STOP BREACHED', 'WAIT SPREAD') %}
+              <span class="chip" style="color:var(--sell,#f44336); border-color:var(--sell,#f44336);" title="{{ r.reason }}">{{ r.live_verdict }}</span>
+            {% elif r.live_verdict == 'TAKE PROFIT NEAR' %}
+              <span class="chip" style="color:#eab308; border-color:#eab308; font-weight:700;" title="{{ r.reason }}">{{ r.live_verdict }}</span>
+            {% else %}
+              <span class="chip dim" title="{{ r.reason }}">{{ r.live_verdict }}</span>
+            {% endif %}
+          </td>
+          <td>{{ "%.0f"|format(r.exec_score) }}</td>
+          <td class="live-px" data-px="{{ r.price }}"><b>{{ "%.5g"|format(r.price) }}</b></td>
+          <td class="dim" style="font-size:0.86em;">
+            {% if r.bid and r.ask %}{{ "%.5g"|format(r.bid) }}/{{ "%.5g"|format(r.ask) }} ({{ "%.1f"|format(r.spread_bp) }}bp){% else %}-{% endif %}
+          </td>
+          <td>
+            {% if r.vwap %}{{ "%.5g"|format(r.vwap) }} <span class="{{ 't-buy' if r.vwap_z >= 0 else 't-sell' }}">({{ "%+.1f"|format(r.vwap_z) }}z)</span>{% else %}<span class="dim">-</span>{% endif %}
+          </td>
+          <td class="{{ 't-buy' if (r.side * r.ofi) > 0.08 else 't-sell' if (r.side * r.ofi) < -0.08 else 'dim' }}">
+            {{ "%+.2f"|format(r.ofi) }}
+          </td>
+          <td class="{{ 't-buy' if r.wait_adv_bp <= 12 else 'dim' }}">{{ "%+.1f"|format(r.wait_adv_bp) }} bp</td>
+          <td style="font-size:0.88em;">{{ "%.5g"|format(r.entry_low) }}&ndash;{{ "%.5g"|format(r.entry_high) }}</td>
+          <td style="font-size:0.88em;">
+            <span class="t-sell">{{ "%.5g"|format(r.stop) }}</span> / <span class="t-buy">{{ "%.5g"|format(r.target) }}</span>
+            {% if r.rr %}<span class="dim">({{ "%.1f"|format(r.rr) }}R)</span>{% endif %}
+          </td>
+          <td style="font-size:0.86em;">
+            <span class="{{ 't-buy' if r.ret_5m_bp > 0 else 't-sell' if r.ret_5m_bp < 0 else 'dim' }}">{{ "%+.0f"|format(r.ret_5m_bp) }}</span> /
+            <span class="{{ 't-buy' if r.ret_session_bp > 0 else 't-sell' if r.ret_session_bp < 0 else 'dim' }}">{{ "%+.0f"|format(r.ret_session_bp) }}bp</span>
+          </td>
+          <td class="dim" style="font-size:0.84em;">{{ r.feed_tf }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <p class="help" style="margin-top:12px;">
+    <b>Как работает Live-монитор:</b> направление сделки задаётся калиброванными моделями <code>Session Split v4</code>, <code>Session Timing</code> и <code>Universal RL</code>, а момент входа внутри часа рассчитывается адаптированной на <code>1m / 1s</code> бары моделью оптимальной остановки Снелла (<code>Snell Wait bp</code>), отклонением от внутридневной <code>VWAP</code>, реальным потоком ордеров <code>OFI</code> и слоем <b>Trust-Region Online RL</b> (безопасное онлайн-дообучение по сверенным исходам <code>+15m / +60m</code> с OOS-шлюзом без риска сломать базовые чекпоинты).
+  </p>
+</section>
+
+<!-- Online RL Trust-Region Learner & Live Fact Reconciliation (+15m / +60m) -->
+{% set glob_rl = (board.online_rl.get('_GLOBAL') if board.online_rl else None) %}
+<section class="panel fade" id="live-online-rl-panel">
+  <div class="panel-head" style="flex-wrap:wrap; gap:10px;">
+    <div>
+      <h2 style="display:inline-block; margin-right:10px;">Online RL Adaptation &amp; Live Fact Reconciliation (+15m / +60m)</h2>
+      <span class="chip mono {{ 't-buy' if glob_rl and glob_rl.status == 'ADOPTED' else 'dim' }}" id="online-rl-badge">
+        {% if glob_rl %}{{ glob_rl.status }} &middot; {{ glob_rl.n_eval }} verified &middot; Snell Thr {{ glob_rl.snell_thr_bp }} bp{% else %}ANCHOR{% endif %}
+      </span>
+    </div>
+    <div style="display:flex; align-items:center; gap:8px;">
+      <button type="button" class="fbtn" id="live-reconcile-btn" style="border-color:var(--buy,#4caf50); font-weight:600;">Reconcile &amp; Step Online RL Now</button>
+      <span class="mono dim" id="live-reconcile-state" style="font-size:0.85em;"></span>
+    </div>
+  </div>
+
+  <!-- Per-Market Trust-Region RL Policy State -->
+  <div style="overflow-x:auto; margin-bottom:16px;">
+    <table class="grid mono" id="online-rl-table" style="font-size:0.85em;">
+      <thead>
+        <tr>
+          <th>Scope</th>
+          <th>OOS Gate</th>
+          <th>Verified</th>
+          <th>Hit Rate</th>
+          <th>Mean Net PnL</th>
+          <th>OOS Lift</th>
+          <th>Adapted Snell Thr</th>
+          <th>VWAP Weight</th>
+          <th>OFI Weight</th>
+          <th>Caution Guard</th>
+        </tr>
+      </thead>
+      <tbody id="online-rl-tbody">
+        {% if board.online_rl %}
+          {% for mk, pol in board.online_rl.items() %}
+          <tr>
+            <td><b>{{ 'GLOBAL POOL' if mk == '_GLOBAL' else mk }}</b></td>
+            <td>
+              {% if pol.status == 'ADOPTED' %}
+                <span class="chip" style="color:var(--buy,#4caf50); border-color:var(--buy,#4caf50); font-weight:700;">ADOPTED</span>
+              {% else %}
+                <span class="chip dim">ANCHOR</span>
+              {% endif %}
+            </td>
+            <td>{{ pol.n_eval }}</td>
+            <td class="{{ 't-buy' if pol.hit_rate_pct >= 55 else ('t-sell' if pol.n_eval >= 6 and pol.hit_rate_pct < 45 else '') }}">{{ "%.1f"|format(pol.hit_rate_pct) }}%</td>
+            <td class="{{ 't-buy' if pol.mean_net_bp > 0 else ('t-sell' if pol.mean_net_bp < 0 else 'dim') }}">{{ "%+.1f"|format(pol.mean_net_bp) }} bp</td>
+            <td class="{{ 't-buy' if pol.oos_lift_bp > 0 else 'dim' }}">{{ "%+.1f"|format(pol.oos_lift_bp) }} bp</td>
+            <td>{{ "%.1f"|format(pol.snell_thr_bp) }} bp</td>
+            <td>&times;{{ "%.2f"|format(pol.w_vwap) }}</td>
+            <td>&times;{{ "%.2f"|format(pol.w_ofi) }}</td>
+            <td class="{{ 't-sell' if pol.caution_score > 0 else 'dim' }}">+{{ "%.1f"|format(pol.caution_score) }}</td>
+          </tr>
+          {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Live Journal Fact-Reconciliation Table -->
+  <div class="ta-bar" style="margin-top:8px;">
+    <div class="filters" id="live-journal-filters">
+      <button type="button" class="fbtn active" data-jfilter="all">All Logged</button>
+      <button type="button" class="fbtn" data-jfilter="hits">Hits</button>
+      <button type="button" class="fbtn" data-jfilter="misses">Misses</button>
+      <button type="button" class="fbtn" data-jfilter="pending">Pending (+15m/+60m)</button>
+    </div>
+  </div>
+
+  <div style="overflow-x:auto;">
+    <table class="grid mono" id="live-journal-table" style="font-size:0.86em;">
+      <thead>
+        <tr>
+          <th>Recorded (UTC)</th>
+          <th>Asset</th>
+          <th>Mkt</th>
+          <th>Side</th>
+          <th>Verdict</th>
+          <th>Entry Price</th>
+          <th>+15m Price</th>
+          <th>+15m PnL</th>
+          <th>+60m Price</th>
+          <th>+60m PnL</th>
+          <th>Outcome</th>
+        </tr>
+      </thead>
+      <tbody id="live-journal-tbody">
+        {% if board.journal %}
+          {% for j in board.journal %}
+          <tr data-joutcome="{{ j.outcome }}">
+            <td class="dim">{{ j.recorded_at }}</td>
+            <td><a class="asset-link" href="/asset/{{ j.asset }}"><b>{{ j.asset }}</b></a></td>
+            <td class="dim">{{ j.market }}</td>
+            <td><span class="{{ 't-buy' if j.side > 0 else 't-sell' }}"><b>{{ j.side_label }}</b></span></td>
+            <td>{{ j.verdict }}</td>
+            <td>{{ "%.5g"|format(j.entry_price) }}</td>
+            <td>{% if j.price_15m %}{{ "%.5g"|format(j.price_15m) }}{% else %}<span class="dim">-</span>{% endif %}</td>
+            <td class="{{ 't-buy' if j.ret_15m_bp and j.ret_15m_bp > 0 else ('t-sell' if j.ret_15m_bp and j.ret_15m_bp < 0 else 'dim') }}">
+              {% if j.ret_15m_bp is not none %}{{ "%+.1f"|format(j.ret_15m_bp) }} bp{% else %}-{% endif %}
+            </td>
+            <td>{% if j.price_60m %}{{ "%.5g"|format(j.price_60m) }}{% else %}<span class="dim">-</span>{% endif %}</td>
+            <td class="{{ 't-buy' if j.ret_60m_bp and j.ret_60m_bp > 0 else ('t-sell' if j.ret_60m_bp and j.ret_60m_bp < 0 else 'dim') }}">
+              {% if j.ret_60m_bp is not none %}{{ "%+.1f"|format(j.ret_60m_bp) }} bp{% else %}-{% endif %}
+            </td>
+            <td>
+              {% if j.outcome == 'hits' %}
+                <span class="chip" style="color:var(--buy,#4caf50); border-color:var(--buy,#4caf50); font-weight:700;">[HIT]</span>
+              {% elif j.outcome == 'misses' %}
+                <span class="chip" style="color:var(--sell,#f44336); border-color:var(--sell,#f44336); font-weight:700;">[MISS]</span>
+              {% else %}
+                <span class="chip dim">[PENDING]</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        {% else %}
+          <tr><td colspan="11" class="empty">Live signals are logged automatically as active EXECUTE NOW / PULLBACK HIT entries fire.</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<style>
+  @keyframes flashUp { 0% { background: rgba(34,197,94,0.32); } 100% { background: transparent; } }
+  @keyframes flashDn { 0% { background: rgba(239,68,68,0.32); } 100% { background: transparent; } }
+  tr.flash-up td { animation: flashUp 0.9s ease-out; }
+  tr.flash-dn td { animation: flashDn 0.9s ease-out; }
+  tr.live-selected td { background: rgba(56, 189, 248, 0.11) !important; }
+</style>
+
+<script src="/static/echarts.min.js"></script>
+<script>
+(function() {
+  const initialAsset = new URLSearchParams(window.location.search).get('asset') ||
+    (document.querySelector('#live-board-tbody tr.live-row') ? document.querySelector('#live-board-tbody tr.live-row').getAttribute('data-asset') : 'BTC');
+
+  let selectedAsset = initialAsset;
+  let selectedTf = '1m';
+  let activeVFilter = 'all';
+  let prevPrices = {};
+  let timerId = null;
+  let busy = false;
+
+  const chartDom = document.getElementById('live-echarts');
+  const chart = (window.echarts && chartDom) ? window.echarts.init(chartDom) : null;
+  window.addEventListener('resize', function() { if (chart) chart.resize(); });
+
+  document.querySelectorAll('#live-board-tbody tr.live-row').forEach(tr => {
+    const a = tr.getAttribute('data-asset');
+    const pxEl = tr.querySelector('.live-px');
+    if (a && pxEl) prevPrices[a] = parseFloat(pxEl.getAttribute('data-px') || '0');
+  });
+
+  function fmtNum(v) {
+    if (v === null || v === undefined || isNaN(v)) return '-';
+    const n = Number(v);
+    if (Math.abs(n) >= 100) return n.toFixed(2);
+    if (Math.abs(n) >= 1) return n.toPrecision(5);
+    return n.toPrecision(4);
+  }
+
+  function verdictChip(v, reason) {
+    const esc = (s) => String(s || '').replace(/"/g, '&quot;');
+    if (v === 'EXECUTE NOW' || v === 'PULLBACK HIT') {
+      return `<span class="chip" style="color:var(--buy,#4caf50); border-color:var(--buy,#4caf50); font-weight:700;" title="${esc(reason)}">${v}</span>`;
+    }
+    if (v === 'STOP BREACHED' || v === 'WAIT SPREAD') {
+      return `<span class="chip" style="color:var(--sell,#f44336); border-color:var(--sell,#f44336);" title="${esc(reason)}">${v}</span>`;
+    }
+    if (v === 'TAKE PROFIT NEAR') {
+      return `<span class="chip" style="color:#eab308; border-color:#eab308; font-weight:700;" title="${esc(reason)}">${v}</span>`;
+    }
+    return `<span class="chip dim" title="${esc(reason)}">${v}</span>`;
+  }
+
+  function applyRowFilters() {
+    const q = (document.getElementById('live-search').value || '').trim().toUpperCase();
+    const mkt = (document.getElementById('live-market-select').value || 'ALL').toUpperCase();
+    let shown = 0;
+    document.querySelectorAll('#live-board-tbody tr.live-row').forEach(tr => {
+      const a = (tr.getAttribute('data-asset') || '').toUpperCase();
+      const m = (tr.getAttribute('data-market') || '').toUpperCase();
+      const v = (tr.getAttribute('data-verdict') || '').toUpperCase();
+      let okV = true;
+      if (activeVFilter === 'enter') okV = (v === 'EXECUTE NOW' || v === 'PULLBACK HIT');
+      else if (activeVFilter === 'wait') okV = (v === 'WAIT PULLBACK' || v === 'WAIT SPREAD');
+      else if (activeVFilter === 'alerts') okV = (v === 'TAKE PROFIT NEAR' || v === 'STOP BREACHED');
+      const okM = (mkt === 'ALL' || m === mkt);
+      const okQ = (!q || a.includes(q));
+      const vis = okV && okM && okQ;
+      tr.style.display = vis ? '' : 'none';
+      if (vis) shown++;
+      tr.classList.toggle('live-selected', a === selectedAsset);
+    });
+    const rc = document.getElementById('live-row-count');
+    if (rc) rc.textContent = shown + ' active streams';
+  }
+
+  function bindRowClicks() {
+    document.querySelectorAll('#live-board-tbody tr.live-row').forEach(tr => {
+      tr.addEventListener('click', function() {
+        selectedAsset = this.getAttribute('data-asset');
+        applyRowFilters();
+        loadLiveChart(selectedAsset, selectedTf, true);
+      });
+    });
+  }
+
+  async function loadLiveChart(asset, tf, refresh) {
+    if (!asset || !chart) return;
+    const titleEl = document.getElementById('live-chart-title');
+    const metaEl = document.getElementById('live-chart-meta');
+    const cardLink = document.getElementById('live-open-card');
+    if (cardLink) cardLink.href = '/asset/' + encodeURIComponent(asset);
+    try {
+      const resp = await fetch(`/api/live/chart/${encodeURIComponent(asset)}?tf=${encodeURIComponent(tf)}&refresh=${refresh ? 1 : 0}`);
+      if (!resp.ok) return;
+      const d = await resp.json();
+      // Sync TF buttons if fallback 1s -> 1m happened
+      document.querySelectorAll('#live-tf-btns button').forEach(b => {
+        b.classList.toggle('active', b.getAttribute('data-tf') === d.timeframe);
+      });
+      if (titleEl) titleEl.textContent = `${d.asset} (${d.market} · ${d.timeframe})`;
+      const mc = d.micro || {};
+      if (metaEl) {
+        metaEl.textContent = `Last: ${fmtNum(mc.price)} | VWAP: ${fmtNum(mc.vwap)} (${(mc.vwap_z >= 0 ? '+' : '') + (mc.vwap_z || 0)}z) | OFI: ${(mc.ofi >= 0 ? '+' : '') + (mc.ofi || 0)} | RSI-14m: ${mc.rsi_14m || 50} | Spread: ${mc.spread_bp || 0} bp`;
+      }
+      const bars = d.bars || [];
+      if (!bars.length) return;
+      const xData = bars.map(b => b.ts.slice(11, 19));
+      const ohlc = bars.map(b => [b.open, b.close, b.low, b.high]);
+      const lv = d.levels || {};
+      const markLines = [];
+      if (lv.stop) markLines.push({ yAxis: lv.stop, name: 'STOP', lineStyle: { color: '#ef4444', type: 'dashed', width: 1.4 } });
+      if (lv.target) markLines.push({ yAxis: lv.target, name: 'TARGET', lineStyle: { color: '#22c55e', type: 'dashed', width: 1.4 } });
+      if (lv.entry_low) markLines.push({ yAxis: lv.entry_low, name: 'ENTRY LO', lineStyle: { color: '#38bdf8', type: 'dotted', width: 1.1 } });
+      if (lv.entry_high) markLines.push({ yAxis: lv.entry_high, name: 'ENTRY HI', lineStyle: { color: '#38bdf8', type: 'dotted', width: 1.1 } });
+
+      chart.setOption({
+        animation: false,
+        backgroundColor: 'transparent',
+        tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+        grid: { left: 58, right: 56, top: 20, bottom: 32 },
+        xAxis: { type: 'category', data: xData, axisLabel: { color: '#94a3b8', fontSize: 11 } },
+        yAxis: { scale: true, splitLine: { lineStyle: { color: 'rgba(148,163,184,0.12)' } }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
+        series: [
+          {
+            name: d.timeframe,
+            type: 'candlestick',
+            data: ohlc,
+            itemStyle: { color: '#22c55e', color0: '#ef4444', borderColor: '#22c55e', borderColor0: '#ef4444' },
+            markLine: markLines.length ? { symbol: 'none', data: markLines, label: { color: '#e2e8f0', fontSize: 10 } } : undefined
+          },
+          {
+            name: 'VWAP',
+            type: 'line',
+            data: d.vwap || [],
+            smooth: true,
+            showSymbol: false,
+            lineStyle: { color: '#eab308', width: 1.6, type: 'dashed' }
+          }
+        ]
+      }, true);
+    } catch (e) {}
+  }
+
+  async function refreshBoard() {
+    if (busy) return;
+    busy = true;
+    const dot = document.getElementById('live-pulse-dot');
+    if (dot) dot.style.opacity = '0.35';
+    try {
+      const mkt = document.getElementById('live-market-select').value || 'ALL';
+      const resp = await fetch(`/api/live/board?market=${encodeURIComponent(mkt)}&refresh=1`);
+      if (!resp.ok) return;
+      const b = await resp.json();
+      document.getElementById('live-updated-label').textContent = 'UTC ' + (b.updated_at || '');
+      document.getElementById('live-kpi-exec').textContent = (b.counts.execute_now + b.counts.pullback_hit);
+      document.getElementById('live-kpi-exec-sub').textContent = `${b.counts.execute_now} immediate · ${b.counts.pullback_hit} pullback ready`;
+      document.getElementById('live-kpi-wait').textContent = b.counts.wait_pullback;
+      document.getElementById('live-kpi-hold').innerHTML = `${b.counts.hold} / <span>${b.counts.alerts}</span>`;
+
+      const tbody = document.getElementById('live-board-tbody');
+      const html = (b.rows || []).map(r => {
+        const oldPx = prevPrices[r.asset];
+        const flashCls = (oldPx && r.price > oldPx) ? 'flash-up' : ((oldPx && r.price < oldPx) ? 'flash-dn' : '');
+        prevPrices[r.asset] = r.price;
+        const sideCls = r.side > 0 ? 't-buy' : 't-sell';
+        const ba = (r.bid && r.ask) ? `${fmtNum(r.bid)}/${fmtNum(r.ask)} (${Number(r.spread_bp || 0).toFixed(1)}bp)` : '-';
+        const vw = r.vwap ? `${fmtNum(r.vwap)} <span class="${r.vwap_z >= 0 ? 't-buy' : 't-sell'}">(${r.vwap_z >= 0 ? '+' : ''}${Number(r.vwap_z).toFixed(1)}z)</span>` : '<span class="dim">-</span>';
+        const ofiCls = (r.side * r.ofi) > 0.08 ? 't-buy' : ((r.side * r.ofi) < -0.08 ? 't-sell' : 'dim');
+        const rrTxt = r.rr ? ` <span class="dim">(${Number(r.rr).toFixed(1)}R)</span>` : '';
+        return `<tr class="live-row ${flashCls}" data-asset="${r.asset}" data-market="${r.market}" data-verdict="${r.live_verdict}" style="cursor:pointer;">
+          <td><b style="color:var(--fg,#fff);">${r.asset}</b></td>
+          <td class="dim">${r.market}</td>
+          <td><span class="${sideCls}"><b>${r.side_label}</b></span></td>
+          <td>${verdictChip(r.live_verdict, r.reason)}</td>
+          <td>${Math.round(r.exec_score || 0)}</td>
+          <td class="live-px" data-px="${r.price}"><b>${fmtNum(r.price)}</b></td>
+          <td class="dim" style="font-size:0.86em;">${ba}</td>
+          <td>${vw}</td>
+          <td class="${ofiCls}">${(r.ofi >= 0 ? '+' : '') + Number(r.ofi || 0).toFixed(2)}</td>
+          <td class="${r.wait_adv_bp <= 12 ? 't-buy' : 'dim'}">${(r.wait_adv_bp >= 0 ? '+' : '') + Number(r.wait_adv_bp || 0).toFixed(1)} bp</td>
+          <td style="font-size:0.88em;">${fmtNum(r.entry_low)}&ndash;${fmtNum(r.entry_high)}</td>
+          <td style="font-size:0.88em;"><span class="t-sell">${fmtNum(r.stop)}</span> / <span class="t-buy">${fmtNum(r.target)}</span>${rrTxt}</td>
+          <td style="font-size:0.86em;"><span class="${r.ret_5m_bp > 0 ? 't-buy' : (r.ret_5m_bp < 0 ? 't-sell' : 'dim')}">${(r.ret_5m_bp >= 0 ? '+' : '') + Math.round(r.ret_5m_bp || 0)}</span> / <span class="${r.ret_session_bp > 0 ? 't-buy' : (r.ret_session_bp < 0 ? 't-sell' : 'dim')}">${(r.ret_session_bp >= 0 ? '+' : '') + Math.round(r.ret_session_bp || 0)}bp</span></td>
+          <td class="dim" style="font-size:0.84em;">${r.feed_tf || '1m'}</td>
+        </tr>`;
+      }).join('');
+      tbody.innerHTML = html;
+      bindRowClicks();
+      applyRowFilters();
+      renderJournalAndPolicies(b);
+      if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
+    } catch (e) {
+    } finally {
+      if (dot) dot.style.opacity = '1';
+      busy = false;
+    }
+  }
+
+  let activeJFilter = 'all';
+  function applyJournalFilters() {
+    document.querySelectorAll('#live-journal-tbody tr[data-joutcome]').forEach(tr => {
+      const o = tr.getAttribute('data-joutcome');
+      tr.style.display = (activeJFilter === 'all' || o === activeJFilter) ? '' : 'none';
+    });
+  }
+
+  function renderJournalAndPolicies(b) {
+    if (b.perf) {
+      const pfEl = document.getElementById('live-kpi-perf');
+      const pfSub = document.getElementById('live-kpi-perf-sub');
+      if (pfEl) pfEl.textContent = b.perf.eval_15m > 0 ? (b.perf.hit_rate_15m + '%') : 'LIVE';
+      if (pfSub) pfSub.textContent = `${b.perf.total} logged · 15m ${(b.perf.mean_15m_bp >= 0 ? '+' : '') + Number(b.perf.mean_15m_bp || 0).toFixed(1)} bp`;
+    }
+    if (b.online_rl) {
+      const g = b.online_rl._GLOBAL;
+      const badge = document.getElementById('online-rl-badge');
+      if (badge && g) badge.textContent = `${g.status} · ${g.n_eval} verified · Snell Thr ${g.snell_thr_bp} bp`;
+      const rtbody = document.getElementById('online-rl-tbody');
+      if (rtbody) {
+        rtbody.innerHTML = Object.keys(b.online_rl).map(mk => {
+          const p = b.online_rl[mk];
+          const stChip = p.status === 'ADOPTED'
+            ? '<span class="chip" style="color:var(--buy,#4caf50); border-color:var(--buy,#4caf50); font-weight:700;">ADOPTED</span>'
+            : '<span class="chip dim">ANCHOR</span>';
+          return `<tr>
+            <td><b>${mk === '_GLOBAL' ? 'GLOBAL POOL' : mk}</b></td>
+            <td>${stChip}</td>
+            <td>${p.n_eval}</td>
+            <td>${Number(p.hit_rate_pct || 0).toFixed(1)}%</td>
+            <td class="${p.mean_net_bp > 0 ? 't-buy' : (p.mean_net_bp < 0 ? 't-sell' : 'dim')}">${(p.mean_net_bp >= 0 ? '+' : '') + Number(p.mean_net_bp || 0).toFixed(1)} bp</td>
+            <td class="${p.oos_lift_bp > 0 ? 't-buy' : 'dim'}">${(p.oos_lift_bp >= 0 ? '+' : '') + Number(p.oos_lift_bp || 0).toFixed(1)} bp</td>
+            <td>${Number(p.snell_thr_bp || 14).toFixed(1)} bp</td>
+            <td>&times;${Number(p.w_vwap || 1).toFixed(2)}</td>
+            <td>&times;${Number(p.w_ofi || 1).toFixed(2)}</td>
+            <td class="${p.caution_score > 0 ? 't-sell' : 'dim'}">+${Number(p.caution_score || 0).toFixed(1)}</td>
+          </tr>`;
+        }).join('');
+      }
+    }
+    if (b.journal && b.journal.length) {
+      const jtbody = document.getElementById('live-journal-tbody');
+      if (jtbody) {
+        jtbody.innerHTML = b.journal.map(j => {
+          const outChip = j.outcome === 'hits'
+            ? '<span class="chip" style="color:var(--buy,#4caf50); border-color:var(--buy,#4caf50); font-weight:700;">[HIT]</span>'
+            : (j.outcome === 'misses'
+              ? '<span class="chip" style="color:var(--sell,#f44336); border-color:var(--sell,#f44336); font-weight:700;">[MISS]</span>'
+              : '<span class="chip dim">[PENDING]</span>');
+          const r15 = (j.ret_15m_bp !== null && j.ret_15m_bp !== undefined) ? `${j.ret_15m_bp >= 0 ? '+' : ''}${Number(j.ret_15m_bp).toFixed(1)} bp` : '-';
+          const r60 = (j.ret_60m_bp !== null && j.ret_60m_bp !== undefined) ? `${j.ret_60m_bp >= 0 ? '+' : ''}${Number(j.ret_60m_bp).toFixed(1)} bp` : '-';
+          return `<tr data-joutcome="${j.outcome}">
+            <td class="dim">${j.recorded_at}</td>
+            <td><a class="asset-link" href="/asset/${j.asset}"><b>${j.asset}</b></a></td>
+            <td class="dim">${j.market}</td>
+            <td><span class="${j.side > 0 ? 't-buy' : 't-sell'}"><b>${j.side_label}</b></span></td>
+            <td>${j.verdict}</td>
+            <td>${fmtNum(j.entry_price)}</td>
+            <td>${j.price_15m ? fmtNum(j.price_15m) : '<span class="dim">-</span>'}</td>
+            <td class="${j.ret_15m_bp > 0 ? 't-buy' : (j.ret_15m_bp < 0 ? 't-sell' : 'dim')}">${r15}</td>
+            <td>${j.price_60m ? fmtNum(j.price_60m) : '<span class="dim">-</span>'}</td>
+            <td class="${j.ret_60m_bp > 0 ? 't-buy' : (j.ret_60m_bp < 0 ? 't-sell' : 'dim')}">${r60}</td>
+            <td>${outChip}</td>
+          </tr>`;
+        }).join('');
+        applyJournalFilters();
+      }
+    }
+  }
+
+  document.querySelectorAll('#live-journal-filters button').forEach(btn => {
+    btn.addEventListener('click', function() {
+      document.querySelectorAll('#live-journal-filters button').forEach(b => b.classList.remove('active'));
+      this.classList.add('active');
+      activeJFilter = this.getAttribute('data-jfilter') || 'all';
+      applyJournalFilters();
+    });
+  });
+
+  const recBtn = document.getElementById('live-reconcile-btn');
+  if (recBtn) {
+    recBtn.addEventListener('click', async function() {
+      const stEl = document.getElementById('live-reconcile-state');
+      recBtn.disabled = true;
+      if (stEl) stEl.textContent = 'Reconciling & stepping Online RL...';
+      try {
+        const resp = await fetch('/api/live/reconcile', { method: 'POST' });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (stEl) stEl.textContent = `Reconciled: ${data.reconciled || 0}`;
+          renderJournalAndPolicies({
+            perf: data.perf,
+            online_rl: data.online_rl ? { _GLOBAL: data.online_rl.global, ...(data.online_rl.markets || {}) } : null,
+            journal: data.journal
+          });
+        }
+      } catch (e) {
+      } finally {
+        recBtn.disabled = false;
+      }
+    });
+  }
+
+  function scheduleStream() {
+    if (timerId) clearInterval(timerId);
+    const ms = parseInt(document.getElementById('live-interval-select').value || '5000', 10);
+    if (ms > 0) timerId = setInterval(refreshBoard, ms);
+  }
+
+  document.querySelectorAll('#live-verdict-filters button').forEach(btn => {
+    btn.addEventListener('click', function() {
+      document.querySelectorAll('#live-verdict-filters button').forEach(b => b.classList.remove('active'));
+      this.classList.add('active');
+      activeVFilter = this.getAttribute('data-vfilter') || 'all';
+      applyRowFilters();
+    });
+  });
+
+  document.querySelectorAll('#live-tf-btns button').forEach(btn => {
+    btn.addEventListener('click', function() {
+      document.querySelectorAll('#live-tf-btns button').forEach(b => b.classList.remove('active'));
+      this.classList.add('active');
+      selectedTf = this.getAttribute('data-tf') || '1m';
+      if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, true);
+    });
+  });
+
+  document.getElementById('live-market-select').addEventListener('change', refreshBoard);
+  document.getElementById('live-search').addEventListener('input', applyRowFilters);
+  document.getElementById('live-interval-select').addEventListener('change', scheduleStream);
+  document.getElementById('live-refresh-btn').addEventListener('click', refreshBoard);
+
+  bindRowClicks();
+  applyRowFilters();
+  if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, true);
+  scheduleStream();
+})();
+</script>
+{% endblock %}

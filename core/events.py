@@ -218,7 +218,7 @@ def upcoming(events, today, horizon_days=HORIZON_DAYS):
 
 
 def event_rows(earnings_by_asset, macro_events):
-    """Supabase rows for both sources, each with a deterministic id."""
+    """Normalized event rows for both sources, each with a deterministic id."""
     rows = []
     for asset, info in sorted(earnings_by_asset.items()):
         name = "Earnings"

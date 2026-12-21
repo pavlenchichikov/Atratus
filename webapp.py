@@ -1723,6 +1723,7 @@ def api_intraday_reconcile():
 @app.get("/intraday", response_class=HTMLResponse)
 def intraday_page(request: Request):
     import intraday_fetch
+    from core import live_trading
     from core.ta import hourly
     meta = hourly.meta()
     try:
@@ -1738,13 +1739,87 @@ def intraday_page(request: Request):
         levels_map = dashboard.levels_by_asset(db_path=track_record.DB_PATH) or {}
     except Exception:
         levels_map = {}
+    try:
+        active_intraday = live_trading.build_active_intraday_signals(db_path=track_record.DB_PATH, limit=120)
+    except Exception:
+        active_intraday = {"counts": {"execute_now": 0, "wait_pullback": 0, "hold": 0, "total": 0}, "rows": [], "updated_at": ""}
     return templates.TemplateResponse(request, "intraday.html", {
         "meta": meta,
         "last_bar": fmt(last),
         "hourly_summary": hourly_summary,
         "hourly_rows": hourly_rows,
         "levels_map": levels_map,
+        "active_intraday": active_intraday,
     })
+
+
+@app.get("/live", response_class=HTMLResponse)
+def live_monitor_page(request: Request, market: str = "ALL"):
+    from core import live_trading
+    in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
+    board = live_trading.build_live_board(
+        market=None if market.upper() == "ALL" else market.upper(),
+        limit=28,
+        refresh_feeds=not in_pytest,
+        db_path=track_record.DB_PATH,
+    )
+    return templates.TemplateResponse(request, "live.html", {"board": board})
+
+
+@app.get("/api/live/board")
+def api_live_board(market: str = "ALL", refresh: int = 1, limit: int = 28):
+    from core import live_trading
+    in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
+    return live_trading.build_live_board(
+        market=None if market.upper() == "ALL" else market.upper(),
+        limit=max(1, min(80, int(limit))),
+        refresh_feeds=(bool(refresh) and not in_pytest),
+        db_path=track_record.DB_PATH,
+    )
+
+
+@app.get("/api/live/chart/{asset}")
+def api_live_chart(asset: str, tf: str = "1m", refresh: int = 1):
+    asset = asset.upper()
+    if asset not in FULL_ASSET_MAP:
+        raise HTTPException(404, f"Unknown asset: {asset}")
+    from core import live_trading
+    in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
+    tf_clean = "1s" if tf == "1s" else "1m"
+    return live_trading.asset_live_chart_payload(
+        asset=asset,
+        timeframe=tf_clean,
+        refresh=(bool(refresh) and not in_pytest),
+        db_path=track_record.DB_PATH,
+    )
+
+
+@app.post("/api/live/reconcile")
+def api_live_reconcile():
+    from core import live_rl_online, live_trading
+    target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
+    rec = live_trading.reconcile_live_signals(intraday_db=target_intra)
+    rl_res = live_rl_online.update_online_rl_policies(intraday_db=target_intra)
+    with live_trading._CACHE_LOCK:
+        live_trading._LIVE_BOARD_CACHE["ts"] = 0.0
+    return {
+        "status": "ok",
+        "reconciled": rec,
+        "perf": live_trading.live_performance_summary(intraday_db=target_intra),
+        "online_rl": rl_res,
+        "journal": live_rl_online.latest_live_signals_journal(limit=60, intraday_db=target_intra),
+    }
+
+
+@app.get("/api/live/online_rl")
+def api_live_online_rl():
+    from core import live_rl_online, live_trading
+    target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
+    return {
+        "policies": live_rl_online.load_online_rl_policies(intraday_db=target_intra),
+        "perf": live_trading.live_performance_summary(intraday_db=target_intra),
+        "journal": live_rl_online.latest_live_signals_journal(limit=60, intraday_db=target_intra),
+    }
 
 
 @app.get("/asset/{name}", response_class=HTMLResponse)

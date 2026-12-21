@@ -108,10 +108,10 @@ namespace Atratus.Launcher
     {
         private static readonly HashSet<string> ConfigurableIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "3", "RL",
+            "3", "RL", "LIVE",
             "HY", "VR", "SS", "PF", "W5",
             "ANR", "ANA", "ANI", "ANM", "ANH", "ANS",
-            "SRS", "SRSL", "TA",
+            "TA",
             "TP", "TB", "TL", "SZ", "DR", "PS", "TR",
             "F"
         };
@@ -423,55 +423,33 @@ namespace Atratus.Launcher
                 };
                 opts.Add(algo);
             }
-            else if (id == "SRS" || id == "SRSL")
+            else if (id == "LIVE")
             {
-                CommandOption mkt = new CommandOption("market", "Market", "Рынок", OptionKind.Choice, "ALL");
+                CommandOption act = new CommandOption("mode", "Live Mode", "Режим Live-монитора", OptionKind.Choice, "monitor");
+                act.Choices = new List<OptionChoice>
+                {
+                    new OptionChoice("monitor", "Continuous Live Monitor (--monitor)", "Живой монитор в реальном времени (--monitor)"),
+                    new OptionChoice("once", "Single Live Snapshot (--once)", "Разовый снимок активных сигналов (--once)"),
+                    new OptionChoice("topup", "Top-up 1m / 1s Bars into intraday.db (--top-up)", "Дозагрузка 1m / 1s баров в intraday.db (--top-up)"),
+                    new OptionChoice("reconcile", "Reconcile & Update Online RL (--learn)", "Сверка исходов и дообучение Online-RL (--learn)")
+                };
+                opts.Add(act);
+
+                CommandOption mkt = new CommandOption("market", "Market Filter", "Фильтр рынка", OptionKind.Choice, "ALL");
                 mkt.Choices = new List<OptionChoice>
                 {
-                    new OptionChoice("ALL", "ALL markets", "Все рынки (ALL)"),
-                    new OptionChoice("RUS", "RUS (MOEX)", "Россия (RUS)"),
-                    new OptionChoice("US", "US equities", "США (US)"),
-                    new OptionChoice("EU", "EU equities", "Европа (EU)"),
-                    new OptionChoice("CRYPTO", "CRYPTO", "Криптовалюты (CRYPTO)"),
-                    new OptionChoice("COMMOD", "COMMODITIES", "Сырьё (COMMOD)"),
-                    new OptionChoice("FOREX", "FOREX", "Валюты (FOREX)")
+                    new OptionChoice("ALL", "ALL active signals", "Все активные сигналы (ALL)"),
+                    new OptionChoice("CRYPTO", "CRYPTO (Binance 1s + 1m + book)", "Криптовалюты (Binance 1s + 1m)"),
+                    new OptionChoice("RUS", "RUS (MOEX live ticks + 1m)", "Россия (MOEX живые тики + 1m)"),
+                    new OptionChoice("US", "US equities & ETFs (1m + pre/post)", "США и ETF (1m + пре/постмаркет)"),
+                    new OptionChoice("FOREX", "FOREX (1m)", "Валюты (FOREX 1m)"),
+                    new OptionChoice("COMMOD", "COMMODITIES (1m)", "Сырьё (COMMOD 1m)"),
+                    new OptionChoice("EU", "EU equities (1m)", "Европа (EU 1m)")
                 };
                 opts.Add(mkt);
 
-                CommandOption target = new CommandOption("target", "Session Target", "Целевая сессия", OptionKind.Choice, "");
-                target.Choices = new List<OptionChoice>
-                {
-                    new OptionChoice("", "All targets", "Все сессии"),
-                    new OptionChoice("overnight", "overnight", "overnight (гэп)"),
-                    new OptionChoice("day", "day", "day (дневная)"),
-                    new OptionChoice("intraday", "intraday", "intraday (внутридневная)")
-                };
-                opts.Add(target);
-
-                CommandOption prop = new CommandOption("proposer", "Hypothesis Proposer", "Генератор гипотез", OptionKind.Choice, id == "SRSL" ? "llm" : "auto");
-                prop.Choices = new List<OptionChoice>
-                {
-                    new OptionChoice("auto", "auto (evolutionary + grid)", "auto (эволюционный + сетка)"),
-                    new OptionChoice("llm", "llm (LLM hypothesis search)", "llm (LLM-поиск гипотез)"),
-                    new OptionChoice("hybrid", "hybrid (auto + LLM)", "hybrid (авто + LLM)")
-                };
-                opts.Add(prop);
-
-                CommandOption prov = new CommandOption("provider", "LLM Provider (for llm/hybrid)", "Провайдер LLM (для llm/hybrid)", OptionKind.Choice, "");
-                prov.Choices = ProviderChoices(true, false);
-                prov.VisibleWhenKey = "proposer";
-                prov.VisibleWhenValues = new string[] { "llm", "hybrid" };
-                opts.Add(prov);
-
-                CommandOption model = new CommandOption("model", "Model ID", "Модель (ID)", OptionKind.ModelPicker, "");
-                model.ProviderOptionKey = "provider";
-                model.VisibleWhenKey = "provider";
-                model.VisibleWhenValues = new string[] { "ollama", "ollama-cloud", "claude-code", "anthropic", "openai" };
-                opts.Add(model);
-
-                opts.Add(new CommandOption("trials", "Trials (blank = default)", "Количество итераций (пусто = авто)", OptionKind.Text, ""));
-                opts.Add(new CommandOption("gpu", "Use GPU (--gpu)", "Использовать GPU (--gpu)", OptionKind.Bool, "true"));
-                opts.Add(new CommandOption("with_nets", "Include Neural Nets (--with-nets)", "Включить нейросети (--with-nets)", OptionKind.Bool, "true"));
+                opts.Add(new CommandOption("interval", "Refresh Seconds (--interval)", "Период обновления, сек (--interval)", OptionKind.Text, "5"));
+                opts.Add(new CommandOption("limit", "Max Watched Assets (--limit)", "Макс. число активов в потоке (--limit)", OptionKind.Text, "30"));
             }
             else if (id == "TA")
             {
@@ -512,7 +490,9 @@ namespace Atratus.Launcher
             }
             else if (id == "W5")
             {
-                opts.Add(new CommandOption("assets", "Assets (space-separated)", "Активы (через пробел)", OptionKind.Text, "BTC ETH NVDA SBER",
+                opts.Add(new CommandOption("top", "Top-N Signals (--top, blank if custom assets)", "Топ-N сигналов (--top, пусто для своего списка)", OptionKind.Text, "5",
+                    "e.g. 5 or 10 (leave blank to use custom assets below)", "напр. 5 или 10 (оставьте пустым для списка тикеров ниже)"));
+                opts.Add(new CommandOption("assets", "Custom Assets (space-separated, optional)", "Свой список активов (через пробел, опц.)", OptionKind.Text, "",
                     "e.g. BTC ETH NVDA SBER", "напр. BTC ETH NVDA SBER"));
                 opts.Add(new CommandOption("days", "Trading Days (--days)", "Торговых дней (--days)", OptionKind.Text, "90"));
                 opts.Add(new CommandOption("capital", "Capital USD (--capital)", "Капитал USD (--capital)", OptionKind.Text, "10000"));
@@ -767,27 +747,21 @@ namespace Atratus.Launcher
                     spec.Env = "torch_gpu";
                 }
             }
-            else if (id == "SRS" || id == "SRSL")
+            else if (id == "LIVE")
             {
-                StringBuilder sb = new StringBuilder("session_research.py search");
+                string mode = Val(values, "mode", "monitor");
+                StringBuilder sb = new StringBuilder("live_intraday.py");
+                if (mode == "once") sb.Append(" --once");
+                else if (mode == "topup") sb.Append(" --top-up");
+                else if (mode == "reconcile") sb.Append(" --learn");
+                else sb.Append(" --monitor");
+
                 string mkt = Val(values, "market", "ALL");
-                if (!string.IsNullOrEmpty(mkt)) sb.Append(" --market ").Append(mkt);
-                string target = Val(values, "target");
-                if (!string.IsNullOrEmpty(target)) sb.Append(" --target ").Append(target);
-                string prop = Val(values, "proposer", id == "SRSL" ? "llm" : "auto");
-                if (!string.IsNullOrEmpty(prop)) sb.Append(" --proposer ").Append(prop);
-                string trials = Val(values, "trials");
-                if (!string.IsNullOrEmpty(trials)) sb.Append(" --trials ").Append(trials);
-                bool useGpu = IsTrue(values, "gpu");
-                if (useGpu) sb.Append(" --gpu");
-                if (IsTrue(values, "with_nets")) sb.Append(" --with-nets");
-                spec.Env = useGpu ? "torch_gpu" : "base";
-                string prov = Val(values, "provider");
-                if (!string.IsNullOrEmpty(prov))
-                {
-                    string model = Val(values, "model");
-                    spec.EnvVars["GTRADE_AR_LLM"] = string.IsNullOrEmpty(model) ? prov : (prov + ":" + model);
-                }
+                if (!string.IsNullOrEmpty(mkt) && mkt != "ALL") sb.Append(" --market ").Append(mkt);
+                string iv = Val(values, "interval", "5");
+                if (!string.IsNullOrEmpty(iv) && mode == "monitor") sb.Append(" --interval ").Append(iv);
+                string lim = Val(values, "limit", "30");
+                if (!string.IsNullOrEmpty(lim)) sb.Append(" --limit ").Append(lim);
                 spec.Arguments = sb.ToString();
             }
             else if (id == "TA")
@@ -822,7 +796,9 @@ namespace Atratus.Launcher
             {
                 StringBuilder sb = new StringBuilder("whatif_simulator.py");
                 string assets = Val(values, "assets");
+                string top = Val(values, "top", "5");
                 if (!string.IsNullOrEmpty(assets)) sb.Append(" ").Append(assets);
+                else if (!string.IsNullOrEmpty(top)) sb.Append(" --top ").Append(top);
                 string days = Val(values, "days", "90");
                 if (!string.IsNullOrEmpty(days)) sb.Append(" --days ").Append(days);
                 string cap = Val(values, "capital", "10000");

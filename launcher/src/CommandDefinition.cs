@@ -98,6 +98,12 @@ namespace Atratus.Launcher
                     "Дозагрузка 1-часовых свечей в intraday.db для расчета внутридневных вероятностей достижения целевых уровней",
                     "intraday_fetch.py --top-up", "DATA", false, "base"),
 
+                new CommandItem("daily", "Daily Operations", "Главные операции", "LIVE",
+                    "Live Intraday Monitor (1m / 1s)", "Живой Live-монитор (1m / 1s)",
+                    "Stream 1-minute & 1-second bars (Binance, MOEX, Yahoo) with real-time execution signals",
+                    "Поток поминутных и посекундных баров (Binance, MOEX, Yahoo) с живыми сигналами входа и стопами",
+                    "live_intraday.py --monitor", "LIVE", false, "base"),
+
                 new CommandItem("daily", "Daily Operations", "Главные операции", "HREC",
                     "Hourly Reconcile & Accuracy", "Сверка почасовых рекомендаций",
                     "Reconcile past 1H recommendations against realized market bars and compute hit rates",
@@ -111,7 +117,7 @@ namespace Atratus.Launcher
                     "Запуск обучения трех моделей подкрепления: Shreve-Soner DPG, Double-IQL и оптимальной остановки Snell",
                     "train_rl.py", "GPU", false, "torch_gpu"),
 
-                new CommandItem("rl", "Universal RL", "Universal RL", "RLS",
+                new CommandItem("rl", "RL & Training", "RL и Обучение", "RLS",
                     "RL Checkpoints & Status", "Статус и чекпоинты RL",
                     "Inspect RL checkpoints freshness, model weights and out-of-sample evaluation metrics",
                     "Проверка актуальности чекпоинтов RL, свежести моделей и валидационных метрик Out-Of-Sample",
@@ -147,12 +153,6 @@ namespace Atratus.Launcher
                     "Simulate compounding equity curve from following system trade signals",
                     "Моделирование сложного процента и роста депозита при следовании сигналам системы",
                     "equity_curve.py", "SIM", false, "base"),
-
-                new CommandItem("signals", "Signals & Backtest", "Сигналы и Бэктест", "SG",
-                    "Publish Signals to Site", "Публикация сигналов на сайт",
-                    "Push latest signals snapshot to Supabase database for public web landing presentation",
-                    "Отправка свежего среза сигналов в базу данных Supabase для отображения на лендинге",
-                    "push_signals.py", "CLOUD", false, "base"),
 
                 new CommandItem("signals", "Signals & Backtest", "Сигналы и Бэктест", "CONF",
                     "High-Conviction Confluence", "Фильтр слияния (Confluence 65-75%+)",
@@ -197,35 +197,11 @@ namespace Atratus.Launcher
                     "Учет симулированных сделок, расчет открытых позиций и фиксация бумажной прибыли",
                     "paper_trading.py", "DEMO", false, "base"),
 
-                new CommandItem("analytics", "Market Analytics", "Аналитика и Рынки", "W1",
-                    "What-If Sim (Top-5, 90d)", "Симулятор What-If (Top-5, 90d)",
-                    "Backtest top-5 highest-confidence signals over 90 trading days with equal weighting",
-                    "Симуляция портфеля из топ-5 сильнейших сигналов за 90 дней с равными долями",
-                    "whatif_simulator.py --top 5 --days 90 --strategy equal", "SIM", false, "base"),
-
-                new CommandItem("analytics", "Market Analytics", "Аналитика и Рынки", "W2",
-                    "What-If Sim (Top-10, 90d)", "Симулятор What-If (Top-10, 90d)",
-                    "Backtest diversified top-10 signal basket over 90 trading days with equal weighting",
-                    "Симуляция диверсифицированного портфеля из топ-10 сигналов за 90 дней",
-                    "whatif_simulator.py --top 10 --days 90 --strategy equal", "SIM", false, "base"),
-
-                new CommandItem("analytics", "Market Analytics", "Аналитика и Рынки", "W3",
-                    "What-If Sim (Top-5, 180d)", "Симулятор What-If (Top-5, 180d)",
-                    "Longer-horizon backtest of top-5 highest-confidence signals over 180 trading days",
-                    "Долгосрочная симуляция топ-5 сигналов на горизонте 180 торговых дней",
-                    "whatif_simulator.py --top 5 --days 180 --strategy equal", "SIM", false, "base"),
-
-                new CommandItem("analytics", "Market Analytics", "Аналитика и Рынки", "W4",
-                    "What-If Sim (Kelly Sized)", "Симулятор What-If (Kelly Sizing)",
-                    "Portfolio simulation using dynamic Kelly capital allocation and Taleb risk caps",
-                    "Симуляция портфеля с динамическим взвешиванием долей по критерию Келли",
-                    "whatif_simulator.py --top 5 --days 90 --strategy kelly", "SIM", false, "base"),
-
                 new CommandItem("analytics", "Market Analytics", "Аналитика и Рынки", "W5",
-                    "What-If Sim (Custom Basket)", "Симулятор What-If (Свой набор)",
-                    "Interactive simulation: specify custom tickers, holding period and starting capital",
-                    "Интерактивный симулятор: выберите произвольные тикеры, период дней и стартовый капитал",
-                    "whatif_simulator.py", "SIM", false, "base"),
+                    "What-If Portfolio Simulator", "Симулятор портфеля What-If",
+                    "Backtest top-N signals or custom tickers with equal or Kelly capital allocation",
+                    "Симуляция портфеля из топ-сигналов или выбранных тикеров (равные доли или критерий Келли)",
+                    "whatif_simulator.py --top 5 --days 90 --strategy equal", "SIM", false, "base"),
 
                 new CommandItem("analytics", "Market Analytics", "Аналитика и Рынки", "PF",
                     "Asset Performance Analysis", "Доходность актива (Performance)",
@@ -342,44 +318,8 @@ namespace Atratus.Launcher
                     "Просмотр и настройка моделей и провайдеров LLM для каждой роли аналитика",
                     "analyst.py brains", "CONFIG", false, "base"),
 
-                // RESEARCH & TA SCANS
-                new CommandItem("research", "Research & TA", "Research и Теханализ", "SR",
-                    "Session Research Status", "Статус Session Research",
-                    "Show active session_split research config and latest cross-sectional A/B results",
-                    "Текущая конфигурация session_split и результаты последнего кросс-секционного A/B теста",
-                    "session_research.py status", "LAB", false, "base"),
-
-                new CommandItem("research", "Research & TA", "Research и Теханализ", "SRS",
-                    "Session Research Search (GPU)", "Поиск фичей и параметров (GPU)",
-                    "Multi-fold walk-forward A/B search with BH-FDR, ICIR, Sharpe & net blend on GPU",
-                    "Мульти-фолд walk-forward A/B поиск с BH-FDR, ICIR, Sharpe и тюнингом нейросетей на GPU",
-                    "session_research.py search --market ALL --gpu --with-nets", "GPU", false, "torch_gpu"),
-
-                new CommandItem("research", "Research & TA", "Research и Теханализ", "SRSL",
-                    "Session Research LLM (GPU)", "LLM-поиск гипотез (GPU)",
-                    "LLM-guided hypothesis search (Anthropic/OpenAI/Ollama) with GPU walk-forward A/B",
-                    "Генерация гипотез через LLM (Anthropic/OpenAI/Ollama) с проверкой walk-forward A/B на GPU",
-                    "session_research.py search --market ALL --proposer llm --gpu --with-nets", "LLM", false, "torch_gpu"),
-
-                new CommandItem("research", "Research & TA", "Research и Теханализ", "SRAB",
-                    "Session Research A/B Check", "A/B проверка кандидата",
-                    "Head-to-head out-of-sample A/B verification of saved candidate vs active config",
-                    "Прямая out-of-sample A/B проверка сохранённого кандидата против активного конфига",
-                    "session_research.py ab --gpu", "EVAL", false, "torch_gpu"),
-
-                new CommandItem("research", "Research & TA", "Research и Теханализ", "SRA",
-                    "Adopt Session Research Config", "Принять конфиг Session Research",
-                    "Promote statistically verified candidate config into session_split production",
-                    "Внедрение подтверждённого A/B-тестом конфига в продакшн session_split",
-                    "session_research.py adopt", "PROD", false, "base"),
-
-                new CommandItem("research", "Research & TA", "Research и Теханализ", "SRR",
-                    "Revert Session Research Config", "Откатить конфиг Session Research",
-                    "Roll back session_split research config to previous snapshot or defaults",
-                    "Откат конфигурации session_split к предыдущему снимку или базовым настройкам",
-                    "session_research.py revert", "ROLLBACK", false, "base"),
-
-                new CommandItem("research", "Research & TA", "Research и Теханализ", "TA",
+                // TA SCANS
+                new CommandItem("research", "TA & Scans", "Теханализ и Сканы", "TA",
                     "TA Daily Scan Runner", "Теханализ: дневной скан (TA Daily)",
                     "Scan price patterns, candle formations, and support/resistance levels with FDR control",
                     "Проверка паттернов, свечей и уровней с математическим контролем ложных открытий (FDR BH)",

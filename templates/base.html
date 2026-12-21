@@ -42,10 +42,11 @@
         </details>
 
         <details class="nav-more">
-          <summary {% if request.url.path in ['/rl', '/intraday'] %}class="active"{% endif %}>Execution</summary>
+          <summary {% if request.url.path in ['/live', '/intraday', '/rl'] %}class="active"{% endif %}>Execution</summary>
           <div class="nav-menu">
+            <a href="/live" {% if request.url.path == '/live' %}class="active" aria-current="page"{% endif %}>Live Monitor (1m/1s)</a>
+            <a href="/intraday" {% if request.url.path == '/intraday' %}class="active" aria-current="page"{% endif %}>Intraday Signals (1H)</a>
             <a href="/rl" {% if request.url.path == '/rl' %}class="active" aria-current="page"{% endif %}>Universal RL</a>
-            <a href="/intraday" {% if request.url.path == '/intraday' %}class="active" aria-current="page"{% endif %}>Intraday (1H)</a>
           </div>
         </details>
 
@@ -85,7 +86,7 @@
         <span class="leds" id="leds" aria-hidden="true">
           <span class="led" data-led="data"><i></i>DATA</span>
           <span class="led" data-led="models"><i></i>MODELS</span>
-          <span class="led on" data-led="live"><i></i>LIVE</span>
+          <a href="/live" class="led on" data-led="live" style="text-decoration:none; cursor:pointer;" title="Open Live 1m/1s Monitor"><i></i>LIVE</a>
         </span>
         <span class="live"><span class="live-dot"></span>{% block topright %}terminal{% endblock %}</span>
         <button id="lang-btn" class="lang-switch-btn" title="Toggle Language / Сменить язык (EN / RU)" type="button" aria-label="Switch language">

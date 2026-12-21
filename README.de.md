@@ -186,13 +186,12 @@ Unter macOS **`Atratus-macOS.dmg`** von [GitHub Releases](https://github.com/pav
 | `python backtest.py` | Holdout-Auswertung auf Portfolio- und Asset-Ebene (PnL, Sharpe, Brier, Alpha) |
 | `python db_check.py` / `python model_health.py` | Read-only-Integritätsprüfung für SQLite und Modellabdeckung |
 | `python alert_bot.py` / `python scheduler.py` | Stündlicher Telegram-Signalbot und Hintergrund-Scheduler |
-| `python push_signals.py` | Veröffentlicht aktuelle Snapshots in Supabase (Web und Android-Client) |
 
 ---
 
 ## Konfiguration
 
-- `.env` — lokale Zugangsdaten (Telegram-Token/Chat-ID, optional `SOCKS5_PROXY`, Supabase-Zugangsdaten; siehe `.env.example`, nicht versioniert).
+- `.env` — lokale Zugangsdaten (Telegram-Token/Chat-ID, optional `SOCKS5_PROXY`; siehe `.env.example`, nicht versioniert).
 - `config.py` — Asset-Universum (`FULL_ASSET_MAP`, `ASSET_TYPES`, `SECTOR_MAP`), Datenquellen und Basisschwellen.
 - `timing_policy_session.json` — aktive Regeln und Schwellenwerte der Session-Timing-Policy über 8 Märkte.
 - `models/session_split/research_config.json` — Konfiguration kausaler Filter und Schwellenwerte für Session Split.
@@ -232,14 +231,12 @@ correlation_alert.py    Cross-Asset-Korrelationsmatrix, Stressindex und Shift-Al
 guru_report.py          Fundamental-Scoring (Lynch, Buffett, Graham, Munger)
 guru_tracker.py         60-Tage-Track-Record & Kalibrierung des Guru Council
 alert_bot.py            Stündliche Telegram-Benachrichtigungen
-push_signals.py         Supabase-Snapshot-Publisher (Web + Android APK)
 scheduler.py            Hintergrund-Scheduler für Daten, Prognosen und Checks
 run_gtrade.bat          Interaktiver Windows-Launcher
 core/                   Gemeinsame Quant-Bibliothek (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, hourly_tracker, dashboard, ...)
 templates/              Jinja2-Vorlagen für die FastAPI-Weboberfläche
 launcher/               Quellcode der nativen Windows-Launcher (AtratusHub.exe, AtratusCli.exe)
 installer/              Windows- (Inno Setup 6) & macOS-Installer (.dmg / Atratus.app) + Python-Bootstrap
-supabase/               SQL-Schema für Web-/Mobile-Synchronisation
 tests/                  Pytest-Unit- und Integrationstestsuite
 ```
 

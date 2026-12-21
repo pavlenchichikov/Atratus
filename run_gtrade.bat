@@ -38,7 +38,7 @@ echo.
 echo  SIGNALS
 echo    [6] Backtest        [M] Model Health        [E] Export CSV
 echo    [L] Signal Log      [H] HTML Report         [Q] Equity Curve
-echo    [SG] Publish live signals to the site
+echo    [LIVE] Live Intraday Monitor (1m/1s feeds & execution)
 echo    [LG] Live gate: which BUY/SELL the radar hides as WAIT
 echo    [SB] Short gate: no new short in US/EU stocks after a broad sell-off
 echo    [TS] Threshold scale: model prob (default) or calibrated prob
@@ -103,7 +103,7 @@ if /i "%choice%"=="W5" goto whatif_custom
 if /i "%choice%"=="P" goto paper
 if /i "%choice%"=="M" goto model_health
 if /i "%choice%"=="E" goto export
-if /i "%choice%"=="SG" goto push_signals
+if /i "%choice%"=="LIVE" goto live_intraday
 if /i "%choice%"=="5C" goto train_chunked
 if /i "%choice%"=="5R" goto train_assets
 if /i "%choice%"=="5S" goto train_settings
@@ -186,7 +186,7 @@ echo   [E]  Export CSV    the signals as a file.
 echo   [L]  Signal Log    the journal as text.
 echo   [H]  HTML Report   a performance report.
 echo   [Q]  Equity Curve  what following the signals would have compounded to.
-echo   [SG] Publish       pushes the signal snapshot to the public site.
+echo    [LIVE] Live Intraday Monitor (1m/1s feeds & execution)
 echo.
 echo  ANALYTICS
 echo   [N]  News Analyzer   headlines per asset.
@@ -2056,12 +2056,9 @@ echo [WARNING] Bot stopped. Check above for errors.
 pause
 goto menu
 
-:push_signals
+:live_intraday
 cls
-echo [Site] Publishing the latest signals snapshot to Supabase for the landing.
-echo        Needs SUPABASE_URL + SUPABASE_SERVICE_KEY in .env (service key = secret).
-echo.
-python push_signals.py
+python live_intraday.py --monitor
 pause
 goto menu
 

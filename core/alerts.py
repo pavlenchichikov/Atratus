@@ -1,6 +1,6 @@
 """Encode digest events for delivery, and shape them for the alert log.
 
-Pure: no database, no network, no Firebase. push_signals.py owns the I/O.
+Pure: no database, no network, no Firebase. Callers own the I/O.
 
 The device decides what to display, because it holds the personal positions
 journal and the server never sees it. So what goes over the wire is the

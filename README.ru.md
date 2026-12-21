@@ -186,13 +186,12 @@ uvicorn webapp:app --host 127.0.0.1 --port 8000
 | `python backtest.py` | Отложенная оценка портфеля и активов (PnL, Sharpe, Brier, alpha) |
 | `python db_check.py` / `python model_health.py` | Read-only проверка целостности SQLite и покрытия моделей |
 | `python alert_bot.py` / `python scheduler.py` | Почасовые Telegram-уведомления и фоновый планировщик пайплайна |
-| `python push_signals.py` | Публикация свежих снимков в Supabase для веба и Android-клиента |
 
 ---
 
 ## Конфигурация
 
-- `.env` — локальные секреты (токен и chat ID Telegram, опциональный `SOCKS5_PROXY`, ключи Supabase; см. `.env.example`, не коммитится).
+- `.env` — локальные секреты (токен и chat ID Telegram, опциональный `SOCKS5_PROXY`; см. `.env.example`, не коммитится).
 - `config.py` — вселенная активов (`FULL_ASSET_MAP`, `ASSET_TYPES`, `SECTOR_MAP`), источники данных и базовые пороги.
 - `timing_policy_session.json` — активные правила и пороги сессионной политики тайминга по 8 рынкам.
 - `models/session_split/research_config.json` — конфигурация причинных фильтров и порогов для Session Split.
@@ -232,14 +231,12 @@ correlation_alert.py    Кросс-ассет матрица корреляци�
 guru_report.py          Фундаментальный скоринг (Lynch, Buffett, Graham, Munger)
 guru_tracker.py         60-дневный трек-рекорд и калибровка Совета Гуру
 alert_bot.py            Почасовые уведомления в Telegram
-push_signals.py         Публикация снимков в Supabase (веб + Android APK)
 scheduler.py            Фоновый планировщик загрузки, прогнозов и проверок
 run_gtrade.bat          Интерактивный bat-лаунчер для Windows
 core/                   Общая квантовая библиотека (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, hourly_tracker, dashboard, ...)
 templates/              Jinja2-шаблоны веб-интерфейса FastAPI
 launcher/               Исходники нативных Windows-лаунчеров (AtratusHub.exe, AtratusCli.exe)
 installer/              Установщики Windows (Inno Setup 6) и macOS (.dmg / Atratus.app) + bootstrap Python
-supabase/               SQL-схема для синхронизации веба и мобильного клиента
 tests/                  Набор модульных и интеграционных тестов pytest
 ```
 

@@ -2012,7 +2012,7 @@ def my_positions(equity=0.0, today=None):
 def levels_sheet(equity=0.0, db_path=None):
     """The trade-level sheet: one row per asset carrying an active signal.
 
-    Lives here rather than in webapp.py because push_signals.py ships the same
+    Lives here rather than in webapp.py to expose a unified snapshot
     sheet to the phone, and two copies of this assembly would drift into two
     different sets of prices.
 
