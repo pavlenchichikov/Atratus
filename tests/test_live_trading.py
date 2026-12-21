@@ -156,16 +156,21 @@ def test_webapp_live_and_intraday_endpoints(tmp_path, monkeypatch):
     dashboard.cache_clear()
 
     client = TestClient(webapp.app)
-    r_live = client.get("/live")
+    r_live = client.get("/live?asset=SBER")
     assert r_live.status_code == 200
     assert "Live Trading Monitor" in r_live.text
+    assert 'id="live-all-assets"' in r_live.text
+    assert 'id="live-settings-drawer"' in r_live.text
+    assert 'id="live-guide-drawer"' in r_live.text
 
-    r_board = client.get("/api/live/board?refresh=0")
+    r_board = client.get("/api/live/board?refresh=0&assets=SBER,BTC&max_spread_bp=25&online_rl=0&limit=15")
     assert r_board.status_code == 200
     body = r_board.json()
     assert "counts" in body and "rows" in body
+    pinned_syms = [r["asset"] for r in body["rows"] if r.get("pinned")]
+    assert "SBER" in pinned_syms and "BTC" in pinned_syms
 
-    r_chart = client.get("/api/live/chart/BTC?tf=1m&refresh=0")
+    r_chart = client.get("/api/live/chart/BTC?tf=1m&refresh=0&bars=90")
     assert r_chart.status_code == 200
     assert r_chart.json()["asset"] == "BTC"
 

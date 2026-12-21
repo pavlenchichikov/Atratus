@@ -345,6 +345,7 @@ def decide_live_execution(
     target: float | None = None,
     online_policy: dict | None = None,
     online_q_bp: float = 0.0,
+    max_spread_bp: float = 45.0,
 ) -> tuple[str, float, str]:
     """Synthesize sub-hourly Snell `live_wait_bp`, `VWAP`, `OFI`, `Sniper80` levels, and Online RL.
 
@@ -398,8 +399,8 @@ def decide_live_execution(
         score -= 12.0
     score = round(float(np.clip(score, 5.0, 99.0)), 1)
 
-    if spread_bp > 45.0:
-        return "WAIT SPREAD", score, f"Широкий спред стакана ({spread_bp:.0f} bp)"
+    if spread_bp > float(max_spread_bp):
+        return "WAIT SPREAD", score, f"Широкий спред стакана ({spread_bp:.0f} bp > {max_spread_bp:.0f} bp)"
 
     # Online RL negative-expectancy veto (only active when OOS-gated ADOPTED and delta_q < -5 bp)
     if rl_adopted and online_q_bp < -5.0:
@@ -769,21 +770,26 @@ def build_live_board(
     db_path: str | None = None,
     intraday_db: str | None = None,
     http=None,
+    pinned_assets: list[str] | None = None,
+    max_spread_bp: float = 45.0,
+    use_online_rl: bool = True,
 ) -> dict:
     """Build real-time `1m` / `1s` Live Trading Monitor state for the active watch-universe."""
+    pinned_clean = [a.strip().upper() for a in (pinned_assets or []) if a and a.strip()]
+    cache_key = (market, tuple(pinned_clean), int(limit), round(float(max_spread_bp), 1), bool(use_online_rl))
     with _CACHE_LOCK:
         now_t = time.time()
         if (
             not refresh_feeds
             and _LIVE_BOARD_CACHE["board"] is not None
-            and _LIVE_BOARD_CACHE["market"] == market
+            and _LIVE_BOARD_CACHE["market"] == cache_key
             and (now_t - float(_LIVE_BOARD_CACHE["ts"])) < 15.0
         ):
             return _LIVE_BOARD_CACHE["board"]  # type: ignore[return-value]
         if (
             refresh_feeds
             and _LIVE_BOARD_CACHE["board"] is not None
-            and _LIVE_BOARD_CACHE["market"] == market
+            and _LIVE_BOARD_CACHE["market"] == cache_key
             and (now_t - float(_LIVE_BOARD_CACHE["ts"])) < min_refresh_gap_s
         ):
             return _LIVE_BOARD_CACHE["board"]  # type: ignore[return-value]
@@ -795,8 +801,48 @@ def build_live_board(
         m_up = market.upper()
         candidates = [c for c in candidates if c["market"].upper() == m_up]
 
-    # Always include flagship benchmarks (BTC, ETH, SBER, GOLD, EURUSD, NVDA) if candidates < 8
-    watch_rows = candidates[:limit]
+    # Inject user-pinned assets so any ticker from the 846-asset universe can be monitored live
+    by_asset = {c["asset"]: {**c, "pinned": c["asset"] in pinned_clean} for c in candidates}
+    watch_rows = []
+    seen = set()
+    for pa in pinned_clean:
+        if pa in seen:
+            continue
+        seen.add(pa)
+        if pa in by_asset:
+            watch_rows.append(by_asset[pa])
+        else:
+            _, _, pmkt = li.classify_feed(pa)
+            watch_rows.append({
+                "asset": pa,
+                "market": pmkt,
+                "cat": pmkt.lower(),
+                "side": 1,
+                "side_label": "WATCH",
+                "consensus": "WATCH",
+                "decision_1h": "WATCH",
+                "live_verdict": "WATCH",
+                "price": 0.0,
+                "last_ts": "",
+                "wait_adv_bp": 0.0,
+                "entry_low": None,
+                "entry_high": None,
+                "stop": None,
+                "target": None,
+                "dpg_action": "-",
+                "iql_action": "-",
+                "session_action": "-",
+                "sig_strength": 0.0,
+                "pinned": True,
+            })
+
+    for c in candidates:
+        if len(watch_rows) >= limit:
+            break
+        if c["asset"] not in seen:
+            seen.add(c["asset"])
+            watch_rows.append(by_asset[c["asset"]])
+
     watch_assets = [r["asset"] for r in watch_rows]
 
     feed_stats = {"bars_1m": 0, "bars_1s": 0, "quotes": 0}
@@ -842,28 +888,36 @@ def build_live_board(
             fallback_wait_bp=r.get("wait_adv_bp", 0.0),
         )
 
-        mkt_pol = lro.policy_for_market(online_policies, r["market"])
-        online_q_bp = lro.score_online_q_residual(
-            mkt_pol,
-            side=r["side"],
-            price=micro["price"],
-            vwap=micro.get("vwap"),
-            ofi=micro.get("ofi"),
-            wait_adv_bp=live_wait_bp,
+        mkt_pol = lro.policy_for_market(online_policies, r["market"]) if use_online_rl else None
+        online_q_bp = (
+            lro.score_online_q_residual(
+                mkt_pol,
+                side=r["side"],
+                price=micro["price"],
+                vwap=micro.get("vwap"),
+                ofi=micro.get("ofi"),
+                wait_adv_bp=live_wait_bp,
+            )
+            if use_online_rl and mkt_pol is not None
+            else 0.0
         )
 
-        verdict, exec_score, reason = decide_live_execution(
-            side=r["side"],
-            base_1h_decision=r["decision_1h"],
-            live_wait_bp=live_wait_bp,
-            micro=micro,
-            entry_low=r.get("entry_low"),
-            entry_high=r.get("entry_high"),
-            stop=r.get("stop"),
-            target=r.get("target"),
-            online_policy=mkt_pol,
-            online_q_bp=online_q_bp,
-        )
+        if r.get("side_label") == "WATCH":
+            verdict, exec_score, reason = "WATCH", 50.0, "Закреплённый актив (наблюдение 1m/1s без активного дневного входа)"
+        else:
+            verdict, exec_score, reason = decide_live_execution(
+                side=r["side"],
+                base_1h_decision=r["decision_1h"],
+                live_wait_bp=live_wait_bp,
+                micro=micro,
+                entry_low=r.get("entry_low"),
+                entry_high=r.get("entry_high"),
+                stop=r.get("stop"),
+                target=r.get("target"),
+                online_policy=mkt_pol,
+                online_q_bp=online_q_bp,
+                max_spread_bp=max_spread_bp,
+            )
 
         if r["live_verdict"] == "HOLD POSITION" and verdict == "WAIT PULLBACK":
             verdict = "HOLD POSITION"
@@ -912,7 +966,8 @@ def build_live_board(
             "ret_session_bp": micro.get("ret_session_bp", 0.0),
             "wait_adv_bp": live_wait_bp,
             "online_q_bp": online_q_bp,
-            "online_status": mkt_pol.get("status", "ANCHOR"),
+            "online_status": (mkt_pol or {}).get("status", "ANCHOR"),
+            "pinned": bool(r.get("pinned")),
             "live_verdict": verdict,
             "exec_score": exec_score,
             "reason": reason,
@@ -931,8 +986,9 @@ def build_live_board(
         "WAIT PULLBACK": 4,
         "WAIT SPREAD": 5,
         "HOLD POSITION": 6,
+        "WATCH": 7,
     }
-    enriched.sort(key=lambda x: (v_order.get(x["live_verdict"], 9), -x["exec_score"], x["asset"]))
+    enriched.sort(key=lambda x: (0 if x.get("pinned") else 1, v_order.get(x["live_verdict"], 9), -x["exec_score"], x["asset"]))
 
     if refresh_feeds and enriched:
         try:
@@ -952,7 +1008,7 @@ def build_live_board(
     }
     with _CACHE_LOCK:
         _LIVE_BOARD_CACHE["ts"] = time.time()
-        _LIVE_BOARD_CACHE["market"] = market
+        _LIVE_BOARD_CACHE["market"] = cache_key
         _LIVE_BOARD_CACHE["board"] = board
     return board
 
@@ -964,18 +1020,20 @@ def asset_live_chart_payload(
     db_path: str | None = None,
     intraday_db: str | None = None,
     http=None,
+    bars_limit: int = 180,
 ) -> dict:
     """Return `1m` or `1s` OHLCV + running `VWAP` + `Sniper80` levels for the Live Monitor chart."""
     from core import dashboard
 
     asset = asset.upper()
+    blim = max(30, min(500, int(bars_limit)))
     if refresh:
         try:
             b1m, b1s, q = li.fetch_live_asset(
                 asset,
                 include_1s=(timeframe == "1s" or li.classify_feed(asset)[0] in ("binance", "moex")),
-                limit_1m=180,
-                limit_1s=180,
+                limit_1m=blim,
+                limit_1s=blim,
                 http=http,
             )
             li.store_live_batch(
@@ -988,10 +1046,10 @@ def asset_live_chart_payload(
             pass
 
     target_intra = _resolve_intraday_db(db_path, intraday_db)
-    bars = li.load_bars(asset, timeframe=timeframe, limit=180, db_path=target_intra)
+    bars = li.load_bars(asset, timeframe=timeframe, limit=blim, db_path=target_intra)
     actual_tf = timeframe
     if not bars and timeframe == "1s":
-        bars = li.load_bars(asset, timeframe="1m", limit=180, db_path=target_intra)
+        bars = li.load_bars(asset, timeframe="1m", limit=blim, db_path=target_intra)
         actual_tf = "1m"
 
     # Compute running session VWAP curve for ECharts overlay

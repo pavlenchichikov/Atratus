@@ -36,14 +36,129 @@
     </div>
   </div>
 
+  <!-- Quick Guide & Settings Drawers -->
+  <div style="display:flex; flex-direction:column; gap:8px; margin-top:14px;">
+    <details id="live-guide-drawer" class="live-drawer">
+      <summary class="mono" style="cursor:pointer; font-weight:600; font-size:0.88em;">? How to use Live Monitor</summary>
+      <div class="live-drawer-body">
+        <div class="live-guide-steps">
+          <div><b>1. Pick any asset ({{ all_assets|length }} tickers):</b> enter a ticker in <i>Add / Open Asset</i> below (or click a popular quick-chip like <code>SBER</code>, <code>BTC</code>, <code>NVDA</code>) to pin it to your Live Watchlist and immediately open its <code>1s / 1m</code> chart.</div>
+          <div><b>2. Inspect microstructure:</b> click any row in the table to load its live candlesticks, <code>VWAP</code>, order flow (<code>OFI</code>), bid-ask spread, and <code>Snell Wait bp</code> timing advantage.</div>
+          <div><b>3. Configure Settings:</b> open <i>Live Monitor Settings</i> to adjust auto-refresh interval, default timeframe (<code>1m / 1s</code>), chart depth, spread guard threshold, Online RL toggle, chart overlays, and audio alerts.</div>
+          <div><b>4. Reconcile &amp; Adapt:</b> every <code>EXECUTE NOW</code> / <code>PULLBACK HIT</code> is logged and reconciled at <code>+15m / +60m</code>. Use <i>Reconcile &amp; Step Online RL Now</i> below to verify outcomes and adapt Trust-Region thresholds.</div>
+        </div>
+        <div class="live-verdict-legend mono">
+          <span><b class="t-buy">EXECUTE NOW</b> &mdash; immediate intraday fill approved</span>
+          <span><b class="t-buy">PULLBACK HIT</b> &mdash; retracement into entry zone confirmed</span>
+          <span><b class="dim">WAIT PULLBACK</b> &mdash; Snell expects a better fill inside the hour</span>
+          <span><b class="t-sell">WAIT SPREAD</b> &mdash; bid-ask spread exceeds your Spread Guard</span>
+          <span><b style="color:#eab308;">TAKE PROFIT NEAR</b> &mdash; price approaching target level</span>
+          <span><b class="t-sell">STOP BREACHED</b> &mdash; protective stop level crossed</span>
+          <span><b style="color:#38bdf8;">WATCH</b> &mdash; pinned ticker streaming live quotes (no active daily entry)</span>
+        </div>
+      </div>
+    </details>
+
+    <details id="live-settings-drawer" class="live-drawer">
+      <summary class="mono" style="cursor:pointer; font-weight:600; font-size:0.88em;">&#9881; Live Monitor Settings</summary>
+      <div class="live-drawer-body">
+        <div class="live-settings-grid mono">
+          <label class="live-set-item">
+            <span>Auto-refresh</span>
+            <select id="set-interval" class="fbtn mono">
+              <option value="3000">3 sec</option>
+              <option value="5000">5 sec</option>
+              <option value="15000">15 sec</option>
+              <option value="30000">30 sec</option>
+              <option value="0">Paused</option>
+            </select>
+          </label>
+          <label class="live-set-item">
+            <span>Default Chart TF</span>
+            <select id="set-tf" class="fbtn mono">
+              <option value="1m">1m (Minutes)</option>
+              <option value="1s">1s (Ticks)</option>
+            </select>
+          </label>
+          <label class="live-set-item">
+            <span>Chart Depth (bars)</span>
+            <select id="set-bars" class="fbtn mono">
+              <option value="60">60 bars</option>
+              <option value="120">120 bars</option>
+              <option value="180">180 bars</option>
+              <option value="300">300 bars</option>
+            </select>
+          </label>
+          <label class="live-set-item">
+            <span>Max Active Rows</span>
+            <select id="set-limit" class="fbtn mono">
+              <option value="15">15 assets</option>
+              <option value="28">28 assets</option>
+              <option value="50">50 assets</option>
+              <option value="80">80 assets</option>
+            </select>
+          </label>
+          <label class="live-set-item">
+            <span>Spread Guard (bp)</span>
+            <input type="number" id="set-spread" class="fbtn mono" min="5" max="200" step="5" value="45" style="width:92px;">
+          </label>
+          <label class="live-set-item">
+            <span>Online RL Layer</span>
+            <select id="set-online-rl" class="fbtn mono">
+              <option value="1">Trust-Region RL (On)</option>
+              <option value="0">Base Anchor Only (Off)</option>
+            </select>
+          </label>
+        </div>
+        <div class="live-settings-toggles mono" style="margin-top:10px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+          <div style="display:flex; align-items:center; flex-wrap:wrap; gap:14px; font-size:0.84em;">
+            <label style="cursor:pointer;"><input type="checkbox" id="set-show-vwap" checked> Show VWAP</label>
+            <label style="cursor:pointer;"><input type="checkbox" id="set-show-entry" checked> Show Entry Zone</label>
+            <label style="cursor:pointer;"><input type="checkbox" id="set-show-stop" checked> Show Stop-Loss</label>
+            <label style="cursor:pointer;"><input type="checkbox" id="set-show-target" checked> Show Take-Profit</label>
+            <label style="cursor:pointer;"><input type="checkbox" id="set-sound-alert"> Audio Alert on Enter</label>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <button type="button" class="fbtn" id="set-clear-pins">Clear Watchlist</button>
+            <button type="button" class="fbtn" id="set-reset-btn">Reset Settings</button>
+          </div>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <!-- Any-Asset Picker & Pinned Watchlist -->
+  <datalist id="live-all-assets">
+    {% for a in all_assets %}<option value="{{ a }}">{% endfor %}
+  </datalist>
+  <div class="ta-bar" style="margin-top:12px; justify-content:space-between; flex-wrap:wrap; gap:10px; align-items:center;">
+    <div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px;">
+      <input type="text" id="live-asset-picker" list="live-all-assets" class="fbtn mono" placeholder="Add / Open any of {{ all_assets|length }} assets (SBER, BTC, NVDA...)" autocomplete="off" style="min-width:270px;">
+      <button type="button" class="fbtn" id="live-pin-btn" style="border-color:var(--buy,#4caf50); font-weight:600;">+ Pin &amp; Chart</button>
+      <span class="dim mono" style="font-size:0.82em; margin-left:4px;">Quick:</span>
+      <div id="live-quick-chips" style="display:inline-flex; flex-wrap:wrap; gap:5px;">
+        <button type="button" class="fbtn mono live-quick-btn" data-quick="BTC">BTC</button>
+        <button type="button" class="fbtn mono live-quick-btn" data-quick="ETH">ETH</button>
+        <button type="button" class="fbtn mono live-quick-btn" data-quick="SBER">SBER</button>
+        <button type="button" class="fbtn mono live-quick-btn" data-quick="GAZP">GAZP</button>
+        <button type="button" class="fbtn mono live-quick-btn" data-quick="NVDA">NVDA</button>
+        <button type="button" class="fbtn mono live-quick-btn" data-quick="AAPL">AAPL</button>
+        <button type="button" class="fbtn mono live-quick-btn" data-quick="GOLD">GOLD</button>
+        <button type="button" class="fbtn mono live-quick-btn" data-quick="EURUSD">EURUSD</button>
+      </div>
+    </div>
+    <div id="live-pinned-bar" class="mono" style="display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-size:0.84em;"></div>
+  </div>
+
   <!-- Control Toolbar -->
-  <div class="ta-bar" style="margin-top:14px; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+  <div class="ta-bar" style="margin-top:10px; justify-content:space-between; flex-wrap:wrap; gap:10px;">
     <div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px;">
       <div class="filters" id="live-verdict-filters">
         <button type="button" class="fbtn active" data-vfilter="all">All Active</button>
         <button type="button" class="fbtn" data-vfilter="enter">Enter Now</button>
         <button type="button" class="fbtn" data-vfilter="wait">Wait Pullback</button>
         <button type="button" class="fbtn" data-vfilter="alerts">TP / SL Alerts</button>
+        <button type="button" class="fbtn" data-vfilter="pinned">Pinned Only</button>
       </div>
       <select id="live-market-select" class="fbtn">
         <option value="ALL">All Markets</option>
@@ -56,7 +171,7 @@
         <option value="EU">EU Equities (1m)</option>
         <option value="INDICES">INDICES (1m)</option>
       </select>
-      <input type="search" id="live-search" class="fbtn" placeholder="Filter ticker..." size="13" autocomplete="off">
+      <input type="search" id="live-search" list="live-all-assets" class="fbtn" placeholder="Filter or Enter to open..." size="18" autocomplete="off">
     </div>
 
     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -65,6 +180,7 @@
         <option value="3000">3 sec</option>
         <option value="5000" selected>5 sec</option>
         <option value="15000">15 sec</option>
+        <option value="30000">30 sec</option>
         <option value="0">Paused</option>
       </select>
       <button type="button" class="fbtn" id="live-refresh-btn" style="border-color:var(--buy,#4caf50); font-weight:600;">Refresh Stream Now</button>
@@ -120,10 +236,17 @@
       </thead>
       <tbody id="live-board-tbody">
         {% for r in board.rows %}
-        <tr class="live-row" data-asset="{{ r.asset }}" data-market="{{ r.market }}" data-verdict="{{ r.live_verdict }}" style="cursor:pointer;">
-          <td><b style="color:var(--fg,#fff);">{{ r.asset }}</b></td>
+        <tr class="live-row" data-asset="{{ r.asset }}" data-market="{{ r.market }}" data-verdict="{{ r.live_verdict }}" data-pinned="{{ '1' if r.pinned else '0' }}" style="cursor:pointer;">
+          <td>
+            <button type="button" class="pin-star-btn" data-pin="{{ r.asset }}" title="Pin / Unpin" style="background:none; border:none; cursor:pointer; padding:0 4px 0 0; color:{{ '#eab308' if r.pinned else '#64748b' }}; font-size:1.05em;">{{ '★' if r.pinned else '☆' }}</button>
+            <b style="color:var(--fg,#fff);">{{ r.asset }}</b>
+          </td>
           <td class="dim">{{ r.market }}</td>
-          <td><span class="{{ 't-buy' if r.side > 0 else 't-sell' }}"><b>{{ r.side_label }}</b></span></td>
+          <td>
+            {% if r.side > 0 %}<span class="t-buy"><b>{{ r.side_label }}</b></span>
+            {% elif r.side < 0 %}<span class="t-sell"><b>{{ r.side_label }}</b></span>
+            {% else %}<span class="dim"><b>WATCH</b></span>{% endif %}
+          </td>
           <td>
             {% if r.live_verdict in ('EXECUTE NOW', 'PULLBACK HIT') %}
               <span class="chip" style="color:var(--buy,#4caf50); border-color:var(--buy,#4caf50); font-weight:700;" title="{{ r.reason }}">{{ r.live_verdict }}</span>
@@ -131,6 +254,8 @@
               <span class="chip" style="color:var(--sell,#f44336); border-color:var(--sell,#f44336);" title="{{ r.reason }}">{{ r.live_verdict }}</span>
             {% elif r.live_verdict == 'TAKE PROFIT NEAR' %}
               <span class="chip" style="color:#eab308; border-color:#eab308; font-weight:700;" title="{{ r.reason }}">{{ r.live_verdict }}</span>
+            {% elif r.live_verdict == 'WATCH' %}
+              <span class="chip" style="color:#38bdf8; border-color:rgba(56,189,248,0.45);" title="{{ r.reason }}">WATCH</span>
             {% else %}
               <span class="chip dim" title="{{ r.reason }}">{{ r.live_verdict }}</span>
             {% endif %}
@@ -147,10 +272,14 @@
             {{ "%+.2f"|format(r.ofi) }}
           </td>
           <td class="{{ 't-buy' if r.wait_adv_bp <= 12 else 'dim' }}">{{ "%+.1f"|format(r.wait_adv_bp) }} bp</td>
-          <td style="font-size:0.88em;">{{ "%.5g"|format(r.entry_low) }}&ndash;{{ "%.5g"|format(r.entry_high) }}</td>
+          <td style="font-size:0.88em;">{% if r.entry_low and r.entry_high %}{{ "%.5g"|format(r.entry_low) }}&ndash;{{ "%.5g"|format(r.entry_high) }}{% else %}<span class="dim">-</span>{% endif %}</td>
           <td style="font-size:0.88em;">
-            <span class="t-sell">{{ "%.5g"|format(r.stop) }}</span> / <span class="t-buy">{{ "%.5g"|format(r.target) }}</span>
-            {% if r.rr %}<span class="dim">({{ "%.1f"|format(r.rr) }}R)</span>{% endif %}
+            {% if r.stop and r.target %}
+              <span class="t-sell">{{ "%.5g"|format(r.stop) }}</span> / <span class="t-buy">{{ "%.5g"|format(r.target) }}</span>
+              {% if r.rr %}<span class="dim">({{ "%.1f"|format(r.rr) }}R)</span>{% endif %}
+            {% else %}
+              <span class="dim">-</span>
+            {% endif %}
           </td>
           <td style="font-size:0.86em;">
             <span class="{{ 't-buy' if r.ret_5m_bp > 0 else 't-sell' if r.ret_5m_bp < 0 else 'dim' }}">{{ "%+.0f"|format(r.ret_5m_bp) }}</span> /
@@ -298,18 +427,129 @@
   tr.flash-up td { animation: flashUp 0.9s ease-out; }
   tr.flash-dn td { animation: flashDn 0.9s ease-out; }
   tr.live-selected td { background: rgba(56, 189, 248, 0.11) !important; }
+  .live-drawer {
+    background: rgba(255,255,255,0.025);
+    border: 1px solid rgba(148,163,184,0.18);
+    border-radius: 6px;
+    padding: 8px 12px;
+  }
+  .live-drawer[open] summary { margin-bottom: 10px; }
+  .live-drawer-body { font-size: 0.88em; line-height: 1.5; }
+  .live-guide-steps {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .live-verdict-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    font-size: 0.84em;
+    padding-top: 8px;
+    border-top: 1px solid rgba(148,163,184,0.14);
+  }
+  .live-settings-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 10px;
+  }
+  .live-set-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.84em;
+    color: var(--dim, #94a3b8);
+  }
+  .live-quick-btn { padding: 3px 8px; font-size: 0.82em; }
+  .live-pin-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 12px;
+    border: 1px solid rgba(234,179,8,0.55);
+    background: rgba(234,179,8,0.10);
+    color: var(--fg, #fff);
+    cursor: pointer;
+  }
+  .live-pin-chip .pin-x {
+    color: #94a3b8;
+    font-weight: 700;
+    margin-left: 2px;
+    cursor: pointer;
+  }
+  .live-pin-chip .pin-x:hover { color: #ef4444; }
 </style>
 
 <script src="/static/echarts.min.js"></script>
 <script>
 (function() {
-  const initialAsset = new URLSearchParams(window.location.search).get('asset') ||
-    (document.querySelector('#live-board-tbody tr.live-row') ? document.querySelector('#live-board-tbody tr.live-row').getAttribute('data-asset') : 'BTC');
+  const SETTINGS_KEY = 'atratus_live_settings_v1';
+  const PINNED_KEY = 'atratus_live_pinned_v1';
+  const ALL_ASSETS_SET = new Set(Array.from(document.querySelectorAll('#live-all-assets option')).map(o => o.value.toUpperCase()));
 
-  let selectedAsset = initialAsset;
-  let selectedTf = '1m';
+  const DEFAULT_SETTINGS = {
+    intervalMs: 5000,
+    tf: '1m',
+    bars: 180,
+    limit: 28,
+    maxSpreadBp: 45,
+    onlineRl: true,
+    showVwap: true,
+    showEntry: true,
+    showStop: true,
+    showTarget: true,
+    soundAlert: false
+  };
+
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (!raw) return { ...DEFAULT_SETTINGS };
+      return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    } catch (e) {
+      return { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  function saveSettings() {
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) {}
+  }
+
+  function loadPinned() {
+    try {
+      const raw = localStorage.getItem(PINNED_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(arr)) return [];
+      return arr.map(x => String(x || '').trim().toUpperCase()).filter(Boolean);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function savePinned() {
+    try { localStorage.setItem(PINNED_KEY, JSON.stringify(pinnedAssets)); } catch (e) {}
+  }
+
+  let settings = loadSettings();
+  let pinnedAssets = loadPinned();
+
+  const urlAsset = (new URLSearchParams(window.location.search).get('asset') || '').trim().toUpperCase();
+  if (urlAsset && ALL_ASSETS_SET.has(urlAsset) && !pinnedAssets.includes(urlAsset)) {
+    pinnedAssets.unshift(urlAsset);
+    savePinned();
+  }
+
+  const firstRowAsset = document.querySelector('#live-board-tbody tr.live-row')
+    ? document.querySelector('#live-board-tbody tr.live-row').getAttribute('data-asset')
+    : 'BTC';
+  let selectedAsset = urlAsset || (pinnedAssets.length ? pinnedAssets[0] : firstRowAsset);
+  let selectedTf = settings.tf || '1m';
   let activeVFilter = 'all';
   let prevPrices = {};
+  let seenExecKeys = new Set();
+  let hasInitialBoard = false;
   let timerId = null;
   let busy = false;
 
@@ -320,8 +560,121 @@
   document.querySelectorAll('#live-board-tbody tr.live-row').forEach(tr => {
     const a = tr.getAttribute('data-asset');
     const pxEl = tr.querySelector('.live-px');
+    const v = tr.getAttribute('data-verdict');
     if (a && pxEl) prevPrices[a] = parseFloat(pxEl.getAttribute('data-px') || '0');
+    if (a && (v === 'EXECUTE NOW' || v === 'PULLBACK HIT')) seenExecKeys.add(a + ':' + v);
   });
+
+  function playAlertTone() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.setValueAtTime(1174.66, ctx.currentTime + 0.09);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.25);
+    } catch (e) {}
+  }
+
+  function syncSettingsUI() {
+    const setInt = document.getElementById('set-interval');
+    const barInt = document.getElementById('live-interval-select');
+    if (setInt) setInt.value = String(settings.intervalMs);
+    if (barInt) barInt.value = String(settings.intervalMs);
+    const setTf = document.getElementById('set-tf');
+    if (setTf) setTf.value = settings.tf;
+    const setBars = document.getElementById('set-bars');
+    if (setBars) setBars.value = String(settings.bars);
+    const setLimit = document.getElementById('set-limit');
+    if (setLimit) setLimit.value = String(settings.limit);
+    const setSpread = document.getElementById('set-spread');
+    if (setSpread) setSpread.value = String(settings.maxSpreadBp);
+    const setOrl = document.getElementById('set-online-rl');
+    if (setOrl) setOrl.value = settings.onlineRl ? '1' : '0';
+    const sv = document.getElementById('set-show-vwap'); if (sv) sv.checked = !!settings.showVwap;
+    const se = document.getElementById('set-show-entry'); if (se) se.checked = !!settings.showEntry;
+    const ss = document.getElementById('set-show-stop'); if (ss) ss.checked = !!settings.showStop;
+    const st = document.getElementById('set-show-target'); if (st) st.checked = !!settings.showTarget;
+    const sa = document.getElementById('set-sound-alert'); if (sa) sa.checked = !!settings.soundAlert;
+    document.querySelectorAll('#live-tf-btns button').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-tf') === selectedTf);
+    });
+  }
+
+  function renderPinnedBar() {
+    const bar = document.getElementById('live-pinned-bar');
+    if (!bar) return;
+    if (!pinnedAssets.length) {
+      bar.innerHTML = '<span class="dim">Watchlist empty &mdash; pin any asset to stream it here</span>';
+      return;
+    }
+    bar.innerHTML = '<span class="dim">Pinned:</span>' + pinnedAssets.map(a =>
+      `<span class="live-pin-chip" data-open-pin="${a}">&#9733; ${a}<span class="pin-x" data-unpin="${a}" title="Unpin">&times;</span></span>`
+    ).join('');
+    bar.querySelectorAll('.live-pin-chip').forEach(el => {
+      el.addEventListener('click', function(ev) {
+        if (ev.target && ev.target.classList.contains('pin-x')) return;
+        const sym = this.getAttribute('data-open-pin');
+        if (sym) {
+          selectedAsset = sym;
+          applyRowFilters();
+          loadLiveChart(selectedAsset, selectedTf, true);
+        }
+      });
+    });
+    bar.querySelectorAll('.pin-x').forEach(el => {
+      el.addEventListener('click', function(ev) {
+        ev.stopPropagation();
+        unpinAsset(this.getAttribute('data-unpin'));
+      });
+    });
+  }
+
+  function pinAndOpenAsset(rawSym) {
+    const sym = String(rawSym || '').trim().toUpperCase();
+    if (!sym) return false;
+    if (ALL_ASSETS_SET.size && !ALL_ASSETS_SET.has(sym)) {
+      const picker = document.getElementById('live-asset-picker');
+      if (picker) {
+        picker.style.borderColor = '#ef4444';
+        setTimeout(() => { picker.style.borderColor = ''; }, 900);
+      }
+      return false;
+    }
+    if (!pinnedAssets.includes(sym)) {
+      pinnedAssets.unshift(sym);
+      if (pinnedAssets.length > 25) pinnedAssets = pinnedAssets.slice(0, 25);
+      savePinned();
+    }
+    selectedAsset = sym;
+    renderPinnedBar();
+    loadLiveChart(selectedAsset, selectedTf, true);
+    refreshBoard();
+    return true;
+  }
+
+  function unpinAsset(rawSym) {
+    const sym = String(rawSym || '').trim().toUpperCase();
+    pinnedAssets = pinnedAssets.filter(x => x !== sym);
+    savePinned();
+    renderPinnedBar();
+    refreshBoard();
+  }
+
+  function togglePinAsset(rawSym) {
+    const sym = String(rawSym || '').trim().toUpperCase();
+    if (!sym) return;
+    if (pinnedAssets.includes(sym)) unpinAsset(sym);
+    else pinAndOpenAsset(sym);
+  }
 
   function fmtNum(v) {
     if (v === null || v === undefined || isNaN(v)) return '-';
@@ -342,6 +695,9 @@
     if (v === 'TAKE PROFIT NEAR') {
       return `<span class="chip" style="color:#eab308; border-color:#eab308; font-weight:700;" title="${esc(reason)}">${v}</span>`;
     }
+    if (v === 'WATCH') {
+      return `<span class="chip" style="color:#38bdf8; border-color:rgba(56,189,248,0.45);" title="${esc(reason)}">WATCH</span>`;
+    }
     return `<span class="chip dim" title="${esc(reason)}">${v}</span>`;
   }
 
@@ -353,11 +709,13 @@
       const a = (tr.getAttribute('data-asset') || '').toUpperCase();
       const m = (tr.getAttribute('data-market') || '').toUpperCase();
       const v = (tr.getAttribute('data-verdict') || '').toUpperCase();
+      const isPin = tr.getAttribute('data-pinned') === '1' || pinnedAssets.includes(a);
       let okV = true;
       if (activeVFilter === 'enter') okV = (v === 'EXECUTE NOW' || v === 'PULLBACK HIT');
       else if (activeVFilter === 'wait') okV = (v === 'WAIT PULLBACK' || v === 'WAIT SPREAD');
       else if (activeVFilter === 'alerts') okV = (v === 'TAKE PROFIT NEAR' || v === 'STOP BREACHED');
-      const okM = (mkt === 'ALL' || m === mkt);
+      else if (activeVFilter === 'pinned') okV = isPin;
+      const okM = (mkt === 'ALL' || m === mkt || isPin);
       const okQ = (!q || a.includes(q));
       const vis = okV && okM && okQ;
       tr.style.display = vis ? '' : 'none';
@@ -376,6 +734,12 @@
         loadLiveChart(selectedAsset, selectedTf, true);
       });
     });
+    document.querySelectorAll('#live-board-tbody .pin-star-btn').forEach(btn => {
+      btn.addEventListener('click', function(ev) {
+        ev.stopPropagation();
+        togglePinAsset(this.getAttribute('data-pin'));
+      });
+    });
   }
 
   async function loadLiveChart(asset, tf, refresh) {
@@ -385,28 +749,55 @@
     const cardLink = document.getElementById('live-open-card');
     if (cardLink) cardLink.href = '/asset/' + encodeURIComponent(asset);
     try {
-      const resp = await fetch(`/api/live/chart/${encodeURIComponent(asset)}?tf=${encodeURIComponent(tf)}&refresh=${refresh ? 1 : 0}`);
+      const barsParam = parseInt(settings.bars || 180, 10);
+      const resp = await fetch(`/api/live/chart/${encodeURIComponent(asset)}?tf=${encodeURIComponent(tf)}&refresh=${refresh ? 1 : 0}&bars=${barsParam}`);
       if (!resp.ok) return;
       const d = await resp.json();
-      // Sync TF buttons if fallback 1s -> 1m happened
       document.querySelectorAll('#live-tf-btns button').forEach(b => {
         b.classList.toggle('active', b.getAttribute('data-tf') === d.timeframe);
       });
       if (titleEl) titleEl.textContent = `${d.asset} (${d.market} · ${d.timeframe})`;
       const mc = d.micro || {};
-      if (metaEl) {
-        metaEl.textContent = `Last: ${fmtNum(mc.price)} | VWAP: ${fmtNum(mc.vwap)} (${(mc.vwap_z >= 0 ? '+' : '') + (mc.vwap_z || 0)}z) | OFI: ${(mc.ofi >= 0 ? '+' : '') + (mc.ofi || 0)} | RSI-14m: ${mc.rsi_14m || 50} | Spread: ${mc.spread_bp || 0} bp`;
-      }
       const bars = d.bars || [];
-      if (!bars.length) return;
+      if (metaEl) {
+        if (!bars.length) {
+          metaEl.textContent = `No ${d.timeframe} bars returned yet (market closed or feed idle) | Last: ${fmtNum(mc.price)}`;
+        } else {
+          metaEl.textContent = `Last: ${fmtNum(mc.price)} | VWAP: ${fmtNum(mc.vwap)} (${(mc.vwap_z >= 0 ? '+' : '') + (mc.vwap_z || 0)}z) | OFI: ${(mc.ofi >= 0 ? '+' : '') + (mc.ofi || 0)} | RSI-14m: ${mc.rsi_14m || 50} | Spread: ${mc.spread_bp || 0} bp`;
+        }
+      }
+      if (!bars.length) {
+        chart.clear();
+        return;
+      }
       const xData = bars.map(b => b.ts.slice(11, 19));
       const ohlc = bars.map(b => [b.open, b.close, b.low, b.high]);
       const lv = d.levels || {};
       const markLines = [];
-      if (lv.stop) markLines.push({ yAxis: lv.stop, name: 'STOP', lineStyle: { color: '#ef4444', type: 'dashed', width: 1.4 } });
-      if (lv.target) markLines.push({ yAxis: lv.target, name: 'TARGET', lineStyle: { color: '#22c55e', type: 'dashed', width: 1.4 } });
-      if (lv.entry_low) markLines.push({ yAxis: lv.entry_low, name: 'ENTRY LO', lineStyle: { color: '#38bdf8', type: 'dotted', width: 1.1 } });
-      if (lv.entry_high) markLines.push({ yAxis: lv.entry_high, name: 'ENTRY HI', lineStyle: { color: '#38bdf8', type: 'dotted', width: 1.1 } });
+      if (settings.showStop && lv.stop) markLines.push({ yAxis: lv.stop, name: 'STOP', lineStyle: { color: '#ef4444', type: 'dashed', width: 1.4 } });
+      if (settings.showTarget && lv.target) markLines.push({ yAxis: lv.target, name: 'TARGET', lineStyle: { color: '#22c55e', type: 'dashed', width: 1.4 } });
+      if (settings.showEntry && lv.entry_low) markLines.push({ yAxis: lv.entry_low, name: 'ENTRY LO', lineStyle: { color: '#38bdf8', type: 'dotted', width: 1.1 } });
+      if (settings.showEntry && lv.entry_high) markLines.push({ yAxis: lv.entry_high, name: 'ENTRY HI', lineStyle: { color: '#38bdf8', type: 'dotted', width: 1.1 } });
+
+      const series = [
+        {
+          name: d.timeframe,
+          type: 'candlestick',
+          data: ohlc,
+          itemStyle: { color: '#22c55e', color0: '#ef4444', borderColor: '#22c55e', borderColor0: '#ef4444' },
+          markLine: markLines.length ? { symbol: 'none', data: markLines, label: { color: '#e2e8f0', fontSize: 10 } } : undefined
+        }
+      ];
+      if (settings.showVwap) {
+        series.push({
+          name: 'VWAP',
+          type: 'line',
+          data: d.vwap || [],
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { color: '#eab308', width: 1.6, type: 'dashed' }
+        });
+      }
 
       chart.setOption({
         animation: false,
@@ -415,23 +806,7 @@
         grid: { left: 58, right: 56, top: 20, bottom: 32 },
         xAxis: { type: 'category', data: xData, axisLabel: { color: '#94a3b8', fontSize: 11 } },
         yAxis: { scale: true, splitLine: { lineStyle: { color: 'rgba(148,163,184,0.12)' } }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
-        series: [
-          {
-            name: d.timeframe,
-            type: 'candlestick',
-            data: ohlc,
-            itemStyle: { color: '#22c55e', color0: '#ef4444', borderColor: '#22c55e', borderColor0: '#ef4444' },
-            markLine: markLines.length ? { symbol: 'none', data: markLines, label: { color: '#e2e8f0', fontSize: 10 } } : undefined
-          },
-          {
-            name: 'VWAP',
-            type: 'line',
-            data: d.vwap || [],
-            smooth: true,
-            showSymbol: false,
-            lineStyle: { color: '#eab308', width: 1.6, type: 'dashed' }
-          }
-        ]
+        series: series
       }, true);
     } catch (e) {}
   }
@@ -443,7 +818,15 @@
     if (dot) dot.style.opacity = '0.35';
     try {
       const mkt = document.getElementById('live-market-select').value || 'ALL';
-      const resp = await fetch(`/api/live/board?market=${encodeURIComponent(mkt)}&refresh=1`);
+      const qs = new URLSearchParams({
+        market: mkt,
+        refresh: '1',
+        limit: String(settings.limit || 28),
+        max_spread_bp: String(settings.maxSpreadBp || 45),
+        online_rl: settings.onlineRl ? '1' : '0'
+      });
+      if (pinnedAssets.length) qs.set('assets', pinnedAssets.join(','));
+      const resp = await fetch('/api/live/board?' + qs.toString());
       if (!resp.ok) return;
       const b = await resp.json();
       document.getElementById('live-updated-label').textContent = 'UTC ' + (b.updated_at || '');
@@ -452,20 +835,34 @@
       document.getElementById('live-kpi-wait').textContent = b.counts.wait_pullback;
       document.getElementById('live-kpi-hold').innerHTML = `${b.counts.hold} / <span>${b.counts.alerts}</span>`;
 
+      let newExecAlert = false;
       const tbody = document.getElementById('live-board-tbody');
       const html = (b.rows || []).map(r => {
         const oldPx = prevPrices[r.asset];
         const flashCls = (oldPx && r.price > oldPx) ? 'flash-up' : ((oldPx && r.price < oldPx) ? 'flash-dn' : '');
         prevPrices[r.asset] = r.price;
-        const sideCls = r.side > 0 ? 't-buy' : 't-sell';
+        if (r.live_verdict === 'EXECUTE NOW' || r.live_verdict === 'PULLBACK HIT') {
+          const k = r.asset + ':' + r.live_verdict;
+          if (hasInitialBoard && !seenExecKeys.has(k)) newExecAlert = true;
+          seenExecKeys.add(k);
+        }
+        const isPin = !!(r.pinned || pinnedAssets.includes(r.asset));
+        const sideHtml = r.side > 0
+          ? `<span class="t-buy"><b>${r.side_label}</b></span>`
+          : (r.side < 0 ? `<span class="t-sell"><b>${r.side_label}</b></span>` : '<span class="dim"><b>WATCH</b></span>');
         const ba = (r.bid && r.ask) ? `${fmtNum(r.bid)}/${fmtNum(r.ask)} (${Number(r.spread_bp || 0).toFixed(1)}bp)` : '-';
         const vw = r.vwap ? `${fmtNum(r.vwap)} <span class="${r.vwap_z >= 0 ? 't-buy' : 't-sell'}">(${r.vwap_z >= 0 ? '+' : ''}${Number(r.vwap_z).toFixed(1)}z)</span>` : '<span class="dim">-</span>';
         const ofiCls = (r.side * r.ofi) > 0.08 ? 't-buy' : ((r.side * r.ofi) < -0.08 ? 't-sell' : 'dim');
+        const entryTxt = (r.entry_low && r.entry_high) ? `${fmtNum(r.entry_low)}&ndash;${fmtNum(r.entry_high)}` : '<span class="dim">-</span>';
         const rrTxt = r.rr ? ` <span class="dim">(${Number(r.rr).toFixed(1)}R)</span>` : '';
-        return `<tr class="live-row ${flashCls}" data-asset="${r.asset}" data-market="${r.market}" data-verdict="${r.live_verdict}" style="cursor:pointer;">
-          <td><b style="color:var(--fg,#fff);">${r.asset}</b></td>
+        const slTpTxt = (r.stop && r.target) ? `<span class="t-sell">${fmtNum(r.stop)}</span> / <span class="t-buy">${fmtNum(r.target)}</span>${rrTxt}` : '<span class="dim">-</span>';
+        return `<tr class="live-row ${flashCls}" data-asset="${r.asset}" data-market="${r.market}" data-verdict="${r.live_verdict}" data-pinned="${isPin ? '1' : '0'}" style="cursor:pointer;">
+          <td>
+            <button type="button" class="pin-star-btn" data-pin="${r.asset}" title="Pin / Unpin" style="background:none; border:none; cursor:pointer; padding:0 4px 0 0; color:${isPin ? '#eab308' : '#64748b'}; font-size:1.05em;">${isPin ? '&#9733;' : '&#9734;'}</button>
+            <b style="color:var(--fg,#fff);">${r.asset}</b>
+          </td>
           <td class="dim">${r.market}</td>
-          <td><span class="${sideCls}"><b>${r.side_label}</b></span></td>
+          <td>${sideHtml}</td>
           <td>${verdictChip(r.live_verdict, r.reason)}</td>
           <td>${Math.round(r.exec_score || 0)}</td>
           <td class="live-px" data-px="${r.price}"><b>${fmtNum(r.price)}</b></td>
@@ -473,13 +870,15 @@
           <td>${vw}</td>
           <td class="${ofiCls}">${(r.ofi >= 0 ? '+' : '') + Number(r.ofi || 0).toFixed(2)}</td>
           <td class="${r.wait_adv_bp <= 12 ? 't-buy' : 'dim'}">${(r.wait_adv_bp >= 0 ? '+' : '') + Number(r.wait_adv_bp || 0).toFixed(1)} bp</td>
-          <td style="font-size:0.88em;">${fmtNum(r.entry_low)}&ndash;${fmtNum(r.entry_high)}</td>
-          <td style="font-size:0.88em;"><span class="t-sell">${fmtNum(r.stop)}</span> / <span class="t-buy">${fmtNum(r.target)}</span>${rrTxt}</td>
+          <td style="font-size:0.88em;">${entryTxt}</td>
+          <td style="font-size:0.88em;">${slTpTxt}</td>
           <td style="font-size:0.86em;"><span class="${r.ret_5m_bp > 0 ? 't-buy' : (r.ret_5m_bp < 0 ? 't-sell' : 'dim')}">${(r.ret_5m_bp >= 0 ? '+' : '') + Math.round(r.ret_5m_bp || 0)}</span> / <span class="${r.ret_session_bp > 0 ? 't-buy' : (r.ret_session_bp < 0 ? 't-sell' : 'dim')}">${(r.ret_session_bp >= 0 ? '+' : '') + Math.round(r.ret_session_bp || 0)}bp</span></td>
           <td class="dim" style="font-size:0.84em;">${r.feed_tf || '1m'}</td>
         </tr>`;
       }).join('');
       tbody.innerHTML = html;
+      hasInitialBoard = true;
+      if (newExecAlert && settings.soundAlert) playAlertTone();
       bindRowClicks();
       applyRowFilters();
       renderJournalAndPolicies(b);
@@ -597,9 +996,113 @@
 
   function scheduleStream() {
     if (timerId) clearInterval(timerId);
-    const ms = parseInt(document.getElementById('live-interval-select').value || '5000', 10);
+    const ms = parseInt(settings.intervalMs, 10) || 0;
     if (ms > 0) timerId = setInterval(refreshBoard, ms);
   }
+
+  // Asset Picker & Quick Chips
+  const pickerInput = document.getElementById('live-asset-picker');
+  const pinBtn = document.getElementById('live-pin-btn');
+  function handlePickerSubmit() {
+    if (!pickerInput) return;
+    if (pinAndOpenAsset(pickerInput.value)) pickerInput.value = '';
+  }
+  if (pinBtn) pinBtn.addEventListener('click', handlePickerSubmit);
+  if (pickerInput) {
+    pickerInput.addEventListener('keydown', function(ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); handlePickerSubmit(); }
+    });
+    pickerInput.addEventListener('change', function() {
+      const v = this.value.trim().toUpperCase();
+      if (ALL_ASSETS_SET.has(v)) handlePickerSubmit();
+    });
+  }
+  document.querySelectorAll('#live-quick-chips .live-quick-btn').forEach(btn => {
+    btn.addEventListener('click', function() {
+      pinAndOpenAsset(this.getAttribute('data-quick'));
+    });
+  });
+
+  // Search box also lets user press Enter on any of the 846 tickers to pin & open it
+  const searchEl = document.getElementById('live-search');
+  if (searchEl) {
+    searchEl.addEventListener('input', applyRowFilters);
+    searchEl.addEventListener('keydown', function(ev) {
+      if (ev.key === 'Enter') {
+        const v = this.value.trim().toUpperCase();
+        if (ALL_ASSETS_SET.has(v)) {
+          ev.preventDefault();
+          pinAndOpenAsset(v);
+        }
+      }
+    });
+  }
+
+  // Settings Panel bindings
+  function setIntervalValue(val) {
+    settings.intervalMs = parseInt(val, 10) || 0;
+    saveSettings();
+    syncSettingsUI();
+    scheduleStream();
+  }
+  document.getElementById('live-interval-select').addEventListener('change', function() { setIntervalValue(this.value); });
+  document.getElementById('set-interval').addEventListener('change', function() { setIntervalValue(this.value); });
+  document.getElementById('set-tf').addEventListener('change', function() {
+    settings.tf = this.value || '1m';
+    selectedTf = settings.tf;
+    saveSettings();
+    syncSettingsUI();
+    if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, true);
+  });
+  document.getElementById('set-bars').addEventListener('change', function() {
+    settings.bars = parseInt(this.value, 10) || 180;
+    saveSettings();
+    if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
+  });
+  document.getElementById('set-limit').addEventListener('change', function() {
+    settings.limit = parseInt(this.value, 10) || 28;
+    saveSettings();
+    refreshBoard();
+  });
+  document.getElementById('set-spread').addEventListener('change', function() {
+    const v = Math.max(5, Math.min(200, parseFloat(this.value) || 45));
+    settings.maxSpreadBp = v;
+    this.value = String(v);
+    saveSettings();
+    refreshBoard();
+  });
+  document.getElementById('set-online-rl').addEventListener('change', function() {
+    settings.onlineRl = (this.value === '1');
+    saveSettings();
+    refreshBoard();
+  });
+  ['set-show-vwap', 'set-show-entry', 'set-show-stop', 'set-show-target', 'set-sound-alert'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('change', function() {
+      settings.showVwap = !!document.getElementById('set-show-vwap').checked;
+      settings.showEntry = !!document.getElementById('set-show-entry').checked;
+      settings.showStop = !!document.getElementById('set-show-stop').checked;
+      settings.showTarget = !!document.getElementById('set-show-target').checked;
+      settings.soundAlert = !!document.getElementById('set-sound-alert').checked;
+      saveSettings();
+      if (id !== 'set-sound-alert' && selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
+    });
+  });
+  document.getElementById('set-reset-btn').addEventListener('click', function() {
+    settings = { ...DEFAULT_SETTINGS };
+    selectedTf = settings.tf;
+    saveSettings();
+    syncSettingsUI();
+    scheduleStream();
+    refreshBoard();
+  });
+  document.getElementById('set-clear-pins').addEventListener('click', function() {
+    pinnedAssets = [];
+    savePinned();
+    renderPinnedBar();
+    refreshBoard();
+  });
 
   document.querySelectorAll('#live-verdict-filters button').forEach(btn => {
     btn.addEventListener('click', function() {
@@ -620,13 +1123,16 @@
   });
 
   document.getElementById('live-market-select').addEventListener('change', refreshBoard);
-  document.getElementById('live-search').addEventListener('input', applyRowFilters);
-  document.getElementById('live-interval-select').addEventListener('change', scheduleStream);
   document.getElementById('live-refresh-btn').addEventListener('click', refreshBoard);
 
+  syncSettingsUI();
+  renderPinnedBar();
   bindRowClicks();
   applyRowFilters();
   if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, true);
+  if (pinnedAssets.length || settings.limit !== 28 || settings.maxSpreadBp !== 45 || !settings.onlineRl) {
+    refreshBoard();
+  }
   scheduleStream();
 })();
 </script>

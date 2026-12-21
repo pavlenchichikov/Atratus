@@ -1754,32 +1754,52 @@ def intraday_page(request: Request):
 
 
 @app.get("/live", response_class=HTMLResponse)
-def live_monitor_page(request: Request, market: str = "ALL"):
+def live_monitor_page(request: Request, market: str = "ALL", asset: str = ""):
     from core import live_trading
     in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
+    pinned = [asset.strip().upper()] if (asset and asset.strip().upper() in FULL_ASSET_MAP) else []
     board = live_trading.build_live_board(
         market=None if market.upper() == "ALL" else market.upper(),
         limit=28,
         refresh_feeds=not in_pytest,
         db_path=track_record.DB_PATH,
+        pinned_assets=pinned,
     )
-    return templates.TemplateResponse(request, "live.html", {"board": board})
+    return templates.TemplateResponse(request, "live.html", {
+        "board": board,
+        "all_assets": sorted(FULL_ASSET_MAP.keys()),
+    })
 
 
 @app.get("/api/live/board")
-def api_live_board(market: str = "ALL", refresh: int = 1, limit: int = 28):
+def api_live_board(
+    market: str = "ALL",
+    refresh: int = 1,
+    limit: int = 28,
+    assets: str = "",
+    max_spread_bp: float = 45.0,
+    online_rl: int = 1,
+):
     from core import live_trading
     in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
+    pinned = [
+        a.strip().upper()
+        for a in (assets or "").split(",")
+        if a.strip() and a.strip().upper() in FULL_ASSET_MAP
+    ][:15]
     return live_trading.build_live_board(
         market=None if market.upper() == "ALL" else market.upper(),
         limit=max(1, min(80, int(limit))),
         refresh_feeds=(bool(refresh) and not in_pytest),
         db_path=track_record.DB_PATH,
+        pinned_assets=pinned,
+        max_spread_bp=max(5.0, min(500.0, float(max_spread_bp))),
+        use_online_rl=bool(online_rl),
     )
 
 
 @app.get("/api/live/chart/{asset}")
-def api_live_chart(asset: str, tf: str = "1m", refresh: int = 1):
+def api_live_chart(asset: str, tf: str = "1m", refresh: int = 1, bars: int = 180):
     asset = asset.upper()
     if asset not in FULL_ASSET_MAP:
         raise HTTPException(404, f"Unknown asset: {asset}")
@@ -1791,6 +1811,7 @@ def api_live_chart(asset: str, tf: str = "1m", refresh: int = 1):
         timeframe=tf_clean,
         refresh=(bool(refresh) and not in_pytest),
         db_path=track_record.DB_PATH,
+        bars_limit=max(30, min(500, int(bars))),
     )
 
 

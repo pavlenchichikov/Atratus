@@ -31,6 +31,7 @@
       <a class="brand" href="/"><span class="brand-mark">A</span><span class="brand-word">TRATUS</span><span class="brand-dot"></span></a>
       <nav aria-label="Primary">
         <a href="/today" {% if request.url.path == '/today' %}class="active" aria-current="page"{% endif %}>Today</a>
+        <a href="/live" {% if request.url.path == '/live' %}class="active" aria-current="page"{% endif %} style="color:var(--buy,#4caf50); font-weight:600;">Live</a>
 
         <details class="nav-more">
           <summary {% if request.url.path in ['/', '/sessions', '/ta'] %}class="active"{% endif %}>Signals</summary>

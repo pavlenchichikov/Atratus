@@ -1484,7 +1484,42 @@
     "Every forecast is detached from the outcome it was made for and the score recomputed. A real edge collapses. `survives_shuffle` true is a FAILURE of the measurement, not a success of the forecaster.":
       "Каждый прогноз отвязывается от своего исхода и пересчитывается. Реальный эдж при этом исчезает. Если тест перемешивания пройден (true) — это ошибка измерения, а не успех прогнозиста.",
     "The subset that justifies a second opinion at all. If it is not better here, it is not adding one.":
-      "Подвыборка, оправдывающая второе мнение. Если здесь нет преимущества, второе мнение не добавляет ценности."
+      "Подвыборка, оправдывающая второе мнение. Если здесь нет преимущества, второе мнение не добавляет ценности.",
+
+    // ---- Live Monitor Guide, Picker & Settings ----
+    "? How to use Live Monitor": "? Как пользоваться Live-монитором",
+    "⚙ Live Monitor Settings": "⚙ Настройки Live-монитора",
+    "Auto-refresh": "Автообновление",
+    "Default Chart TF": "Таймфрейм графика",
+    "Chart Depth (bars)": "Глубина графика (баров)",
+    "Max Active Rows": "Макс. строк в таблице",
+    "Spread Guard (bp)": "Лимит спреда (б.п.)",
+    "Online RL Layer": "Слой Online RL",
+    "Trust-Region RL (On)": "Trust-Region RL (Вкл)",
+    "Base Anchor Only (Off)": "Только базовый якорь (Выкл)",
+    "Show VWAP": "Показать VWAP",
+    "Show Entry Zone": "Зона входа",
+    "Show Stop-Loss": "Стоп-лосс",
+    "Show Take-Profit": "Тейк-профит",
+    "Audio Alert on Enter": "Звук при новом сигнале входа",
+    "Clear Watchlist": "Очистить избранное",
+    "Reset Settings": "Сбросить настройки",
+    "+ Pin & Chart": "+ В Live и график",
+    "Quick:": "Быстро:",
+    "Pinned:": "Избранное:",
+    "Pinned Only": "Только избранное",
+    "Filter or Enter to open...": "Фильтр или Enter для открытия...",
+    "Refresh Stream Now": "Обновить поток",
+    "1H Intraday Log": "1H Интрадей журнал",
+    "Live Trading Monitor": "Live-монитор торгов",
+    "Live Terminal Chart": "Живой график терминала",
+    "All Active": "Все активные",
+    "Enter Now": "Вход сейчас",
+    "Wait Pullback": "Ждать отката",
+    "TP / SL Alerts": "Алерты TP / SL",
+    "30 sec": "30 сек",
+    "Paused": "Пауза",
+    "Reconcile & Step Online RL Now": "Сверить с фактом и обновить Online RL"
   };
 
   // Helper to translate composite RL/reason strings
