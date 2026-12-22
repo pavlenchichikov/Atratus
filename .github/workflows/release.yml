@@ -70,12 +70,17 @@ jobs:
             installer/dist/Atratus-Setup-${{ steps.ver.outputs.version }}.exe
 
   build-macos-installer:
-    runs-on: macos-14
-    timeout-minutes: 20
-    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install DMG packaging tools
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq genisoimage python3-pil
 
       - name: Resolve version
         id: ver

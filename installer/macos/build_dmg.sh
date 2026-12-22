@@ -54,19 +54,25 @@ printf '%s\n' "$VERSION" > "$APP_BUNDLE/Contents/Resources/VERSION"
 
 # 2. Generate .icns icon from launcher/app_icon.png
 ICON_SRC="$ROOT_DIR/launcher/app_icon.png"
-if [ -f "$ICON_SRC" ] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
-    echo "[1/4] Generating Atratus.icns..."
-    sips -z 16 16     "$ICON_SRC" --out "$ICONSET_DIR/icon_16x16.png"      >/dev/null
-    sips -z 32 32     "$ICON_SRC" --out "$ICONSET_DIR/icon_16x16@2x.png"   >/dev/null
-    sips -z 32 32     "$ICON_SRC" --out "$ICONSET_DIR/icon_32x32.png"      >/dev/null
-    sips -z 64 64     "$ICON_SRC" --out "$ICONSET_DIR/icon_32x32@2x.png"   >/dev/null
-    sips -z 128 128   "$ICON_SRC" --out "$ICONSET_DIR/icon_128x128.png"    >/dev/null
-    sips -z 256 256   "$ICON_SRC" --out "$ICONSET_DIR/icon_128x128@2x.png" >/dev/null
-    sips -z 256 256   "$ICON_SRC" --out "$ICONSET_DIR/icon_256x256.png"    >/dev/null
-    sips -z 512 512   "$ICON_SRC" --out "$ICONSET_DIR/icon_256x256@2x.png" >/dev/null
-    sips -z 512 512   "$ICON_SRC" --out "$ICONSET_DIR/icon_512x512.png"    >/dev/null
-    sips -z 1024 1024 "$ICON_SRC" --out "$ICONSET_DIR/icon_512x512@2x.png" >/dev/null
-    iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/Atratus.icns"
+ICON_DST="$APP_BUNDLE/Contents/Resources/Atratus.icns"
+if [ -f "$ICON_SRC" ]; then
+    if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+        echo "[1/4] Generating Atratus.icns (iconutil)..."
+        sips -z 16 16     "$ICON_SRC" --out "$ICONSET_DIR/icon_16x16.png"      >/dev/null
+        sips -z 32 32     "$ICON_SRC" --out "$ICONSET_DIR/icon_16x16@2x.png"   >/dev/null
+        sips -z 32 32     "$ICON_SRC" --out "$ICONSET_DIR/icon_32x32.png"      >/dev/null
+        sips -z 64 64     "$ICON_SRC" --out "$ICONSET_DIR/icon_32x32@2x.png"   >/dev/null
+        sips -z 128 128   "$ICON_SRC" --out "$ICONSET_DIR/icon_128x128.png"    >/dev/null
+        sips -z 256 256   "$ICON_SRC" --out "$ICONSET_DIR/icon_128x128@2x.png" >/dev/null
+        sips -z 256 256   "$ICON_SRC" --out "$ICONSET_DIR/icon_256x256.png"    >/dev/null
+        sips -z 512 512   "$ICON_SRC" --out "$ICONSET_DIR/icon_256x256@2x.png" >/dev/null
+        sips -z 512 512   "$ICON_SRC" --out "$ICONSET_DIR/icon_512x512.png"    >/dev/null
+        sips -z 1024 1024 "$ICON_SRC" --out "$ICONSET_DIR/icon_512x512@2x.png" >/dev/null
+        iconutil -c icns "$ICONSET_DIR" -o "$ICON_DST"
+    elif command -v python3 >/dev/null 2>&1; then
+        echo "[1/4] Generating Atratus.icns (Pillow)..."
+        python3 -c "from PIL import Image; Image.open('$ICON_SRC').convert('RGBA').save('$ICON_DST', format='ICNS')" || true
+    fi
 fi
 
 # 3. Stage tracked runtime files into payload
@@ -187,7 +193,16 @@ OUT_VER="$DIST_DIR/Atratus-macOS-${VERSION}.dmg"
 OUT_LATEST="$DIST_DIR/Atratus-macOS.dmg"
 rm -f "$OUT_VER" "$OUT_LATEST"
 
-hdiutil create -volname "Atratus $VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$OUT_VER"
+if command -v hdiutil >/dev/null 2>&1; then
+    hdiutil create -volname "Atratus $VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$OUT_VER"
+elif command -v genisoimage >/dev/null 2>&1; then
+    genisoimage -V "Atratus $VERSION" -D -R -apple -no-pad -o "$OUT_VER" "$DMG_STAGE"
+elif command -v mkisofs >/dev/null 2>&1; then
+    mkisofs -V "Atratus $VERSION" -D -R -apple -no-pad -o "$OUT_VER" "$DMG_STAGE"
+else
+    echo "[ERROR] Neither hdiutil nor genisoimage/mkisofs is available to build the DMG image."
+    exit 1
+fi
 cp "$OUT_VER" "$OUT_LATEST"
 
 echo ""
