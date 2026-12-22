@@ -113,7 +113,10 @@
         </div>
         <div class="live-settings-toggles mono" style="margin-top:10px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
           <div style="display:flex; align-items:center; flex-wrap:wrap; gap:14px; font-size:0.84em;">
-            <label style="cursor:pointer;"><input type="checkbox" id="set-show-vwap" checked> Show VWAP</label>
+            <label style="cursor:pointer;"><input type="checkbox" id="set-show-vwap" checked> Show VWAP &amp; &plusmn;1&sigma;</label>
+            <label style="cursor:pointer;"><input type="checkbox" id="set-show-ema" checked> Show EMA-20</label>
+            <label style="cursor:pointer;"><input type="checkbox" id="set-show-bandit" checked> Show Bandit Moves</label>
+            <label style="cursor:pointer;"><input type="checkbox" id="set-show-signals" checked> Show Signal Markers</label>
             <label style="cursor:pointer;"><input type="checkbox" id="set-show-entry" checked> Show Entry Zone</label>
             <label style="cursor:pointer;"><input type="checkbox" id="set-show-stop" checked> Show Stop-Loss</label>
             <label style="cursor:pointer;"><input type="checkbox" id="set-show-target" checked> Show Take-Profit</label>
@@ -205,7 +208,16 @@
       <a id="live-open-card" href="#" class="fbtn mono" style="text-decoration:none; font-size:0.85em;">Asset Card &rarr;</a>
     </div>
   </div>
-  <div id="live-echarts" style="width:100%; height:330px;"></div>
+  <div id="live-echarts" style="width:100%; height:400px;"></div>
+  <div class="mono dim" style="display:flex; flex-wrap:wrap; gap:14px; font-size:0.78em; margin-top:6px; padding:0 4px;">
+    <span><b style="color:#eab308;">&#8213;</b> VWAP (&plusmn;1&sigma;)</span>
+    <span><b style="color:#38bdf8;">&#8213;</b> EMA-20</span>
+    <span><b style="color:#22c55e;">&#9650;</b> Bandit BUY Surge / Live</span>
+    <span><b style="color:#ef4444;">&#9660;</b> Bandit SELL Surge / Live</span>
+    <span><b style="color:#a855f7;">&#9670;</b> Bandit Pullback Hit</span>
+    <span><b style="color:#94a3b8;">&#9679;</b> Bandit Wait / Hold</span>
+    <span><b style="color:#f59e0b;">&#9733;</b> Logged Signal / Exit</span>
+  </div>
 </section>
 
 <!-- Live Execution Signals Table -->
@@ -223,6 +235,7 @@
           <th>Mkt</th>
           <th>Side</th>
           <th>Live Action</th>
+          <th>Bandit Arm</th>
           <th>Score</th>
           <th>Last Price</th>
           <th>Bid / Ask (Spr)</th>
@@ -260,6 +273,9 @@
             {% else %}
               <span class="chip dim" title="{{ r.reason }}">{{ r.live_verdict }}</span>
             {% endif %}
+          </td>
+          <td style="font-size:0.84em;">
+            <span class="chip" style="color:{{ '#a855f7' if r.bandit_arm == 'VWAP_PULLBACK' else ('#22c55e' if r.bandit_arm in ('TREND_SURGE', 'MICRO_SCALP') else ('#f59e0b' if r.bandit_arm == 'DEFENSIVE_EXIT' else '#94a3b8')) }}; border-color:rgba(148,163,184,0.35);" title="UCB {{ r.bandit_ucb or '-' }} | Snell Thr {{ r.bandit_snell_thr or 14 }}bp">{{ r.bandit_action or r.bandit_arm or 'WAIT' }}</span>
           </td>
           <td>{{ "%.0f"|format(r.exec_score) }}</td>
           <td class="live-px" data-px="{{ r.price }}"><b>{{ "%.5g"|format(r.price) }}</b></td>
@@ -420,6 +436,47 @@
       </tbody>
     </table>
   </div>
+
+  <!-- Persistent Bandit Arm Choice & Transition Log -->
+  <details class="live-drawer" style="margin-top:14px;" open>
+    <summary class="mono" style="cursor:pointer; font-weight:600; font-size:0.9em;">Bandit Decision &amp; Movement Log (persisted in intraday.db)</summary>
+    <div style="overflow-x:auto; margin-top:8px;">
+      <table class="grid mono" id="live-bandit-table" style="font-size:0.84em;">
+        <thead>
+          <tr>
+            <th>Time (UTC)</th>
+            <th>Asset</th>
+            <th>Mkt</th>
+            <th>Bandit Arm</th>
+            <th>Action</th>
+            <th>Price</th>
+            <th>Score / UCB</th>
+            <th>OFI</th>
+            <th>Reason</th>
+          </tr>
+        </thead>
+        <tbody id="live-bandit-tbody">
+          {% if board.bandit_journal %}
+            {% for bj in board.bandit_journal %}
+            <tr>
+              <td class="dim">{{ bj.recorded_at }}</td>
+              <td><a class="asset-link" href="/asset/{{ bj.asset }}"><b>{{ bj.asset }}</b></a></td>
+              <td class="dim">{{ bj.market }}</td>
+              <td><span class="chip" style="color:{{ '#a855f7' if bj.arm == 'VWAP_PULLBACK' else ('#22c55e' if bj.arm in ('TREND_SURGE', 'MICRO_SCALP') else ('#f59e0b' if bj.arm == 'DEFENSIVE_EXIT' else '#94a3b8')) }};">{{ bj.arm }}</span></td>
+              <td><b class="{{ 't-buy' if bj.side > 0 else ('t-sell' if bj.side < 0 else 'dim') }}">{{ bj.action }}</b></td>
+              <td>{{ "%.5g"|format(bj.price) }}</td>
+              <td>{{ "%.0f"|format(bj.exec_score) }} / {{ "%.0f"|format(bj.ucb_score) }}</td>
+              <td class="dim">{% if bj.ofi is not none %}{{ "%+.2f"|format(bj.ofi) }}{% else %}-{% endif %}</td>
+              <td class="dim" style="max-width:340px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="{{ bj.reason }}">{{ bj.reason }}</td>
+            </tr>
+            {% endfor %}
+          {% else %}
+            <tr><td colspan="9" class="empty">Bandit arm choices and transitions are logged automatically on live stream ticks.</td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </details>
 </section>
 
 <style>
@@ -498,6 +555,9 @@
     maxSpreadBp: 45,
     onlineRl: true,
     showVwap: true,
+    showEma: true,
+    showBandit: true,
+    showSignals: true,
     showEntry: true,
     showStop: true,
     showTarget: true,
@@ -611,6 +671,9 @@
     const setOrl = document.getElementById('set-online-rl');
     if (setOrl) setOrl.value = settings.onlineRl ? '1' : '0';
     const sv = document.getElementById('set-show-vwap'); if (sv) sv.checked = !!settings.showVwap;
+    const sema = document.getElementById('set-show-ema'); if (sema) sema.checked = !!settings.showEma;
+    const sban = document.getElementById('set-show-bandit'); if (sban) sban.checked = !!settings.showBandit;
+    const ssig = document.getElementById('set-show-signals'); if (ssig) ssig.checked = !!settings.showSignals;
     const se = document.getElementById('set-show-entry'); if (se) se.checked = !!settings.showEntry;
     const ss = document.getElementById('set-show-stop'); if (ss) ss.checked = !!settings.showStop;
     const st = document.getElementById('set-show-target'); if (st) st.checked = !!settings.showTarget;
@@ -782,7 +845,12 @@
         return;
       }
       const xData = bars.map(b => b.ts.slice(11, 19));
+      const fullTs = bars.map(b => b.ts);
       const ohlc = bars.map(b => [b.open, b.close, b.low, b.high]);
+      const vols = bars.map(b => ({
+        value: Number(b.volume || 0),
+        itemStyle: { color: b.close >= b.open ? 'rgba(34,197,94,0.38)' : 'rgba(239,68,68,0.38)' }
+      }));
       const lv = d.levels || {};
       const markLines = [];
       if (settings.showStop && lv.stop) markLines.push({ yAxis: lv.stop, name: 'STOP', lineStyle: { color: '#ef4444', type: 'dashed', width: 1.4 } });
@@ -790,33 +858,179 @@
       if (settings.showEntry && lv.entry_low) markLines.push({ yAxis: lv.entry_low, name: 'ENTRY LO', lineStyle: { color: '#38bdf8', type: 'dotted', width: 1.1 } });
       if (settings.showEntry && lv.entry_high) markLines.push({ yAxis: lv.entry_high, name: 'ENTRY HI', lineStyle: { color: '#38bdf8', type: 'dotted', width: 1.1 } });
 
+      // Helper to map an event UTC timestamp to nearest visible bar index
+      function mapTsToIdx(evTs) {
+        if (!evTs || !fullTs.length) return -1;
+        const s = String(evTs).replace(' ', 'T');
+        if (s < fullTs[0]) return -1;
+        let best = fullTs.length - 1;
+        for (let i = 0; i < fullTs.length; i++) {
+          if (fullTs[i] >= s) { best = i; break; }
+        }
+        return best;
+      }
+
       const series = [
         {
           name: d.timeframe,
           type: 'candlestick',
+          xAxisIndex: 0,
+          yAxisIndex: 0,
           data: ohlc,
           itemStyle: { color: '#22c55e', color0: '#ef4444', borderColor: '#22c55e', borderColor0: '#ef4444' },
           markLine: markLines.length ? { symbol: 'none', data: markLines, label: { color: '#e2e8f0', fontSize: 10 } } : undefined
+        },
+        {
+          name: 'Volume',
+          type: 'bar',
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          data: vols,
+          barMaxWidth: 8
         }
       ];
       if (settings.showVwap) {
         series.push({
           name: 'VWAP',
           type: 'line',
+          xAxisIndex: 0,
+          yAxisIndex: 0,
           data: d.vwap || [],
           smooth: true,
           showSymbol: false,
-          lineStyle: { color: '#eab308', width: 1.6, type: 'dashed' }
+          lineStyle: { color: '#eab308', width: 1.7, type: 'dashed' }
         });
+        if (d.vwap_upper && d.vwap_upper.length) {
+          series.push({
+            name: 'VWAP +1σ',
+            type: 'line',
+            xAxisIndex: 0,
+            yAxisIndex: 0,
+            data: d.vwap_upper,
+            smooth: true,
+            showSymbol: false,
+            lineStyle: { color: 'rgba(234,179,8,0.32)', width: 1, type: 'dotted' }
+          });
+          series.push({
+            name: 'VWAP -1σ',
+            type: 'line',
+            xAxisIndex: 0,
+            yAxisIndex: 0,
+            data: d.vwap_lower || [],
+            smooth: true,
+            showSymbol: false,
+            lineStyle: { color: 'rgba(234,179,8,0.32)', width: 1, type: 'dotted' }
+          });
+        }
+      }
+      if (settings.showEma && d.ema20 && d.ema20.length) {
+        series.push({
+          name: 'EMA-20',
+          type: 'line',
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          data: d.ema20,
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { color: '#38bdf8', width: 1.3 }
+        });
+      }
+
+      // Bandit arm choice & movement markers
+      if (settings.showBandit && d.bandit_events && d.bandit_events.length) {
+        const bPts = [];
+        d.bandit_events.forEach(ev => {
+          const idx = mapTsToIdx(ev.ts);
+          if (idx < 0) return;
+          const arm = ev.arm || 'WAIT_PATIENCE';
+          const isBuy = Number(ev.side || 0) > 0;
+          const isSell = Number(ev.side || 0) < 0;
+          let sym = 'circle', sz = 7, col = '#94a3b8', rot = 0;
+          if (arm === 'TREND_SURGE' || arm === 'MICRO_SCALP') {
+            sym = 'triangle'; sz = 12; col = isBuy ? '#22c55e' : '#ef4444'; rot = isSell ? 180 : 0;
+          } else if (arm === 'VWAP_PULLBACK') {
+            sym = 'diamond'; sz = 12; col = '#a855f7';
+          } else if (arm === 'DEFENSIVE_EXIT') {
+            sym = 'pin'; sz = 14; col = '#f59e0b';
+          }
+          bPts.push({
+            value: [idx, ev.price],
+            symbol: sym,
+            symbolSize: sz,
+            symbolRotate: rot,
+            itemStyle: { color: col, borderColor: '#0f172a', borderWidth: 1 },
+            banditMeta: ev
+          });
+        });
+        if (bPts.length) {
+          series.push({
+            name: 'Bandit Moves',
+            type: 'scatter',
+            xAxisIndex: 0,
+            yAxisIndex: 0,
+            z: 8,
+            data: bPts,
+            tooltip: {
+              formatter: function(p) {
+                const m = (p.data && p.data.banditMeta) || {};
+                return `<b>Bandit: ${m.arm || ''} (${m.action || ''})</b><br/>Price: ${fmtNum(m.price)} | Score: ${m.exec_score || 0} (UCB ${m.ucb_score || 0})<br/>OFI: ${m.ofi !== null && m.ofi !== undefined ? m.ofi : '-'} | Q: ${m.q_bonus_bp || 0} bp<br/><span style="color:#94a3b8">${m.reason || ''}</span>`;
+              }
+            }
+          });
+        }
+      }
+
+      // Logged live signal entry markers (with HIT/MISS outcome)
+      if (settings.showSignals && d.signal_events && d.signal_events.length) {
+        const sPts = [];
+        d.signal_events.forEach(ev => {
+          const idx = mapTsToIdx(ev.ts);
+          if (idx < 0) return;
+          const col = ev.outcome === 'HIT' ? '#22c55e' : (ev.outcome === 'MISS' ? '#ef4444' : '#f59e0b');
+          sPts.push({
+            value: [idx, ev.price],
+            symbol: 'pin',
+            symbolSize: 18,
+            itemStyle: { color: col, borderColor: '#fff', borderWidth: 1 },
+            sigMeta: ev
+          });
+        });
+        if (sPts.length) {
+          series.push({
+            name: 'Logged Signals',
+            type: 'scatter',
+            xAxisIndex: 0,
+            yAxisIndex: 0,
+            z: 10,
+            data: sPts,
+            tooltip: {
+              formatter: function(p) {
+                const m = (p.data && p.data.sigMeta) || {};
+                const r60 = m.ret_60m_bp !== null && m.ret_60m_bp !== undefined ? `${m.ret_60m_bp >= 0 ? '+' : ''}${m.ret_60m_bp} bp` : 'pending';
+                return `<b>Signal [${m.outcome || 'LIVE'}] ${m.verdict || ''}</b><br/>Side: ${m.side > 0 ? 'LONG' : 'SHORT'} @ ${fmtNum(m.price)} (Score ${m.exec_score})<br/>+60m: ${r60}`;
+              }
+            }
+          });
+        }
       }
 
       chart.setOption({
         animation: false,
         backgroundColor: 'transparent',
         tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-        grid: { left: 58, right: 56, top: 20, bottom: 32 },
-        xAxis: { type: 'category', data: xData, axisLabel: { color: '#94a3b8', fontSize: 11 } },
-        yAxis: { scale: true, splitLine: { lineStyle: { color: 'rgba(148,163,184,0.12)' } }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
+        axisPointer: { link: [{ xAxisIndex: 'all' }] },
+        grid: [
+          { left: 58, right: 56, top: 18, height: '66%' },
+          { left: 58, right: 56, top: '76%', height: '16%' }
+        ],
+        xAxis: [
+          { type: 'category', gridIndex: 0, data: xData, axisLabel: { show: false } },
+          { type: 'category', gridIndex: 1, data: xData, axisLabel: { color: '#94a3b8', fontSize: 10 } }
+        ],
+        yAxis: [
+          { scale: true, gridIndex: 0, splitLine: { lineStyle: { color: 'rgba(148,163,184,0.12)' } }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
+          { scale: true, gridIndex: 1, splitNumber: 2, splitLine: { show: false }, axisLabel: { show: false } }
+        ],
         series: series
       }, true);
     } catch (e) {}
@@ -867,6 +1081,9 @@
         const entryTxt = (r.entry_low && r.entry_high) ? `${fmtNum(r.entry_low)}&ndash;${fmtNum(r.entry_high)}` : '<span class="dim">-</span>';
         const rrTxt = r.rr ? ` <span class="dim">(${Number(r.rr).toFixed(1)}R)</span>` : '';
         const slTpTxt = (r.stop && r.target) ? `<span class="t-sell">${fmtNum(r.stop)}</span> / <span class="t-buy">${fmtNum(r.target)}</span>${rrTxt}` : '<span class="dim">-</span>';
+        const bArm = r.bandit_arm || 'WAIT_PATIENCE';
+        const bCol = bArm === 'VWAP_PULLBACK' ? '#a855f7' : ((bArm === 'TREND_SURGE' || bArm === 'MICRO_SCALP') ? '#22c55e' : (bArm === 'DEFENSIVE_EXIT' ? '#f59e0b' : '#94a3b8'));
+        const banditHtml = `<span class="chip" style="color:${bCol}; border-color:rgba(148,163,184,0.35);" title="UCB ${r.bandit_ucb || '-'} | Snell Thr ${r.bandit_snell_thr || 14}bp">${r.bandit_action || bArm}</span>`;
         return `<tr class="live-row ${flashCls}" data-asset="${r.asset}" data-market="${r.market}" data-verdict="${r.live_verdict}" data-pinned="${isPin ? '1' : '0'}" style="cursor:pointer;">
           <td>
             <button type="button" class="pin-star-btn" data-pin="${r.asset}" title="Pin / Unpin" style="background:none; border:none; cursor:pointer; padding:0 4px 0 0; color:${isPin ? '#eab308' : '#64748b'}; font-size:1.05em;">${isPin ? '&#9733;' : '&#9734;'}</button>
@@ -875,6 +1092,7 @@
           <td class="dim">${r.market}</td>
           <td>${sideHtml}</td>
           <td>${verdictChip(r.live_verdict, r.reason)}</td>
+          <td style="font-size:0.84em;">${banditHtml}</td>
           <td>${Math.round(r.exec_score || 0)}</td>
           <td class="live-px" data-px="${r.price}"><b>${fmtNum(r.price)}</b></td>
           <td class="dim" style="font-size:0.86em;">${ba}</td>
@@ -969,6 +1187,27 @@
           </tr>`;
         }).join('');
         applyJournalFilters();
+      }
+    }
+    if (b.bandit_journal && b.bandit_journal.length) {
+      const btbody = document.getElementById('live-bandit-tbody');
+      if (btbody) {
+        btbody.innerHTML = b.bandit_journal.map(bj => {
+          const bCol = bj.arm === 'VWAP_PULLBACK' ? '#a855f7' : ((bj.arm === 'TREND_SURGE' || bj.arm === 'MICRO_SCALP') ? '#22c55e' : (bj.arm === 'DEFENSIVE_EXIT' ? '#f59e0b' : '#94a3b8'));
+          const sCls = bj.side > 0 ? 't-buy' : (bj.side < 0 ? 't-sell' : 'dim');
+          const ofiTxt = (bj.ofi !== null && bj.ofi !== undefined) ? `${bj.ofi >= 0 ? '+' : ''}${Number(bj.ofi).toFixed(2)}` : '-';
+          return `<tr>
+            <td class="dim">${bj.recorded_at}</td>
+            <td><a class="asset-link" href="/asset/${bj.asset}"><b>${bj.asset}</b></a></td>
+            <td class="dim">${bj.market}</td>
+            <td><span class="chip" style="color:${bCol};">${bj.arm}</span></td>
+            <td><b class="${sCls}">${bj.action}</b></td>
+            <td>${fmtNum(bj.price)}</td>
+            <td>${Math.round(bj.exec_score || 0)} / ${Math.round(bj.ucb_score || 0)}</td>
+            <td class="dim">${ofiTxt}</td>
+            <td class="dim" style="max-width:340px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${String(bj.reason || '').replace(/"/g, '&quot;')}">${bj.reason || ''}</td>
+          </tr>`;
+        }).join('');
       }
     }
   }
@@ -1088,11 +1327,14 @@
     saveSettings();
     refreshBoard();
   });
-  ['set-show-vwap', 'set-show-entry', 'set-show-stop', 'set-show-target', 'set-sound-alert'].forEach(id => {
+  ['set-show-vwap', 'set-show-ema', 'set-show-bandit', 'set-show-signals', 'set-show-entry', 'set-show-stop', 'set-show-target', 'set-sound-alert'].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
     el.addEventListener('change', function() {
       settings.showVwap = !!document.getElementById('set-show-vwap').checked;
+      settings.showEma = !!document.getElementById('set-show-ema').checked;
+      settings.showBandit = !!document.getElementById('set-show-bandit').checked;
+      settings.showSignals = !!document.getElementById('set-show-signals').checked;
       settings.showEntry = !!document.getElementById('set-show-entry').checked;
       settings.showStop = !!document.getElementById('set-show-stop').checked;
       settings.showTarget = !!document.getElementById('set-show-target').checked;

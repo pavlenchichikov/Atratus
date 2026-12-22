@@ -65,7 +65,38 @@ CREATE TABLE IF NOT EXISTS live_rl_policy_state (
     caution_score       REAL NOT NULL,
     theta_json          TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS live_bandit_log (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    bucket_ts           TEXT NOT NULL,
+    recorded_at         TEXT NOT NULL,
+    asset               TEXT NOT NULL,
+    market              TEXT NOT NULL,
+    arm                 TEXT NOT NULL,
+    action              TEXT NOT NULL,
+    side                INTEGER NOT NULL,
+    verdict             TEXT NOT NULL,
+    exec_score          REAL NOT NULL,
+    q_bonus_bp          REAL,
+    ucb_score           REAL,
+    price               REAL NOT NULL,
+    vwap                REAL,
+    ofi                 REAL,
+    snell_thr_bp        REAL,
+    reason              TEXT,
+    UNIQUE(bucket_ts, asset, arm, action)
+);
+CREATE INDEX IF NOT EXISTS idx_live_bandit_asset_ts ON live_bandit_log(asset, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_live_bandit_ts ON live_bandit_log(recorded_at DESC);
 """
+
+BANDIT_ARMS = (
+    "TREND_SURGE",
+    "VWAP_PULLBACK",
+    "MICRO_SCALP",
+    "WAIT_PATIENCE",
+    "DEFENSIVE_EXIT",
+)
 
 
 def _default_policy_row(market: str = "_GLOBAL") -> dict:
@@ -169,8 +200,8 @@ def _derive_bounded_params(
     recent_n = min(n, 12)
     rec_hit = float(np.mean(hits[-recent_n:]))
     rec_net = float(np.mean(y_net_bp[-recent_n:]))
-    if recent_n >= 6 and rec_hit < 0.42 and rec_net < -10.0:
-        row["caution_score"] = round(float(np.clip((-rec_net) * 0.25, 2.0, 8.0)), 1)
+    if recent_n >= 6 and rec_hit < 0.45 and rec_net < -5.0:
+        row["caution_score"] = round(float(np.clip((-rec_net) * 0.35, 3.0, 12.0)), 1)
 
     if n < MIN_FIT_SAMPLES:
         return row
@@ -192,7 +223,12 @@ def _derive_bounded_params(
     oos_lift = round(adap_mean - base_mean, 2)
     row["oos_lift_bp"] = oos_lift
 
-    if oos_lift >= -0.5 and (adap_mean >= base_mean or corr_term > 0.0):
+    # Strict OOS gate: never adopt a policy with negative OOS lift or sub-50% losing expectancy
+    if (
+        oos_lift >= 0.0
+        and (adap_mean >= base_mean or corr_term > 0.0)
+        and (adap_mean > 0.0 or row["hit_rate_pct"] >= 50.0)
+    ):
         theta_full = _fit_ridge_trust_region(X, y_net_bp)
         # Map learned coefficients into interpretable Trust-Region multipliers:
         # theta[1] = sensitivity to wait_scaled (negative theta[1] -> tighten snell_thr_bp)
@@ -221,11 +257,23 @@ def update_online_rl_policies(intraday_db: str | None = None) -> dict:
     with closing(li.connect_intraday(target, ro=True)) as con:
         if not _has_table(con, "live_signals_log"):
             return {"updated": 0, "global": _default_policy_row("_GLOBAL"), "markets": {}}
+        cols = {r[1] for r in con.execute("PRAGMA table_info(live_signals_log)").fetchall()}
+        ver_filter = ""
+        if "engine_ver" in cols:
+            from core.live_trading import LIVE_ENGINE_VER
+
+            cnt_v = con.execute(
+                "SELECT count(*) FROM live_signals_log "
+                "WHERE engine_ver >= ? AND (hit_15m IS NOT NULL OR hit_60m IS NOT NULL)",
+                (LIVE_ENGINE_VER,),
+            ).fetchone()
+            if cnt_v and int(cnt_v[0] or 0) >= MIN_FIT_SAMPLES:
+                ver_filter = f" AND engine_ver >= {int(LIVE_ENGINE_VER)}"
         rows = con.execute(
             "SELECT market, side, entry_price, vwap, ofi, wait_adv_bp, "
             "ret_15m_bp, ret_60m_bp, hit_15m, hit_60m "
             "FROM live_signals_log "
-            "WHERE hit_15m IS NOT NULL OR hit_60m IS NOT NULL "
+            f"WHERE (hit_15m IS NOT NULL OR hit_60m IS NOT NULL){ver_filter} "
             "ORDER BY id ASC LIMIT 4000"
         ).fetchall()
 
@@ -424,3 +472,216 @@ def latest_live_signals_journal(limit: int = 80, intraday_db: str | None = None)
             "outcome": "hits" if hit_primary == 1 else ("misses" if hit_primary == 0 else "pending"),
         })
     return out
+
+
+# ---------------------------------------------------------------------------
+# Contextual Multi-Arm Execution Bandit & Persistent Bandit Decision Log
+# ---------------------------------------------------------------------------
+
+
+def select_bandit_arm(
+    verdict: str,
+    side: int,
+    exec_score: float,
+    online_q_bp: float = 0.0,
+    online_policy: dict | None = None,
+    is_pinned_live: bool = False,
+) -> dict:
+    """Map live execution context + Online RL policy to a discrete contextual bandit arm & action.
+
+    Returns `{arm, action, ucb_score, snell_thr_bp}`.
+    """
+    v = str(verdict or "WATCH").upper()
+    s_lbl = "BUY" if int(side or 0) > 0 else ("SELL" if int(side or 0) < 0 else "FLAT")
+    pol = online_policy or {}
+    snell_thr = float(pol.get("snell_thr_bp") or BASE_SNELL_THR_BP)
+    n_eval = max(0, int(pol.get("n_eval") or 0))
+    mean_bp = float(pol.get("mean_net_bp") or 0.0)
+    # Lightweight UCB exploration bonus decays as 1 / sqrt(n_eval + 1)
+    ucb_explore = 4.0 / math.sqrt(n_eval + 1.0)
+    ucb_score = round(float(exec_score) + 0.4 * float(online_q_bp) + 0.15 * float(np.clip(mean_bp, -20.0, 20.0)) + ucb_explore, 1)
+
+    if v in ("STOP BREACHED", "TAKE PROFIT NEAR"):
+        arm = "DEFENSIVE_EXIT"
+        action = "TP_NEAR" if v == "TAKE PROFIT NEAR" else "STOP_HIT"
+    elif v == "PULLBACK HIT":
+        arm = "VWAP_PULLBACK"
+        action = f"{s_lbl}_PULLBACK"
+    elif v == "EXECUTE NOW":
+        arm = "MICRO_SCALP" if is_pinned_live else "TREND_SURGE"
+        action = f"{s_lbl}_LIVE" if is_pinned_live else f"{s_lbl}_SURGE"
+    elif v in ("WAIT PULLBACK", "WAIT SPREAD", "HOLD POSITION"):
+        arm = "WAIT_PATIENCE"
+        action = "HOLD" if v == "HOLD POSITION" else ("SPREAD_WAIT" if v == "WAIT SPREAD" else "WAIT")
+    else:
+        arm = "WAIT_PATIENCE"
+        action = "WATCH"
+
+    return {
+        "arm": arm,
+        "action": action,
+        "ucb_score": ucb_score,
+        "snell_thr_bp": snell_thr,
+    }
+
+
+def record_bandit_decisions(rows: list[dict], intraday_db: str | None = None) -> int:
+    """Persist contextual bandit arm choices & transitions to `live_bandit_log`.
+
+    Logs every active entry/exit arm once per 5-minute bucket, and logs `WAIT_PATIENCE`
+    whenever an asset transitions arms/actions (so the chart tracks every bandit movement
+    without spamming identical WAIT rows every 5 seconds).
+    """
+    if not rows:
+        return 0
+    target = intraday_db or li.INTRADAY_DB
+    ensure_online_rl_schema(target)
+
+    now = datetime.now(UTC)
+    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    b_min_1m = now.replace(second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+    b_min_5m = now.replace(minute=(now.minute // 5) * 5, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Fetch last recorded (arm, action) per asset so transitions are always captured
+    last_state: dict[str, tuple[str, str]] = {}
+    with closing(li.connect_intraday(target, ro=True)) as con:
+        if _has_table(con, "live_bandit_log"):
+            try:
+                assets = list({str(r["asset"]).upper() for r in rows if r.get("asset")})
+                if assets:
+                    ph = ",".join("?" for _ in assets)
+                    cur_rows = con.execute(
+                        f"SELECT asset, arm, action FROM live_bandit_log "
+                        f"WHERE id IN (SELECT MAX(id) FROM live_bandit_log WHERE asset IN ({ph}) GROUP BY asset)",
+                        assets,
+                    ).fetchall()
+                    for a, arm, act in cur_rows:
+                        last_state[str(a).upper()] = (str(arm), str(act))
+            except sqlite3.Error:
+                pass
+
+    to_insert = []
+    for r in rows:
+        asset = str(r.get("asset") or "").upper()
+        px = float(r.get("price") or 0.0)
+        if not asset or px <= 0:
+            continue
+        arm = str(r.get("bandit_arm") or "WAIT_PATIENCE")
+        action = str(r.get("bandit_action") or "WAIT")
+        prev = last_state.get(asset)
+        is_transition = (prev is None) or (prev != (arm, action))
+        is_active_arm = arm in ("TREND_SURGE", "VWAP_PULLBACK", "MICRO_SCALP", "DEFENSIVE_EXIT")
+        if not is_transition and not is_active_arm:
+            continue
+        bucket_ts = b_min_1m if is_transition else b_min_5m
+        to_insert.append((
+            bucket_ts,
+            now_iso,
+            asset,
+            str(r.get("market") or "US").upper(),
+            arm,
+            action,
+            int(r.get("side") or 0),
+            str(r.get("live_verdict") or "WATCH"),
+            float(r.get("exec_score") or 50.0),
+            float(r.get("online_q_bp") or 0.0),
+            float(r.get("bandit_ucb") or r.get("exec_score") or 50.0),
+            px,
+            float(r["vwap"]) if r.get("vwap") else None,
+            float(r["ofi"]) if r.get("ofi") is not None else None,
+            float(r.get("bandit_snell_thr") or BASE_SNELL_THR_BP),
+            str(r.get("reason") or "")[:180],
+        ))
+
+    if not to_insert:
+        return 0
+
+    with li._WRITE_LOCK, closing(li.connect_intraday(target, ro=False)) as con:
+        cur = con.executemany(
+            "INSERT OR IGNORE INTO live_bandit_log "
+            "(bucket_ts, recorded_at, asset, market, arm, action, side, verdict, exec_score, "
+            "q_bonus_bp, ucb_score, price, vwap, ofi, snell_thr_bp, reason) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            to_insert,
+        )
+        con.commit()
+        return cur.rowcount
+
+
+def asset_bandit_history(asset: str, limit: int = 120, intraday_db: str | None = None) -> list[dict]:
+    """Return recent persisted bandit decisions for a single asset (chronological)."""
+    target = intraday_db or li.INTRADAY_DB
+    if not os.path.exists(target):
+        return []
+    asset_up = str(asset or "").upper()
+    with closing(li.connect_intraday(target, ro=True)) as con:
+        if not _has_table(con, "live_bandit_log"):
+            return []
+        try:
+            rows = con.execute(
+                "SELECT id, bucket_ts, recorded_at, arm, action, side, verdict, exec_score, "
+                "q_bonus_bp, ucb_score, price, vwap, ofi, reason "
+                "FROM live_bandit_log WHERE asset = ? ORDER BY id DESC LIMIT ?",
+                (asset_up, int(limit)),
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+    out = [
+        {
+            "id": r[0],
+            "ts": r[1],
+            "recorded_at": (r[2] or "")[:19].replace("T", " "),
+            "arm": r[3],
+            "action": r[4],
+            "side": int(r[5] or 0),
+            "verdict": r[6],
+            "exec_score": round(float(r[7] or 0.0), 1),
+            "q_bonus_bp": round(float(r[8] or 0.0), 2),
+            "ucb_score": round(float(r[9] or 0.0), 1),
+            "price": float(r[10] or 0.0),
+            "vwap": float(r[11]) if r[11] is not None else None,
+            "ofi": round(float(r[12]), 3) if r[12] is not None else None,
+            "reason": r[13] or "",
+        }
+        for r in reversed(rows)
+    ]
+    return out
+
+
+def latest_bandit_journal(limit: int = 80, intraday_db: str | None = None) -> list[dict]:
+    """Return latest global bandit arm decisions across all monitored assets."""
+    target = intraday_db or li.INTRADAY_DB
+    if not os.path.exists(target):
+        return []
+    with closing(li.connect_intraday(target, ro=True)) as con:
+        if not _has_table(con, "live_bandit_log"):
+            return []
+        try:
+            rows = con.execute(
+                "SELECT id, recorded_at, asset, market, arm, action, side, verdict, "
+                "exec_score, q_bonus_bp, ucb_score, price, ofi, reason "
+                "FROM live_bandit_log ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+    return [
+        {
+            "id": r[0],
+            "recorded_at": (r[1] or "")[:19].replace("T", " "),
+            "asset": r[2],
+            "market": r[3],
+            "arm": r[4],
+            "action": r[5],
+            "side": int(r[6] or 0),
+            "side_label": "LONG" if int(r[6] or 0) > 0 else ("SHORT" if int(r[6] or 0) < 0 else "FLAT"),
+            "verdict": r[7],
+            "exec_score": round(float(r[8] or 0.0), 1),
+            "q_bonus_bp": round(float(r[9] or 0.0), 2),
+            "ucb_score": round(float(r[10] or 0.0), 1),
+            "price": float(r[11] or 0.0),
+            "ofi": round(float(r[12]), 2) if r[12] is not None else None,
+            "reason": r[13] or "",
+        }
+        for r in rows
+    ]

@@ -55,7 +55,7 @@ SESSION_MINUTES = {
     "INDICES": 390.0,
 }
 
-LIVE_ENGINE_VER = 2
+LIVE_ENGINE_VER = 3
 
 
 def is_market_open_utc(market: str, now_utc: datetime | None = None) -> bool:
@@ -386,6 +386,7 @@ def decide_live_execution(
     max_spread_bp: float = 45.0,
     confluence: int = 2,
     feed_age_min: float | None = None,
+    market: str | None = None,
 ) -> tuple[str, float, str]:
     """Synthesize sub-hourly Snell `live_wait_bp`, `VWAP`, `OFI`, `Sniper80` levels, and Online RL.
 
@@ -395,10 +396,15 @@ def decide_live_execution(
     px = float(micro.get("price") or 0.0)
     vwap = micro.get("vwap")
     vwap_z = float(micro.get("vwap_z") or 0.0)
-    ofi_signed = q * float(micro.get("ofi") or 0.0)
+    ofi_raw = float(micro.get("ofi") or 0.0)
+    ofi_signed = q * ofi_raw
     spread_bp = float(micro.get("spread_bp") or 0.0)
     rsi = float(micro.get("rsi_14m") or 50.0)
     ret_5m_signed = q * float(micro.get("ret_5m_bp") or 0.0)
+    ret_15m_signed = q * float(micro.get("ret_15m_bp") or 0.0)
+    ret_sess_signed = q * float(micro.get("ret_session_bp") or 0.0)
+    mkt_up = str(market or "").upper()
+    zero_vol_feed = abs(ofi_raw) < 1e-4
 
     # Trust-Region Online RL parameters (identity defaults when ANCHOR / cold-start)
     snell_thr = float((online_policy or {}).get("snell_thr_bp") or 14.0)
@@ -425,10 +431,12 @@ def decide_live_execution(
         favorable_to_zone = (px <= entry_high) if side > 0 else (px >= entry_low)
 
     # Composite execution readiness score [0..100] with bounded Trust-Region Online RL adjustment
-    score = 56.0 - caution_score + min(max(confluence - 1, 0) * 4.5, 13.5)
+    score = 54.0 - caution_score + min(max(confluence - 1, 0) * 4.5, 13.5)
     score += float(np.clip(-live_wait_bp * 0.45, -18.0, 16.0))
-    score += float(np.clip(vwap_z * 9.0 * w_vwap, -18.0, 18.0))
-    score += float(np.clip(ofi_signed * 18.0 * w_ofi, -15.0, 17.0))
+    score += float(np.clip(vwap_z * 7.0 * w_vwap, -16.0, 14.0))
+    score += float(np.clip(ofi_signed * 24.0 * w_ofi, -18.0, 20.0))
+    score += float(np.clip(ret_5m_signed * 0.22, -8.0, 8.0))
+    score += float(np.clip(ret_15m_signed * 0.14, -8.0, 8.0))
     if rl_adopted:
         score += float(np.clip(online_q_bp * 0.5, -6.0, 6.0))
     if in_zone:
@@ -441,6 +449,8 @@ def decide_live_execution(
         score -= 12.0
     if ret_5m_signed > 40.0 and vwap_z < 0.25:
         score -= 10.0
+    if ret_15m_signed < -12.0 and ofi_signed < 0.12:
+        score -= 14.0
     score = round(float(np.clip(score, 5.0, 99.0)), 1)
 
     if spread_bp > float(max_spread_bp):
@@ -456,31 +466,55 @@ def decide_live_execution(
     if rl_adopted and online_q_bp < -5.0:
         return "WAIT PULLBACK", min(score, 64.0), f"Online RL filter: unfavorable microstructure ({online_q_bp:+.1f} bp)"
 
+    # Counter-trend fade guard: never enter blindly against an active intraday trend
+    counter_trend_15m = (ret_15m_signed < -10.0 and ret_5m_signed < -3.0 and ofi_signed < 0.12)
+    # Zero-volume FX guard: on zero-volume feeds (e.g. Yahoo FX), require positive 5m/15m directional alignment
+    fx_fade_risk = (
+        mkt_up == "FOREX"
+        and (
+            (zero_vol_feed and (ret_5m_signed <= 0.0 or ret_15m_signed < -2.0))
+            or (side < 0 and ret_sess_signed < -8.0 and ofi_signed < 0.10)
+        )
+    )
+    if counter_trend_15m or fx_fade_risk:
+        why = (
+            f"FX counter-trend fade blocked (5m {ret_5m_signed:+.0f} bp, 15m {ret_15m_signed:+.0f} bp)"
+            if fx_fade_risk
+            else f"counter-trend intraday momentum (15m {ret_15m_signed:+.0f} bp)"
+        )
+        return "WAIT PULLBACK", min(score, 62.0), why
+
     # Case 1: 1H said WAIT PULLBACK, and 1m/1s VWAP pullback + order-flow turn just arrived
     if (
         base_1h_decision == "WAIT PULLBACK"
         and (in_zone or vwap_z >= 0.30)
         and vwap_z >= -0.05
-        and ofi_signed >= -0.05
+        and ofi_signed >= 0.02
         and live_wait_bp <= max(16.0, snell_thr + 2.0)
         and not ((side > 0 and rsi > 75.0) or (side < 0 and rsi < 25.0))
     ):
         return "PULLBACK HIT", max(score, 78.0), "Pullback to VWAP/entry zone confirmed with supportive OFI"
 
-    # Case 2: High-precision immediate execution: favorable VWAP discount + Snell + OFI + confluence
-    vwap_ok = (vwap_z >= 0.0) or (in_zone and vwap_z >= -0.10 and ofi_signed >= 0.12)
+    # Case 2: High-precision immediate execution:
+    # Either favorable VWAP discount OR strong OFI + momentum surge inside/near entry zone
+    vwap_ok = (
+        (vwap_z >= 0.0)
+        or (in_zone and vwap_z >= -0.15 and ofi_signed >= 0.08)
+        or (vwap_z >= -0.25 and ofi_signed >= 0.18 and ret_5m_signed > 0.0 and ret_15m_signed > 0.0)
+    )
+    flow_ok = (ofi_signed >= 0.02) or (zero_vol_feed and ret_5m_signed > 0.0 and ret_15m_signed >= 0.0)
     confluence_ok = (confluence >= 2) or (in_zone and vwap_z >= 0.35 and ofi_signed >= 0.05)
     no_chase_ok = not (ret_5m_signed > 40.0 and vwap_z < 0.25)
     if (
         vwap_ok
+        and flow_ok
         and confluence_ok
         and no_chase_ok
         and live_wait_bp <= snell_thr
-        and ofi_signed >= -0.08
-        and score >= (58.0 + caution_score)
+        and score >= (60.0 + caution_score)
         and not ((side > 0 and rsi > 75.0) or (side < 0 and rsi < 25.0))
     ):
-        reason = "Sniper80 zone + favorable VWAP & OFI" if in_zone else "Favorable VWAP discount + low Snell wait + OFI support"
+        reason = "Sniper80 zone + favorable VWAP & OFI" if in_zone else "Aligned OFI flow + favorable VWAP + low Snell wait"
         if rl_adopted and abs(online_q_bp) >= 0.5:
             reason += f" (Online RL {online_q_bp:+.1f} bp)"
         return "EXECUTE NOW", max(score, 74.0), reason
@@ -489,12 +523,12 @@ def decide_live_execution(
     reasons = []
     if not vwap_ok:
         reasons.append(f"chasing against VWAP ({vwap_z:+.1f}z)")
+    if not flow_ok:
+        reasons.append(f"unconfirmed order flow (OFI {ofi_signed:+.2f})")
     if not confluence_ok:
         reasons.append(f"single-engine setup (confluence {confluence}/5)")
     if live_wait_bp > snell_thr:
         reasons.append(f"Snell pullback edge +{live_wait_bp:.0f} bp (thr {snell_thr:.0f})")
-    if ofi_signed < -0.08:
-        reasons.append("opposing order flow OFI")
     if not no_chase_ok:
         reasons.append(f"5m micro-spike (+{ret_5m_signed:.0f} bp)")
     if caution_score > 0:
@@ -677,11 +711,14 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
 
 
 def record_live_signals(rows: list[dict], intraday_db: str | None = None) -> int:
-    """Journal actionable `EXECUTE NOW` / `PULLBACK HIT` live signals once per 15m bucket."""
+    """Journal actionable `EXECUTE NOW` / `PULLBACK HIT` live signals once per 60m bucket.
+
+    Using a 60-minute bucket matches the primary `+60m` evaluation horizon so the same
+    directional setup cannot spam 4 duplicate entries inside one hour.
+    """
     li.ensure_live_schema(intraday_db)
     now = datetime.now(UTC)
-    bucket_min = (now.minute // 15) * 15
-    bucket_ts = now.replace(minute=bucket_min, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+    bucket_ts = now.replace(minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
     now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     to_insert = []
@@ -859,6 +896,146 @@ def live_performance_summary(intraday_db: str | None = None) -> dict:
             return zero
 
 
+def _synthesize_intraday_levels(bars_1m: list[dict], price: float, side: int) -> dict:
+    """Compute causal intraday ATR-based Entry Zone, Stop, and Target when daily levels are absent."""
+    if price <= 0 or len(bars_1m) < 5:
+        return {"entry_low": None, "entry_high": None, "stop": None, "target": None}
+    trs = []
+    for i in range(max(1, len(bars_1m) - 20), len(bars_1m)):
+        h = float(bars_1m[i]["high"])
+        lo = float(bars_1m[i]["low"])
+        pc = float(bars_1m[i - 1]["close"])
+        trs.append(max(h - lo, abs(h - pc), abs(lo - pc)))
+    atr_1m = float(np.mean(trs)) if trs else price * 0.001
+    # Scale 1m ATR to ~15m intraday swing unit (sqrt(15) ~= 3.87), floor at 15 bp
+    swing = max(atr_1m * 3.87, price * 0.0015)
+    if side >= 0:
+        e_lo = round(price - 0.35 * swing, 6)
+        e_hi = round(price + 0.25 * swing, 6)
+        stop = round(price - 1.50 * swing, 6)
+        target = round(price + 2.40 * swing, 6)
+    else:
+        e_lo = round(price - 0.25 * swing, 6)
+        e_hi = round(price + 0.35 * swing, 6)
+        stop = round(price + 1.50 * swing, 6)
+        target = round(price - 2.40 * swing, 6)
+    return {"entry_low": e_lo, "entry_high": e_hi, "stop": stop, "target": target}
+
+
+def _synthesize_pinned_signal(
+    asset: str,
+    market: str,
+    b1m: list[dict],
+    micro: dict,
+    db_path: str | None = None,
+) -> dict:
+    """Derive a real intraday directional signal + levels for a user-pinned asset lacking a daily ticket."""
+    from core import dashboard
+
+    px = float(micro.get("price") or 0.0)
+    side = 0
+    side_label = "WATCH"
+    sig_strength = 0.0
+    confluence = 1
+    source_tag = "LIVE 1m"
+    lv = {}
+    try:
+        lv = (dashboard.levels_by_asset(db_path=db_path or li.MARKET_DB) or {}).get(asset) or {}
+    except Exception:
+        lv = {}
+
+    # 1. Check latest daily prediction_log or levels directional bias
+    if lv.get("side") in ("BUY", "SELL"):
+        side = 1 if lv["side"] == "BUY" else -1
+        confluence = 2
+        sig_strength = 0.55
+        source_tag = "LEVELS"
+    else:
+        try:
+            mdb = db_path or li.MARKET_DB
+            if os.path.exists(mdb):
+                with closing(sqlite3.connect(f"file:{mdb}?mode=ro", uri=True, timeout=5)) as con:
+                    row = con.execute(
+                        "SELECT signal, probability FROM prediction_log "
+                        "WHERE asset = ? ORDER BY date DESC LIMIT 1",
+                        (asset,),
+                    ).fetchone()
+                    if row:
+                        sig_s, prob = str(row[0] or ""), float(row[1] or 0.5)
+                        if sig_s == "BUY":
+                            side, confluence, sig_strength, source_tag = 1, 2, max(0.55, prob), "DAILY"
+                        elif sig_s == "SELL":
+                            side, confluence, sig_strength, source_tag = -1, 2, max(0.55, 1.0 - prob), "DAILY"
+                        elif prob >= 0.54:
+                            side, confluence, sig_strength, source_tag = 1, 1, prob, "PROB+"
+                        elif prob <= 0.46:
+                            side, confluence, sig_strength, source_tag = -1, 1, 1.0 - prob, "PROB-"
+        except Exception:
+            pass
+
+    # 2. Intraday live microstructure bias (OFI + 5m/15m momentum + VWAP slope)
+    ofi = float(micro.get("ofi") or 0.0)
+    r5 = float(micro.get("ret_5m_bp") or 0.0)
+    r15 = float(micro.get("ret_15m_bp") or 0.0)
+    vwap = micro.get("vwap")
+    micro_bias = 0.0
+    if ofi >= 0.05:
+        micro_bias += 1.0
+    elif ofi <= -0.05:
+        micro_bias -= 1.0
+    if r5 > 2.0 and r15 >= 0.0:
+        micro_bias += 1.0
+    elif r5 < -2.0 and r15 <= 0.0:
+        micro_bias -= 1.0
+    if vwap and px > 0:
+        if px > float(vwap):
+            micro_bias += 0.5
+        elif px < float(vwap):
+            micro_bias -= 0.5
+
+    if side == 0 and px > 0 and len(b1m) >= 5:
+        if micro_bias >= 1.0:
+            side = 1
+            confluence = 2 if micro_bias >= 2.0 else 1
+            sig_strength = min(0.75, 0.48 + 0.10 * micro_bias)
+            source_tag = "LIVE FLOW"
+        elif micro_bias <= -1.0:
+            side = -1
+            confluence = 2 if micro_bias <= -2.0 else 1
+            sig_strength = min(0.75, 0.48 + 0.10 * abs(micro_bias))
+            source_tag = "LIVE FLOW"
+    elif side != 0 and ((side > 0 and micro_bias >= 1.0) or (side < 0 and micro_bias <= -1.0)):
+        confluence = max(confluence, 2)
+
+    if side > 0:
+        side_label = "LONG"
+    elif side < 0:
+        side_label = "SHORT"
+
+    e_lo = lv.get("entry_low")
+    e_hi = lv.get("entry_high")
+    stop = lv.get("stop")
+    target = lv.get("target")
+    if side != 0 and (not e_lo or not stop or not target) and px > 0:
+        synth = _synthesize_intraday_levels(b1m, px, side)
+        e_lo = e_lo or synth["entry_low"]
+        e_hi = e_hi or synth["entry_high"]
+        stop = stop or synth["stop"]
+        target = target or synth["target"]
+
+    return {
+        "side": side,
+        "side_label": side_label,
+        "sig_strength": round(sig_strength, 3),
+        "confluence": confluence,
+        "entry_low": e_lo,
+        "entry_high": e_hi,
+        "stop": stop,
+        "target": target,
+        "source_tag": source_tag,
+    }
+
+
 def build_live_board(
     market: str | None = None,
     limit: int = 45,
@@ -999,14 +1176,33 @@ def build_live_board(
         b1s = li.load_bars(asset, timeframe="1s", limit=120, db_path=target_intra)
         q_row = quotes_map.get(asset)
 
-        micro = compute_microstructure(b1m, b1s, q_row, side=r["side"])
+        is_pinned_live = (r.get("side_label") == "WATCH")
+        if is_pinned_live:
+            pre_micro = compute_microstructure(b1m, b1s, q_row, side=1)
+            synth = _synthesize_pinned_signal(asset, r["market"], b1m, pre_micro, db_path=db_path)
+            if synth["side"] != 0:
+                r = {
+                    **r,
+                    "side": synth["side"],
+                    "side_label": synth["side_label"],
+                    "consensus": synth["source_tag"],
+                    "decision_1h": "EXECUTE NOW",
+                    "sig_strength": synth["sig_strength"],
+                    "confluence": synth["confluence"],
+                    "entry_low": synth["entry_low"],
+                    "entry_high": synth["entry_high"],
+                    "stop": synth["stop"],
+                    "target": synth["target"],
+                }
+
+        micro = compute_microstructure(b1m, b1s, q_row, side=r["side"] or 1)
         if micro["price"] <= 0:
             micro["price"] = r["price"]
 
         live_wait_bp = adapt_snell_subhourly(
             asset=asset,
             market=r["market"],
-            side=r["side"],
+            side=r["side"] or 1,
             sig_strength=r.get("sig_strength", 0.5),
             micro=micro,
             fallback_wait_bp=r.get("wait_adv_bp", 0.0),
@@ -1016,7 +1212,7 @@ def build_live_board(
         online_q_bp = (
             lro.score_online_q_residual(
                 mkt_pol,
-                side=r["side"],
+                side=r["side"] or 1,
                 price=micro["price"],
                 vwap=micro.get("vwap"),
                 ofi=micro.get("ofi"),
@@ -1027,7 +1223,7 @@ def build_live_board(
         )
 
         if r.get("side_label") == "WATCH":
-            verdict, exec_score, reason = "WATCH", 50.0, "Pinned ticker streaming live 1m/1s quotes (no active daily entry)"
+            verdict, exec_score, reason = "WATCH", 50.0, "Pinned ticker awaiting live directional flow or 1m bars"
         else:
             verdict, exec_score, reason = decide_live_execution(
                 side=r["side"],
@@ -1043,10 +1239,20 @@ def build_live_board(
                 max_spread_bp=max_spread_bp,
                 confluence=int(r.get("confluence") or 2),
                 feed_age_min=_feed_age_minutes(micro.get("ts")),
+                market=r["market"],
             )
 
         if r["live_verdict"] == "HOLD POSITION" and verdict == "WAIT PULLBACK":
             verdict = "HOLD POSITION"
+
+        bandit = lro.select_bandit_arm(
+            verdict=verdict,
+            side=r["side"] if r.get("side_label") != "WATCH" else 0,
+            exec_score=exec_score,
+            online_q_bp=online_q_bp,
+            online_policy=mkt_pol,
+            is_pinned_live=is_pinned_live and r.get("side_label") != "WATCH",
+        )
 
         if verdict == "EXECUTE NOW":
             counts["execute_now"] += 1
@@ -1093,6 +1299,10 @@ def build_live_board(
             "wait_adv_bp": live_wait_bp,
             "online_q_bp": online_q_bp,
             "online_status": (mkt_pol or {}).get("status", "ANCHOR"),
+            "bandit_arm": bandit["arm"],
+            "bandit_action": bandit["action"],
+            "bandit_ucb": bandit["ucb_score"],
+            "bandit_snell_thr": bandit["snell_thr_bp"],
             "pinned": bool(r.get("pinned")),
             "live_verdict": verdict,
             "exec_score": exec_score,
@@ -1121,6 +1331,10 @@ def build_live_board(
             record_live_signals(enriched, intraday_db=target_intra)
         except Exception:
             pass
+        try:
+            lro.record_bandit_decisions(enriched, intraday_db=target_intra)
+        except Exception:
+            pass
 
     board = {
         "updated_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
@@ -1130,6 +1344,7 @@ def build_live_board(
         "perf": live_performance_summary(intraday_db=target_intra),
         "online_rl": lro.load_online_rl_policies(intraday_db=target_intra),
         "journal": lro.latest_live_signals_journal(limit=60, intraday_db=target_intra),
+        "bandit_journal": lro.latest_bandit_journal(limit=80, intraday_db=target_intra),
         "rows": enriched,
     }
     with _CACHE_LOCK:
@@ -1178,25 +1393,42 @@ def asset_live_chart_payload(
         bars = li.load_bars(asset, timeframe="1m", limit=blim, db_path=target_intra)
         actual_tf = "1m"
 
-    # Compute running session VWAP curve for ECharts overlay
+    # Compute running session VWAP, ±1σ VWAP bands, and EMA-20 curve for ECharts overlay
     vwap_line = []
+    vwap_upper = []
+    vwap_lower = []
+    ema20_line = []
     cum_pv = 0.0
+    cum_p2v = 0.0
     cum_v = 0.0
     cur_day = ""
+    ema_val = None
+    alpha20 = 2.0 / (20.0 + 1.0)
     for b in bars:
         day = b["ts"][:10]
         if day != cur_day:
             cur_day = day
             cum_pv = 0.0
+            cum_p2v = 0.0
             cum_v = 0.0
         tp = (b["high"] + b["low"] + b["close"]) / 3.0
         v = max(0.0, float(b.get("volume") or 0.0))
         if v > 0:
             cum_pv += tp * v
+            cum_p2v += (tp * tp) * v
             cum_v += v
-            vwap_line.append(round(cum_pv / cum_v, 6))
+            vw = cum_pv / cum_v
+            var = max(0.0, (cum_p2v / cum_v) - (vw * vw))
+            sd = math.sqrt(var)
         else:
-            vwap_line.append(round(tp, 6))
+            vw = tp
+            sd = 0.0
+        vwap_line.append(round(vw, 6))
+        vwap_upper.append(round(vw + sd, 6))
+        vwap_lower.append(round(vw - sd, 6))
+        c_px = float(b["close"])
+        ema_val = c_px if ema_val is None else (alpha20 * c_px + (1.0 - alpha20) * ema_val)
+        ema20_line.append(round(ema_val, 6))
 
     try:
         lv = (dashboard.levels_by_asset(db_path=db_path or li.MARKET_DB) or {}).get(asset) or {}
@@ -1205,12 +1437,53 @@ def asset_live_chart_payload(
 
     src, sym, mkt = li.classify_feed(asset)
     q_map = li.load_live_quotes(db_path=target_intra)
-    micro = compute_microstructure(
-        li.load_bars(asset, timeframe="1m", limit=180, db_path=target_intra),
-        li.load_bars(asset, timeframe="1s", limit=120, db_path=target_intra),
-        q_map.get(asset),
-        side=1 if str(lv.get("side") or "BUY") == "BUY" else -1,
-    )
+    bars_1m = li.load_bars(asset, timeframe="1m", limit=180, db_path=target_intra)
+    bars_1s = li.load_bars(asset, timeframe="1s", limit=120, db_path=target_intra)
+    side_init = 1 if str(lv.get("side") or "BUY") == "BUY" else -1
+    micro = compute_microstructure(bars_1m, bars_1s, q_map.get(asset), side=side_init)
+
+    # Synthesize intraday ATR levels if daily levels are missing
+    if not lv.get("entry_low") or not lv.get("stop") or not lv.get("target"):
+        synth = _synthesize_pinned_signal(asset, mkt, bars_1m, micro, db_path=db_path)
+        if synth["side"] != 0:
+            lv = {
+                "side": "BUY" if synth["side"] > 0 else "SELL",
+                "entry_low": synth["entry_low"],
+                "entry_high": synth["entry_high"],
+                "stop": synth["stop"],
+                "target": synth["target"],
+            }
+
+    # Fetch persisted Bandit decisions & logged Live Signals for chart markers
+    from core import live_rl_online as lro
+
+    bandit_events = lro.asset_bandit_history(asset, limit=120, intraday_db=target_intra)
+    signal_events = []
+    if os.path.exists(target_intra):
+        with closing(li.connect_intraday(target_intra, ro=True)) as con:
+            try:
+                if con.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_signals_log'"
+                ).fetchone():
+                    s_rows = con.execute(
+                        "SELECT recorded_at, side, verdict, exec_score, entry_price, ret_15m_bp, hit_15m, ret_60m_bp, hit_60m "
+                        "FROM live_signals_log WHERE asset = ? ORDER BY id DESC LIMIT 40",
+                        (asset,),
+                    ).fetchall()
+                    for sr in reversed(s_rows):
+                        h_eff = sr[8] if sr[8] is not None else sr[6]
+                        signal_events.append({
+                            "ts": sr[0],
+                            "side": int(sr[1] or 1),
+                            "verdict": sr[2],
+                            "exec_score": round(float(sr[3] or 0.0), 1),
+                            "price": float(sr[4] or 0.0),
+                            "ret_15m_bp": round(float(sr[5]), 1) if sr[5] is not None else None,
+                            "ret_60m_bp": round(float(sr[7]), 1) if sr[7] is not None else None,
+                            "outcome": "HIT" if h_eff == 1 else ("MISS" if h_eff == 0 else "LIVE"),
+                        })
+            except sqlite3.Error:
+                pass
 
     return {
         "asset": asset,
@@ -1220,7 +1493,12 @@ def asset_live_chart_payload(
         "timeframe": actual_tf,
         "bars": bars,
         "vwap": vwap_line,
+        "vwap_upper": vwap_upper,
+        "vwap_lower": vwap_lower,
+        "ema20": ema20_line,
         "micro": micro,
+        "bandit_events": bandit_events,
+        "signal_events": signal_events,
         "levels": {
             "side": lv.get("side"),
             "entry_low": lv.get("entry_low"),

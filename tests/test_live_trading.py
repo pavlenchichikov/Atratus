@@ -286,3 +286,85 @@ def test_online_rl_circuit_breaker_on_drawdown(tmp_path):
     res = lro.update_online_rl_policies(db)
     rus_pol = res["markets"]["RUS"]
     assert rus_pol["caution_score"] >= 2.0
+    # Losing market (<50% hit rate & negative net) must stay ANCHOR under strict OOS gate
+    assert rus_pol["status"] == "ANCHOR"
+
+
+def test_fx_counter_trend_guard_and_bandit_logging_and_chart_overlays(tmp_path):
+    from core import live_rl_online as lro
+
+    # 1. Zero-volume FOREX short into an active uptrend must be blocked to WAIT PULLBACK
+    micro_fx_up = {
+        "price": 0.5391,
+        "vwap": 0.5380,
+        "vwap_z": 1.2,
+        "ofi": 0.0,
+        "spread_bp": 1.0,
+        "rsi_14m": 62.0,
+        "ret_5m_bp": 6.0,
+        "ret_15m_bp": 14.0,
+        "ret_session_bp": 22.0,
+    }
+    v_fx, _, reason_fx = lt.decide_live_execution(
+        side=-1,
+        base_1h_decision="EXECUTE NOW",
+        live_wait_bp=-1.0,
+        micro=micro_fx_up,
+        confluence=3,
+        feed_age_min=1.0,
+        market="FOREX",
+    )
+    assert v_fx == "WAIT PULLBACK"
+    assert "FX counter-trend" in reason_fx or "counter-trend" in reason_fx
+
+    # 2. Bandit arm selection + persistent live_bandit_log + chart overlays
+    db = str(tmp_path / "bandit_chart.db")
+    bars_1m = [
+        {
+            "ts": f"2026-12-22T10:{i:02d}:00Z",
+            "open": 100.0 + 0.1 * i,
+            "high": 100.3 + 0.1 * i,
+            "low": 99.8 + 0.1 * i,
+            "close": 100.1 + 0.1 * i,
+            "volume": 50.0 + i,
+            "buy_volume": 40.0 + i,
+            "trades": 8,
+        }
+        for i in range(25)
+    ]
+    li.store_live_batch(bars_1m_by_asset={"YNDX": bars_1m}, db_path=db)
+
+    arm_info = lro.select_bandit_arm("EXECUTE NOW", side=1, exec_score=84.0, online_q_bp=3.5, is_pinned_live=True)
+    assert arm_info["arm"] == "MICRO_SCALP"
+    assert arm_info["action"] == "BUY_LIVE"
+
+    logged = lro.record_bandit_decisions(
+        [{
+            "asset": "YNDX",
+            "market": "RUS",
+            "side": 1,
+            "live_verdict": "EXECUTE NOW",
+            "exec_score": 84.0,
+            "online_q_bp": 3.5,
+            "bandit_arm": arm_info["arm"],
+            "bandit_action": arm_info["action"],
+            "bandit_ucb": arm_info["ucb_score"],
+            "bandit_snell_thr": arm_info["snell_thr_bp"],
+            "price": 102.5,
+            "vwap": 101.2,
+            "ofi": 0.45,
+            "reason": "Pinned live flow alignment",
+        }],
+        intraday_db=db,
+    )
+    assert logged == 1
+
+    payload = lt.asset_live_chart_payload("YNDX", timeframe="1m", refresh=False, intraday_db=db, bars_limit=60)
+    assert len(payload["vwap_upper"]) == 25
+    assert len(payload["vwap_lower"]) == 25
+    assert len(payload["ema20"]) == 25
+    assert len(payload["bandit_events"]) == 1
+    assert payload["bandit_events"][0]["arm"] == "MICRO_SCALP"
+    # Intraday ATR levels should be synthesized when daily levels are absent
+    assert payload["levels"]["stop"] is not None
+    assert payload["levels"]["target"] is not None
