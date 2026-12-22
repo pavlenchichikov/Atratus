@@ -1760,7 +1760,7 @@ def live_monitor_page(request: Request, market: str = "ALL", asset: str = ""):
     pinned = [asset.strip().upper()] if (asset and asset.strip().upper() in FULL_ASSET_MAP) else []
     board = live_trading.build_live_board(
         market=None if market.upper() == "ALL" else market.upper(),
-        limit=28,
+        limit=45,
         refresh_feeds=not in_pytest,
         db_path=track_record.DB_PATH,
         pinned_assets=pinned,
@@ -1775,7 +1775,7 @@ def live_monitor_page(request: Request, market: str = "ALL", asset: str = ""):
 def api_live_board(
     market: str = "ALL",
     refresh: int = 1,
-    limit: int = 28,
+    limit: int = 45,
     assets: str = "",
     max_spread_bp: float = 45.0,
     online_rl: int = 1,

@@ -107,6 +107,23 @@ def test_yahoo_1m_parser_and_microstructure_decisions():
     v_sp, _, _ = lt.decide_live_execution(1, "EXECUTE NOW", 0.0, micro_wide, 198.8, 199.5, 195.0, 206.0)
     assert v_sp == "WAIT SPREAD"
 
+    # Missing VWAP or stale feed never fires blind EXECUTE NOW
+    micro_no_vwap = {**micro, "vwap": None, "vwap_z": 0.0}
+    v_nv, _, _ = lt.decide_live_execution(1, "EXECUTE NOW", 0.0, micro_no_vwap, 198.8, 199.5, 195.0, 206.0)
+    assert v_nv == "WAIT PULLBACK"
+    v_stale, _, _ = lt.decide_live_execution(1, "EXECUTE NOW", 0.0, micro, 198.8, 199.5, 195.0, 206.0, feed_age_min=180.0)
+    assert v_stale == "WAIT PULLBACK"
+
+    # Chasing against VWAP (vwap_z < 0) is gated to WAIT PULLBACK
+    micro_chase = {**micro, "vwap_z": -0.55}
+    v_ch, _, _ = lt.decide_live_execution(1, "EXECUTE NOW", 0.0, micro_chase, 198.8, 199.5, 195.0, 206.0)
+    assert v_ch == "WAIT PULLBACK"
+
+    # Favorable VWAP + confluence >= 2 + supportive OFI -> EXECUTE NOW
+    v_ok, sc_ok, _ = lt.decide_live_execution(1, "EXECUTE NOW", 2.0, micro, 198.8, 199.5, 195.0, 206.0, confluence=3, feed_age_min=1.0)
+    assert v_ok == "EXECUTE NOW"
+    assert sc_ok >= 74.0
+
 
 def test_live_storage_and_signal_reconciliation(tmp_path):
     db = str(tmp_path / "intraday_test.db")

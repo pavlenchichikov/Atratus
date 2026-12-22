@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS live_signals_log (
     hit_15m         INTEGER,
     hit_60m         INTEGER,
     evaluated_at    TEXT,
+    engine_ver      INTEGER DEFAULT 1,
     UNIQUE(asset, bucket_ts)
 );
 CREATE INDEX IF NOT EXISTS idx_live_sig_hit ON live_signals_log (hit_15m, hit_60m);
@@ -164,6 +165,9 @@ def ensure_live_schema(db_path: str | None = None) -> None:
     with _WRITE_LOCK, closing(connect_intraday(db_path, ro=False)) as con:
         try:
             con.executescript(DDL_LIVE)
+            cols = {r[1] for r in con.execute("PRAGMA table_info(live_signals_log)").fetchall()}
+            if "engine_ver" not in cols:
+                con.execute("ALTER TABLE live_signals_log ADD COLUMN engine_ver INTEGER DEFAULT 1")
             con.commit()
         except sqlite3.OperationalError:
             pass

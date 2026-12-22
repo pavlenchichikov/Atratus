@@ -29,10 +29,11 @@
     </div>
     <div class="stat">
       <span class="stat-label">Live Forward Journal</span>
-      <span class="stat-value mono {{ 't-buy' if board.perf.hit_rate_15m >= 55 else '' }}" id="live-kpi-perf">
-        {% if board.perf.eval_15m > 0 %}{{ board.perf.hit_rate_15m }}%{% else %}LIVE{% endif %}
+      {% set primary_hr = board.perf.hit_rate_60m if board.perf.eval_60m > 0 else board.perf.hit_rate_15m %}
+      <span class="stat-value mono {{ 't-buy' if primary_hr >= 65 else '' }}" id="live-kpi-perf">
+        {% if board.perf.eval_60m > 0 %}{{ board.perf.hit_rate_60m }}%{% elif board.perf.eval_15m > 0 %}{{ board.perf.hit_rate_15m }}%{% else %}LIVE{% endif %}
       </span>
-      <span class="stat-sub mono" id="live-kpi-perf-sub">{{ board.perf.total }} logged &middot; 15m {{ "%+.1f"|format(board.perf.mean_15m_bp) }} bp</span>
+      <span class="stat-sub mono" id="live-kpi-perf-sub">{{ board.perf.total }} logged &middot; 60m {{ "%+.1f"|format(board.perf.mean_60m_bp) }} bp &middot; 15m {{ board.perf.hit_rate_15m }}%</span>
     </div>
   </div>
 
@@ -92,9 +93,9 @@
           <label class="live-set-item">
             <span>Max Active Rows</span>
             <select id="set-limit" class="fbtn mono">
-              <option value="15">15 assets</option>
-              <option value="28">28 assets</option>
-              <option value="50">50 assets</option>
+              <option value="20">20 assets</option>
+              <option value="45">45 assets</option>
+              <option value="60">60 assets</option>
               <option value="80">80 assets</option>
             </select>
           </label>
@@ -293,7 +294,7 @@
   </div>
 
   <p class="help" style="margin-top:12px;">
-    <b>Как работает Live-монитор:</b> направление сделки задаётся калиброванными моделями <code>Session Split v4</code>, <code>Session Timing</code> и <code>Universal RL</code>, а момент входа внутри часа рассчитывается адаптированной на <code>1m / 1s</code> бары моделью оптимальной остановки Снелла (<code>Snell Wait bp</code>), отклонением от внутридневной <code>VWAP</code>, реальным потоком ордеров <code>OFI</code> и слоем <b>Trust-Region Online RL</b> (безопасное онлайн-дообучение по сверенным исходам <code>+15m / +60m</code> с OOS-шлюзом без риска сломать базовые чекпоинты).
+    <b>How the Live Monitor works:</b> trade direction is set by multi-engine confluence across <code>Session Split v4</code>, <code>Session Timing</code>, <code>Universal RL</code>, and <code>Sniper80</code>, while sub-hourly entry timing requires fresh <code>1m / 1s</code> bars, favorable <code>VWAP</code> discount (no chasing), supportive order flow <code>OFI</code>, low <code>Snell Wait bp</code>, and the <b>Trust-Region Online RL</b> layer (OOS-gated online adaptation on reconciled <code>+15m / +60m</code> outcomes).
   </p>
 </section>
 
@@ -493,7 +494,7 @@
     intervalMs: 5000,
     tf: '1m',
     bars: 180,
-    limit: 28,
+    limit: 45,
     maxSpreadBp: 45,
     onlineRl: true,
     showVwap: true,
@@ -902,8 +903,9 @@
     if (b.perf) {
       const pfEl = document.getElementById('live-kpi-perf');
       const pfSub = document.getElementById('live-kpi-perf-sub');
-      if (pfEl) pfEl.textContent = b.perf.eval_15m > 0 ? (b.perf.hit_rate_15m + '%') : 'LIVE';
-      if (pfSub) pfSub.textContent = `${b.perf.total} logged · 15m ${(b.perf.mean_15m_bp >= 0 ? '+' : '') + Number(b.perf.mean_15m_bp || 0).toFixed(1)} bp`;
+      const hrMain = b.perf.eval_60m > 0 ? (b.perf.hit_rate_60m + '%') : (b.perf.eval_15m > 0 ? (b.perf.hit_rate_15m + '%') : 'LIVE');
+      if (pfEl) pfEl.textContent = hrMain;
+      if (pfSub) pfSub.textContent = `${b.perf.total} logged · 60m ${(b.perf.mean_60m_bp >= 0 ? '+' : '') + Number(b.perf.mean_60m_bp || 0).toFixed(1)} bp · 15m ${Number(b.perf.hit_rate_15m || 0).toFixed(1)}%`;
     }
     if (b.online_rl) {
       const g = b.online_rl._GLOBAL;
