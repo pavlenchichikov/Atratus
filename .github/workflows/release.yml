@@ -70,7 +70,9 @@ jobs:
             installer/dist/Atratus-Setup-${{ steps.ver.outputs.version }}.exe
 
   build-macos-installer:
-    runs-on: macos-latest
+    runs-on: macos-14
+    timeout-minutes: 20
+    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -113,7 +115,7 @@ jobs:
             installer/dist/Atratus-macOS-${{ steps.ver.outputs.version }}.dmg
 
   publish-release:
-    needs: [build-windows-installer, build-macos-installer]
+    needs: [build-windows-installer]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -137,16 +139,27 @@ jobs:
           name: Atratus-Windows-Installer
           path: release-assets
 
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release_notes.md
+          generate_release_notes: true
+          files: |
+            release-assets/*
+
+  attach-macos-release:
+    needs: [build-macos-installer, publish-release]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && needs.build-macos-installer.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
       - name: Download macOS installer
         uses: actions/download-artifact@v4
         with:
           name: Atratus-macOS-Installer
           path: release-assets
 
-      - name: Publish GitHub Release
+      - name: Attach macOS DMG to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          body_path: release_notes.md
-          generate_release_notes: true
           files: |
             release-assets/*
