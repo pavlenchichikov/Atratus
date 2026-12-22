@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.IO;
 using System.Net.Sockets;
 using System.Text;
@@ -10,43 +12,92 @@ using System.Windows.Forms;
 
 namespace Atratus.Launcher
 {
+    public class SmoothPanel : Panel
+    {
+        public SmoothPanel()
+        {
+            this.SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+            this.DoubleBuffered = true;
+            this.UpdateStyles();
+        }
+    }
+
     public class HubForm : Form
     {
+        // Minimalist obsidian & slate palette
+        private static readonly Color BgCanvas = Color.FromArgb(13, 17, 23);
+        private static readonly Color BgSidebar = Color.FromArgb(16, 21, 29);
+        private static readonly Color BgCard = Color.FromArgb(22, 28, 38);
+        private static readonly Color BgCardHover = Color.FromArgb(29, 37, 50);
+        private static readonly Color BgInput = Color.FromArgb(16, 22, 31);
+        private static readonly Color BorderCol = Color.FromArgb(38, 49, 66);
+        private static readonly Color BorderSubtle = Color.FromArgb(29, 38, 51);
+        private static readonly Color TextPrimary = Color.FromArgb(240, 244, 248);
+        private static readonly Color TextSecondary = Color.FromArgb(148, 163, 184);
+        private static readonly Color TextMuted = Color.FromArgb(100, 116, 139);
+        private static readonly Color AccentEmerald = Color.FromArgb(16, 185, 129);
+        private static readonly Color AccentEmeraldHover = Color.FromArgb(5, 150, 105);
+        private static readonly Color AccentIndigo = Color.FromArgb(99, 102, 241);
+        private static readonly Color AccentIndigoHover = Color.FromArgb(79, 70, 229);
+        private static readonly Color AccentAmber = Color.FromArgb(245, 158, 11);
+        private static readonly Color AccentRed = Color.FromArgb(239, 68, 68);
+
         private Panel topPanel;
-        private Panel headerBrandPanel;
         private Panel topRightPanel;
-        private Panel categorySidebar;
+        private Panel sidebarPanel;
         private FlowLayoutPanel categoryListPanel;
-        private Panel middlePanel;
+        private Panel workspacePanel;
+        private SmoothPanel heroCard;
+        private SmoothPanel heroProgressTrack;
+        private Panel cardsToolbar;
         private FlowLayoutPanel cardsContainer;
-        private Panel rightTerminalPanel;
-        private Panel terminalToolbar;
-        private Panel termBtnContainer;
+        private Panel consoleDrawer;
+        private Panel consoleToolbar;
+        private SmoothPanel searchWrapper;
+
         private TextBox txtSearch;
         private Label lblTitle;
-        private Label lblSuiteTag;
         private Label lblSubtitle;
         private Label lblCatHeader;
-        private Label lblWebStatus;
-        private Label lblTermPrompt;
+        private Label lblHeroTitle;
+        private Label lblHeroSub;
+        private Label lblHeroStatus;
+        private Label lblWebPill;
         private Label lblProcStatus;
-        private Button btnOpenBrowser;
+
+        private Button btnHeroWebUi;
+        private Button btnHeroDaily;
+        private Button btnHeroStop;
         private Button btnLang;
+        private Button btnToggleConsole;
         private Button btnStop;
-        private Button btnClear;
         private Button btnCopy;
+        private Button btnClear;
+
         private RichTextBox txtLog;
         private StatusStrip statusStrip;
         private ToolStripStatusLabel lblFooterStatus;
 
         private Process currentProc = null;
         private System.Windows.Forms.Timer statusTimer;
+        private System.Windows.Forms.Timer progressTimer;
+        private readonly Stopwatch progressWatch = new Stopwatch();
+        private int webCheckInFlight = 0;
+        private bool webStatusInitialized = false;
+        private bool isProcRunning = false;
+        private bool isWebUp = false;
+        private bool consoleOpen = false;
         private string rootDir;
         private string activeCategory = "daily";
         private List<Button> categoryButtons = new List<Button>();
 
         private int currentLineStart = 0;
-        private Color currentColor = Color.FromArgb(205, 215, 228);
+        private Color currentColor = Color.FromArgb(203, 213, 225);
         private static readonly System.Text.RegularExpressions.Regex AnsiRegex =
             new System.Text.RegularExpressions.Regex(@"\x1B\[([0-9;]*)([A-Za-z])", System.Text.RegularExpressions.RegexOptions.Compiled);
 
@@ -55,262 +106,269 @@ namespace Atratus.Launcher
             this.rootDir = AppDomain.CurrentDomain.BaseDirectory;
             Directory.SetCurrentDirectory(this.rootDir);
 
-            // Prevent WinForms font scaling calculation errors on 125%/150% DPI
             this.AutoScaleMode = AutoScaleMode.None;
             this.DoubleBuffered = true;
 
             InitializeComponents();
-            SetupTimer();
+            SetupTimers();
+        }
+
+        private static GraphicsPath CreateRoundedRect(Rectangle r, int radius)
+        {
+            return CreateRoundedRectF(new RectangleF(r.X, r.Y, r.Width, r.Height), radius);
+        }
+
+        private static GraphicsPath CreateRoundedRectF(RectangleF r, float radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            float d = Math.Max(1f, radius * 2f);
+            if (d > r.Width) d = r.Width;
+            if (d > r.Height) d = r.Height;
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        private static void PaintRoundedSurface(Graphics g, Control c, Color parentBg, Color fill, Color border, int radius, float borderWidth)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush clear = new SolidBrush(parentBg))
+            {
+                g.FillRectangle(clear, c.ClientRectangle);
+            }
+            Rectangle rect = new Rectangle(0, 0, Math.Max(1, c.Width - 1), Math.Max(1, c.Height - 1));
+            using (GraphicsPath gp = CreateRoundedRect(rect, radius))
+            using (SolidBrush br = new SolidBrush(fill))
+            {
+                g.FillPath(br, gp);
+                if (borderWidth > 0 && border.A > 0)
+                {
+                    using (Pen pen = new Pen(border, borderWidth))
+                    {
+                        g.DrawPath(pen, gp);
+                    }
+                }
+            }
+        }
+
+        private Button CreatePillButton(string text, int w, int h, Color parentBg, Func<Color> bgFn, Func<Color> hoverBgFn, Func<Color> borderFn, Func<Color> fgFn, int radius, Font font)
+        {
+            Button btn = new Button
+            {
+                Text = text,
+                Size = new Size(w, h),
+                FlatStyle = FlatStyle.Flat,
+                Cursor = Cursors.Hand,
+                Font = font,
+                BackColor = parentBg,
+                ForeColor = fgFn()
+            };
+            btn.FlatAppearance.BorderSize = 0;
+            btn.FlatAppearance.MouseDownBackColor = Color.Transparent;
+            btn.FlatAppearance.MouseOverBackColor = Color.Transparent;
+
+            bool hover = false;
+            btn.MouseEnter += delegate { hover = true; btn.Invalidate(); };
+            btn.MouseLeave += delegate { hover = false; btn.Invalidate(); };
+            btn.EnabledChanged += delegate { btn.Invalidate(); };
+            btn.Paint += delegate(object s, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                Color bg = btn.Enabled ? (hover ? hoverBgFn() : bgFn()) : Color.FromArgb(24, 30, 40);
+                Color bd = btn.Enabled ? borderFn() : BorderSubtle;
+                Color fg = btn.Enabled ? fgFn() : TextMuted;
+                PaintRoundedSurface(e.Graphics, btn, parentBg, bg, bd, radius, 1f);
+                Rectangle rect = new Rectangle(0, 0, btn.Width, btn.Height);
+                TextRenderer.DrawText(e.Graphics, btn.Text, btn.Font, rect, fg,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            };
+            return btn;
         }
 
         private void InitializeComponents()
         {
-            this.Text = "ATRATUS QUANTUM CONTROL HUB // EXECUTIVE SUITE";
-            this.Size = new Size(1420, 900);
-            this.MinimumSize = new Size(1180, 740);
+            this.Text = "Atratus";
+            this.Size = new Size(1160, 760);
+            this.MinimumSize = new Size(880, 580);
             this.StartPosition = FormStartPosition.CenterScreen;
-            this.BackColor = Color.FromArgb(8, 11, 17);
-            this.ForeColor = Color.FromArgb(240, 246, 252);
+            this.BackColor = BgCanvas;
+            this.ForeColor = TextPrimary;
             this.Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
 
             try
             {
                 string iconPath = Path.Combine(this.rootDir, "launcher", "app.ico");
                 if (File.Exists(iconPath))
-                {
                     this.Icon = new Icon(iconPath);
-                }
                 else
-                {
                     this.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-                }
             }
             catch { }
 
-            // =========================================================================
-            // 1. TOP HEADER PANEL (Dock Top, Height 86px)
-            // =========================================================================
+            // 1. Sleek Top Header (62px)
             topPanel = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 86,
-                BackColor = Color.FromArgb(12, 16, 25)
+                Height = 62,
+                BackColor = BgSidebar
             };
-
-            // Paint bottom accent divider line (Amber Quant Gold)
-            topPanel.Paint += delegate(object sender, PaintEventArgs e)
+            topPanel.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(Color.FromArgb(227, 162, 58), 2))
+                using (Pen p = new Pen(BorderSubtle, 1))
                 {
                     e.Graphics.DrawLine(p, 0, topPanel.Height - 1, topPanel.Width, topPanel.Height - 1);
                 }
             };
 
-            // Right controls container (Dock Right, Fixed Width 610)
+            SmoothPanel logoMark = new SmoothPanel
+            {
+                Size = new Size(34, 34),
+                Location = new Point(18, 14),
+                BackColor = BgSidebar
+            };
+            logoMark.Paint += delegate(object s, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                e.Graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                PaintRoundedSurface(e.Graphics, logoMark, BgSidebar,
+                    Color.FromArgb(16, 48, 38), Color.FromArgb(22, 118, 86), 9, 1f);
+
+                using (GraphicsPath gp = new GraphicsPath())
+                using (FontFamily ff = new FontFamily("Segoe UI"))
+                using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+                using (SolidBrush br = new SolidBrush(AccentEmerald))
+                {
+                    gp.AddString("A", ff, (int)FontStyle.Bold, 21f, PointF.Empty, sf);
+                    RectangleF gb = gp.GetBounds();
+                    float dx = (logoMark.Width / 2f) - (gb.X + gb.Width / 2f);
+                    float dy = (logoMark.Height / 2f) - (gb.Y + gb.Height / 2f);
+                    using (Matrix mx = new Matrix())
+                    {
+                        mx.Translate(dx, dy);
+                        gp.Transform(mx);
+                    }
+                    e.Graphics.FillPath(br, gp);
+                }
+            };
+
+            lblTitle = new Label
+            {
+                Text = Loc.AppTitle,
+                Font = new Font("Segoe UI", 13.5f, FontStyle.Bold),
+                ForeColor = TextPrimary,
+                AutoSize = true,
+                Location = new Point(62, 11),
+                BackColor = BgSidebar
+            };
+
+            lblSubtitle = new Label
+            {
+                Text = Loc.AppSubtitle,
+                Font = new Font("Segoe UI", 8.25f, FontStyle.Regular),
+                ForeColor = TextMuted,
+                Location = new Point(63, 35),
+                Size = new Size(420, 18),
+                AutoSize = false,
+                AutoEllipsis = true,
+                BackColor = BgSidebar
+            };
+
             topRightPanel = new Panel
             {
                 Dock = DockStyle.Right,
-                Width = 610,
-                BackColor = Color.FromArgb(12, 16, 25)
+                Width = 370,
+                BackColor = BgSidebar
             };
 
-            lblWebStatus = new Label
+            lblWebPill = new Label
             {
                 Text = Loc.WebUiChecking,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(227, 162, 58),
-                Location = new Point(10, 24),
-                Size = new Size(210, 38),
-                TextAlign = ContentAlignment.MiddleRight,
-                AutoSize = false,
-                AutoEllipsis = true
+                Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
+                ForeColor = AccentAmber,
+                Size = new Size(140, 30),
+                Location = new Point(10, 16),
+                TextAlign = ContentAlignment.MiddleCenter,
+                BackColor = BgSidebar
+            };
+            lblWebPill.Paint += delegate(object s, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                Color dotCol = isWebUp ? AccentEmerald : TextMuted;
+                Color pillBg = isWebUp ? Color.FromArgb(15, 42, 34) : Color.FromArgb(24, 31, 42);
+                Color pillBd = isWebUp ? Color.FromArgb(24, 98, 72) : BorderCol;
+                PaintRoundedSurface(e.Graphics, lblWebPill, BgSidebar, pillBg, pillBd, 15, 1f);
+                using (SolidBrush db = new SolidBrush(dotCol))
+                {
+                    e.Graphics.FillEllipse(db, 14, 11, 8, 8);
+                }
+                TextRenderer.DrawText(e.Graphics, lblWebPill.Text, lblWebPill.Font,
+                    new Rectangle(26, 0, lblWebPill.Width - 32, lblWebPill.Height),
+                    isWebUp ? AccentEmerald : TextSecondary,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             };
 
-            btnLang = new Button
-            {
-                Text = Loc.LangToggleBtn,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                BackColor = Color.FromArgb(18, 25, 38),
-                ForeColor = Color.FromArgb(0, 212, 255),
-                FlatStyle = FlatStyle.Flat,
-                Size = new Size(115, 38),
-                Location = new Point(230, 24),
-                Cursor = Cursors.Hand
-            };
-            btnLang.FlatAppearance.BorderSize = 1;
-            btnLang.FlatAppearance.BorderColor = Color.FromArgb(36, 50, 74);
-            btnLang.MouseEnter += delegate
-            {
-                btnLang.FlatAppearance.BorderColor = Color.FromArgb(227, 162, 58);
-                btnLang.ForeColor = Color.FromArgb(227, 162, 58);
-                btnLang.BackColor = Color.FromArgb(26, 36, 54);
-            };
-            btnLang.MouseLeave += delegate
-            {
-                btnLang.FlatAppearance.BorderColor = Color.FromArgb(36, 50, 74);
-                btnLang.ForeColor = Color.FromArgb(0, 212, 255);
-                btnLang.BackColor = Color.FromArgb(18, 25, 38);
-            };
+            btnToggleConsole = CreatePillButton(
+                Loc.ConsoleToggleBtn(consoleOpen), 104, 30, BgSidebar,
+                () => consoleOpen ? Color.FromArgb(30, 41, 59) : BgCard,
+                () => BgCardHover,
+                () => consoleOpen ? AccentIndigo : BorderCol,
+                () => consoleOpen ? TextPrimary : TextSecondary,
+                8, new Font("Segoe UI", 8.5f, FontStyle.Bold));
+            btnToggleConsole.Location = new Point(160, 16);
+            btnToggleConsole.Click += delegate { ToggleConsoleDrawer(); };
+
+            btnLang = CreatePillButton(
+                Loc.LangToggleBtn, 82, 30, BgSidebar,
+                () => BgCard, () => BgCardHover, () => BorderCol, () => TextSecondary,
+                8, new Font("Segoe UI", 8.25f, FontStyle.Bold));
+            btnLang.Location = new Point(272, 16);
             btnLang.Click += delegate
             {
                 Loc.ToggleLanguage();
                 RefreshUiLanguage();
             };
 
-            btnOpenBrowser = new Button
-            {
-                Text = Loc.OpenBrowserBtn,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                BackColor = Color.FromArgb(16, 75, 48),
-                ForeColor = Color.FromArgb(0, 255, 163),
-                FlatStyle = FlatStyle.Flat,
-                Size = new Size(235, 38),
-                Location = new Point(355, 24),
-                Cursor = Cursors.Hand
-            };
-            btnOpenBrowser.FlatAppearance.BorderSize = 1;
-            btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(0, 255, 163);
-            btnOpenBrowser.MouseEnter += delegate
-            {
-                if (IsPortListening(8000))
-                {
-                    btnOpenBrowser.BackColor = Color.FromArgb(24, 105, 68);
-                    btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(50, 255, 185);
-                }
-                else
-                {
-                    btnOpenBrowser.BackColor = Color.FromArgb(28, 40, 58);
-                    btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(0, 212, 255);
-                    btnOpenBrowser.ForeColor = Color.FromArgb(235, 245, 255);
-                }
-            };
-            btnOpenBrowser.MouseLeave += delegate
-            {
-                if (IsPortListening(8000))
-                {
-                    btnOpenBrowser.BackColor = Color.FromArgb(16, 75, 48);
-                    btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(0, 255, 163);
-                    btnOpenBrowser.ForeColor = Color.FromArgb(0, 255, 163);
-                }
-                else
-                {
-                    btnOpenBrowser.BackColor = Color.FromArgb(20, 28, 40);
-                    btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(36, 48, 70);
-                    btnOpenBrowser.ForeColor = Color.FromArgb(160, 175, 195);
-                }
-            };
-            btnOpenBrowser.Click += delegate
-            {
-                TriggerWebUiAction();
-            };
-
-            topRightPanel.Controls.Add(lblWebStatus);
+            topRightPanel.Controls.Add(lblWebPill);
+            topRightPanel.Controls.Add(btnToggleConsole);
             topRightPanel.Controls.Add(btnLang);
-            topRightPanel.Controls.Add(btnOpenBrowser);
 
-            // Left brand area container (Dock Fill so it expands cleanly)
-            headerBrandPanel = new Panel
-            {
-                Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(12, 16, 25)
-            };
-
-            // Left: Monogram Tile [A]
-            Panel monogram = new Panel
-            {
-                Size = new Size(42, 42),
-                Location = new Point(18, 22),
-                BackColor = Color.FromArgb(12, 28, 22),
-                Cursor = Cursors.Default
-            };
-            monogram.Paint += delegate(object s, PaintEventArgs e)
-            {
-                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using (Pen pen = new Pen(Color.FromArgb(0, 255, 163), 1.5f))
-                {
-                    e.Graphics.DrawRectangle(pen, 1, 1, 39, 39);
-                }
-                using (Font f = new Font("Consolas", 20f, FontStyle.Bold))
-                using (Brush b = new SolidBrush(Color.FromArgb(0, 255, 163)))
-                {
-                    StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                    e.Graphics.DrawString("A", f, b, new RectangleF(0, 0, 42, 42), sf);
-                }
-            };
-
-            // Brand Titles
-            lblTitle = new Label
-            {
-                Text = "ATRATUS",
-                Font = new Font("Segoe UI", 15f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(240, 246, 252),
-                AutoSize = true,
-                Location = new Point(70, 14)
-            };
-
-            lblSuiteTag = new Label
-            {
-                Text = "QUANTUM CONTROL HUB // EXECUTIVE SUITE",
-                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(0, 212, 255), // Cyan
-                AutoSize = true,
-                Location = new Point(175, 20)
-            };
-
-            lblSubtitle = new Label
-            {
-                Text = Loc.AppSubtitle,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
-                ForeColor = Color.FromArgb(122, 138, 160),
-                Location = new Point(72, 45),
-                Size = new Size(500, 22),
-                AutoSize = false,
-                AutoEllipsis = true
-            };
-
-            headerBrandPanel.Controls.Add(monogram);
-            headerBrandPanel.Controls.Add(lblTitle);
-            headerBrandPanel.Controls.Add(lblSuiteTag);
-            headerBrandPanel.Controls.Add(lblSubtitle);
-
-            // Keep header labels positioned without overlapping on window resize
-            headerBrandPanel.Resize += delegate
-            {
-                lblSuiteTag.Location = new Point(lblTitle.Right + 12, 20);
-                int availableSubWidth = Math.Max(200, headerBrandPanel.Width - 80);
-                lblSubtitle.Width = availableSubWidth;
-            };
-
-            topPanel.Controls.Add(headerBrandPanel);
+            topPanel.Controls.Add(logoMark);
+            topPanel.Controls.Add(lblTitle);
+            topPanel.Controls.Add(lblSubtitle);
             topPanel.Controls.Add(topRightPanel);
 
-            // =========================================================================
-            // 2. CATEGORY SIDEBAR (Dock Left, Width 240px)
-            // =========================================================================
-            categorySidebar = new Panel
+            // 2. Refined Left Sidebar (216px)
+            sidebarPanel = new Panel
             {
                 Dock = DockStyle.Left,
-                Width = 240,
-                BackColor = Color.FromArgb(9, 12, 19),
-                Padding = new Padding(10, 10, 10, 10)
+                Width = 216,
+                BackColor = BgSidebar,
+                Padding = new Padding(12, 14, 12, 12)
             };
-            categorySidebar.Paint += delegate(object s, PaintEventArgs e)
+            sidebarPanel.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(Color.FromArgb(24, 32, 48), 1))
+                using (Pen p = new Pen(BorderSubtle, 1))
                 {
-                    e.Graphics.DrawLine(p, categorySidebar.Width - 1, 0, categorySidebar.Width - 1, categorySidebar.Height);
+                    e.Graphics.DrawLine(p, sidebarPanel.Width - 1, 0, sidebarPanel.Width - 1, sidebarPanel.Height);
                 }
             };
 
             lblCatHeader = new Label
             {
                 Text = Loc.SectionHeader,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(0, 212, 255),
+                Font = new Font("Segoe UI", 7.5f, FontStyle.Bold),
+                ForeColor = TextMuted,
                 Dock = DockStyle.Top,
-                Height = 36,
+                Height = 28,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Padding = new Padding(4, 0, 0, 0)
+                Padding = new Padding(10, 0, 0, 0),
+                BackColor = BgSidebar
             };
 
             categoryListPanel = new FlowLayoutPanel
@@ -319,72 +377,299 @@ namespace Atratus.Launcher
                 FlowDirection = FlowDirection.TopDown,
                 WrapContents = false,
                 AutoScroll = true,
-                BackColor = Color.FromArgb(9, 12, 19),
+                BackColor = BgSidebar,
                 Padding = new Padding(0, 4, 0, 4)
             };
 
-            categorySidebar.Controls.Add(categoryListPanel);
-            categorySidebar.Controls.Add(lblCatHeader);
-
+            sidebarPanel.Controls.Add(categoryListPanel);
+            sidebarPanel.Controls.Add(lblCatHeader);
             BuildCategorySidebar();
 
-            // =========================================================================
-            // 3. MIDDLE PANEL: COMMAND CARDS (Dock Left, Width 510px)
-            // =========================================================================
-            middlePanel = new Panel
+            // 3. Collapsible Bottom Console Drawer (hidden by default for clean consumer UX)
+            consoleDrawer = new Panel
             {
-                Dock = DockStyle.Left,
-                Width = 510,
-                BackColor = Color.FromArgb(11, 15, 23),
-                Padding = new Padding(12)
+                Dock = DockStyle.Bottom,
+                Height = 220,
+                BackColor = Color.FromArgb(9, 12, 17),
+                Visible = false,
+                Padding = new Padding(14, 0, 14, 10)
             };
-            middlePanel.Paint += delegate(object s, PaintEventArgs e)
+            consoleDrawer.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(Color.FromArgb(24, 32, 48), 1))
+                using (Pen p = new Pen(BorderCol, 1))
                 {
-                    e.Graphics.DrawLine(p, middlePanel.Width - 1, 0, middlePanel.Width - 1, middlePanel.Height);
+                    e.Graphics.DrawLine(p, 0, 0, consoleDrawer.Width, 0);
                 }
             };
 
-            // Styled search box wrapper
-            Panel searchPanel = new Panel
+            consoleToolbar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 52,
-                Padding = new Padding(2, 2, 2, 10),
-                BackColor = Color.FromArgb(11, 15, 23)
+                Height = 40,
+                BackColor = Color.FromArgb(9, 12, 17)
             };
 
-            Panel searchWrapper = new Panel
+            lblProcStatus = new Label
+            {
+                Text = Loc.StatusIdle,
+                Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+                ForeColor = TextSecondary,
+                Location = new Point(2, 10),
+                Size = new Size(340, 20),
+                AutoSize = false,
+                AutoEllipsis = true,
+                BackColor = Color.FromArgb(9, 12, 17)
+            };
+
+            Panel cBtns = new Panel
+            {
+                Dock = DockStyle.Right,
+                Width = 300,
+                BackColor = Color.FromArgb(9, 12, 17)
+            };
+            btnStop = CreatePillButton(
+                Loc.BtnStop, 98, 26, Color.FromArgb(9, 12, 17),
+                () => Color.FromArgb(127, 29, 29), () => AccentRed,
+                () => AccentRed, () => Color.White, 6, new Font("Segoe UI", 8.25f, FontStyle.Bold));
+            btnStop.Location = new Point(4, 7);
+            btnStop.Enabled = false;
+            btnStop.Click += delegate { StopCurrentProcess(); };
+
+            btnCopy = CreatePillButton(
+                Loc.BtnCopy, 96, 26, Color.FromArgb(9, 12, 17),
+                () => BgCard, () => BgCardHover, () => BorderCol, () => TextSecondary,
+                6, new Font("Segoe UI", 8.25f, FontStyle.Regular));
+            btnCopy.Location = new Point(108, 7);
+            btnCopy.Click += delegate
+            {
+                if (!string.IsNullOrEmpty(txtLog.Text))
+                {
+                    Clipboard.SetText(txtLog.Text);
+                    lblHeroStatus.Text = Loc.CurrentLanguage == AppLanguage.RU ? "Лог скопирован" : "Log copied";
+                }
+            };
+
+            btnClear = CreatePillButton(
+                Loc.BtnClear, 84, 26, Color.FromArgb(9, 12, 17),
+                () => BgCard, () => BgCardHover, () => BorderCol, () => TextSecondary,
+                6, new Font("Segoe UI", 8.25f, FontStyle.Regular));
+            btnClear.Location = new Point(210, 7);
+            btnClear.Click += delegate
+            {
+                txtLog.Clear();
+                currentLineStart = 0;
+                currentColor = Color.FromArgb(203, 213, 225);
+            };
+
+            cBtns.Controls.Add(btnStop);
+            cBtns.Controls.Add(btnCopy);
+            cBtns.Controls.Add(btnClear);
+
+            consoleToolbar.Controls.Add(lblProcStatus);
+            consoleToolbar.Controls.Add(cBtns);
+            consoleToolbar.Resize += delegate
+            {
+                lblProcStatus.Width = Math.Max(100, consoleToolbar.Width - cBtns.Width - 16);
+            };
+
+            txtLog = new RichTextBox
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(18, 24, 36),
-                Padding = new Padding(8, 6, 8, 6)
+                BackColor = Color.FromArgb(9, 12, 17),
+                ForeColor = Color.FromArgb(203, 213, 225),
+                Font = new Font("Consolas", 9.5f, FontStyle.Regular),
+                BorderStyle = BorderStyle.None,
+                ReadOnly = false,
+                DetectUrls = true
+            };
+            txtLog.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Control && (e.KeyCode == Keys.C || e.KeyCode == Keys.A)) return;
+                if (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down ||
+                    e.KeyCode == Keys.Left || e.KeyCode == Keys.Right ||
+                    e.KeyCode == Keys.PageUp || e.KeyCode == Keys.PageDown ||
+                    e.KeyCode == Keys.Home || e.KeyCode == Keys.End) return;
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+            };
+            txtLog.KeyPress += delegate(object sender, KeyPressEventArgs e) { e.Handled = true; };
+
+            consoleDrawer.Controls.Add(txtLog);
+            consoleDrawer.Controls.Add(consoleToolbar);
+
+            // 4. Main Workspace Panel (Hero Quick-Start + Search + Responsive 2-col Card Grid)
+            workspacePanel = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = BgCanvas,
+                Padding = new Padding(22, 18, 22, 12)
+            };
+
+            // Hero Quick-Start Card
+            heroCard = new SmoothPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 114,
+                BackColor = BgCanvas
+            };
+            heroCard.Paint += delegate(object s, PaintEventArgs e)
+            {
+                PaintRoundedSurface(e.Graphics, heroCard, BgCanvas, BgCard, BorderCol, 12, 1f);
+            };
+
+            lblHeroTitle = new Label
+            {
+                Text = Loc.CurrentLanguage == AppLanguage.RU ? "Быстрый старт" : "Quick Start",
+                Font = new Font("Segoe UI", 12.5f, FontStyle.Bold),
+                ForeColor = TextPrimary,
+                BackColor = BgCard,
+                Location = new Point(22, 16),
+                AutoSize = true
+            };
+
+            lblHeroSub = new Label
+            {
+                Text = Loc.HeroReadySubtitle,
+                Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+                ForeColor = TextSecondary,
+                BackColor = BgCard,
+                Location = new Point(22, 42),
+                Size = new Size(420, 20),
+                AutoSize = false,
+                AutoEllipsis = true
+            };
+
+            btnHeroWebUi = CreatePillButton(
+                Loc.LaunchWebUiBtn, 162, 38, BgCard,
+                () => AccentEmerald, () => AccentEmeraldHover,
+                () => AccentEmerald, () => Color.FromArgb(6, 20, 14),
+                9, new Font("Segoe UI", 9.5f, FontStyle.Bold));
+            btnHeroWebUi.Click += delegate { TriggerWebUiAction(); };
+
+            btnHeroDaily = CreatePillButton(
+                Loc.DailyUpdateBtn, 198, 38, BgCard,
+                () => AccentIndigo, () => AccentIndigoHover,
+                () => AccentIndigo, () => Color.White,
+                9, new Font("Segoe UI", 9.25f, FontStyle.Bold));
+            btnHeroDaily.Click += delegate
+            {
+                CommandItem daily = CommandRegistry.Find("2");
+                if (daily != null) LaunchCommand(daily);
+            };
+
+            btnHeroStop = CreatePillButton(
+                Loc.BtnStop, 92, 26, BgCard,
+                () => Color.FromArgb(127, 29, 29), () => AccentRed,
+                () => AccentRed, () => Color.White,
+                7, new Font("Segoe UI", 8f, FontStyle.Bold));
+            btnHeroStop.Visible = false;
+            btnHeroStop.Click += delegate { StopCurrentProcess(); };
+
+            lblHeroStatus = new Label
+            {
+                Text = Loc.StatusIdle,
+                Font = new Font("Segoe UI", 8.25f, FontStyle.Regular),
+                ForeColor = TextMuted,
+                BackColor = BgCard,
+                Location = new Point(22, 80),
+                Size = new Size(340, 18),
+                AutoSize = false,
+                AutoEllipsis = true
+            };
+
+            heroProgressTrack = new SmoothPanel
+            {
+                Location = new Point(370, 85),
+                Size = new Size(200, 6),
+                BackColor = BgCard
+            };
+            heroProgressTrack.Paint += delegate(object s, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                using (SolidBrush clear = new SolidBrush(BgCard))
+                {
+                    e.Graphics.FillRectangle(clear, heroProgressTrack.ClientRectangle);
+                }
+                float w = Math.Max(4f, heroProgressTrack.Width - 1f);
+                float h = Math.Max(2f, heroProgressTrack.Height - 1f);
+                RectangleF tr = new RectangleF(0.5f, 0.5f, w, h);
+                using (GraphicsPath gp = CreateRoundedRectF(tr, h / 2f))
+                using (SolidBrush br = new SolidBrush(Color.FromArgb(34, 44, 58)))
+                {
+                    e.Graphics.FillPath(br, gp);
+                    if (isProcRunning)
+                    {
+                        Region oldClip = e.Graphics.Clip;
+                        e.Graphics.SetClip(gp, CombineMode.Intersect);
+                        double t = progressWatch.Elapsed.TotalSeconds * 0.95;
+                        float u = (float)(0.5 - 0.5 * Math.Cos(t * Math.PI));
+                        float barW = Math.Max(42f, w * 0.28f);
+                        float x = tr.X + u * Math.Max(0f, w - barW);
+                        RectangleF barRect = new RectangleF(x, tr.Y, barW, h);
+                        using (LinearGradientBrush lb = new LinearGradientBrush(
+                            new PointF(barRect.Left - 1f, 0f),
+                            new PointF(barRect.Right + 1f, 0f),
+                            Color.FromArgb(153, 27, 27),
+                            Color.FromArgb(153, 27, 27)))
+                        {
+                            ColorBlend cb = new ColorBlend(5);
+                            cb.Positions = new float[] { 0f, 0.25f, 0.5f, 0.75f, 1f };
+                            cb.Colors = new Color[]
+                            {
+                                Color.FromArgb(40, 239, 68, 68),
+                                Color.FromArgb(220, 239, 68, 68),
+                                Color.FromArgb(255, 248, 113, 113),
+                                Color.FromArgb(220, 239, 68, 68),
+                                Color.FromArgb(40, 239, 68, 68)
+                            };
+                            lb.InterpolationColors = cb;
+                            using (GraphicsPath bp = CreateRoundedRectF(barRect, h / 2f))
+                            {
+                                e.Graphics.FillPath(lb, bp);
+                            }
+                        }
+                        e.Graphics.Clip = oldClip;
+                    }
+                }
+            };
+
+            heroCard.Controls.Add(lblHeroTitle);
+            heroCard.Controls.Add(lblHeroSub);
+            heroCard.Controls.Add(btnHeroWebUi);
+            heroCard.Controls.Add(btnHeroDaily);
+            heroCard.Controls.Add(btnHeroStop);
+            heroCard.Controls.Add(lblHeroStatus);
+            heroCard.Controls.Add(heroProgressTrack);
+            heroCard.Resize += delegate { LayoutHeroCard(); };
+
+            // Search Bar Toolbar
+            cardsToolbar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 58,
+                BackColor = BgCanvas,
+                Padding = new Padding(0, 14, 0, 8)
+            };
+
+            searchWrapper = new SmoothPanel
+            {
+                Dock = DockStyle.Left,
+                Width = 340,
+                BackColor = BgCanvas,
+                Padding = new Padding(12, 8, 12, 8)
             };
             searchWrapper.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(Color.FromArgb(32, 44, 66), 1))
-                {
-                    e.Graphics.DrawRectangle(p, 0, 0, searchWrapper.Width - 1, searchWrapper.Height - 1);
-                }
-            };
-
-            Label lblSearchIcon = new Label
-            {
-                Text = ">",
-                Font = new Font("Consolas", 10.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(0, 212, 255),
-                Size = new Size(24, 22),
-                Dock = DockStyle.Left,
-                TextAlign = ContentAlignment.MiddleCenter
+                PaintRoundedSurface(e.Graphics, searchWrapper, BgCanvas, BgInput, BorderCol, 9, 1f);
             };
 
             txtSearch = new TextBox
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(18, 24, 36),
-                ForeColor = Color.FromArgb(240, 246, 252),
-                Font = new Font("Segoe UI", 10.5f, FontStyle.Regular),
+                BackColor = BgInput,
+                ForeColor = TextPrimary,
+                Font = new Font("Segoe UI", 9.75f, FontStyle.Regular),
                 BorderStyle = BorderStyle.None
             };
             txtSearch.KeyDown += delegate(object sender, KeyEventArgs e)
@@ -398,264 +683,36 @@ namespace Atratus.Launcher
             txtSearch.TextChanged += delegate
             {
                 string query = txtSearch.Text.Trim();
-                if (!string.IsNullOrEmpty(query))
-                {
-                    RenderCards("", query);
-                }
-                else
-                {
-                    RenderCards(activeCategory, "");
-                }
+                RenderCards(string.IsNullOrEmpty(query) ? activeCategory : "", query);
             };
-
             searchWrapper.Controls.Add(txtSearch);
-            searchWrapper.Controls.Add(lblSearchIcon);
-            searchPanel.Controls.Add(searchWrapper);
+            cardsToolbar.Controls.Add(searchWrapper);
 
+            // Responsive Card Grid
             cardsContainer = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.TopDown,
-                WrapContents = false,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
                 AutoScroll = true,
-                BackColor = Color.FromArgb(11, 15, 23),
-                Padding = new Padding(2, 6, 4, 12)
+                BackColor = BgCanvas,
+                Padding = new Padding(0, 4, 0, 12)
             };
+            cardsContainer.Resize += delegate { ResizeCards(); };
 
-            middlePanel.Controls.Add(cardsContainer);
-            middlePanel.Controls.Add(searchPanel);
+            workspacePanel.Controls.Add(cardsContainer);
+            workspacePanel.Controls.Add(cardsToolbar);
+            workspacePanel.Controls.Add(heroCard);
 
-            // =========================================================================
-            // 4. RIGHT PANEL: LIVE EXECUTION TERMINAL (Dock Fill)
-            // =========================================================================
-            rightTerminalPanel = new Panel
-            {
-                Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(6, 8, 12),
-                Padding = new Padding(12)
-            };
-
-            terminalToolbar = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 48,
-                BackColor = Color.FromArgb(12, 16, 25),
-                Padding = new Padding(12, 6, 12, 6)
-            };
-            terminalToolbar.Paint += delegate(object s, PaintEventArgs e)
-            {
-                using (Pen p = new Pen(Color.FromArgb(24, 32, 48), 1))
-                {
-                    e.Graphics.DrawLine(p, 0, terminalToolbar.Height - 1, terminalToolbar.Width, terminalToolbar.Height - 1);
-                }
-            };
-
-            // Industrial quant prompt label (Clean engineering style, NO Apple circles)
-            lblTermPrompt = new Label
-            {
-                Text = "CONSOLE //",
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(0, 212, 255),
-                Location = new Point(14, 15),
-                Size = new Size(82, 20),
-                TextAlign = ContentAlignment.MiddleLeft,
-                AutoSize = false
-            };
-
-            lblProcStatus = new Label
-            {
-                Text = Loc.StatusIdle,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(122, 138, 160),
-                Location = new Point(102, 14),
-                Size = new Size(200, 22),
-                TextAlign = ContentAlignment.MiddleLeft,
-                AutoSize = false,
-                AutoEllipsis = true
-            };
-
-            // Dedicated right container for terminal buttons
-            termBtnContainer = new Panel
-            {
-                Dock = DockStyle.Right,
-                Width = 356,
-                BackColor = Color.FromArgb(12, 16, 25)
-            };
-
-            btnStop = new Button
-            {
-                Text = Loc.BtnStop,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                BackColor = Color.FromArgb(60, 25, 30),
-                ForeColor = Color.FromArgb(180, 190, 205),
-                FlatStyle = FlatStyle.Flat,
-                Size = new Size(110, 32),
-                Location = new Point(4, 8),
-                Cursor = Cursors.Hand,
-                Enabled = false
-            };
-            btnStop.FlatAppearance.BorderSize = 1;
-            btnStop.FlatAppearance.BorderColor = Color.FromArgb(80, 35, 40);
-            btnStop.MouseEnter += delegate
-            {
-                if (btnStop.Enabled)
-                {
-                    btnStop.BackColor = Color.FromArgb(215, 45, 50);
-                    btnStop.FlatAppearance.BorderColor = Color.FromArgb(255, 90, 95);
-                }
-            };
-            btnStop.MouseLeave += delegate
-            {
-                if (btnStop.Enabled)
-                {
-                    btnStop.BackColor = Color.FromArgb(170, 35, 40);
-                    btnStop.FlatAppearance.BorderColor = Color.FromArgb(210, 45, 50);
-                }
-                else
-                {
-                    btnStop.BackColor = Color.FromArgb(60, 25, 30);
-                    btnStop.FlatAppearance.BorderColor = Color.FromArgb(80, 35, 40);
-                }
-            };
-            btnStop.Click += delegate { StopCurrentProcess(); };
-
-            btnCopy = new Button
-            {
-                Text = Loc.BtnCopy,
-                Font = new Font("Segoe UI", 9f, FontStyle.Regular),
-                BackColor = Color.FromArgb(18, 24, 36),
-                ForeColor = Color.FromArgb(200, 215, 235),
-                FlatStyle = FlatStyle.Flat,
-                Size = new Size(110, 32),
-                Location = new Point(122, 8),
-                Cursor = Cursors.Hand
-            };
-            btnCopy.FlatAppearance.BorderSize = 1;
-            btnCopy.FlatAppearance.BorderColor = Color.FromArgb(34, 46, 68);
-            btnCopy.MouseEnter += delegate
-            {
-                btnCopy.BackColor = Color.FromArgb(28, 38, 56);
-                btnCopy.FlatAppearance.BorderColor = Color.FromArgb(0, 212, 255);
-                btnCopy.ForeColor = Color.FromArgb(0, 212, 255);
-            };
-            btnCopy.MouseLeave += delegate
-            {
-                btnCopy.BackColor = Color.FromArgb(18, 24, 36);
-                btnCopy.FlatAppearance.BorderColor = Color.FromArgb(34, 46, 68);
-                btnCopy.ForeColor = Color.FromArgb(200, 215, 235);
-            };
-            btnCopy.Click += delegate
-            {
-                if (!string.IsNullOrEmpty(txtLog.Text))
-                {
-                    Clipboard.SetText(txtLog.Text);
-                    string msg = Loc.CurrentLanguage == AppLanguage.RU ? "Лог скопирован в буфер обмена!" : "Terminal log copied to clipboard!";
-                    MessageBox.Show(msg, "ATRATUS", MessageBoxButtons.OK, MessageBoxIcon.None);
-                }
-            };
-
-            btnClear = new Button
-            {
-                Text = Loc.BtnClear,
-                Font = new Font("Segoe UI", 9f, FontStyle.Regular),
-                BackColor = Color.FromArgb(18, 24, 36),
-                ForeColor = Color.FromArgb(200, 215, 235),
-                FlatStyle = FlatStyle.Flat,
-                Size = new Size(110, 32),
-                Location = new Point(240, 8),
-                Cursor = Cursors.Hand
-            };
-            btnClear.FlatAppearance.BorderSize = 1;
-            btnClear.FlatAppearance.BorderColor = Color.FromArgb(34, 46, 68);
-            btnClear.MouseEnter += delegate
-            {
-                btnClear.BackColor = Color.FromArgb(28, 38, 56);
-                btnClear.FlatAppearance.BorderColor = Color.FromArgb(0, 212, 255);
-                btnClear.ForeColor = Color.FromArgb(0, 212, 255);
-            };
-            btnClear.MouseLeave += delegate
-            {
-                btnClear.BackColor = Color.FromArgb(18, 24, 36);
-                btnClear.FlatAppearance.BorderColor = Color.FromArgb(34, 46, 68);
-                btnClear.ForeColor = Color.FromArgb(200, 215, 235);
-            };
-            btnClear.Click += delegate
-            {
-                txtLog.Clear();
-                currentLineStart = 0;
-                currentColor = Color.FromArgb(205, 215, 228);
-            };
-
-            termBtnContainer.Controls.Add(btnStop);
-            termBtnContainer.Controls.Add(btnCopy);
-            termBtnContainer.Controls.Add(btnClear);
-
-            terminalToolbar.Controls.Add(lblTermPrompt);
-            terminalToolbar.Controls.Add(lblProcStatus);
-            terminalToolbar.Controls.Add(termBtnContainer);
-
-            // Dynamically adjust lblProcStatus width so it NEVER collides with buttons
-            terminalToolbar.Resize += delegate
-            {
-                int avail = terminalToolbar.Width - termBtnContainer.Width - 114;
-                lblProcStatus.Width = Math.Max(80, avail);
-            };
-
-            txtLog = new RichTextBox
-            {
-                Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(6, 8, 12),
-                ForeColor = Color.FromArgb(205, 215, 228),
-                Font = new Font("Consolas", 10f, FontStyle.Regular),
-                BorderStyle = BorderStyle.None,
-                ReadOnly = false,
-                DetectUrls = true
-            };
-
-            txtLog.KeyDown += delegate(object sender, KeyEventArgs e)
-            {
-                if (e.Control && (e.KeyCode == Keys.C || e.KeyCode == Keys.A)) return;
-                if (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down ||
-                    e.KeyCode == Keys.Left || e.KeyCode == Keys.Right ||
-                    e.KeyCode == Keys.PageUp || e.KeyCode == Keys.PageDown ||
-                    e.KeyCode == Keys.Home || e.KeyCode == Keys.End) return;
-
-                e.SuppressKeyPress = true;
-                e.Handled = true;
-            };
-
-            txtLog.KeyPress += delegate(object sender, KeyPressEventArgs e)
-            {
-                e.Handled = true;
-            };
-
-            ContextMenuStrip logMenu = new ContextMenuStrip();
-            ToolStripMenuItem menuCopy = new ToolStripMenuItem(Loc.CurrentLanguage == AppLanguage.RU ? "Копировать" : "Copy");
-            menuCopy.Click += delegate { if (!string.IsNullOrEmpty(txtLog.SelectedText)) Clipboard.SetText(txtLog.SelectedText); };
-            ToolStripMenuItem menuSelectAll = new ToolStripMenuItem(Loc.CurrentLanguage == AppLanguage.RU ? "Выделить всё" : "Select All");
-            menuSelectAll.Click += delegate { txtLog.SelectAll(); };
-            ToolStripMenuItem menuClear = new ToolStripMenuItem(Loc.CurrentLanguage == AppLanguage.RU ? "Очистить" : "Clear");
-            menuClear.Click += delegate { txtLog.Clear(); currentLineStart = 0; };
-            logMenu.Items.Add(menuCopy);
-            logMenu.Items.Add(menuSelectAll);
-            logMenu.Items.Add(new ToolStripSeparator());
-            logMenu.Items.Add(menuClear);
-            txtLog.ContextMenuStrip = logMenu;
-
-            rightTerminalPanel.Controls.Add(txtLog);
-            rightTerminalPanel.Controls.Add(terminalToolbar);
-
-            // =========================================================================
-            // 5. BOTTOM STATUS STRIP
-            // =========================================================================
+            // 5. Minimal Status Strip
             statusStrip = new StatusStrip
             {
-                BackColor = Color.FromArgb(8, 11, 17),
-                ForeColor = Color.FromArgb(110, 125, 145)
+                BackColor = BgSidebar,
+                ForeColor = TextMuted
             };
             statusStrip.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(Color.FromArgb(24, 32, 48), 1))
+                using (Pen p = new Pen(BorderSubtle, 1))
                 {
                     e.Graphics.DrawLine(p, 0, 0, statusStrip.Width, 0);
                 }
@@ -666,33 +723,89 @@ namespace Atratus.Launcher
             };
             statusStrip.Items.Add(lblFooterStatus);
 
-            // =========================================================================
-            // 6. FORM CONTROL ADDITION IN PROPER DOCK ORDER:
-            // Order: Fill (Right), Left 2 (Middle), Left 1 (Sidebar), Bottom (Status), Top (Header)
-            // =========================================================================
-            this.Controls.Add(rightTerminalPanel);
-            this.Controls.Add(middlePanel);
-            this.Controls.Add(categorySidebar);
+            this.Controls.Add(workspacePanel);
+            this.Controls.Add(consoleDrawer);
+            this.Controls.Add(sidebarPanel);
             this.Controls.Add(statusStrip);
             this.Controls.Add(topPanel);
 
+            LayoutHeroCard();
             RenderCards(activeCategory, "");
             AppendWelcomeLog();
         }
 
+        private void LayoutHeroCard()
+        {
+            if (heroCard == null) return;
+            int rightPad = 20;
+            btnHeroDaily.Location = new Point(heroCard.Width - rightPad - btnHeroDaily.Width, 18);
+            btnHeroWebUi.Location = new Point(btnHeroDaily.Left - 10 - btnHeroWebUi.Width, 18);
+            int textW = Math.Max(180, btnHeroWebUi.Left - 36);
+            lblHeroSub.Width = textW;
+
+            btnHeroStop.Location = new Point(heroCard.Width - rightPad - btnHeroStop.Width, 74);
+            int trackRight = btnHeroStop.Visible ? (btnHeroStop.Left - 12) : (heroCard.Width - rightPad);
+            lblHeroStatus.Width = Math.Min(360, Math.Max(140, (trackRight - 22) / 2));
+            int trackLeft = lblHeroStatus.Right + 14;
+            heroProgressTrack.Location = new Point(trackLeft, 85);
+            heroProgressTrack.Width = Math.Max(60, trackRight - trackLeft);
+            heroCard.Invalidate();
+        }
+
+        private int ComputeCardWidth()
+        {
+            int avail = cardsContainer.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 6;
+            if (avail >= 700) return Math.Max(310, (avail - 16) / 2);
+            return Math.Max(300, avail - 4);
+        }
+
+        private void ResizeCards()
+        {
+            int cw = ComputeCardWidth();
+            cardsContainer.SuspendLayout();
+            foreach (Control c in cardsContainer.Controls)
+            {
+                if (c is Panel)
+                {
+                    c.Width = cw;
+                    c.Invalidate();
+                }
+            }
+            cardsContainer.ResumeLayout();
+        }
+
+        private void ToggleConsoleDrawer(bool? forceState = null)
+        {
+            consoleOpen = forceState.HasValue ? forceState.Value : !consoleOpen;
+            consoleDrawer.Visible = consoleOpen;
+            btnToggleConsole.Text = Loc.ConsoleToggleBtn(consoleOpen);
+            btnToggleConsole.Invalidate();
+        }
+
         private void RefreshUiLanguage()
         {
-            lblTitle.Text = "ATRATUS";
-            lblSuiteTag.Text = "QUANTUM CONTROL HUB // EXECUTIVE SUITE";
+            lblTitle.Text = Loc.AppTitle;
             lblSubtitle.Text = Loc.AppSubtitle;
             lblCatHeader.Text = Loc.SectionHeader;
             btnLang.Text = Loc.LangToggleBtn;
+            btnToggleConsole.Text = Loc.ConsoleToggleBtn(consoleOpen);
+            btnHeroDaily.Text = Loc.DailyUpdateBtn;
+            btnHeroStop.Text = Loc.BtnStop;
             btnStop.Text = Loc.BtnStop;
             btnCopy.Text = Loc.BtnCopy;
             btnClear.Text = Loc.BtnClear;
+            lblHeroTitle.Text = Loc.CurrentLanguage == AppLanguage.RU ? "Быстрый старт" : "Quick Start";
+            lblHeroSub.Text = Loc.HeroReadySubtitle;
+            if (!isProcRunning)
+            {
+                lblHeroStatus.Text = Loc.StatusIdle;
+                lblProcStatus.Text = Loc.StatusIdle;
+            }
             lblFooterStatus.Text = Loc.ReadyStatus(this.rootDir);
-
-            lblSuiteTag.Location = new Point(lblTitle.Right + 12, 20);
+            lblWebPill.Text = isWebUp ? Loc.WebUiOnline : Loc.WebUiOffline;
+            btnHeroWebUi.Text = isWebUp ? Loc.OpenBrowserBtn : Loc.LaunchWebUiBtn;
+            lblWebPill.Invalidate();
+            btnHeroWebUi.Invalidate();
 
             CheckWebUIStatus();
             BuildCategorySidebar();
@@ -707,15 +820,15 @@ namespace Atratus.Launcher
 
             var categories = new[]
             {
-                new { Id = "daily",     En = "Daily Operations",  Ru = "Главные операции" },
-                new { Id = "signals",   En = "Signals & Radar",   Ru = "Сигналы и Радар" },
-                new { Id = "analytics", En = "Analytics & News",  Ru = "Аналитика и Рынок" },
-                new { Id = "analyst",   En = "Analyst (LLM)",     Ru = "Аналитик (LLM)" },
-                new { Id = "rl",        En = "Universal RL",      Ru = "Universal RL" },
-                new { Id = "policies",  En = "Trading Policies",  Ru = "Политики торговли" },
-                new { Id = "research",  En = "Research & TA",     Ru = "Research и Теханализ" },
-                new { Id = "services",  En = "Services & DB",     Ru = "Базы и Службы" },
-                new { Id = "all",       En = "All Operations",    Ru = "Все операции" }
+                new { Id = "daily",     En = "Daily",       Ru = "Главное" },
+                new { Id = "signals",   En = "Signals",     Ru = "Сигналы" },
+                new { Id = "analytics", En = "Analytics",   Ru = "Аналитика" },
+                new { Id = "analyst",   En = "Analyst",     Ru = "Аналитик" },
+                new { Id = "rl",        En = "Universal RL",Ru = "Universal RL" },
+                new { Id = "policies",  En = "Policies",    Ru = "Политики" },
+                new { Id = "research",  En = "Research & TA",Ru = "Теханализ" },
+                new { Id = "services",  En = "Services",    Ru = "Службы и БД" },
+                new { Id = "all",       En = "All Actions", Ru = "Все действия" }
             };
 
             foreach (var cat in categories)
@@ -725,53 +838,43 @@ namespace Atratus.Launcher
 
                 Button catBtn = new Button
                 {
-                    Text = "  " + catTitle,
-                    Size = new Size(218, 44),
+                    Text = catTitle,
+                    Size = new Size(190, 38),
                     Margin = new Padding(0, 0, 0, 4),
                     FlatStyle = FlatStyle.Flat,
-                    BackColor = (catId == activeCategory) ? Color.FromArgb(18, 25, 38) : Color.FromArgb(9, 12, 19),
-                    ForeColor = (catId == activeCategory) ? Color.FromArgb(0, 255, 163) : Color.FromArgb(140, 155, 175),
-                    Font = (catId == activeCategory) ? new Font("Segoe UI", 9.5f, FontStyle.Bold) : new Font("Segoe UI", 9.5f, FontStyle.Regular),
+                    BackColor = BgSidebar,
+                    ForeColor = (catId == activeCategory) ? TextPrimary : TextSecondary,
+                    Font = new Font("Segoe UI", 9.25f, (catId == activeCategory) ? FontStyle.Bold : FontStyle.Regular),
                     TextAlign = ContentAlignment.MiddleLeft,
                     Cursor = Cursors.Hand,
                     Tag = catId
                 };
                 catBtn.FlatAppearance.BorderSize = 0;
+                catBtn.FlatAppearance.MouseDownBackColor = Color.Transparent;
+                catBtn.FlatAppearance.MouseOverBackColor = Color.Transparent;
 
+                bool hovered = false;
+                catBtn.MouseEnter += delegate { hovered = true; catBtn.Invalidate(); };
+                catBtn.MouseLeave += delegate { hovered = false; catBtn.Invalidate(); };
                 catBtn.Paint += delegate(object s, PaintEventArgs e)
                 {
                     Button b = (Button)s;
-                    string bId = (string)b.Tag;
-                    if (bId == activeCategory)
+                    bool isAct = (string)b.Tag == activeCategory;
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                    Color fill = isAct ? Color.FromArgb(26, 36, 50) : (hovered ? Color.FromArgb(21, 28, 39) : BgSidebar);
+                    PaintRoundedSurface(e.Graphics, b, BgSidebar, fill, Color.Transparent, 8, 0);
+                    if (isAct)
                     {
-                        using (Brush brush = new SolidBrush(Color.FromArgb(0, 255, 163)))
+                        using (SolidBrush ab = new SolidBrush(AccentEmerald))
                         {
-                            e.Graphics.FillRectangle(brush, 0, 4, 3, b.Height - 8);
+                            e.Graphics.FillRectangle(ab, 2, 9, 3, b.Height - 18);
                         }
                     }
-                };
-
-                catBtn.MouseEnter += delegate
-                {
-                    if ((string)catBtn.Tag != activeCategory)
-                    {
-                        catBtn.BackColor = Color.FromArgb(16, 22, 34);
-                        catBtn.ForeColor = Color.FromArgb(235, 242, 252);
-                    }
-                };
-                catBtn.MouseLeave += delegate
-                {
-                    string bId = (string)catBtn.Tag;
-                    if (bId != activeCategory)
-                    {
-                        catBtn.BackColor = Color.FromArgb(9, 12, 19);
-                        catBtn.ForeColor = Color.FromArgb(140, 155, 175);
-                    }
-                    else
-                    {
-                        catBtn.BackColor = Color.FromArgb(18, 25, 38);
-                        catBtn.ForeColor = Color.FromArgb(0, 255, 163);
-                    }
+                    TextRenderer.DrawText(e.Graphics, b.Text, b.Font,
+                        new Rectangle(14, 0, b.Width - 20, b.Height),
+                        isAct ? TextPrimary : (hovered ? TextPrimary : TextSecondary),
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
                 };
 
                 string capturedId = catId;
@@ -794,19 +897,8 @@ namespace Atratus.Launcher
         {
             foreach (Button b in categoryButtons)
             {
-                string bId = (string)b.Tag;
-                if (bId == activeId)
-                {
-                    b.BackColor = Color.FromArgb(18, 25, 38);
-                    b.ForeColor = Color.FromArgb(0, 255, 163);
-                    b.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
-                }
-                else
-                {
-                    b.BackColor = Color.FromArgb(9, 12, 19);
-                    b.ForeColor = Color.FromArgb(140, 155, 175);
-                    b.Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
-                }
+                bool isAct = (string)b.Tag == activeId;
+                b.Font = new Font("Segoe UI", 9.25f, isAct ? FontStyle.Bold : FontStyle.Regular);
                 b.Invalidate();
             }
         }
@@ -816,6 +908,7 @@ namespace Atratus.Launcher
             cardsContainer.SuspendLayout();
             cardsContainer.Controls.Clear();
 
+            int cardW = ComputeCardWidth();
             List<CommandItem> all = CommandRegistry.GetCommands();
             List<CommandItem> filtered = new List<CommandItem>();
 
@@ -829,201 +922,100 @@ namespace Atratus.Launcher
                                  item.CategoryTitle.IndexOf(searchFilter, StringComparison.OrdinalIgnoreCase) >= 0;
                     if (match) filtered.Add(item);
                 }
-                else
+                else if (category == "all" || item.Category.Equals(category, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (category == "all" || item.Category.Equals(category, StringComparison.OrdinalIgnoreCase))
-                    {
-                        filtered.Add(item);
-                    }
+                    filtered.Add(item);
                 }
             }
 
             foreach (CommandItem item in filtered)
             {
-                Panel card = CreateCommandCard(item);
+                Panel card = CreateCommandCard(item, cardW);
                 cardsContainer.Controls.Add(card);
             }
 
             cardsContainer.ResumeLayout();
         }
 
-        private Panel CreateCommandCard(CommandItem item)
+        private Color CategoryAccent(string cat)
         {
-            Panel card = new Panel
+            switch (cat)
             {
-                Size = new Size(476, 98),
-                Margin = new Padding(0, 0, 0, 8),
-                BackColor = Color.FromArgb(14, 18, 28),
-                Cursor = Cursors.Hand,
-                Padding = new Padding(10)
+                case "daily": return AccentEmerald;
+                case "rl": return Color.FromArgb(168, 85, 247);
+                case "signals": return Color.FromArgb(56, 189, 248);
+                case "analytics": return AccentAmber;
+                case "analyst": return Color.FromArgb(99, 102, 241);
+                case "policies": return Color.FromArgb(244, 114, 182);
+                case "research": return Color.FromArgb(129, 140, 248);
+                default: return Color.FromArgb(52, 211, 153);
+            }
+        }
+
+        private Panel CreateCommandCard(CommandItem item, int cardWidth)
+        {
+            SmoothPanel card = new SmoothPanel
+            {
+                Size = new Size(cardWidth, 106),
+                Margin = new Padding(0, 0, 12, 12),
+                BackColor = BgCanvas,
+                Cursor = Cursors.Hand
             };
 
-            Color badgeBg = Color.FromArgb(18, 25, 38);
-            Color badgeFg = Color.FromArgb(0, 212, 255);
-            Color badgeBorder = Color.FromArgb(32, 45, 68);
-
-            if (item.Category == "daily")
-            {
-                badgeBg = Color.FromArgb(10, 36, 24);
-                badgeFg = Color.FromArgb(0, 255, 163);
-                badgeBorder = Color.FromArgb(19, 75, 50);
-            }
-            else if (item.Category == "rl")
-            {
-                badgeBg = Color.FromArgb(34, 16, 51);
-                badgeFg = Color.FromArgb(210, 150, 255);
-                badgeBorder = Color.FromArgb(72, 32, 110);
-            }
-            else if (item.Category == "signals")
-            {
-                badgeBg = Color.FromArgb(11, 32, 52);
-                badgeFg = Color.FromArgb(0, 212, 255);
-                badgeBorder = Color.FromArgb(23, 67, 110);
-            }
-            else if (item.Category == "analytics")
-            {
-                badgeBg = Color.FromArgb(38, 24, 5);
-                badgeFg = Color.FromArgb(255, 170, 0);
-                badgeBorder = Color.FromArgb(82, 54, 14);
-            }
-            else if (item.Category == "analyst")
-            {
-                badgeBg = Color.FromArgb(14, 34, 48);
-                badgeFg = Color.FromArgb(100, 220, 255);
-                badgeBorder = Color.FromArgb(28, 72, 102);
-            }
-            else if (item.Category == "policies")
-            {
-                badgeBg = Color.FromArgb(40, 20, 32);
-                badgeFg = Color.FromArgb(255, 130, 190);
-                badgeBorder = Color.FromArgb(88, 40, 68);
-            }
-            else if (item.Category == "research")
-            {
-                badgeBg = Color.FromArgb(31, 20, 47);
-                badgeFg = Color.FromArgb(176, 136, 255);
-                badgeBorder = Color.FromArgb(66, 42, 99);
-            }
-            else if (item.Category == "services")
-            {
-                badgeBg = Color.FromArgb(16, 32, 24);
-                badgeFg = Color.FromArgb(128, 224, 176);
-                badgeBorder = Color.FromArgb(33, 67, 50);
-            }
-
-            // Badge with Short Code
-            Label lblBadge = new Label
-            {
-                Text = item.Id,
-                Font = new Font("Consolas", 11f, FontStyle.Bold),
-                BackColor = badgeBg,
-                ForeColor = badgeFg,
-                TextAlign = ContentAlignment.MiddleCenter,
-                Size = new Size(52, 38),
-                Location = new Point(12, 16)
-            };
-            Color capturedBorder = badgeBorder;
-            lblBadge.Paint += delegate(object s, PaintEventArgs e)
-            {
-                using (Pen p = new Pen(capturedBorder, 1))
-                {
-                    e.Graphics.DrawRectangle(p, 0, 0, lblBadge.Width - 1, lblBadge.Height - 1);
-                }
-            };
-
-            // Tag Pill (Top Right, fixed bounds)
+            Color accent = CategoryAccent(item.Category);
             bool hasOpts = CommandOptionsRegistry.HasOptions(item.Id);
-            Label lblTag = new Label
-            {
-                Text = hasOpts ? (item.Tag + " \u25BE") : item.Tag,
-                Font = new Font("Segoe UI", 7.5f, FontStyle.Bold),
-                ForeColor = hasOpts ? Color.FromArgb(0, 212, 255) : Color.FromArgb(139, 152, 173),
-                BackColor = hasOpts ? Color.FromArgb(18, 34, 52) : Color.FromArgb(24, 32, 48),
-                TextAlign = ContentAlignment.MiddleCenter,
-                Size = new Size(64, 20),
-                Location = new Point(card.Width - 76, 14)
-            };
+            bool hovered = false;
 
-            // Title (Top row: y=14..36, Width strictly bounded to prevent collision with lblTag)
-            Label lblName = new Label
-            {
-                Text = item.Name,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(240, 246, 252),
-                Location = new Point(74, 14),
-                Size = new Size(card.Width - 152, 22),
-                AutoSize = false,
-                AutoEllipsis = true
-            };
-
-            // Description (Bottom row: starts at y=40, height 48, never overlaps lblName)
-            Label lblDesc = new Label
-            {
-                Text = item.Description,
-                Font = new Font("Segoe UI", 8.25f, FontStyle.Regular),
-                ForeColor = Color.FromArgb(135, 148, 168),
-                Location = new Point(74, 40),
-                Size = new Size(card.Width - 86, 48),
-                AutoSize = false,
-                AutoEllipsis = true
-            };
-
-            card.Controls.Add(lblBadge);
-            card.Controls.Add(lblName);
-            card.Controls.Add(lblTag);
-            card.Controls.Add(lblDesc);
-
-            bool isCardHovered = false;
             card.Paint += delegate(object s, PaintEventArgs e)
             {
-                Color bColor = isCardHovered ? Color.FromArgb(0, 255, 163) : Color.FromArgb(28, 38, 56);
-                using (Pen p = new Pen(bColor, 1))
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+                Color fill = hovered ? BgCardHover : BgCard;
+                Color border = hovered ? Color.FromArgb(71, 85, 105) : BorderCol;
+                PaintRoundedSurface(e.Graphics, card, BgCanvas, fill, border, 10, 1f);
+
+                // Accent badge pill
+                Rectangle badgeRect = new Rectangle(14, 14, 48, 28);
+                using (GraphicsPath bp = CreateRoundedRect(badgeRect, 7))
+                using (SolidBrush bb = new SolidBrush(Color.FromArgb(28, accent.R, accent.G, accent.B)))
                 {
-                    e.Graphics.DrawRectangle(p, 0, 0, card.Width - 1, card.Height - 1);
+                    e.Graphics.FillPath(bb, bp);
                 }
-                if (isCardHovered)
+                TextRenderer.DrawText(e.Graphics, item.Id, new Font("Consolas", 9.5f, FontStyle.Bold),
+                    badgeRect, accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+
+                // Tag pill top-right
+                string tagText = hasOpts ? (item.Tag + " • " + Loc.HeroOptionsLabel) : item.Tag;
+                Font tagFont = new Font("Segoe UI", 7.25f, FontStyle.Bold);
+                Size tagSz = TextRenderer.MeasureText(tagText, tagFont);
+                int pillW = Math.Min(110, tagSz.Width + 14);
+                Rectangle tagRect = new Rectangle(card.Width - 14 - pillW, 17, pillW, 20);
+                using (GraphicsPath tp = CreateRoundedRect(tagRect, 10))
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(30, 41, 56)))
                 {
-                    using (Brush b = new SolidBrush(Color.FromArgb(0, 255, 163)))
-                    {
-                        e.Graphics.FillRectangle(b, 0, 0, 3, card.Height);
-                    }
+                    e.Graphics.FillPath(tb, tp);
                 }
+                TextRenderer.DrawText(e.Graphics, tagText, tagFont, tagRect, TextSecondary,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+                // Title
+                Rectangle titleRect = new Rectangle(72, 16, Math.Max(80, tagRect.Left - 80), 22);
+                TextRenderer.DrawText(e.Graphics, item.Name, new Font("Segoe UI", 9.75f, FontStyle.Bold),
+                    titleRect, hovered ? Color.White : TextPrimary,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+                // Description
+                Rectangle descRect = new Rectangle(16, 50, Math.Max(100, card.Width - 32), 44);
+                TextRenderer.DrawText(e.Graphics, item.Description, new Font("Segoe UI", 8.5f, FontStyle.Regular),
+                    descRect, TextSecondary,
+                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
             };
 
-            // Universal hover updater checking exact client bounds
-            // Guarantees highlight turns OFF immediately whenever cursor moves outside the card
-            Action updateHoverState = delegate
-            {
-                Point mousePos = card.PointToClient(Control.MousePosition);
-                bool inside = card.ClientRectangle.Contains(mousePos);
-                if (inside != isCardHovered)
-                {
-                    isCardHovered = inside;
-                    card.BackColor = inside ? Color.FromArgb(20, 28, 44) : Color.FromArgb(14, 18, 28);
-                    lblName.ForeColor = inside ? Color.FromArgb(0, 255, 163) : Color.FromArgb(240, 246, 252);
-                    lblDesc.ForeColor = inside ? Color.FromArgb(205, 218, 238) : Color.FromArgb(135, 148, 168);
-                    card.Invalidate();
-                }
-            };
-
-            card.MouseEnter += delegate { updateHoverState(); };
-            card.MouseLeave += delegate { updateHoverState(); };
-            lblBadge.MouseEnter += delegate { updateHoverState(); };
-            lblBadge.MouseLeave += delegate { updateHoverState(); };
-            lblName.MouseEnter += delegate { updateHoverState(); };
-            lblName.MouseLeave += delegate { updateHoverState(); };
-            lblDesc.MouseEnter += delegate { updateHoverState(); };
-            lblDesc.MouseLeave += delegate { updateHoverState(); };
-            lblTag.MouseEnter += delegate { updateHoverState(); };
-            lblTag.MouseLeave += delegate { updateHoverState(); };
-
+            card.MouseEnter += delegate { hovered = true; card.Invalidate(); };
+            card.MouseLeave += delegate { hovered = false; card.Invalidate(); };
             CommandItem captured = item;
-            EventHandler onClick = delegate { LaunchCommand(captured); };
-            card.Click += onClick;
-            lblBadge.Click += onClick;
-            lblName.Click += onClick;
-            lblDesc.Click += onClick;
-            lblTag.Click += onClick;
+            card.Click += delegate { LaunchCommand(captured); };
 
             return card;
         }
@@ -1032,7 +1024,7 @@ namespace Atratus.Launcher
         {
             if (item.Id.Equals("WU", StringComparison.OrdinalIgnoreCase) && IsPortListening(8000))
             {
-                AppendLog("    [WebUI] Server is already active on http://127.0.0.1:8000. Opening browser...\n", Color.FromArgb(0, 255, 163));
+                AppendLog("    [WebUI] Server already running at http://127.0.0.1:8000\n", AccentEmerald);
                 Loc.OpenBrowser("http://127.0.0.1:8000");
                 return;
             }
@@ -1044,9 +1036,7 @@ namespace Atratus.Launcher
                 using (OptionsDialog dlg = new OptionsDialog(item, opts, this.rootDir))
                 {
                     if (dlg.ShowDialog(this) != DialogResult.OK || dlg.ResultSpec == null)
-                    {
                         return;
-                    }
                     spec = dlg.ResultSpec;
                 }
             }
@@ -1056,70 +1046,49 @@ namespace Atratus.Launcher
                 DialogResult dr = MessageBox.Show(
                     Loc.ProcessBusyPrompt(lblProcStatus.Text),
                     Loc.ProcessBusyTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-
-                if (dr == DialogResult.Yes)
-                {
-                    StopCurrentProcess();
-                }
-                else
-                {
-                    return;
-                }
+                if (dr == DialogResult.Yes) StopCurrentProcess();
+                else return;
             }
 
             string pyPath = CommandRegistry.ResolvePython(spec.Env);
-            AppendLog(Loc.StatusStart(item.Name, spec.Arguments, pyPath), Color.FromArgb(0, 255, 163));
-            if (spec.EnvVars.Count > 0)
-            {
-                foreach (KeyValuePair<string, string> kv in spec.EnvVars)
-                {
-                    AppendLog(string.Format("    ENV: {0}={1}\n", kv.Key, kv.Value), Color.FromArgb(0, 212, 255));
-                }
-            }
+            AppendLog(Loc.StatusStart(item.Name, spec.Arguments, pyPath), AccentEmerald);
 
-            lblProcStatus.Text = Loc.StatusRunning(item.Id, item.Name);
-            lblProcStatus.ForeColor = Color.FromArgb(0, 255, 163);
+            isProcRunning = true;
+            progressWatch.Restart();
+            string runMsg = Loc.StatusRunning(item.Id, item.Name);
+            lblProcStatus.Text = runMsg;
+            lblProcStatus.ForeColor = AccentEmerald;
+            lblHeroStatus.Text = runMsg;
+            lblHeroStatus.ForeColor = AccentEmerald;
             btnStop.Enabled = true;
-            btnStop.BackColor = Color.FromArgb(170, 35, 40);
-            btnStop.FlatAppearance.BorderColor = Color.FromArgb(210, 45, 50);
-            btnStop.ForeColor = Color.White;
+            btnHeroStop.Visible = true;
+            LayoutHeroCard();
+            progressTimer.Start();
 
             if (item.Id.Equals("WU", StringComparison.OrdinalIgnoreCase))
             {
-                AppendLog(Loc.WebUiAutoPrompt, Color.FromArgb(0, 212, 255));
+                AppendLog(Loc.WebUiAutoPrompt, Color.FromArgb(99, 102, 241));
                 ThreadPool.QueueUserWorkItem(delegate
                 {
                     bool launched = false;
                     for (int i = 0; i < 40; i++)
                     {
                         Thread.Sleep(300);
-                        try
+                        if (IsPortListening(8000))
                         {
-                            using (TcpClient client = new TcpClient())
-                            {
-                                IAsyncResult ar = client.BeginConnect("127.0.0.1", 8000, null, null);
-                                if (ar.AsyncWaitHandle.WaitOne(300) && client.Connected)
-                                {
-                                    client.EndConnect(ar);
-                                    Loc.OpenBrowser("http://127.0.0.1:8000");
-                                    launched = true;
-                                    break;
-                                }
-                            }
+                            Loc.OpenBrowser("http://127.0.0.1:8000");
+                            launched = true;
+                            break;
                         }
-                        catch { }
                     }
-                    if (!launched)
-                    {
-                        Loc.OpenBrowser("http://127.0.0.1:8000");
-                    }
+                    if (!launched) Loc.OpenBrowser("http://127.0.0.1:8000");
                 });
             }
 
             try
             {
                 currentLineStart = txtLog.TextLength;
-                currentColor = Color.FromArgb(205, 215, 228);
+                currentColor = Color.FromArgb(203, 213, 225);
 
                 ProcessStartInfo psi = new ProcessStartInfo
                 {
@@ -1133,7 +1102,6 @@ namespace Atratus.Launcher
                     StandardOutputEncoding = Encoding.UTF8,
                     StandardErrorEncoding = Encoding.UTF8
                 };
-
                 psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
                 psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
                 foreach (KeyValuePair<string, string> kv in spec.EnvVars)
@@ -1141,85 +1109,77 @@ namespace Atratus.Launcher
                     psi.EnvironmentVariables[kv.Key] = kv.Value;
                 }
 
-                currentProc = new Process { StartInfo = psi };
-                currentProc.EnableRaisingEvents = true;
-
+                currentProc = new Process { StartInfo = psi, EnableRaisingEvents = true };
                 currentProc.Exited += delegate
                 {
-                    this.BeginInvoke(new Action(delegate
+                    int code = 0;
+                    try { code = currentProc != null ? currentProc.ExitCode : 0; } catch { }
+                    if (!this.IsDisposed && this.IsHandleCreated)
                     {
-                        currentLineStart = txtLog.TextLength;
-                        AppendLog("\n" + Loc.StatusFinished(item.Name, currentProc != null ? currentProc.ExitCode : 0), Color.FromArgb(0, 212, 255));
-                        lblProcStatus.Text = Loc.StatusIdle;
-                        lblProcStatus.ForeColor = Color.FromArgb(122, 138, 160);
-                        btnStop.Enabled = false;
-                        btnStop.BackColor = Color.FromArgb(60, 25, 30);
-                        btnStop.FlatAppearance.BorderColor = Color.FromArgb(80, 35, 40);
-                        btnStop.ForeColor = Color.FromArgb(180, 190, 205);
-                    }));
+                        this.BeginInvoke(new Action(delegate
+                        {
+                            currentLineStart = txtLog.TextLength;
+                            AppendLog("\n" + Loc.StatusFinished(item.Name, code), Color.FromArgb(56, 189, 248));
+                            SetIdleState(code == 0
+                                ? (Loc.CurrentLanguage == AppLanguage.RU ? "Готово: " + item.Name : "Done: " + item.Name)
+                                : (Loc.CurrentLanguage == AppLanguage.RU ? "Ошибка (код " + code + ")" : "Exited with code " + code),
+                                code == 0 ? AccentEmerald : AccentAmber);
+                        }));
+                    }
                 };
 
                 currentProc.Start();
-
-                Thread outThread = new Thread(new ThreadStart(delegate
-                {
-                    try
-                    {
-                        using (StreamReader reader = currentProc.StandardOutput)
-                        {
-                            char[] buf = new char[512];
-                            int n;
-                            while ((n = reader.Read(buf, 0, buf.Length)) > 0)
-                            {
-                                string text = new string(buf, 0, n);
-                                if (!this.IsDisposed && this.IsHandleCreated)
-                                {
-                                    this.BeginInvoke(new Action(delegate { AppendStreamingChunk(text, false); }));
-                                }
-                            }
-                        }
-                    }
-                    catch { }
-                }));
-                outThread.IsBackground = true;
-                outThread.Name = "AtratusStdOutStream";
-                outThread.Start();
-
-                Thread errThread = new Thread(new ThreadStart(delegate
-                {
-                    try
-                    {
-                        using (StreamReader reader = currentProc.StandardError)
-                        {
-                            char[] buf = new char[512];
-                            int n;
-                            while ((n = reader.Read(buf, 0, buf.Length)) > 0)
-                            {
-                                string text = new string(buf, 0, n);
-                                if (!this.IsDisposed && this.IsHandleCreated)
-                                {
-                                    this.BeginInvoke(new Action(delegate { AppendStreamingChunk(text, true); }));
-                                }
-                            }
-                        }
-                    }
-                    catch { }
-                }));
-                errThread.IsBackground = true;
-                errThread.Name = "AtratusStdErrStream";
-                errThread.Start();
+                StartStreamReader(currentProc.StandardOutput, false, "AtratusStdOut");
+                StartStreamReader(currentProc.StandardError, true, "AtratusStdErr");
             }
             catch (Exception ex)
             {
-                string errPrefix = Loc.CurrentLanguage == AppLanguage.RU ? "[ОШИБКА] Не удалось запустить процесс: " : "[ERROR] Failed to start process: ";
-                AppendLog(errPrefix + ex.Message + "\n", Color.FromArgb(255, 75, 101));
-                lblProcStatus.Text = Loc.CurrentLanguage == AppLanguage.RU ? "Статус: Ошибка запуска" : "Status: Launch Error";
-                lblProcStatus.ForeColor = Color.FromArgb(255, 75, 101);
-                btnStop.Enabled = false;
-                btnStop.BackColor = Color.FromArgb(60, 25, 30);
-                btnStop.FlatAppearance.BorderColor = Color.FromArgb(80, 35, 40);
-                btnStop.ForeColor = Color.FromArgb(180, 190, 205);
+                string errPrefix = Loc.CurrentLanguage == AppLanguage.RU ? "[ОШИБКА] " : "[ERROR] ";
+                AppendLog(errPrefix + ex.Message + "\n", AccentRed);
+                SetIdleState(Loc.CurrentLanguage == AppLanguage.RU ? "Ошибка запуска" : "Launch error", AccentRed);
+                ToggleConsoleDrawer(true);
             }
+        }
+
+        private void StartStreamReader(StreamReader reader, bool isStderr, string threadName)
+        {
+            Thread t = new Thread(new ThreadStart(delegate
+            {
+                try
+                {
+                    char[] buf = new char[512];
+                    int n;
+                    while ((n = reader.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        string text = new string(buf, 0, n);
+                        if (!this.IsDisposed && this.IsHandleCreated)
+                        {
+                            this.BeginInvoke(new Action(delegate { AppendStreamingChunk(text, isStderr); }));
+                        }
+                    }
+                }
+                catch { }
+            }))
+            {
+                IsBackground = true,
+                Name = threadName
+            };
+            t.Start();
+        }
+
+        private void SetIdleState(string statusText, Color statusCol)
+        {
+            isProcRunning = false;
+            progressTimer.Stop();
+            progressWatch.Reset();
+            lblProcStatus.Text = Loc.StatusIdle;
+            lblProcStatus.ForeColor = TextSecondary;
+            lblHeroStatus.Text = statusText;
+            lblHeroStatus.ForeColor = statusCol;
+            btnStop.Enabled = false;
+            btnHeroStop.Visible = false;
+            LayoutHeroCard();
+            heroProgressTrack.Invalidate();
         }
 
         private void StopCurrentProcess()
@@ -1228,8 +1188,7 @@ namespace Atratus.Launcher
             {
                 try
                 {
-                    string stopMsg = Loc.CurrentLanguage == AppLanguage.RU ? "\n[СТОП] Принудительная остановка процесса...\n" : "\n[STOP] Terminating active process...\n";
-                    AppendLog(stopMsg, Color.FromArgb(255, 75, 101));
+                    AppendLog(Loc.CurrentLanguage == AppLanguage.RU ? "\n[СТОП] Остановка...\n" : "\n[STOP] Stopping...\n", AccentRed);
                     currentProc.Kill();
                     currentProc.WaitForExit(1000);
                 }
@@ -1237,12 +1196,7 @@ namespace Atratus.Launcher
                 finally
                 {
                     currentProc = null;
-                    lblProcStatus.Text = Loc.StatusIdle;
-                    lblProcStatus.ForeColor = Color.FromArgb(122, 138, 160);
-                    btnStop.Enabled = false;
-                    btnStop.BackColor = Color.FromArgb(60, 25, 30);
-                    btnStop.FlatAppearance.BorderColor = Color.FromArgb(80, 35, 40);
-                    btnStop.ForeColor = Color.FromArgb(180, 190, 205);
+                    SetIdleState(Loc.StatusIdle, TextMuted);
                 }
             }
         }
@@ -1262,7 +1216,6 @@ namespace Atratus.Launcher
         private void AppendStreamingChunk(string text, bool isStderr)
         {
             if (string.IsNullOrEmpty(text) || this.IsDisposed || !this.IsHandleCreated) return;
-
             text = text.Replace("\a", "").Replace("\x07", "");
             if (text.Length == 0) return;
 
@@ -1293,13 +1246,10 @@ namespace Atratus.Launcher
                     i++;
                     continue;
                 }
-
                 int nextCr = text.IndexOfAny(new char[] { '\r', '\n' }, i);
                 int segLen = (nextCr >= 0) ? (nextCr - i) : (text.Length - i);
-                string segment = text.Substring(i, segLen);
+                RenderSegmentWithAnsi(text.Substring(i, segLen), isStderr);
                 i += segLen;
-
-                RenderSegmentWithAnsi(segment, isStderr);
             }
 
             if (txtLog.TextLength > 300000)
@@ -1308,7 +1258,6 @@ namespace Atratus.Launcher
                 txtLog.SelectedText = "";
                 currentLineStart = Math.Max(0, currentLineStart - 100000);
             }
-
             txtLog.SelectionStart = txtLog.TextLength;
             txtLog.SelectionLength = 0;
             txtLog.ScrollToCaret();
@@ -1316,123 +1265,59 @@ namespace Atratus.Launcher
 
         private void RenderSegmentWithAnsi(string segment, bool isStderr)
         {
-            System.Text.RegularExpressions.MatchCollection matches = AnsiRegex.Matches(segment);
+            var matches = AnsiRegex.Matches(segment);
             if (matches.Count == 0)
             {
-                Color col = PickColorForLog(segment, isStderr);
-                AppendTextInternal(segment, col);
+                AppendTextInternal(segment, PickColorForLog(segment, isStderr));
                 return;
             }
-
             int lastIdx = 0;
             foreach (System.Text.RegularExpressions.Match m in matches)
             {
                 if (m.Index > lastIdx)
-                {
-                    string plain = segment.Substring(lastIdx, m.Index - lastIdx);
-                    AppendTextInternal(plain, currentColor);
-                }
-
-                string code = m.Groups[1].Value;
-                string command = m.Groups[2].Value;
-
-                if (command == "m")
-                {
-                    ApplyAnsiColor(code, isStderr);
-                }
-                else if (command == "K")
-                {
-                    if (txtLog.TextLength > currentLineStart)
-                    {
-                        txtLog.Select(currentLineStart, txtLog.TextLength - currentLineStart);
-                        txtLog.SelectedText = "";
-                    }
-                }
-
+                    AppendTextInternal(segment.Substring(lastIdx, m.Index - lastIdx), currentColor);
+                if (m.Groups[2].Value == "m")
+                    ApplyAnsiColor(m.Groups[1].Value);
                 lastIdx = m.Index + m.Length;
             }
-
             if (lastIdx < segment.Length)
-            {
-                string remaining = segment.Substring(lastIdx);
-                AppendTextInternal(remaining, currentColor);
-            }
+                AppendTextInternal(segment.Substring(lastIdx), currentColor);
         }
 
-        private void ApplyAnsiColor(string code, bool isStderr)
+        private void ApplyAnsiColor(string code)
         {
             if (string.IsNullOrEmpty(code) || code == "0")
             {
-                currentColor = Color.FromArgb(205, 215, 228);
+                currentColor = Color.FromArgb(203, 213, 225);
                 return;
             }
-
-            string[] parts = code.Split(';');
-            foreach (string p in parts)
+            foreach (string p in code.Split(';'))
             {
                 int val;
-                if (int.TryParse(p, out val))
+                if (!int.TryParse(p, out val)) continue;
+                switch (val)
                 {
-                    switch (val)
-                    {
-                        case 0:
-                            currentColor = Color.FromArgb(205, 215, 228);
-                            break;
-                        case 31:
-                        case 91:
-                            currentColor = Color.FromArgb(255, 75, 101);
-                            break;
-                        case 32:
-                        case 92:
-                            currentColor = Color.FromArgb(0, 255, 163);
-                            break;
-                        case 33:
-                        case 93:
-                            currentColor = Color.FromArgb(227, 162, 58);
-                            break;
-                        case 34:
-                        case 94:
-                            currentColor = Color.FromArgb(56, 139, 253);
-                            break;
-                        case 35:
-                        case 95:
-                            currentColor = Color.FromArgb(218, 112, 214);
-                            break;
-                        case 36:
-                        case 96:
-                            currentColor = Color.FromArgb(0, 212, 255);
-                            break;
-                        case 37:
-                        case 97:
-                            currentColor = Color.FromArgb(240, 246, 252);
-                            break;
-                        case 90:
-                            currentColor = Color.FromArgb(122, 138, 160);
-                            break;
-                    }
+                    case 0: currentColor = Color.FromArgb(203, 213, 225); break;
+                    case 31: case 91: currentColor = AccentRed; break;
+                    case 32: case 92: currentColor = AccentEmerald; break;
+                    case 33: case 93: currentColor = AccentAmber; break;
+                    case 34: case 94: currentColor = Color.FromArgb(96, 165, 250); break;
+                    case 36: case 96: currentColor = Color.FromArgb(56, 189, 248); break;
+                    case 90: currentColor = TextMuted; break;
                 }
             }
         }
 
         private Color PickColorForLog(string segment, bool isStderr)
         {
-            string trimmed = segment.TrimStart();
-            if (trimmed.StartsWith("INFO:", StringComparison.OrdinalIgnoreCase))
-                return Color.FromArgb(0, 255, 163);
-            if (trimmed.StartsWith("WARNING:", StringComparison.OrdinalIgnoreCase))
-                return Color.FromArgb(227, 162, 58);
-            if (trimmed.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("CRITICAL:", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("Traceback", StringComparison.OrdinalIgnoreCase))
-                return Color.FromArgb(255, 75, 101);
-            if (segment.Contains(" 200 OK") || segment.Contains(" 304 Not Modified"))
-                return Color.FromArgb(0, 255, 163);
-            if (segment.Contains(" 404 Not Found") || segment.Contains(" 400 Bad Request"))
-                return Color.FromArgb(227, 162, 58);
-            if (segment.Contains(" 500 Internal Server Error"))
-                return Color.FromArgb(255, 75, 101);
-            if (segment.Contains("http://") || segment.Contains("https://"))
-                return Color.FromArgb(0, 212, 255);
-
-            return Color.FromArgb(205, 215, 228);
+            string t = segment.TrimStart();
+            if (t.StartsWith("INFO:", StringComparison.OrdinalIgnoreCase)) return AccentEmerald;
+            if (t.StartsWith("WARNING:", StringComparison.OrdinalIgnoreCase)) return AccentAmber;
+            if (t.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase) || t.StartsWith("CRITICAL:", StringComparison.OrdinalIgnoreCase) || t.StartsWith("Traceback", StringComparison.OrdinalIgnoreCase))
+                return AccentRed;
+            if (segment.Contains(" 200 OK") || segment.Contains(" 304 Not Modified")) return AccentEmerald;
+            if (segment.Contains(" 500 ")) return AccentRed;
+            return Color.FromArgb(203, 213, 225);
         }
 
         private void AppendTextInternal(string text, Color col)
@@ -1447,23 +1332,23 @@ namespace Atratus.Launcher
 
         private void AppendWelcomeLog()
         {
-            AppendLog("===========================================================================\n", Color.FromArgb(0, 255, 163));
-            AppendLog(" ATRATUS QUANTUM CONTROL HUB // EXECUTIVE SUITE v2.4\n", Color.FromArgb(0, 255, 163));
-            AppendLog(" UNIVERSAL QUANTITATIVE SYSTEM & REINFORCEMENT LEARNING ENGINES\n", Color.FromArgb(0, 212, 255));
-            AppendLog("===========================================================================\n", Color.FromArgb(0, 255, 163));
-            AppendLog("• Select an operation from the sidebar or filter commands with the search bar.\n", Color.FromArgb(205, 215, 228));
-            AppendLog("• To launch the realtime web interface, click [WU] Web UI or the green button.\n", Color.FromArgb(205, 215, 228));
-            AppendLog("• For model training, explore 'RL & Training' -> [RL] or [5C].\n", Color.FromArgb(205, 215, 228));
-            AppendLog("• Toggle language (EN/RU) anytime using the 'Lang' button above.\n", Color.FromArgb(0, 212, 255));
-            AppendLog("---------------------------------------------------------------------------\n\n", Color.FromArgb(32, 44, 66));
+            AppendLog("Atratus Desktop Launcher\n", AccentEmerald);
+            AppendLog("Select an action card above, or click Open WebUI / Daily Update & Forecast.\n", TextSecondary);
+            AppendLog("---------------------------------------------------------------------------\n", BorderCol);
         }
 
-        private void SetupTimer()
+        private void SetupTimers()
         {
-            statusTimer = new System.Windows.Forms.Timer();
-            statusTimer.Interval = 2500;
+            statusTimer = new System.Windows.Forms.Timer { Interval = 2500 };
             statusTimer.Tick += delegate { CheckWebUIStatus(); };
             statusTimer.Start();
+
+            progressTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            progressTimer.Tick += delegate
+            {
+                if (isProcRunning) heroProgressTrack.Invalidate();
+            };
+
             CheckWebUIStatus();
         }
 
@@ -1472,20 +1357,11 @@ namespace Atratus.Launcher
             if (IsPortListening(8000))
             {
                 Loc.OpenBrowser("http://127.0.0.1:8000");
-                AppendLog("    [Browser] Opening http://127.0.0.1:8000 in your browser...\n", Color.FromArgb(0, 212, 255));
+                return;
             }
-            else
-            {
-                CommandItem wu = CommandRegistry.Find("WU");
-                if (wu != null)
-                {
-                    LaunchCommand(wu);
-                }
-                else
-                {
-                    Loc.OpenBrowser("http://127.0.0.1:8000");
-                }
-            }
+            CommandItem wu = CommandRegistry.Find("WU");
+            if (wu != null) LaunchCommand(wu);
+            else Loc.OpenBrowser("http://127.0.0.1:8000");
         }
 
         private bool IsPortListening(int port)
@@ -1495,8 +1371,7 @@ namespace Atratus.Launcher
                 using (TcpClient tcp = new TcpClient())
                 {
                     IAsyncResult ar = tcp.BeginConnect("127.0.0.1", port, null, null);
-                    bool success = ar.AsyncWaitHandle.WaitOne(300);
-                    if (success && tcp.Connected)
+                    if (ar.AsyncWaitHandle.WaitOne(250) && tcp.Connected)
                     {
                         tcp.EndConnect(ar);
                         return true;
@@ -1509,28 +1384,33 @@ namespace Atratus.Launcher
 
         private void CheckWebUIStatus()
         {
-            bool isUp = IsPortListening(8000);
-
-            if (isUp)
+            if (Interlocked.CompareExchange(ref webCheckInFlight, 1, 0) != 0)
+                return;
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                lblWebStatus.Text = Loc.WebUiOnline;
-                lblWebStatus.ForeColor = Color.FromArgb(0, 255, 163);
-                btnOpenBrowser.Text = Loc.CurrentLanguage == AppLanguage.RU ? "ОТКРЫТЬ WEB UI" : "OPEN WEB UI";
-                btnOpenBrowser.BackColor = Color.FromArgb(16, 75, 48);
-                btnOpenBrowser.ForeColor = Color.FromArgb(0, 255, 163);
-                btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(0, 255, 163);
-                btnOpenBrowser.FlatAppearance.BorderSize = 1;
-            }
-            else
-            {
-                lblWebStatus.Text = Loc.WebUiOffline;
-                lblWebStatus.ForeColor = Color.FromArgb(122, 138, 160);
-                btnOpenBrowser.Text = Loc.CurrentLanguage == AppLanguage.RU ? "ЗАПУСТИТЬ WEB UI" : "LAUNCH WEB UI";
-                btnOpenBrowser.BackColor = Color.FromArgb(20, 28, 40);
-                btnOpenBrowser.ForeColor = Color.FromArgb(160, 175, 195);
-                btnOpenBrowser.FlatAppearance.BorderColor = Color.FromArgb(36, 48, 70);
-                btnOpenBrowser.FlatAppearance.BorderSize = 1;
-            }
+                try
+                {
+                    bool up = IsPortListening(8000);
+                    if (this.IsDisposed || !this.IsHandleCreated) return;
+                    this.BeginInvoke(new Action(delegate
+                    {
+                        if (!webStatusInitialized || up != isWebUp)
+                        {
+                            webStatusInitialized = true;
+                            isWebUp = up;
+                            lblWebPill.Text = isWebUp ? Loc.WebUiOnline : Loc.WebUiOffline;
+                            btnHeroWebUi.Text = isWebUp ? Loc.OpenBrowserBtn : Loc.LaunchWebUiBtn;
+                            lblWebPill.Invalidate();
+                            btnHeroWebUi.Invalidate();
+                        }
+                    }));
+                }
+                catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref webCheckInFlight, 0);
+                }
+            });
         }
     }
 }

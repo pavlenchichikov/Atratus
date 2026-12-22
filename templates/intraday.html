@@ -12,7 +12,7 @@
 <section class="panel fade" id="active-intraday-panel">
   <div class="panel-head" style="flex-wrap:wrap; gap:8px;">
     <h2>1. Active Intraday Signals Now <span class="dim mono">Session Timing + 1H Snell RL + Sniper80 Levels</span></h2>
-    <span class="dim mono">updated {{ active_intraday.updated_at }} UTC &middot; newest 1H bar {{ last_bar or 'none' }}</span>
+    <span class="dim mono">updated <span data-utc="{{ active_intraday.updated_at }}" data-utc-full>{{ active_intraday.updated_at }} UTC</span> &middot; newest 1H bar {{ last_bar or 'none' }}</span>
   </div>
 
   <div class="statgrid">
@@ -108,13 +108,13 @@
     </table>
   </div>
   <p class="help">
-    <b>Где смотреть сигналы:</b> таблица выше показывает <b>текущие живые внутридневные сигналы</b>: направление (<code>LONG</code> / <code>SHORT</code>), действие (<b>EXECUTE NOW</b> — входить по рынку/в зоне входа, <b>WAIT PULLBACK</b> — выставить лимит в зону входа и дождаться отката, <b>HOLD POSITION</b> — удерживать открытую позицию) и уровни <code>Entry / Stop / Target</code>. Нажмите <b>Live 1m/1s &rarr;</b> напротив любого актива, чтобы открыть потоковый поминутный и посекундный монитор с графиком <code>VWAP</code> и потоком ордеров <code>OFI</code>.
+    <b>Where to read signals:</b> the table above shows <b>live intraday setups</b>: direction (<code>LONG</code> / <code>SHORT</code>), action (<b>EXECUTE NOW</b> — enter at market or inside the entry zone, <b>WAIT PULLBACK</b> — place a limit order in the entry zone and wait for a pullback, <b>HOLD POSITION</b> — keep the open trade), and <code>Entry / Stop / Target</code> levels. Click <b>Live 1m/1s &rarr;</b> next to any asset to open the streaming monitor with <code>VWAP</code> and order flow <code>OFI</code>.
   </p>
 </section>
 
 <!-- DATA MAINTENANCE TOOLBAR -->
 <section class="panel fade">
-  <div class="panel-head"><h2>Data Refresh &amp; Hourly Controls</h2><span class="dim mono">newest hourly bar {{ last_bar or 'none' }}{% if last_bar %} UTC{% endif %}</span></div>
+  <div class="panel-head"><h2>Data Refresh &amp; Hourly Controls</h2><span class="dim mono">newest hourly bar {{ last_bar or 'none' }}{% if last_bar %} UTC (<span data-utc="{{ last_bar }}" data-utc-full>{{ last_bar }}</span>){% endif %}</span></div>
   <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:center;">
     <div class="ta-bar" style="margin:0;">
       <button type="button" class="fbtn" id="topup-btn">Update hourly bars</button>

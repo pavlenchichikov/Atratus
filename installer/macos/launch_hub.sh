@@ -38,6 +38,13 @@ if [ ! -x "$VENV_PY" ]; then
     fi
 fi
 
+if [ "${1:-}" != "--cli" ] && [ -f "$APP_DIR/installer/macos/hub_gui.py" ]; then
+    if "$VENV_PY" -c "import tkinter" >/dev/null 2>&1; then
+        nohup "$VENV_PY" "$APP_DIR/installer/macos/hub_gui.py" >/dev/null 2>&1 &
+        exit 0
+    fi
+fi
+
 pause_prompt() {
     echo ""
     if [ "$UI_LANG" = "ru" ]; then

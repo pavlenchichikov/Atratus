@@ -47,6 +47,17 @@ body.page-radar .asset-link:hover {
 </style>
 <div class="radar-page">
 
+<details class="quick-guide fade">
+  <summary>? How to read Radar</summary>
+  <div class="quick-guide-body">
+    <ul>
+      <li><b>Simple vs Pro:</b> Use the topbar toggle to show only core columns (Asset, Signal, 30d trend, Levels, Actions) or unlock quant metrics (RL, Conviction, Taleb tail risk, HAR Range).</li>
+      <li><b>Levels &amp; Actions:</b> Star any ticker (★) to pin it to your Watchlist across Radar, Today, TA, and Live. Copy levels in one click or send them straight to your Portfolio.</li>
+      <li><b>Search &amp; Sort:</b> Filter by ticker or company name, toggle <b>★ Watchlist</b>, or click any column header to sort.</li>
+    </ul>
+  </div>
+</details>
+
 <section class="command-center">
   <div class="cc-card">
     <h3>Market regime</h3>
@@ -218,15 +229,16 @@ body.page-radar .asset-link:hover {
 
 {% if groups %}
 <div class="toolbar fade">
-  <input id="q" class="search mono" type="text" placeholder="search ticker...">
+  <input id="q" class="search mono" type="text" placeholder="search ticker or name...">
   <div class="filters">
     <button class="fbtn active" data-f="">All</button>
+    <button class="fbtn wl-filter-btn" data-f="WATCHLIST">★ Watchlist <span class="mono" data-watchlist-count></span></button>
     <button class="fbtn" data-f="BUY">BUY</button>
     <button class="fbtn" data-f="SELL">SELL</button>
     <button class="fbtn" data-f="ACTIVE">ACTIVE</button>
-    <button class="fbtn" data-f="RL">RL</button>
+    <button class="fbtn" data-f="RL" data-pro-only>RL</button>
     <button class="fbtn" data-f="WAIT">WAIT</button>
-    <a class="fbtn" href="/rl">RL Hub</a>
+    <a class="fbtn" href="/rl" data-pro-only>RL Hub</a>
   </div>
   <span class="sync mono" id="sync"></span>
 </div>
@@ -237,27 +249,31 @@ body.page-radar .asset-link:hover {
     <h2>{{ g.name }}</h2>
     <span class="count mono">{{ g.rows | length }}</span>
   </div>
-  <table class="grid">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ g.name }}">
+  <table class="grid" data-sortable>
     <thead>
       <tr>
-        <th>Asset</th>
-        <th>Session Signal</th>
-        <th>RL (DPG &middot; IQL &middot; 1H)</th>
-        <th class="num">Conviction</th>
-        <th>Confidence</th>
-        <th>Session Acc</th>
-        <th class="num" title="Taleb risk: where today's volatility sits in this asset's own history, 0-100 (size cut above {{ "%.0f"|format(config.tail_soft_rank * 100) }}, no new entry above {{ "%.0f"|format(config.tail_hard_rank * 100) }})">Taleb</th>
-        <th class="num" title="HAR forecast of the next session's move: half its expected high-to-low range. Colour: wider or calmer than this asset's usual day (median range of 60 bars).">Range</th>
-        <th class="num" title="Expected move: (2p - 1) x the usual size of tomorrow's close-to-close move. What the call is worth before costs, if p is right; live accuracy of p is still being collected.">Exp.</th>
+        <th data-sort="text">Asset</th>
+        <th data-sort="text">Session Signal</th>
+        <th class="pro-only" data-sort="text">RL (DPG &middot; IQL &middot; 1H)</th>
+        <th class="num pro-only" data-sort="number">Conviction</th>
+        <th class="pro-only">Confidence</th>
+        <th class="pro-only" data-sort="number">Session Acc</th>
+        <th class="num pro-only" data-sort="number" title="Taleb risk: where today's volatility sits in this asset's own history, 0-100 (size cut above {{ "%.0f"|format(config.tail_soft_rank * 100) }}, no new entry above {{ "%.0f"|format(config.tail_hard_rank * 100) }})">Taleb</th>
+        <th class="num pro-only" data-sort="number" title="HAR forecast of the next session's move: half its expected high-to-low range. Colour: wider or calmer than this asset's usual day (median range of 60 bars).">Range</th>
+        <th class="num pro-only" data-sort="number" title="Expected move: (2p - 1) x the usual size of tomorrow's close-to-close move. What the call is worth before costs, if p is right; live accuracy of p is still being collected.">Exp.</th>
         <th>30 days</th>
         <th title="Trade levels (Entry zone / Stop / Target) for active BUY/SELL signals from the Sniper80 levels sheet.">Levels (Entry &middot; SL &middot; TP)</th>
-        <th class="num" title="The session each signal forecasts. It is computed from the previous close, so it is normally the next trading day.">Forecast for</th>
+        <th class="num pro-only" data-sort="text" title="The session each signal forecasts. It is computed from the previous close, so it is normally the next trading day.">Forecast for</th>
+        <th>Actions</th>
       </tr>
     </thead>
     <tbody>
       {% for s in g.rows %}
-      <tr data-asset="{{ s.asset }}" data-signal="{{ s.signal }}" data-actionable="{{ '1' if s.actionable else '0' }}" data-rl="{{ '1' if s.rl and s.rl.rank < 3 else '0' }}">
-        <td><a class="asset-link" href="/asset/{{ s.asset }}">{{ s.asset }}</a><span class="chip-cat chip-cat-{{ s.cat }}">{{ s.cat }}</span></td>
+      {% set _lbl = asset_label(s.asset) %}
+      {% set lv = levels_map.get(s.asset) if levels_map is defined and levels_map else None %}
+      <tr data-asset="{{ s.asset }}" data-label="{{ _lbl|lower }}" data-signal="{{ s.signal }}" data-actionable="{{ '1' if s.actionable else '0' }}" data-rl="{{ '1' if s.rl and s.rl.rank < 3 else '0' }}">
+        <td><button type="button" class="star-btn" data-asset="{{ s.asset }}" aria-pressed="false" aria-label="Toggle watchlist for {{ s.asset }}">☆</button><a class="asset-link" href="/asset/{{ s.asset }}">{{ s.asset }}</a><span class="chip-cat chip-cat-{{ s.cat }}">{{ s.cat }}</span>{% if _lbl %}<span class="asset-sub" title="{{ _lbl }}">{{ _lbl }}</span>{% endif %}</td>
         <td class="c-sig">
           {% if s.action_badge %}
             {% if 'ENTER' in s.action_badge or 'HOLD' in s.action_badge %}
@@ -274,12 +290,12 @@ body.page-radar .asset-link:hover {
           {% if s.gate_reason %} <span class="chip taleb-elevated" title="{{ s.gate_reason }}">{{ 'low-q' if s.gate_reason.startswith('low-q') else 'gated' }}</span>{% endif %}
           {% if s.timing_badge %} <span class="chip timing-badge" title="{{ s.timing_badge }}">{{ s.timing_badge }}</span>{% endif %}
         </td>
-        <td class="mono c-rl">{% if s.rl %}<b class="{{ 't-buy' if s.rl.side > 0 else 't-sell' if s.rl.side < 0 else 'dim' }}">{{ s.rl.consensus }}</b><div class="dim font-11">DPG {{ s.rl.dpg.action }} &middot; IQL {{ s.rl.iql.action }}{% if s.rl.intraday and s.rl.intraday.available and s.rl.side != 0 %} &middot; 1H {{ s.rl.intraday.decision }}{% endif %}</div>{% else %}<span class="dim">-</span>{% endif %}</td>
-        <td class="num mono c-prob">{{ "%.2f"|format(s.probability) }}</td>
-        <td class="cell-prob">
+        <td class="mono c-rl pro-only">{% if s.rl %}<b class="{{ 't-buy' if s.rl.side > 0 else 't-sell' if s.rl.side < 0 else 'dim' }}">{{ s.rl.consensus }}</b><div class="dim font-11">DPG {{ s.rl.dpg.action }} &middot; IQL {{ s.rl.iql.action }}{% if s.rl.intraday and s.rl.intraday.available and s.rl.side != 0 %} &middot; 1H {{ s.rl.intraday.decision }}{% endif %}</div>{% else %}<span class="dim">-</span>{% endif %}</td>
+        <td class="num mono c-prob pro-only" data-value="{{ '%.4f'|format(s.probability) }}">{{ "%.2f"|format(s.probability) }}</td>
+        <td class="cell-prob pro-only">
           <span class="probbar"><i class="probbar-fill {{ 'pb-buy' if s.signal == 'BUY' else ('pb-sell' if s.signal == 'SELL' else 'pb-wait') }}" style="--w: {{ ((s.probability - 0.5) * 2) | abs | round(3) }}"></i></span>
         </td>
-        <td class="c-acc">
+        <td class="c-acc pro-only" data-value="{% if s.session_all_calls %}{{ '%.1f'|format((s.session_all_acc or 0) * 100) }}{% elif s.session_calls %}{{ '%.1f'|format((s.session_acc or 0) * 100) }}{% elif s.acc.n %}{{ '%.1f'|format(s.acc.acc * 100) }}{% endif %}">
           {% if s.session_all_calls %}
           <span class="acc {% if (s.session_all_acc or 0) >= 0.55 %}good{% elif (s.session_all_acc or 0) < 0.45 %}bad{% endif %} mono" title="ordinary session accuracy (all calls)">{{ "%.0f"|format((s.session_all_acc or 0) * 100) }}%</span>
           <span class="acc-n mono">{{ s.session_all_correct }}/{{ s.session_all_calls }}</span>
@@ -292,17 +308,17 @@ body.page-radar .asset-link:hover {
           <span class="acc-n mono">{{ s.acc.correct }}/{{ s.acc.n }}</span>
           {% else %}<span class="dim">-</span>{% endif %}
         </td>
-        <td class="num mono c-taleb">
+        <td class="num mono c-taleb pro-only" data-value="{{ '%.1f'|format(s.tail * 100) if s.tail is not none else '' }}">
           {% if s.tail is not none %}
           <span class="taleb-{{ s.tail_regime }}" title="{{ s.tail_regime }}">{{ "%.0f"|format(s.tail * 100) }}</span>
           {% else %}<span class="dim">-</span>{% endif %}
         </td>
-        <td class="num mono c-range">
+        <td class="num mono c-range pro-only" data-value="{{ '%.3f'|format(s.range.typical * 50) if s.range else '' }}">
           {% if s.range %}
           <span class="range-{{ s.range.regime or 'normal' }}" title="typical high-to-low {{ "%.2f"|format(s.range.typical * 100) }}%, 1 day in 10 wider than {{ "%.2f"|format(s.range.q90 * 100) }}%{% if s.range.ratio %}; x{{ "%.2f"|format(s.range.ratio) }} of the usual day ({{ s.range.regime }}){% endif %}">&plusmn;{{ "%.2f"|format(s.range.typical * 50) }}%</span>
           {% else %}<span class="dim">-</span>{% endif %}
         </td>
-        <td class="num mono c-exp">{% if s.exp_move is not none %}<span class="{{ 't-buy' if s.exp_move > 0 else 't-sell' }}">{{ "%+.2f"|format(s.exp_move * 100) }}%</span>{% else %}<span class="dim">-</span>{% endif %}</td>
+        <td class="num mono c-exp pro-only" data-value="{{ '%.3f'|format(s.exp_move * 100) if s.exp_move is not none else '' }}">{% if s.exp_move is not none %}<span class="{{ 't-buy' if s.exp_move > 0 else 't-sell' }}">{{ "%+.2f"|format(s.exp_move * 100) }}%</span>{% else %}<span class="dim">-</span>{% endif %}</td>
         <td class="cell-spark">
           {% if s.spark %}
           <svg viewBox="0 0 {{ s.spark.w }} {{ s.spark.h }}" width="{{ s.spark.w }}" height="{{ s.spark.h }}" class="spark">
@@ -312,30 +328,45 @@ body.page-radar .asset-link:hover {
           {% else %}<span class="dim">-</span>{% endif %}
         </td>
         <td class="c-levels mono font-11">
-          {% set lv = levels_map.get(s.asset) if levels_map is defined and levels_map else None %}
           {% if lv and lv.entry_low is not none and lv.entry_high is not none %}
             <div>{{ "%.4g"|format(lv.entry_low) }}-{{ "%.4g"|format(lv.entry_high) }}</div>
             <div><span class="t-sell">SL {{ "%.4g"|format(lv.stop) if lv.stop is not none else '-' }}</span>{% if lv.target is not none %} &middot; <span class="t-buy">TP {{ "%.4g"|format(lv.target) }}</span>{% endif %}</div>
           {% else %}<span class="dim">-</span>{% endif %}
         </td>
-        <td class="num mono c-date" title="from the {{ s.date }} close">{{ s.for_date or s.date }}</td>
+        <td class="num mono c-date pro-only" title="from the {{ s.date }} close">{{ s.for_date or s.date }}</td>
+        <td>
+          {% if lv and lv.entry_low is not none and lv.entry_high is not none %}
+          {% set _dir = 'BUY' if s.signal == 'BUY' else ('SELL' if s.signal == 'SELL' else 'BUY') %}
+          {% set _mid = (lv.entry_low + lv.entry_high) / 2.0 %}
+          <div class="action-btns">
+            <button type="button" class="btn-mini" data-copy-levels="{{ s.asset }} {{ _dir }} | Entry {{ '%.4g'|format(lv.entry_low) }}-{{ '%.4g'|format(lv.entry_high) }}{% if lv.stop is not none %} | SL {{ '%.4g'|format(lv.stop) }}{% endif %}{% if lv.target is not none %} | TP {{ '%.4g'|format(lv.target) }}{% endif %}">Copy</button>
+            <a class="btn-mini btn-mini-primary" href="/portfolio?asset={{ s.asset }}&dir={{ _dir }}&entry={{ '%.6g'|format(_mid) }}{% if lv.stop is not none %}&stop={{ '%.6g'|format(lv.stop) }}{% endif %}">+ Portfolio</a>
+          </div>
+          {% else %}<span class="dim">-</span>{% endif %}
+        </td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </section>
 {% endfor %}
 
 <script>
 const q = document.getElementById('q');
-const btns = document.querySelectorAll('button.fbtn');
+const btns = document.querySelectorAll('button.fbtn[data-f]');
 let sig = '';
 function apply() {
-  const text = q.value.trim().toUpperCase();
+  const text = q.value.trim().toLowerCase();
+  const wl = (window.AtratusWatchlist ? window.AtratusWatchlist.get() : []);
   document.querySelectorAll('tr[data-asset]').forEach(tr => {
-    const okText = !text || tr.dataset.asset.includes(text);
+    const asset = (tr.dataset.asset || '').toLowerCase();
+    const lbl = (tr.dataset.label || '').toLowerCase();
+    const okText = !text || asset.includes(text) || lbl.includes(text);
     let okSig = true;
-    if (sig === 'ACTIVE') {
+    if (sig === 'WATCHLIST') {
+      okSig = wl.indexOf((tr.dataset.asset || '').toUpperCase()) !== -1;
+    } else if (sig === 'ACTIVE') {
       okSig = tr.dataset.actionable === '1';
     } else if (sig === 'RL') {
       okSig = tr.dataset.rl === '1';
@@ -351,11 +382,13 @@ function apply() {
 }
 q.addEventListener('input', apply);
 btns.forEach(b => b.addEventListener('click', () => {
-  btns.forEach(x => x.classList.remove('active'));
+  btns.forEach(x => x.classList.remove('active', 'is-on'));
   b.classList.add('active');
+  if (b.dataset.f === 'WATCHLIST') b.classList.add('is-on');
   sig = b.dataset.f;
   apply();
 }));
+document.addEventListener('atratus:watchlist', () => { if (sig === 'WATCHLIST') apply(); });
 
 let lastSync = Date.now();
 const syncEl = document.getElementById('sync');
@@ -472,7 +505,7 @@ setInterval(() => {
 {% else %}
 <section class="panel empty-state fade">
   <h2>Signal journal is empty</h2>
-  <p>Run <code>python predict.py</code> - predictions are written to the journal and appear here.
+  <p>No signals cached yet — click "Daily Update" in Atratus Hub or run a scan to populate signals.
      Accuracy fills in after a couple of days, once signals are reconciled with actual price moves.</p>
 </section>
 {% endif %}

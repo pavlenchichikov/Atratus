@@ -1,7 +1,16 @@
 {% extends "base.html" %}
 {% block title %}Technical analysis - Atratus{% endblock %}
 {% block content %}
-<h1 class="fade">Technical analysis <span class="dim">{% if s.scanned_at %}scan {{ s.scanned_at }} UTC{% endif %}</span></h1>
+<h1 class="fade">Technical analysis <span class="dim">{% if s.scanned_at %}scan <span data-utc="{{ s.scanned_at }}" data-utc-full>{{ s.scanned_at }} UTC</span>{% endif %}</span></h1>
+<details class="quick-guide fade">
+  <summary>? How to read TA Scanner</summary>
+  <div class="quick-guide-body">
+    <ul>
+      <li><b>Proven only:</b> Keep this checked to see only patterns whose historical breakouts beat random entries after costs in both halves of history.</li>
+      <li><b>Preview chart:</b> Click any row in "Found now" to preview the breakout, entry, stop, and target directly on the page, or click the ticker link to open its full card.</li>
+    </ul>
+  </div>
+</details>
 {% set _cat = catalog if catalog is defined else {'chart': 35, 'harmonic': 10, 'candle': 30, 'total': 75} %}
 {% set _pat_proven = (s.patterns or []) | selectattr('proven') | rejectattr('kind', 'equalto', 'sides') | list | length %}
 {% set _sig_proven = (s.signals or []) | selectattr('proven', 'gt', 0) | list | length %}
@@ -71,7 +80,7 @@
 </section>
 
 {% if not s.signals and not s.levels and not s.trend and not s.patterns %}
-<section class="panel fade"><p class="empty">No scan yet: run [TA] in the menu (or python ta_scan.py).</p></section>
+<section class="panel fade"><p class="empty">No scan yet: click "Rescan now" above or run TA Scan in Atratus Hub.</p></section>
 {% else %}
 <section class="panel fade">
   <div class="panel-head"><h2>Signals</h2><span class="dim mono">edge = mean hit minus its bar (drift and break-even), n >= 30</span></div>

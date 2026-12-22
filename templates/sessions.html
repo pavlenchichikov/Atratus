@@ -3,6 +3,15 @@
 {% block content %}
 
 <h1 class="fade">Session split</h1>
+<details class="quick-guide fade">
+  <summary>? How to read Sessions</summary>
+  <div class="quick-guide-body">
+    <ul>
+      <li><b>Overnight vs Session:</b> Splits each daily move into overnight gap (close-to-open) and intraday session (open-to-close) to target the cleanest edge per market.</li>
+      <li><b>High-Conviction Confluence:</b> Combines session timing, trend, technical patterns, and risk filters; click any ticker to open its Decision Card and levels.</li>
+    </ul>
+  </div>
+</details>
 <p class="lead fade">The trees + nets assembly (LightGBM, ExtraTrees, Transformer, GRU) on the two parts of the daily
   move: the overnight gap (previous close to open) and the session (open to close). Calls: RU BUY overnight,
   SELL intraday and for the day; EU BUY overnight and for the day; US BUY overnight on calm-market days; crypto
@@ -64,12 +73,12 @@
       {% endfor %}
     </tbody>
   </table>
-  <p class="dim">The timing policy fitted on this page's session probabilities (menu [TP], signal 2), one parameter set per
+  <p class="dim">The timing policy fitted on this page's session probabilities, one parameter set per
     market that passed its held-out gate: filters entries by signal conviction, trend alignment, pullback depth, and volatility,
     and closes profitable swing positions when ATR-scaled take-profit targets hit. Closed-trade win rate and net return per
     completed round trip are tracked alongside daily held-bar accuracy and validated held-out OOF win rate.</p>
   {% else %}
-  <p class="empty">No session timing policy yet: fit it with menu [TP], signal 2. Decisions are then logged by every
+  <p class="empty">No session timing policy yet. Run the timing policy update in Atratus Hub; decisions are then logged by every
     data update.</p>
   {% endif %}
 </section>
@@ -178,7 +187,7 @@
   <p class="dim">Overnight: from this day's close to the next open. Intraday: the next session, open to close.
     Day: this close to the next close.</p>
   {% else %}
-  <p class="empty">No calls logged yet: the data update writes them every day (or run <span class="mono">python -m core.session_split --record</span>).</p>
+  <p class="empty">No calls logged yet: run Daily Update in Atratus Hub to populate session calls.</p>
   {% endif %}
 </section>
 

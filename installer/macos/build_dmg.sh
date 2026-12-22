@@ -90,7 +90,8 @@ done < <(git -C "$ROOT_DIR" -c core.quotepath=false ls-files)
 mkdir -p "$PAYLOAD_DIR/installer/macos"
 cp "$SCRIPT_DIR/bootstrap_env.sh" "$PAYLOAD_DIR/installer/macos/bootstrap_env.sh"
 cp "$SCRIPT_DIR/launch_hub.sh" "$PAYLOAD_DIR/installer/macos/launch_hub.sh"
-chmod +x "$PAYLOAD_DIR/installer/macos/bootstrap_env.sh" "$PAYLOAD_DIR/installer/macos/launch_hub.sh"
+cp "$SCRIPT_DIR/hub_gui.py" "$PAYLOAD_DIR/installer/macos/hub_gui.py"
+chmod +x "$PAYLOAD_DIR/installer/macos/bootstrap_env.sh" "$PAYLOAD_DIR/installer/macos/launch_hub.sh" "$PAYLOAD_DIR/installer/macos/hub_gui.py"
 
 # Bundle portable uv for Apple Silicon (Intel falls back to curl in bootstrap_env.sh)
 UV_CACHE_ARM64="$TOOLS_DIR/uv-arm64"
@@ -152,6 +153,14 @@ if [ ! -d "$APP_DIR/core" ] || [ "$BUNDLE_VER" != "$INSTALLED_VER" ]; then
         chmod +x "$APP_DIR/installer/macos/uv-arm64"
     fi
     printf '%s\n' "$BUNDLE_VER" > "$APP_DIR/.installed_version"
+fi
+
+VENV_PY="$APP_DIR/.venv/bin/python"
+if [ -x "$VENV_PY" ] && [ -f "$APP_DIR/installer/macos/hub_gui.py" ]; then
+    if "$VENV_PY" -c "import tkinter" >/dev/null 2>&1; then
+        nohup "$VENV_PY" "$APP_DIR/installer/macos/hub_gui.py" >/dev/null 2>&1 &
+        exit 0
+    fi
 fi
 
 RUNNER="$APP_DIR/run_atratus.command"

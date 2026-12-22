@@ -7,11 +7,14 @@
   var reduce = window.matchMedia &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // ---- Boot sequence (plays once per browser session) ----
+  // ---- Boot sequence (plays once per browser session, skipped in Clean mode) ----
+  function isClean() {
+    return document.documentElement.classList.contains("ui-clean");
+  }
   function boot() {
     var el = document.getElementById("boot");
     if (!el) return;
-    if (reduce || sessionStorage.getItem("gt_booted")) { el.remove(); return; }
+    if (reduce || isClean() || sessionStorage.getItem("gt_booted")) { el.remove(); return; }
     sessionStorage.setItem("gt_booted", "1");
     var lines = el.querySelectorAll(".boot-line");
     Array.prototype.forEach.call(lines, function (ln, i) {
@@ -25,7 +28,7 @@
 
   // ---- Chart crosshair that tracks the cursor (fine pointers only) ----
   function crosshair() {
-    if (reduce) return;
+    if (reduce || isClean()) return;
     if (window.matchMedia && !window.matchMedia("(pointer: fine)").matches) return;
     var hx = document.querySelector(".xhair-x");
     var hy = document.querySelector(".xhair-y");
@@ -219,24 +222,34 @@
       loaded = true;
       cachedJson("/api/palette", 300000).then(function (d) {
         items = [];
-        (d.pages || []).forEach(function (p) { items.push({ label: p[0], url: p[1], tag: "page" }); });
-        (d.assets || []).forEach(function (a) { items.push({ label: a, url: "/asset/" + a, tag: "asset" }); });
+        var labels = (d && d.labels) || {};
+        (d.pages || []).forEach(function (p) { items.push({ label: p[0], sub: "", url: p[1], tag: "page" }); });
+        (d.assets || []).forEach(function (a) { items.push({ label: a, sub: labels[a] || "", url: "/asset/" + a, tag: "asset" }); });
         if (!pal.hidden) render(input.value);
       }).catch(function () { loaded = false; });
     }
 
     function open() { ensureLoaded(); pal.hidden = false; input.value = ""; render(""); input.focus(); }
     function close() { pal.hidden = true; }
+    window.openAtratusPalette = open;
+    function escHtml(s) {
+      return String(s).replace(/[&<>"']/g, function (c) {
+        return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+      });
+    }
     function render(q) {
-      q = q.toLowerCase();
+      q = (q || "").trim().toLowerCase();
       var matches = items.filter(function (it) {
-        return it.label.toLowerCase().indexOf(q) !== -1;
+        if (!q) return true;
+        return it.label.toLowerCase().indexOf(q) !== -1 ||
+          (it.sub && it.sub.toLowerCase().indexOf(q) !== -1);
       }).slice(0, 40);
       sel = 0;
       list.innerHTML = matches.map(function (it, i) {
-        return '<li data-url="' + it.url + '" class="' + (i === 0 ? "sel" : "") + '">' +
+        var subHtml = it.sub ? ' <span class="pal-sub">' + escHtml(it.sub) + '</span>' : "";
+        return '<li data-url="' + escHtml(it.url) + '" class="' + (i === 0 ? "sel" : "") + '">' +
           '<span class="pk">' + (it.tag === "asset" ? ">" : "#") + '</span>' +
-          '<span>' + it.label + '</span><span class="tag">' + it.tag + '</span></li>';
+          '<span>' + escHtml(it.label) + subHtml + '</span><span class="tag">' + it.tag + '</span></li>';
       }).join("") || '<li class="tag" style="padding:12px">no match</li>';
     }
     function move(dir) {

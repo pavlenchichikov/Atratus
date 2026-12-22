@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -9,6 +11,16 @@ namespace Atratus.Launcher
 {
     public class OptionsDialog : Form
     {
+        private static readonly Color BgCanvas = Color.FromArgb(13, 17, 23);
+        private static readonly Color BgHeader = Color.FromArgb(16, 21, 29);
+        private static readonly Color BgCard = Color.FromArgb(22, 28, 38);
+        private static readonly Color BgInput = Color.FromArgb(15, 20, 28);
+        private static readonly Color BorderCol = Color.FromArgb(38, 49, 66);
+        private static readonly Color TextPrimary = Color.FromArgb(240, 244, 248);
+        private static readonly Color TextSecondary = Color.FromArgb(148, 163, 184);
+        private static readonly Color AccentEmerald = Color.FromArgb(16, 185, 129);
+        private static readonly Color AccentEmeraldHover = Color.FromArgb(5, 150, 105);
+
         private readonly CommandItem item;
         private readonly List<CommandOption> options;
         private readonly string rootDir;
@@ -41,29 +53,86 @@ namespace Atratus.Launcher
             this.MaximizeBox = false;
             this.MinimizeBox = false;
             this.StartPosition = FormStartPosition.CenterParent;
-            this.Size = new Size(640, 620);
-            this.BackColor = Color.FromArgb(8, 11, 17);
-            this.ForeColor = Color.FromArgb(240, 246, 252);
+            this.Size = new Size(640, 610);
+            this.BackColor = BgCanvas;
+            this.ForeColor = TextPrimary;
             this.Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
-            this.Text = string.Format("[{0}] {1}", item.Id, item.Name);
+            this.Text = item.Name;
 
             BuildUi();
             RefreshVisibilityAndPreview();
         }
 
+        private static GraphicsPath RoundedRect(Rectangle r, int radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            int d = radius * 2;
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        private Button MakePillButton(string text, int w, int h, bool primary)
+        {
+            Button btn = new Button
+            {
+                Text = text,
+                Size = new Size(w, h),
+                FlatStyle = FlatStyle.Flat,
+                Cursor = Cursors.Hand,
+                Font = new Font("Segoe UI", 9.25f, primary ? FontStyle.Bold : FontStyle.Regular),
+                BackColor = Color.Transparent,
+                ForeColor = primary ? Color.FromArgb(6, 20, 14) : TextPrimary
+            };
+            btn.FlatAppearance.BorderSize = 0;
+            btn.FlatAppearance.MouseDownBackColor = Color.Transparent;
+            btn.FlatAppearance.MouseOverBackColor = Color.Transparent;
+
+            bool hover = false;
+            btn.MouseEnter += delegate { hover = true; btn.Invalidate(); };
+            btn.MouseLeave += delegate { hover = false; btn.Invalidate(); };
+            btn.Paint += delegate(object s, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                using (SolidBrush bgClear = new SolidBrush(BgHeader))
+                {
+                    e.Graphics.FillRectangle(bgClear, btn.ClientRectangle);
+                }
+                Rectangle rect = new Rectangle(0, 0, btn.Width - 1, btn.Height - 1);
+                Color fill = primary
+                    ? (hover ? AccentEmeraldHover : AccentEmerald)
+                    : (hover ? Color.FromArgb(30, 39, 54) : BgCard);
+                Color border = primary ? fill : BorderCol;
+                using (GraphicsPath gp = RoundedRect(rect, 8))
+                using (SolidBrush br = new SolidBrush(fill))
+                using (Pen pn = new Pen(border, 1f))
+                {
+                    e.Graphics.FillPath(br, gp);
+                    e.Graphics.DrawPath(pn, gp);
+                }
+                TextRenderer.DrawText(e.Graphics, btn.Text, btn.Font, rect,
+                    primary ? Color.FromArgb(6, 20, 14) : TextPrimary,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            };
+            return btn;
+        }
+
         private void BuildUi()
         {
-            // Header
             Panel header = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 68,
-                BackColor = Color.FromArgb(12, 16, 25),
-                Padding = new Padding(16, 10, 16, 10)
+                Height = 72,
+                BackColor = BgHeader,
+                Padding = new Padding(20, 12, 20, 12)
             };
             header.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(Color.FromArgb(227, 162, 58), 2))
+                using (Pen p = new Pen(BorderCol, 1))
                 {
                     e.Graphics.DrawLine(p, 0, header.Height - 1, header.Width, header.Height - 1);
                 }
@@ -71,38 +140,37 @@ namespace Atratus.Launcher
 
             Label lblTitle = new Label
             {
-                Text = string.Format("[{0}]  {1}", item.Id, item.Name),
-                Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(0, 255, 163),
-                Location = new Point(16, 10),
-                Size = new Size(590, 24),
+                Text = item.Name,
+                Font = new Font("Segoe UI", 12f, FontStyle.Bold),
+                ForeColor = TextPrimary,
+                Location = new Point(20, 13),
+                Size = new Size(585, 24),
                 AutoSize = false,
                 AutoEllipsis = true
             };
             Label lblDesc = new Label
             {
                 Text = item.Description,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
-                ForeColor = Color.FromArgb(145, 160, 182),
-                Location = new Point(16, 36),
-                Size = new Size(590, 22),
+                Font = new Font("Segoe UI", 8.75f, FontStyle.Regular),
+                ForeColor = TextSecondary,
+                Location = new Point(20, 40),
+                Size = new Size(585, 22),
                 AutoSize = false,
                 AutoEllipsis = true
             };
             header.Controls.Add(lblTitle);
             header.Controls.Add(lblDesc);
 
-            // Footer (preview + buttons)
             Panel footer = new Panel
             {
                 Dock = DockStyle.Bottom,
-                Height = 116,
-                BackColor = Color.FromArgb(12, 16, 25),
-                Padding = new Padding(16, 10, 16, 12)
+                Height = 122,
+                BackColor = BgHeader,
+                Padding = new Padding(20, 10, 20, 12)
             };
             footer.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(Color.FromArgb(28, 38, 56), 1))
+                using (Pen p = new Pen(BorderCol, 1))
                 {
                     e.Graphics.DrawLine(p, 0, 0, footer.Width, 0);
                 }
@@ -110,51 +178,31 @@ namespace Atratus.Launcher
 
             Label lblPrev = new Label
             {
-                Text = Loc.CurrentLanguage == AppLanguage.RU ? "ПРЕДПРОСМОТР КОМАНДЫ:" : "COMMAND PREVIEW:",
+                Text = Loc.CurrentLanguage == AppLanguage.RU ? "ПРЕДПРОСМОТР КОМАНДЫ" : "COMMAND PREVIEW",
                 Font = new Font("Segoe UI", 7.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(0, 212, 255),
-                Location = new Point(16, 8),
+                ForeColor = TextSecondary,
+                Location = new Point(20, 10),
                 AutoSize = true
             };
 
             txtPreview = new TextBox
             {
-                Location = new Point(16, 26),
-                Size = new Size(592, 34),
+                Location = new Point(20, 28),
+                Size = new Size(584, 34),
                 ReadOnly = true,
                 Multiline = true,
-                BackColor = Color.FromArgb(16, 22, 33),
-                ForeColor = Color.FromArgb(215, 228, 242),
-                Font = new Font("Consolas", 8.5f, FontStyle.Regular),
+                BackColor = BgInput,
+                ForeColor = Color.FromArgb(203, 213, 225),
+                Font = new Font("Consolas", 8.75f, FontStyle.Regular),
                 BorderStyle = BorderStyle.FixedSingle
             };
 
-            btnCancel = new Button
-            {
-                Text = Loc.CurrentLanguage == AppLanguage.RU ? "Отмена" : "Cancel",
-                Size = new Size(120, 36),
-                Location = new Point(348, 68),
-                BackColor = Color.FromArgb(22, 29, 42),
-                ForeColor = Color.FromArgb(185, 198, 218),
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                Cursor = Cursors.Hand,
-                DialogResult = DialogResult.Cancel
-            };
-            btnCancel.FlatAppearance.BorderColor = Color.FromArgb(42, 56, 80);
+            btnCancel = MakePillButton(Loc.CurrentLanguage == AppLanguage.RU ? "Отмена" : "Cancel", 112, 36, false);
+            btnCancel.Location = new Point(360, 72);
+            btnCancel.DialogResult = DialogResult.Cancel;
 
-            btnLaunch = new Button
-            {
-                Text = Loc.CurrentLanguage == AppLanguage.RU ? "Запустить" : "Launch",
-                Size = new Size(130, 36),
-                Location = new Point(478, 68),
-                BackColor = Color.FromArgb(14, 82, 52),
-                ForeColor = Color.FromArgb(0, 255, 163),
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                Cursor = Cursors.Hand
-            };
-            btnLaunch.FlatAppearance.BorderColor = Color.FromArgb(0, 255, 163);
+            btnLaunch = MakePillButton(Loc.CurrentLanguage == AppLanguage.RU ? "Запустить" : "Launch", 124, 36, true);
+            btnLaunch.Location = new Point(480, 72);
             btnLaunch.Click += delegate
             {
                 ResultSpec = CommandOptionsRegistry.BuildLaunch(item, values);
@@ -167,15 +215,14 @@ namespace Atratus.Launcher
             footer.Controls.Add(btnCancel);
             footer.Controls.Add(btnLaunch);
 
-            // Scrollable options container
             fieldsPanel = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 FlowDirection = FlowDirection.TopDown,
                 WrapContents = false,
                 AutoScroll = true,
-                BackColor = Color.FromArgb(8, 11, 17),
-                Padding = new Padding(16, 12, 16, 12)
+                BackColor = BgCanvas,
+                Padding = new Padding(20, 14, 20, 14)
             };
 
             foreach (CommandOption opt in options)
@@ -196,20 +243,25 @@ namespace Atratus.Launcher
         private Panel CreateOptionRow(CommandOption opt)
         {
             bool hasHint = !string.IsNullOrEmpty(opt.Hint);
-            int rowHeight = opt.Kind == OptionKind.Bool ? 42 : (hasHint ? 78 : 62);
+            int rowHeight = opt.Kind == OptionKind.Bool ? 46 : (hasHint ? 82 : 66);
 
             Panel row = new Panel
             {
-                Size = new Size(582, rowHeight),
-                Margin = new Padding(0, 0, 0, 8),
-                BackColor = Color.FromArgb(14, 18, 28),
-                Padding = new Padding(12, 8, 12, 8)
+                Size = new Size(578, rowHeight),
+                Margin = new Padding(0, 0, 0, 10),
+                BackColor = BgCanvas,
+                Padding = new Padding(14, 10, 14, 10)
             };
             row.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(Color.FromArgb(26, 36, 54), 1))
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle rect = new Rectangle(0, 0, row.Width - 1, row.Height - 1);
+                using (GraphicsPath gp = RoundedRect(rect, 10))
+                using (SolidBrush br = new SolidBrush(BgCard))
+                using (Pen p = new Pen(BorderCol, 1))
                 {
-                    e.Graphics.DrawRectangle(p, 0, 0, row.Width - 1, row.Height - 1);
+                    e.Graphics.FillPath(br, gp);
+                    e.Graphics.DrawPath(p, gp);
                 }
             };
 
@@ -221,10 +273,11 @@ namespace Atratus.Launcher
                 {
                     Text = opt.Label,
                     Checked = (opt.DefaultValue ?? "").Equals("true", StringComparison.OrdinalIgnoreCase),
-                    ForeColor = Color.FromArgb(230, 240, 250),
-                    Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                    Location = new Point(12, 10),
-                    Size = new Size(554, 24),
+                    BackColor = BgCard,
+                    ForeColor = TextPrimary,
+                    Font = new Font("Segoe UI", 9.5f, FontStyle.Regular),
+                    Location = new Point(14, 11),
+                    Size = new Size(548, 24),
                     AutoSize = false,
                     Cursor = Cursors.Hand
                 };
@@ -241,10 +294,11 @@ namespace Atratus.Launcher
             Label lbl = new Label
             {
                 Text = opt.Label,
+                BackColor = BgCard,
                 Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(215, 226, 240),
-                Location = new Point(12, 7),
-                Size = new Size(554, 18),
+                ForeColor = TextPrimary,
+                Location = new Point(14, 9),
+                Size = new Size(548, 18),
                 AutoSize = false
             };
             row.Controls.Add(lbl);
@@ -254,10 +308,10 @@ namespace Atratus.Launcher
                 ComboBox cmb = new ComboBox
                 {
                     DropDownStyle = ComboBoxStyle.DropDownList,
-                    Location = new Point(12, 27),
-                    Size = new Size(556, 26),
-                    BackColor = Color.FromArgb(20, 27, 40),
-                    ForeColor = Color.FromArgb(240, 246, 252),
+                    Location = new Point(14, 30),
+                    Size = new Size(548, 26),
+                    BackColor = BgInput,
+                    ForeColor = TextPrimary,
                     FlatStyle = FlatStyle.Flat,
                     Font = new Font("Segoe UI", 9.25f, FontStyle.Regular)
                 };
@@ -283,10 +337,10 @@ namespace Atratus.Launcher
                 ComboBox cmb = new ComboBox
                 {
                     DropDownStyle = ComboBoxStyle.DropDown,
-                    Location = new Point(12, 27),
-                    Size = new Size(462, 26),
-                    BackColor = Color.FromArgb(20, 27, 40),
-                    ForeColor = Color.FromArgb(240, 246, 252),
+                    Location = new Point(14, 30),
+                    Size = new Size(454, 26),
+                    BackColor = BgInput,
+                    ForeColor = TextPrimary,
                     FlatStyle = FlatStyle.Flat,
                     Font = new Font("Consolas", 9.25f, FontStyle.Regular),
                     Text = opt.DefaultValue ?? ""
@@ -305,15 +359,15 @@ namespace Atratus.Launcher
                 Button btnRefresh = new Button
                 {
                     Text = Loc.CurrentLanguage == AppLanguage.RU ? "Список" : "Fetch",
-                    Location = new Point(480, 26),
+                    Location = new Point(474, 29),
                     Size = new Size(88, 26),
-                    BackColor = Color.FromArgb(20, 32, 48),
-                    ForeColor = Color.FromArgb(0, 212, 255),
+                    BackColor = Color.FromArgb(30, 39, 54),
+                    ForeColor = TextPrimary,
                     FlatStyle = FlatStyle.Flat,
                     Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
                     Cursor = Cursors.Hand
                 };
-                btnRefresh.FlatAppearance.BorderColor = Color.FromArgb(38, 62, 92);
+                btnRefresh.FlatAppearance.BorderColor = BorderCol;
                 btnRefresh.Click += delegate
                 {
                     lastFetchedProvider[captured.Key] = "";
@@ -328,10 +382,10 @@ namespace Atratus.Launcher
             {
                 TextBox tb = new TextBox
                 {
-                    Location = new Point(12, 27),
-                    Size = new Size(556, 24),
-                    BackColor = Color.FromArgb(20, 27, 40),
-                    ForeColor = Color.FromArgb(240, 246, 252),
+                    Location = new Point(14, 30),
+                    Size = new Size(548, 24),
+                    BackColor = BgInput,
+                    ForeColor = TextPrimary,
                     BorderStyle = BorderStyle.FixedSingle,
                     Font = new Font("Consolas", 9.25f, FontStyle.Regular),
                     Text = opt.DefaultValue ?? ""
@@ -350,10 +404,11 @@ namespace Atratus.Launcher
                 Label lblHint = new Label
                 {
                     Text = opt.Hint,
-                    Font = new Font("Segoe UI", 7.75f, FontStyle.Regular),
-                    ForeColor = Color.FromArgb(120, 136, 158),
-                    Location = new Point(12, 55),
-                    Size = new Size(556, 16),
+                    BackColor = BgCard,
+                    Font = new Font("Segoe UI", 8f, FontStyle.Regular),
+                    ForeColor = TextSecondary,
+                    Location = new Point(14, 58),
+                    Size = new Size(548, 16),
                     AutoSize = false,
                     AutoEllipsis = true
                 };

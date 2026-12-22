@@ -5,6 +5,30 @@
 <h1 class="fade">Portfolio</h1>
 <p class="lead fade">Live command center over open positions (synced with Risk &amp; broker fills): MTM equity, risk contribution, live signal conflicts, rebalancing targets, correlation, and realized performance.</p>
 
+<details class="quick-guide fade">
+  <summary>? How to use Portfolio</summary>
+  <div class="quick-guide-body">
+    <ul>
+      <li><b>Risk-based sizing:</b> Enter Entry, Stop, and Risk % in the form below and click <b>Calc Size</b> to calculate position size from your capital automatically.</li>
+      <li><b>1-click import:</b> Click <b>+ Portfolio</b> on Radar, Today, or any Asset card to prefill Ticker, Direction, Entry, and Stop here.</li>
+      <li><b>Display currency:</b> Switch between USD ($), RUB (₽), and EUR (€) for convenient reading; saved backend records always stay in USD.</li>
+    </ul>
+  </div>
+</details>
+
+<div class="pf-toolbar fade">
+  <label class="dim mono" style="font-size:12px;">Display currency:
+    <select id="pf-ccy" class="fbtn">
+      <option value="USD">USD ($)</option>
+      <option value="RUB">RUB (₽)</option>
+      <option value="EUR">EUR (€)</option>
+    </select>
+  </label>
+  <label class="dim mono" id="pf-rate-wrap" style="font-size:12px;" hidden>Rate:
+    <input type="number" id="pf-rate" class="search mono" min="0.01" step="0.01" style="width:80px;">
+  </label>
+</div>
+
 {% set vm = var_metrics or {} %}
 <div class="statgrid">
   <div class="stat fade">
@@ -84,6 +108,7 @@
 
 <section class="panel fade">
   <div class="panel-head"><h2>Holdings</h2></div>
+  <p class="pf-prefill-note" id="pf-prefill-note" hidden></p>
   <form id="pf-open-form" class="open-position-form">
     <input type="text" list="pf-asset-list" name="asset" placeholder="asset" required class="search mono" style="width:90px">
     <datalist id="pf-asset-list">
@@ -93,7 +118,9 @@
     <input type="number" name="size_usd" placeholder="size USD" required min="0.01" step="0.01" class="search mono" style="width:100px">
     <input type="number" name="entry_price" placeholder="entry (auto)" min="0" step="0.000001" class="search mono" style="width:115px">
     <input type="number" name="stop_price" placeholder="stop (opt)" min="0" step="0.000001" class="search mono" style="width:105px">
-    <button type="submit" class="fbtn">Add / update</button>
+    <input type="number" id="pf-risk-pct" placeholder="Risk %" min="0.1" max="10" step="0.1" value="1" class="search mono" style="width:74px" title="Risk % per trade for automatic sizing">
+    <button type="button" class="fbtn" id="pf-calc-btn">Calc Size</button>
+    <button type="submit" class="fbtn btn-mini-primary">Add / update</button>
   </form>
   <p class="empty" id="pf-open-error" hidden></p>
   <div style="overflow-x:auto;">
@@ -335,6 +362,110 @@ gtPoll('/api/portfolio', 30000, function (d) {
     heatEl.innerHTML = (d.portfolio_heat * 100).toFixed(2) + '<small>%</small> <small class="dim">/ ' + ((d.max_portfolio_heat || 0.06) * 100).toFixed(1) + '%</small>';
   }
 });
+
+// URL prefill (?asset=&dir=&entry=&stop=) + Risk-% size calculator + display currency selector
+(function () {
+  const form = document.getElementById('pf-open-form');
+  const capInput = document.getElementById('pf-cap-input');
+  const riskInput = document.getElementById('pf-risk-pct');
+  const calcBtn = document.getElementById('pf-calc-btn');
+  const noteEl = document.getElementById('pf-prefill-note');
+  const baseCap = capInput ? parseFloat(capInput.value) || {{ (effective_capital if effective_capital is defined else (capital or 0)) | float }} : 10000;
+
+  function calcSize() {
+    if (!form || !riskInput) return;
+    const entry = parseFloat(form.entry_price.value);
+    const stop = parseFloat(form.stop_price.value);
+    const riskPct = parseFloat(riskInput.value) || 1;
+    const cap = baseCap > 0 ? baseCap : 10000;
+    if (!entry || !stop || entry === stop) {
+      if (window.atratusToast) window.atratusToast('Enter Entry and Stop prices to calculate size');
+      return;
+    }
+    const stopFrac = Math.abs(entry - stop) / entry;
+    const sizeUsd = Math.max(1, Math.round((cap * (riskPct / 100)) / stopFrac));
+    form.size_usd.value = sizeUsd;
+    if (window.atratusToast) window.atratusToast('Sized for ' + riskPct + '% risk: $' + sizeUsd.toLocaleString('en-US'));
+  }
+  if (calcBtn) calcBtn.addEventListener('click', calcSize);
+
+  // URL prefill
+  if (form) {
+    const params = new URLSearchParams(window.location.search);
+    const pAsset = params.get('asset');
+    if (pAsset) {
+      form.asset.value = pAsset.toUpperCase();
+      const pDir = (params.get('dir') || '').toUpperCase();
+      if (pDir === 'BUY' || pDir === 'SELL') form.direction.value = pDir;
+      if (params.get('entry')) form.entry_price.value = params.get('entry');
+      if (params.get('stop')) form.stop_price.value = params.get('stop');
+      if (params.get('entry') && params.get('stop')) calcSize();
+      if (noteEl) {
+        noteEl.textContent = 'Prefilled ' + pAsset.toUpperCase() + ' (' + form.direction.value + ') — verify size and click "Add / update".';
+        noteEl.hidden = false;
+      }
+      form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+
+  // Display currency formatting (keeps backend values strictly in USD)
+  const ccySel = document.getElementById('pf-ccy');
+  const rateWrap = document.getElementById('pf-rate-wrap');
+  const rateInp = document.getElementById('pf-rate');
+  const defaults = { USD: { sym: '$', rate: 1 }, RUB: { sym: '₽', rate: 95 }, EUR: { sym: '€', rate: 0.92 } };
+  if (ccySel && rateInp) {
+    const saveKey = 'atratus_pf_ccy';
+    const rateKey = 'atratus_pf_rate';
+    let ccy = 'USD';
+    try { ccy = localStorage.getItem(saveKey) || 'USD'; } catch (e) {}
+    if (!defaults[ccy]) ccy = 'USD';
+    ccySel.value = ccy;
+    function getRate(c) {
+      if (c === 'USD') return 1;
+      try {
+        const s = parseFloat(localStorage.getItem(rateKey + '_' + c));
+        if (s > 0) return s;
+      } catch (e) {}
+      return defaults[c].rate;
+    }
+    function applyCcy() {
+      const c = ccySel.value;
+      const sym = defaults[c].sym;
+      const rate = getRate(c);
+      rateWrap.hidden = c === 'USD';
+      if (c !== 'USD') rateInp.value = rate;
+      const capEl = document.getElementById('pf-cap-val');
+      if (capEl) {
+        if (!capEl.dataset.usd) {
+          const m = capEl.textContent.replace(/[^0-9.-]/g, '');
+          if (m) capEl.dataset.usd = m;
+        }
+        const usd = parseFloat(capEl.dataset.usd || '0');
+        capEl.textContent = sym + Math.round(usd * rate).toLocaleString('en-US');
+      }
+      document.querySelectorAll('.pf-size-val').forEach(function (el) {
+        if (!el.dataset.usd) {
+          const m = el.textContent.replace(/[^0-9.-]/g, '');
+          if (m) el.dataset.usd = m;
+        }
+        const usd = parseFloat(el.dataset.usd || '0');
+        el.textContent = sym + Math.round(usd * rate).toLocaleString('en-US');
+      });
+    }
+    ccySel.addEventListener('change', function () {
+      try { localStorage.setItem(saveKey, ccySel.value); } catch (e) {}
+      applyCcy();
+    });
+    rateInp.addEventListener('input', function () {
+      const r = parseFloat(rateInp.value);
+      if (r > 0) {
+        try { localStorage.setItem(rateKey + '_' + ccySel.value, String(r)); } catch (e) {}
+        applyCcy();
+      }
+    });
+    applyCcy();
+  }
+})();
 </script>
 
 {% endblock %}

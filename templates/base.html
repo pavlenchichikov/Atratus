@@ -3,12 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>(function(){try{var t=localStorage.getItem("atratus_theme")||"dark";var m=document.querySelector('meta[name="color-scheme"]');var metaVal=(t==="light"||t==="dark")?t:"light dark";if(m)m.content=metaVal;var sysLight=window.matchMedia&&window.matchMedia("(prefers-color-scheme: light)").matches;document.documentElement.dataset.theme=(t==="light"||(t==="system"&&sysLight))?"light":"dark";var mode=localStorage.getItem("atratus_mode")||"simple";if(mode==="simple")document.documentElement.classList.add("ui-simple");var fx=localStorage.getItem("atratus_fx")||"clean";if(fx!=="fx")document.documentElement.classList.add("ui-clean");}catch(e){}})();</script>
   <title>{% block title %}Atratus{% endblock %}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Martian+Mono:wght@400;600;700&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <noscript><link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Martian+Mono:wght@400;600;700&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="/static/style.css?v=20261129">
+  <link rel="stylesheet" href="/static/style.css?v=20261222">
   <script>(function(){try{var l=localStorage.getItem("atratus_lang");if(l!=="ru"&&l!=="en"){var m=document.cookie.match(/atratus_lang=(ru|en)/);l=m?m[1]:"en";}document.documentElement.lang=l;}catch(e){}})();</script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
@@ -17,8 +19,8 @@
     <div class="boot-line" data-d="0">booting trading floor<b>...</b></div>
     <div class="boot-line" data-d="1">link MOEX feed <b>OK</b></div>
     <div class="boot-line" data-d="2">link YAHOO feed <b>OK</b></div>
-    <div class="boot-line" data-d="3">ensemble CB+LSTM+TF+TCN <b>READY</b></div>
-    <div class="boot-line" data-d="4">208 assets <b>LIVE</b></div>
+    <div class="boot-line" data-d="3">engine Sessions + Universal RL <b>READY</b></div>
+    <div class="boot-line" data-d="4">840+ assets <b>LIVE</b></div>
     <div class="boot-bar"><i></i></div>
   </div>
   <div class="fx fx-scan" aria-hidden="true"></div>
@@ -29,30 +31,26 @@
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="/"><span class="brand-mark">A</span><span class="brand-word">TRATUS</span><span class="brand-dot"></span></a>
+      <button type="button" class="nav-burger" popovertarget="mobile-nav-pop" aria-label="Menu" aria-controls="mobile-nav-pop">☰</button>
       <nav aria-label="Primary">
+        <a href="/" {% if request.url.path == '/' %}class="active" aria-current="page"{% endif %}>Radar</a>
         <a href="/today" {% if request.url.path == '/today' %}class="active" aria-current="page"{% endif %}>Today</a>
-        <a href="/live" {% if request.url.path == '/live' %}class="active" aria-current="page"{% endif %} style="color:var(--buy,#4caf50); font-weight:600;">Live</a>
+        <a href="/live" class="nav-live{% if request.url.path == '/live' %} active{% endif %}" {% if request.url.path == '/live' %}aria-current="page"{% endif %}>Live</a>
+        <a href="/ta" {% if request.url.path == '/ta' %}class="active" aria-current="page"{% endif %}>TA</a>
+        <a href="/portfolio" {% if request.url.path == '/portfolio' %}class="active" aria-current="page"{% endif %}>Portfolio</a>
+        <a href="/performance" {% if request.url.path == '/performance' %}class="active" aria-current="page"{% endif %}>Performance</a>
 
-        <details class="nav-more">
-          <summary {% if request.url.path in ['/', '/sessions', '/ta'] %}class="active"{% endif %}>Signals</summary>
+        <details class="nav-more" data-pro-only>
+          <summary {% if request.url.path in ['/sessions', '/intraday', '/rl'] %}class="active"{% endif %}>Execution</summary>
           <div class="nav-menu">
             <a href="/sessions" {% if request.url.path == '/sessions' %}class="active" aria-current="page"{% endif %}>Sessions & Confluence</a>
-            <a href="/" {% if request.url.path == '/' %}class="active" aria-current="page"{% endif %}>Radar (All Assets)</a>
-            <a href="/ta" {% if request.url.path == '/ta' %}class="active" aria-current="page"{% endif %}>TA Scanner</a>
-          </div>
-        </details>
-
-        <details class="nav-more">
-          <summary {% if request.url.path in ['/live', '/intraday', '/rl'] %}class="active"{% endif %}>Execution</summary>
-          <div class="nav-menu">
-            <a href="/live" {% if request.url.path == '/live' %}class="active" aria-current="page"{% endif %}>Live Monitor (1m/1s)</a>
             <a href="/intraday" {% if request.url.path == '/intraday' %}class="active" aria-current="page"{% endif %}>Intraday Signals (1H)</a>
             <a href="/rl" {% if request.url.path == '/rl' %}class="active" aria-current="page"{% endif %}>Universal RL</a>
           </div>
         </details>
 
-        <details class="nav-more">
-          <summary {% if request.url.path in ['/strength', '/hybrid', '/market', '/sectors', '/correlations'] %}class="active"{% endif %}>Alpha & Markets</summary>
+        <details class="nav-more" data-pro-only>
+          <summary {% if request.url.path in ['/strength', '/hybrid', '/market', '/sectors', '/correlations'] %}class="active"{% endif %}>Market</summary>
           <div class="nav-menu">
             <a href="/strength" {% if request.url.path == '/strength' %}class="active" aria-current="page"{% endif %}>Relative Strength</a>
             <a href="/hybrid" {% if request.url.path == '/hybrid' %}class="active" aria-current="page"{% endif %}>Hybrid Rank</a>
@@ -62,19 +60,11 @@
           </div>
         </details>
 
-        <details class="nav-more">
-          <summary {% if request.url.path in ['/portfolio', '/risk', '/levels', '/performance'] %}class="active"{% endif %}>Portfolio</summary>
+        <details class="nav-more" data-pro-only>
+          <summary {% if request.url.path in ['/risk', '/levels', '/models', '/news', '/guru', '/whatif', '/analyst'] %}class="active"{% endif %}>Analytics</summary>
           <div class="nav-menu">
-            <a href="/portfolio" {% if request.url.path == '/portfolio' %}class="active" aria-current="page"{% endif %}>Portfolio</a>
             <a href="/risk" {% if request.url.path == '/risk' %}class="active" aria-current="page"{% endif %}>Risk Management</a>
             <a href="/levels" {% if request.url.path == '/levels' %}class="active" aria-current="page"{% endif %}>Price Levels</a>
-            <a href="/performance" {% if request.url.path == '/performance' %}class="active" aria-current="page"{% endif %}>Track Record / Accuracy</a>
-          </div>
-        </details>
-
-        <details class="nav-more">
-          <summary {% if request.url.path in ['/models', '/news', '/guru', '/whatif', '/analyst'] %}class="active"{% endif %}>Research</summary>
-          <div class="nav-menu">
             <a href="/models" {% if request.url.path == '/models' %}class="active" aria-current="page"{% endif %}>Models & Drift</a>
             <a href="/news" {% if request.url.path == '/news' %}class="active" aria-current="page"{% endif %}>News & Sentiment</a>
             <a href="/guru" {% if request.url.path == '/guru' %}class="active" aria-current="page"{% endif %}>Guru Analysis</a>
@@ -84,12 +74,48 @@
         </details>
       </nav>
       <div class="topbar-right">
-        <span class="leds" id="leds" aria-hidden="true">
+        <button type="button" id="search-trigger" class="tb-search" aria-label="Search assets or pages">
+          <span class="tb-search-icon" aria-hidden="true">⌕</span>
+          <span class="tb-search-label">Search asset...</span>
+          <kbd>Ctrl+K</kbd>
+        </button>
+        <button type="button" id="mode-toggle" class="mode-toggle" title="Switch between Simple and Pro views" aria-pressed="false">
+          <span class="mode-opt" data-mode-opt="simple">Simple</span>
+          <span class="mode-opt" data-mode-opt="pro">Pro</span>
+        </button>
+        <span class="leds" id="leds" aria-hidden="true" data-pro-only>
           <span class="led" data-led="data"><i></i>DATA</span>
           <span class="led" data-led="models"><i></i>MODELS</span>
           <a href="/live" class="led on" data-led="live" style="text-decoration:none; cursor:pointer;" title="Open Live 1m/1s Monitor"><i></i>LIVE</a>
         </span>
-        <span class="live"><span class="live-dot"></span>{% block topright %}terminal{% endblock %}</span>
+        <span class="live" data-pro-only><span class="live-dot"></span>{% block topright %}terminal{% endblock %}</span>
+        <button type="button" class="tb-icon-btn" popovertarget="view-settings-pop" aria-label="Display settings" title="Display settings">⚙</button>
+        <div id="view-settings-pop" popover="auto" class="view-pop">
+          <div class="view-pop-title">Display settings</div>
+          <div class="view-pop-row">
+            <span>Theme</span>
+            <div class="seg-group" role="group" aria-label="Color theme">
+              <button type="button" data-set-theme="dark">Dark</button>
+              <button type="button" data-set-theme="light">Light</button>
+              <button type="button" data-set-theme="system">System</button>
+            </div>
+          </div>
+          <div class="view-pop-row">
+            <span>Visual style</span>
+            <div class="seg-group" role="group" aria-label="Visual style">
+              <button type="button" data-set-fx="clean">Clean</button>
+              <button type="button" data-set-fx="fx">Terminal FX</button>
+            </div>
+          </div>
+          <div class="view-pop-row">
+            <span>Interface</span>
+            <div class="seg-group" role="group" aria-label="Interface complexity">
+              <button type="button" data-set-mode="simple">Simple</button>
+              <button type="button" data-set-mode="pro">Pro</button>
+            </div>
+          </div>
+          <div class="view-pop-meta" id="tz-info">Local time</div>
+        </div>
         <button id="lang-btn" class="lang-switch-btn" title="Toggle Language / Сменить язык (EN / RU)" type="button" aria-label="Switch language">
           <span class="lang-opt" data-lang-opt="en">EN</span>
           <span class="lang-sep" aria-hidden="true">/</span>
@@ -98,6 +124,28 @@
       </div>
     </div>
   </header>
+  <nav id="mobile-nav-pop" popover="auto" class="mobile-nav-pop" aria-label="Mobile menu">
+    <a href="/">Radar</a>
+    <a href="/today">Today</a>
+    <a href="/live">Live</a>
+    <a href="/ta">TA Scanner</a>
+    <a href="/portfolio">Portfolio</a>
+    <a href="/performance">Performance</a>
+    <hr>
+    <a href="/sessions">Sessions & Confluence</a>
+    <a href="/intraday">Intraday Signals (1H)</a>
+    <a href="/rl">Universal RL</a>
+    <a href="/market">Market Overview</a>
+    <a href="/sectors">Sectors</a>
+    <a href="/correlations">Correlations</a>
+    <a href="/risk">Risk Management</a>
+    <a href="/levels">Price Levels</a>
+    <a href="/models">Models & Drift</a>
+    <a href="/news">News & Sentiment</a>
+    <a href="/guru">Guru Analysis</a>
+    <a href="/whatif">What-If Simulator</a>
+    <a href="/analyst">Analyst Dossier</a>
+  </nav>
   <div class="ticker" id="ticker" aria-hidden="true"><div class="ticker-track" id="ticker-track"></div></div>
   <main>
     {% block content %}{% endblock %}
@@ -113,8 +161,10 @@
       <div class="palette-hint mono">enter to open<span>esc to close</span></div>
     </div>
   </div>
-  <script defer src="/static/js/fx.js?v=20261206"></script>
-  <script defer src="/static/js/i18n.js?v=20261206"></script>
+  <div id="ux-toast" class="ux-toast" role="status" aria-live="polite" hidden></div>
+  <script defer src="/static/js/fx.js?v=20261222"></script>
+  <script defer src="/static/js/ui_ux.js?v=20261222"></script>
+  <script defer src="/static/js/i18n.js?v=20261222"></script>
   <script>document.addEventListener("click", function (e) {
     document.querySelectorAll(".nav-more[open]").forEach(function (d) { if (!d.contains(e.target)) d.open = false; });
   });

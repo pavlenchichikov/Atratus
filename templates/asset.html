@@ -5,12 +5,13 @@
 
 <div class="asset-head fade">
   <div>
-    <h1>{{ asset }}</h1>
+    {% set _albl = asset_label(asset) %}
+    <h1><button type="button" class="star-btn" data-asset="{{ asset }}" aria-pressed="false" aria-label="Toggle watchlist for {{ asset }}" style="font-size:20px; margin-right:6px;">☆</button>{{ asset }}{% if _albl %} <span class="dim" style="font-size:0.58em; font-weight:400;">{{ _albl }}</span>{% endif %}</h1>
     <span class="asset-meta mono">{{ ticker }}{% if group %} | {{ group }}{% endif %}</span>
     <span class="chip-cat chip-cat-{{ cat }}">{{ cat }}</span>
     <p><button class="fbtn" id="asset-scan-btn" title="Downloads fresh bars for this asset only and makes its forecast; the other assets wait for the full data update">Update data + forecast</button>
-      <span id="asset-scan-msg" class="mono"></span></p>
-    <p><button class="fbtn" id="intraday-refresh-btn" title="Downloads fresh hourly bars for this asset only and recomputes its intraday levels">Update hourly + intraday levels</button>
+      <span id="asset-scan-msg" class="mono"></span>
+      <button class="fbtn" id="intraday-refresh-btn" title="Downloads fresh hourly bars for this asset only and recomputes its intraday levels">Update hourly + intraday levels</button>
       <span id="intraday-refresh-msg" class="mono"></span></p>
   </div>
   {% if current %}
@@ -23,6 +24,107 @@
   </div>
   {% endif %}
 </div>
+
+{# Actionable Decision Card right above the fold #}
+{% set _d_entry_lo = ticket.entry_low if ticket and ticket.entry_low is defined else (levels.entry_low if levels and levels.entry_low is defined else none) %}
+{% set _d_entry_hi = ticket.entry_high if ticket and ticket.entry_high is defined else (levels.entry_high if levels and levels.entry_high is defined else none) %}
+{% set _d_stop = ticket.stop if ticket and ticket.stop is defined else (levels.stop if levels and levels.stop is defined else none) %}
+{% set _d_target = ticket.target if ticket and ticket.target is defined else (levels.target if levels and levels.target is defined else none) %}
+{% set _d_mid = ((_d_entry_lo + _d_entry_hi) / 2.0) if (_d_entry_lo is not none and _d_entry_hi is not none) else (close if close else none) %}
+{% set _d_verdict = ticket.headline if ticket else (current.action_badge or current.signal if current else 'WAIT') %}
+{% set _d_is_short = ('SHORT' in _d_verdict) or (_d_verdict == 'SELL') %}
+{% set _d_is_long = ('LONG' in _d_verdict) or (_d_verdict == 'BUY') or (_d_verdict == 'HOLD') %}
+{% set _d_dir = 'SELL' if _d_is_short else 'BUY' %}
+<section class="decision-hero fade">
+  <div class="dh-main">
+    <div class="dh-top">
+      <span class="dh-verdict {{ 'v-long' if _d_is_long else 'v-short' if _d_is_short else ('v-exit' if 'EXIT' in _d_verdict else '') }}">{{ _d_verdict }}</span>
+      {% if current and current.probability is not none %}
+      <span class="mono dim">p = {{ "%.2f"|format(current.probability) }}</span>
+      <button type="button" class="tip-btn" popovertarget="tip-prob" popovertargetaction="show" aria-label="About probability p">?</button>
+      <div id="tip-prob" popover="hint" class="tip-pop">Ensemble probability that the next session closes higher. Above the BUY threshold triggers BUY; below SELL triggers SELL.</div>
+      {% endif %}
+      {% if ticket and ticket.rr is defined and ticket.rr %}
+      <span class="chip mono">R:R {{ "%.1f"|format(ticket.rr) }}</span>
+      {% endif %}
+    </div>
+    <p class="dh-summary">{% if ticket and ticket.reason %}{{ ticket.reason }}{% elif current %}Signal for session {{ current.for_date or '?' }} (from {{ current.date }} close).{% else %}No active signal yet for this asset.{% endif %}</p>
+    <div class="dh-levels">
+      <div class="dh-lv-box">
+        <small>Entry zone</small>
+        <b>{% if _d_entry_lo is not none and _d_entry_hi is not none %}{{ "%.4g"|format(_d_entry_lo) }}–{{ "%.4g"|format(_d_entry_hi) }}{% else %}-{% endif %}</b>
+        <span>{% if _d_mid %}mid {{ "%.4g"|format(_d_mid) }}{% else %}awaiting levels{% endif %}</span>
+      </div>
+      <div class="dh-lv-box">
+        <small>Stop-loss</small>
+        <b class="t-sell">{% if _d_stop is not none %}{{ "%.4g"|format(_d_stop) }}{% else %}-{% endif %}</b>
+        <span>{% if _d_stop is not none and _d_mid and _d_mid > 0 %}{{ "%.1f"|format(((_d_stop - _d_mid) / _d_mid) * 100) }}% from entry{% else %}risk limit{% endif %}</span>
+      </div>
+      <div class="dh-lv-box">
+        <small>Target</small>
+        <b class="t-buy">{% if _d_target is not none %}{{ "%.4g"|format(_d_target) }}{% else %}-{% endif %}</b>
+        <span>{% if _d_target is not none and _d_mid and _d_mid > 0 %}{{ "%+.1f"|format(((_d_target - _d_mid) / _d_mid) * 100) }}% potential{% else %}measured target{% endif %}</span>
+      </div>
+      <div class="dh-lv-box">
+        <small>R:R ratio</small>
+        <b>{% if _d_stop is not none and _d_target is not none and _d_mid and (_d_mid - _d_stop) != 0 %}{{ "%.1f"|format(((_d_target - _d_mid)|abs) / ((_d_mid - _d_stop)|abs)) }}R{% else %}-{% endif %}</b>
+        <span>reward / risk</span>
+      </div>
+    </div>
+    <div class="dh-actions">
+      {% if _d_entry_lo is not none and _d_entry_hi is not none %}
+      <button type="button" class="btn-mini" data-copy-levels="{{ asset }} {{ _d_verdict }} | Entry {{ '%.4g'|format(_d_entry_lo) }}-{{ '%.4g'|format(_d_entry_hi) }}{% if _d_stop is not none %} | SL {{ '%.4g'|format(_d_stop) }}{% endif %}{% if _d_target is not none %} | TP {{ '%.4g'|format(_d_target) }}{% endif %}">Copy levels</button>
+      {% endif %}
+      <a class="btn-mini btn-mini-primary" id="dh-add-pf" href="/portfolio?asset={{ asset }}&dir={{ _d_dir }}{% if _d_mid %}&entry={{ '%.6g'|format(_d_mid) }}{% endif %}{% if _d_stop is not none %}&stop={{ '%.6g'|format(_d_stop) }}{% endif %}">Add to Portfolio</a>
+    </div>
+  </div>
+  <div class="dh-calc" data-entry="{{ '%.8g'|format(_d_mid) if _d_mid else '' }}" data-stop="{{ '%.8g'|format(_d_stop) if _d_stop is not none else '' }}">
+    <div class="dh-calc-title">Position Size Calculator</div>
+    <div class="dh-calc-row">
+      <label>Capital ($)
+        <input type="number" id="dh-cap" value="10000" min="1" step="100">
+      </label>
+      <label>Risk %
+        <input type="number" id="dh-risk" value="1" min="0.1" max="10" step="0.1">
+      </label>
+    </div>
+    <div class="dh-calc-out" id="dh-calc-out">{% if _d_mid and _d_stop is not none and _d_mid != _d_stop %}Calculating...{% else %}Set Entry &amp; Stop in Portfolio to size risk.{% endif %}</div>
+  </div>
+</section>
+<script>
+(function () {
+  var box = document.querySelector('.dh-calc');
+  var capEl = document.getElementById('dh-cap');
+  var riskEl = document.getElementById('dh-risk');
+  var outEl = document.getElementById('dh-calc-out');
+  if (!box || !capEl || !riskEl || !outEl) return;
+  try {
+    var savedCap = localStorage.getItem('atratus_calc_cap');
+    var savedRisk = localStorage.getItem('atratus_calc_risk');
+    if (savedCap) capEl.value = savedCap;
+    if (savedRisk) riskEl.value = savedRisk;
+  } catch (e) {}
+  var entry = parseFloat(box.dataset.entry || '');
+  var stop = parseFloat(box.dataset.stop || '');
+  function calc() {
+    var cap = parseFloat(capEl.value), riskPct = parseFloat(riskEl.value);
+    if (!cap || !riskPct) return;
+    try { localStorage.setItem('atratus_calc_cap', cap); localStorage.setItem('atratus_calc_risk', riskPct); } catch (e) {}
+    var maxLoss = cap * (riskPct / 100);
+    if (!entry || !stop || entry === stop) {
+      outEl.textContent = 'Max loss: $' + maxLoss.toFixed(0) + ' (no stop level set)';
+      return;
+    }
+    var stopDist = Math.abs(entry - stop) / entry;
+    var posUsd = maxLoss / stopDist;
+    var units = maxLoss / Math.abs(entry - stop);
+    outEl.textContent = 'Size: $' + Math.round(posUsd).toLocaleString('en-US') + ' (~' + units.toFixed(2) + ' units) · Max loss $' + maxLoss.toFixed(0);
+  }
+  capEl.addEventListener('input', calc);
+  riskEl.addEventListener('input', calc);
+  calc();
+})();
+</script>
 
 {# The three answers, first: which way (timing), which asset in its group (model rank),
    how far the price usually goes. Everything below is detail and starts folded. #}
@@ -55,17 +157,20 @@
     to do better than its neighbours. Details below: click a title to open it.</p>
 </section>
 {% if current %}
-<p class="help">How to read the header: the signal is the model's call for the
-  session of <b>{{ current.for_date or '?' }}</b>, made from the close of {{ current.date }}.
-  A forecast for the next day can only exist after today's close, so a date one
-  day behind is normal. <b>p</b> is the ensemble's probability that the session
-  closes higher: above the BUY threshold it says BUY, below the SELL threshold
-  SELL, in between WAIT. How far p sits from 0.5 has not predicted accuracy on
-  the live log, so do not read a bigger p as a surer call.
-  {% if track and track[0].noise_band %}<br><b>Move vs noise band:</b> on this asset a
-  move smaller than &plusmn;{{ "%.2f"|format(track[0].noise_band * 100) }}% (half its median
-  daily move over 60 bars) is within ordinary market noise; a move beyond it is marked
-  <b>clean move</b>.{% endif %}</p>
+<details class="fold">
+  <summary>How to read the header</summary>
+  <p class="help">How to read the header: the signal is the model's call for the
+    session of <b>{{ current.for_date or '?' }}</b>, made from the close of {{ current.date }}.
+    A forecast for the next day can only exist after today's close, so a date one
+    day behind is normal. <b>p</b> is the ensemble's probability that the session
+    closes higher: above the BUY threshold it says BUY, below the SELL threshold
+    SELL, in between WAIT. How far p sits from 0.5 has not predicted accuracy on
+    the live log, so do not read a bigger p as a surer call.
+    {% if track and track[0].noise_band %}<br><b>Move vs noise band:</b> on this asset a
+    move smaller than &plusmn;{{ "%.2f"|format(track[0].noise_band * 100) }}% (half its median
+    daily move over 60 bars) is within ordinary market noise; a move beyond it is marked
+    <b>clean move</b>.{% endif %}</p>
+</details>
 {% endif %}
 <p class="dim"><button class="fbtn" id="help-toggle" type="button">Hide how-to-read notes</button></p>
 

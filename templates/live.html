@@ -5,7 +5,7 @@
   <h1 class="fade" style="margin-bottom:4px;">Live Trading Monitor <span class="dim">1m &amp; 1s streams &middot; Sub-Hourly Snell &middot; VWAP &amp; OFI</span></h1>
   <div class="mono" style="display:flex; align-items:center; gap:10px; font-size:0.86em;">
     <span id="live-pulse-dot" style="display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--buy,#4caf50); box-shadow:0 0 8px var(--buy,#4caf50);"></span>
-    <span id="live-updated-label" class="dim">UTC {{ board.updated_at }}</span>
+    <span id="live-updated-label" class="dim" data-utc="{{ board.updated_at }}" data-utc-full>UTC {{ board.updated_at }}</span>
   </div>
 </div>
 
@@ -520,17 +520,27 @@
 
   function loadPinned() {
     try {
-      const raw = localStorage.getItem(PINNED_KEY);
-      const arr = raw ? JSON.parse(raw) : [];
-      if (!Array.isArray(arr)) return [];
-      return arr.map(x => String(x || '').trim().toUpperCase()).filter(Boolean);
+      const a = JSON.parse(localStorage.getItem(PINNED_KEY) || '[]');
+      const b = JSON.parse(localStorage.getItem('atratus_watchlist') || '[]');
+      const merged = [];
+      const seen = new Set();
+      (Array.isArray(a) ? a : []).concat(Array.isArray(b) ? b : []).forEach(x => {
+        const up = String(x || '').trim().toUpperCase();
+        if (up && !seen.has(up)) { seen.add(up); merged.push(up); }
+      });
+      return merged;
     } catch (e) {
       return [];
     }
   }
 
   function savePinned() {
-    try { localStorage.setItem(PINNED_KEY, JSON.stringify(pinnedAssets)); } catch (e) {}
+    try {
+      const json = JSON.stringify(pinnedAssets);
+      localStorage.setItem(PINNED_KEY, json);
+      localStorage.setItem('atratus_watchlist', json);
+      if (window.AtratusWatchlist && window.AtratusWatchlist.sync) window.AtratusWatchlist.sync();
+    } catch (e) {}
   }
 
   let settings = loadSettings();

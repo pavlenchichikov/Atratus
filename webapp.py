@@ -29,6 +29,7 @@ from core import dashboard, timing_policy, track_record
 from core import levels as levels_mod
 from core import positions as positions_mod
 from core.analyst import evidence
+from core.asset_names import ASSET_LABELS, asset_label
 from risk_manager import RISK_CONFIG, RiskManager, save_risk_config_override
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -426,6 +427,7 @@ app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=4)
 
 
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
+templates.env.globals["asset_label"] = asset_label
 if "PYTEST_CURRENT_TEST" not in os.environ:
     templates.env.auto_reload = False
 
@@ -2588,7 +2590,11 @@ def api_palette():
         ["Research", "/research"], ["Analyst", "/analyst"],
         ["Experience", "/experience"],
     ]
-    return {"pages": pages, "assets": sorted(FULL_ASSET_MAP)}
+    return {
+        "pages": pages,
+        "assets": sorted(FULL_ASSET_MAP),
+        "labels": {a: ASSET_LABELS[a] for a in sorted(FULL_ASSET_MAP) if a in ASSET_LABELS},
+    }
 
 
 @app.get("/research", response_class=HTMLResponse)

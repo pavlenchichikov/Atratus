@@ -3,6 +3,17 @@
 {% block content %}
 <h1 class="fade">Today <span class="dim">what to do with each asset</span></h1>
 
+<details class="quick-guide fade">
+  <summary>? How to read Today</summary>
+  <div class="quick-guide-body">
+    <ul>
+      <li><b>Actionable first:</b> Rows needing an action (ENTER / HOLD / EXIT) appear at the top. Filter by ticker, company name, or click <b>★ Watchlist</b> to see only your favorites.</li>
+      <li><b>Levels &amp; execution:</b> Entry zone, Stop-loss, and Target are ready to copy in one click or send to your Portfolio with automatic risk sizing.</li>
+      <li><b>Simple vs Pro:</b> Switch to <b>Pro</b> in the topbar to inspect RL consensus, multi-factor pillars, raw model outputs, and intraday status.</li>
+    </ul>
+  </div>
+</details>
+
 <div class="toolbar fade">
   <form method="get">
     <select name="cat" onchange="this.form.submit()">
@@ -22,9 +33,10 @@
       onchange="this.form.submit()"> only proven TA</label>
     <label><input type="checkbox" name="rl_only" value="1" {% if rl_only %}checked{% endif %}
       onchange="this.form.submit()"> RL actionable</label>
-    <a class="fbtn" href="/rl">RL Hub</a>
-    <a class="fbtn" href="/sessions">Sessions</a>
-    <input type="search" id="today-search" placeholder="Find asset..." autocomplete="off" spellcheck="false">
+    <button type="button" class="fbtn wl-filter-btn" id="today-wl-btn" data-watchlist-filter>★ Watchlist <span class="mono" data-watchlist-count></span></button>
+    <a class="fbtn" href="/rl" data-pro-only>RL Hub</a>
+    <a class="fbtn" href="/sessions" data-pro-only>Sessions</a>
+    <input type="search" id="today-search" placeholder="Find asset or name..." autocomplete="off" spellcheck="false">
   </form>
 </div>
 
@@ -71,39 +83,66 @@
     {% endfor %}
   </div>
   <p class="dim">Below 20% a class has just sold off broadly. On 2006-2026 the following weeks ran stronger than usual
-    (rebounds likelier), and shorts then lost the most, so no new short opens in US stocks, EU stocks and EU indices
-    (menu [SB]). It does not say the market goes up; it says a short is the wrong bet there.</p>
+    (rebounds likelier), and shorts then lost the most, so no new short opens in US stocks, EU stocks and EU indices.
+    It does not say the market goes up; it says a short is the wrong bet there.</p>
 </section>
 {% endif %}
 
 <section class="panel fade">
   {% if tickets %}
-  <table class="grid">
-    <thead><tr><th>Asset</th><th>Recommendation</th><th>RL (DPG &middot; IQL &middot; 1H)</th><th>Signals (Session &middot; Hybrid &middot; Guru &middot; Analyst)</th><th>Models</th><th>TA</th><th>Entry record</th>
-      <th>Move / hold</th><th>Entry zone</th><th>Stop</th><th>Target (R:R)</th><th>Now</th><th>Date</th></tr></thead>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Today recommendations">
+  <table class="grid" id="today-table" data-sortable>
+    <thead><tr>
+      <th data-sort="text">Asset</th>
+      <th data-sort="text">Recommendation</th>
+      <th class="pro-only" data-sort="text">RL (DPG &middot; IQL &middot; 1H)</th>
+      <th class="pro-only">Signals (Session &middot; Hybrid &middot; Guru &middot; Analyst)</th>
+      <th class="pro-only" data-sort="text">Models</th>
+      <th>TA</th>
+      <th class="pro-only" data-sort="number">Entry record</th>
+      <th data-sort="number">Move / hold</th>
+      <th>Entry zone</th>
+      <th data-sort="number">Stop</th>
+      <th data-sort="number">Target (R:R)</th>
+      <th class="pro-only">Now</th>
+      <th class="pro-only" data-sort="text">Date</th>
+      <th>Actions</th>
+    </tr></thead>
     <tbody>
     {% for t in tickets %}
-      <tr data-asset="{{ t.asset }}">
-        <td><a class="asset-link" href="/asset/{{ t.asset }}">{{ t.asset }}</a> <span class="dim">{{ t.cat }}</span>
+      {% set _lbl = asset_label(t.asset) %}
+      <tr data-asset="{{ t.asset }}" data-label="{{ _lbl|lower }}">
+        <td><button type="button" class="star-btn" data-asset="{{ t.asset }}" aria-pressed="false" aria-label="Toggle watchlist for {{ t.asset }}">☆</button><a class="asset-link" href="/asset/{{ t.asset }}">{{ t.asset }}</a> <span class="dim">{{ t.cat }}</span>{% if _lbl %}<span class="asset-sub" title="{{ _lbl }}">{{ _lbl }}</span>{% endif %}
           {% if t.event_risk in ('HIGH', 'MED') %}<div class="{{ 't-sell' if t.event_risk == 'HIGH' else 't-wait' }} mono" style="font-size:11px;" title="{{ t.event_note }}">{{ t.event_note }}</div>{% elif t.pead_window %}<div class="t-buy mono" style="font-size:11px;">PEAD drift</div>{% endif %}
           {% if t.flow_tag %}<div class="dim mono" style="font-size:10px;">{{ t.flow_tag }}</div>{% endif %}</td>
         <td><b class="rec rec-{{ t.headline|replace(' ', '-')|lower }}">{{ t.headline }}</b>
           <div class="dim">{{ t.reason }}</div></td>
-        <td class="mono">{% if t.rl %}<b class="{{ 't-buy' if t.rl.side > 0 else 't-sell' if t.rl.side < 0 else 'dim' }}">{{ t.rl.consensus }}</b><div class="dim">DPG {{ t.rl.dpg.action }} &middot; IQL {{ t.rl.iql.action }}{% if t.rl.intraday and t.rl.intraday.available and t.rl.side != 0 %} &middot; 1H {{ t.rl.intraday.decision }}{% endif %}</div>{% else %}-{% endif %}</td>
-        <td class="mono">{% if t.sources and t.sources.pillars %}{% for p in t.sources.pillars %}<div class="{{ 't-buy' if p.side > 0 else 't-sell' if p.side < 0 else 'dim' }}">{{ p.label }}</div>{% endfor %}{% if t.sources.risk and t.sources.risk.veto %}<div class="t-sell">Risk veto</div>{% endif %}{% elif t.sources and t.sources.risk and t.sources.risk.veto %}<div class="t-sell">Risk veto</div>{% else %}-{% endif %}</td>
-        <td class="mono">{{ t.raw.signal or '-' }}{% if t.raw.probability is not none %} {{ "%.2f"|format(t.raw.probability) }}{% endif %}</td>
+        <td class="mono pro-only">{% if t.rl %}<b class="{{ 't-buy' if t.rl.side > 0 else 't-sell' if t.rl.side < 0 else 'dim' }}">{{ t.rl.consensus }}</b><div class="dim">DPG {{ t.rl.dpg.action }} &middot; IQL {{ t.rl.iql.action }}{% if t.rl.intraday and t.rl.intraday.available and t.rl.side != 0 %} &middot; 1H {{ t.rl.intraday.decision }}{% endif %}</div>{% else %}-{% endif %}</td>
+        <td class="mono pro-only">{% if t.sources and t.sources.pillars %}{% for p in t.sources.pillars %}<div class="{{ 't-buy' if p.side > 0 else 't-sell' if p.side < 0 else 'dim' }}">{{ p.label }}</div>{% endfor %}{% if t.sources.risk and t.sources.risk.veto %}<div class="t-sell">Risk veto</div>{% endif %}{% elif t.sources and t.sources.risk and t.sources.risk.veto %}<div class="t-sell">Risk veto</div>{% else %}-{% endif %}</td>
+        <td class="mono pro-only">{{ t.raw.signal or '-' }}{% if t.raw.probability is not none %} {{ "%.2f"|format(t.raw.probability) }}{% endif %}</td>
         <td class="mono">{% if t.ta_counts %}{{ t.ta_counts.up }} up {{ t.ta_counts.down }} down{% if t.ta_counts.proven %} <b>({{ t.ta_counts.proven }} proven)</b>{% endif %}{% else %}-{% endif %}</td>
-        <td class="mono">{% if t.record.hit is not none %}{{ "%.0f"|format(t.record.hit * 100) }}% (n={{ t.record.n }}{% if t.record.pooled %}, all assets{% endif %}){% else %}-{% endif %}{% if t.acc_needed %}<div class="dim">needs {{ "%.0f"|format(t.acc_needed * 100) }}%</div>{% endif %}</td>
-        <td class="mono">{% if t.move %}{{ "%.1f"|format(t.move * 100) }}%{% else %}-{% endif %} / {{ t.hold }}d</td>
+        <td class="mono pro-only" data-value="{{ '%.1f'|format(t.record.hit * 100) if t.record.hit is not none else '' }}">{% if t.record.hit is not none %}{{ "%.0f"|format(t.record.hit * 100) }}% (n={{ t.record.n }}{% if t.record.pooled %}, all assets{% endif %}){% else %}-{% endif %}{% if t.acc_needed %}<div class="dim">needs {{ "%.0f"|format(t.acc_needed * 100) }}%</div>{% endif %}</td>
+        <td class="mono" data-value="{{ '%.2f'|format(t.move * 100) if t.move else '' }}">{% if t.move %}{{ "%.1f"|format(t.move * 100) }}%{% else %}-{% endif %} / {{ t.hold }}d</td>
         <td class="mono">{% if t.entry_low is not none and t.entry_high is not none %}{{ "%.4g"|format(t.entry_low) }} - {{ "%.4g"|format(t.entry_high) }}{% else %}-{% endif %}</td>
-        <td class="mono t-sell">{% if t.stop is not none %}{{ "%.4g"|format(t.stop) }}{% else %}<span class="dim">-</span>{% endif %}</td>
-        <td class="mono t-buy">{% if t.target is defined and t.target is not none %}{{ "%.4g"|format(t.target) }}{% if t.rr is defined and t.rr %} <span class="dim">({{ "%.1f"|format(t.rr) }}R)</span>{% endif %}{% else %}<span class="dim">-</span>{% endif %}</td>
-        <td class="mono">{% if t.now %}{{ t.now.state|replace('_', ' ') }}{% if t.now.stale %} <span class="dim">(stale)</span>{% endif %}{% else %}-{% endif %}</td>
-        <td class="mono">{{ t.date }}</td>
+        <td class="mono t-sell" data-value="{{ '%.6g'|format(t.stop) if t.stop is not none else '' }}">{% if t.stop is not none %}{{ "%.4g"|format(t.stop) }}{% else %}<span class="dim">-</span>{% endif %}</td>
+        <td class="mono t-buy" data-value="{{ '%.6g'|format(t.target) if t.target is defined and t.target is not none else '' }}">{% if t.target is defined and t.target is not none %}{{ "%.4g"|format(t.target) }}{% if t.rr is defined and t.rr %} <span class="dim">({{ "%.1f"|format(t.rr) }}R)</span>{% endif %}{% else %}<span class="dim">-</span>{% endif %}</td>
+        <td class="mono pro-only">{% if t.now %}{{ t.now.state|replace('_', ' ') }}{% if t.now.stale %} <span class="dim">(stale)</span>{% endif %}{% else %}-{% endif %}</td>
+        <td class="mono pro-only">{{ t.date }}</td>
+        <td>
+          {% if t.entry_low is not none and t.entry_high is not none %}
+          {% set _dir = 'SELL' if 'SHORT' in t.headline else 'BUY' %}
+          {% set _mid = (t.entry_low + t.entry_high) / 2.0 %}
+          <div class="action-btns">
+            <button type="button" class="btn-mini" data-copy-levels="{{ t.asset }} {{ t.headline }} | Entry {{ '%.4g'|format(t.entry_low) }}-{{ '%.4g'|format(t.entry_high) }}{% if t.stop is not none %} | SL {{ '%.4g'|format(t.stop) }}{% endif %}{% if t.target is defined and t.target is not none %} | TP {{ '%.4g'|format(t.target) }}{% endif %}">Copy</button>
+            <a class="btn-mini btn-mini-primary" href="/portfolio?asset={{ t.asset }}&dir={{ _dir }}&entry={{ '%.6g'|format(_mid) }}{% if t.stop is not none %}&stop={{ '%.6g'|format(t.stop) }}{% endif %}">+ Portfolio</a>
+          </div>
+          {% else %}<span class="dim">-</span>{% endif %}
+        </td>
       </tr>
     {% endfor %}
     </tbody>
   </table>
+  </div>
   <p class="empty" id="today-none" hidden>No asset matches.</p>
   {% else %}
   <p class="empty">No recommendations yet: the journal is empty or still being read.</p>
@@ -114,22 +153,40 @@
   Vol-Forecast and Tail-Risk vetoes. The Signals column breaks down every active non-TA and TA pillar per asset.</p>
 </section>
 <script>
-// Filters the rows already on the page as you type; the class and checkbox filters still apply.
+// Instant client-side search (ticker or company name) and Watchlist toggle.
 (function () {
   var box = document.getElementById('today-search');
-  if (!box) return;
-  box.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
-  box.addEventListener('input', function () {
-    var q = box.value.trim().toUpperCase(), shown = 0;
+  var wlBtn = document.getElementById('today-wl-btn');
+  var wlOnly = false;
+  function applyFilter() {
+    var q = box ? box.value.trim().toLowerCase() : '';
+    var wl = (window.AtratusWatchlist ? window.AtratusWatchlist.get() : []);
+    var shown = 0;
     document.querySelectorAll('tr[data-asset]').forEach(function (tr) {
-      var hit = tr.dataset.asset.toUpperCase().indexOf(q) !== -1;
+      var asset = (tr.dataset.asset || '').toLowerCase();
+      var lbl = (tr.dataset.label || '').toLowerCase();
+      var okText = !q || asset.indexOf(q) !== -1 || lbl.indexOf(q) !== -1;
+      var okWl = !wlOnly || wl.indexOf((tr.dataset.asset || '').toUpperCase()) !== -1;
+      var hit = okText && okWl;
       tr.hidden = !hit;
       if (hit) shown++;
     });
     var none = document.getElementById('today-none');
     if (none) none.hidden = shown > 0;
-  });
-  box.focus();
+  }
+  if (box) {
+    box.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+    box.addEventListener('input', applyFilter);
+  }
+  if (wlBtn) {
+    wlBtn.addEventListener('click', function () {
+      wlOnly = !wlOnly;
+      wlBtn.classList.toggle('is-on', wlOnly);
+      wlBtn.setAttribute('aria-pressed', wlOnly ? 'true' : 'false');
+      applyFilter();
+    });
+  }
+  document.addEventListener('atratus:watchlist', function () { if (wlOnly) applyFilter(); });
 })();
 </script>
 {% endblock %}

@@ -1,0 +1,1172 @@
+#!/usr/bin/env python3
+"""Minimalist desktop launcher for Atratus on macOS (standard library only)."""
+
+from __future__ import annotations
+
+import math
+import os
+import queue
+import socket
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import webbrowser
+from dataclasses import dataclass
+from pathlib import Path
+from tkinter import messagebox
+
+BG_CANVAS = "#0D1117"
+BG_SIDEBAR = "#10151D"
+BG_CARD = "#161C26"
+BG_CARD_HOVER = "#1D2532"
+BG_INPUT = "#10161F"
+BORDER_COL = "#263142"
+BORDER_SUBTLE = "#1D2633"
+TEXT_PRIMARY = "#F0F4F8"
+TEXT_SECONDARY = "#94A3B8"
+TEXT_MUTED = "#64748B"
+ACCENT_EMERALD = "#10B981"
+ACCENT_EMERALD_HOVER = "#059669"
+ACCENT_INDIGO = "#6366F1"
+ACCENT_INDIGO_HOVER = "#4F46E5"
+ACCENT_AMBER = "#F59E0B"
+ACCENT_RED = "#EF4444"
+ACCENT_RED_SOFT = "#F87171"
+TRACK_BG = "#222C3A"
+
+CAT_COLORS: dict[str, str] = {
+    "daily": ACCENT_EMERALD,
+    "signals": "#38BDF8",
+    "analytics": ACCENT_AMBER,
+    "analyst": ACCENT_INDIGO,
+    "rl": "#A855F7",
+    "policies": "#F472B6",
+    "research": "#818CF8",
+    "services": "#34D399",
+}
+
+
+@dataclass(frozen=True)
+class ActionItem:
+    cat: str
+    code: str
+    name_en: str
+    name_ru: str
+    desc_en: str
+    desc_ru: str
+    args: tuple[str, ...]
+    tag: str
+
+
+CATEGORIES: tuple[tuple[str, str, str], ...] = (
+    ("daily", "Daily", "Главное"),
+    ("signals", "Signals", "Сигналы"),
+    ("analytics", "Analytics", "Аналитика"),
+    ("analyst", "Analyst", "Аналитик"),
+    ("rl", "Universal RL", "Universal RL"),
+    ("policies", "Policies", "Политики"),
+    ("research", "Research & TA", "Теханализ"),
+    ("services", "Services", "Службы и БД"),
+    ("all", "All Actions", "Все действия"),
+)
+
+ACTIONS: tuple[ActionItem, ...] = (
+    ActionItem(
+        "daily",
+        "WU",
+        "Web UI (Radar)",
+        "Веб-интерфейс (Radar)",
+        "Interactive dashboard at http://127.0.0.1:8000 with 840+ assets, charts and levels.",
+        "Интерактивный дашборд на http://127.0.0.1:8000: 840+ активов, графики и уровни.",
+        ("-m", "uvicorn", "webapp:app", "--host", "127.0.0.1", "--port", "8000"),
+        "WEB",
+    ),
+    ActionItem(
+        "daily",
+        "2",
+        "Daily Update & Forecast",
+        "Обновить и прогноз",
+        "Refresh daily quotes and run radar signals immediately in one click.",
+        "Загрузка свежих котировок и расчёт прогнозов радара в один клик.",
+        ("predict.py", "--update"),
+        "DAILY",
+    ),
+    ActionItem(
+        "daily",
+        "3",
+        "Predict (Radar)",
+        "Радар прогнозов",
+        "Score all assets against trained models and journal fresh signals.",
+        "Скоринг всех активов по обученным моделям и запись сигналов в журнал.",
+        ("predict.py",),
+        "FAST",
+    ),
+    ActionItem(
+        "daily",
+        "4",
+        "Data Engine Update",
+        "Обновление котировок",
+        "Fetch daily and weekly bars (Yahoo, MOEX, Binance) with integrity checks.",
+        "Загрузка дневных и недельных свечей (Yahoo, MOEX, Binance) с проверкой данных.",
+        ("data_engine.py",),
+        "DATA",
+    ),
+    ActionItem(
+        "daily",
+        "4H",
+        "Hourly Bars Top-Up",
+        "Часовые бары (1H)",
+        "Top up 1H bars in intraday.db for intraday execution and levels.",
+        "Дозагрузка часовых свечей в intraday.db для внутридневных уровней.",
+        ("intraday_fetch.py", "--top-up"),
+        "DATA",
+    ),
+    ActionItem(
+        "daily",
+        "HREC",
+        "Hourly Reconcile",
+        "Сверка 1H прогнозов",
+        "Reconcile past 1H recommendations against realized bars and compute hit rate.",
+        "Сверка прошлых часовых сигналов с реальными свечами и расчёт точности.",
+        ("intraday_fetch.py", "--reconcile-only"),
+        "EVAL",
+    ),
+    ActionItem(
+        "signals",
+        "SS",
+        "Session Split v4",
+        "Сессионная модель v4",
+        "Train overnight vs daytime session models across markets.",
+        "Обучение моделей ночного гэпа и дневной сессии по рынкам.",
+        ("-m", "core.session_split", "--train"),
+        "TRAIN",
+    ),
+    ActionItem(
+        "signals",
+        "HR",
+        "Hybrid Rank v2",
+        "Гибридный ранг v2",
+        "Train cross-sectional ranking model over sector and asset groups.",
+        "Обучение кросс-секционного ранжирования по секторам и группам активов.",
+        ("-m", "core.hybrid_rank", "--train"),
+        "TRAIN",
+    ),
+    ActionItem(
+        "analytics",
+        "PERF",
+        "Performance Tracker",
+        "Статистика точности",
+        "Evaluate prediction log outcomes and update accuracy metrics.",
+        "Проверка исходов журнала прогнозов и обновление метрик точности.",
+        ("performance_tracker.py",),
+        "EVAL",
+    ),
+    ActionItem(
+        "analytics",
+        "POL",
+        "Policy Status Audit",
+        "Аудит политик",
+        "Inspect live policy status, hit rates and gating diagnostics.",
+        "Проверка состояния активных политик, винрейта и фильтров.",
+        ("policy_status.py",),
+        "AUDIT",
+    ),
+    ActionItem(
+        "analyst",
+        "AN",
+        "Analyst Pass",
+        "Запуск аналитика",
+        "Run analyst dossier scoring pass and update outcomes.",
+        "Запуск цикла оценки досье аналитика и обновление исходов.",
+        ("analyst.py",),
+        "RUN",
+    ),
+    ActionItem(
+        "rl",
+        "RL",
+        "Universal RL Suite",
+        "Universal RL (обучение)",
+        "Train DPG, Double-IQL and 1H optimal stopping models.",
+        "Обучение моделей DPG, Double-IQL и оптимальной остановки 1H.",
+        ("train_rl.py",),
+        "TRAIN",
+    ),
+    ActionItem(
+        "policies",
+        "LV",
+        "Sniper Trade Levels",
+        "Торговые уровни Sniper",
+        "Train entry, stop-loss and target levels across eligible markets.",
+        "Обучение уровней входа, стоп-лосса и цели по рынкам.",
+        ("train_levels.py",),
+        "TRAIN",
+    ),
+    ActionItem(
+        "policies",
+        "TP",
+        "Session Timing (8 mkts)",
+        "Тайминг сессий (8 рынков)",
+        "Fit gated session timing policies by market class.",
+        "Подбор политик тайминга сессий с проверкой на отложенной выборке.",
+        ("train_timing.py", "--signal", "session", "--by-market"),
+        "TRAIN",
+    ),
+    ActionItem(
+        "research",
+        "TA",
+        "Technical Pattern Scan",
+        "Скан теханализа",
+        "Scan chart, harmonic and candle patterns and verify historical edge.",
+        "Сканирование графических, гармонических и свечных фигур.",
+        ("ta_scan.py",),
+        "SCAN",
+    ),
+    ActionItem(
+        "research",
+        "VR",
+        "Volatility Regime v4",
+        "Режим волатильности v4",
+        "Train 5-day elevated volatility regime model.",
+        "Обучение модели прогноза повышенной волатильности на 5 дней.",
+        ("-m", "core.vol_regime", "--train"),
+        "TRAIN",
+    ),
+    ActionItem(
+        "services",
+        "LIVE",
+        "Live Intraday Monitor",
+        "Живой монитор (1m/1s)",
+        "Stream minute/second bars with real-time execution checks.",
+        "Потоковый мониторинг минутных и посекундных свечей.",
+        ("live_intraday.py", "--monitor"),
+        "LIVE",
+    ),
+    ActionItem(
+        "services",
+        "ENV",
+        "Repair Python Env",
+        "Обновить окружение Python",
+        "Run bootstrap_env.sh to verify or update packages.",
+        "Запуск bootstrap_env.sh для проверки и обновления пакетов.",
+        ("__BOOTSTRAP__",),
+        "SETUP",
+    ),
+)
+
+
+def rounded_rect_points(x0: float, y0: float, x1: float, y1: float, r: float) -> list[float]:
+    r = max(1.0, min(r, (x1 - x0) / 2.0, (y1 - y0) / 2.0))
+    return [
+        x0 + r, y0,
+        x1 - r, y0,
+        x1, y0,
+        x1, y0 + r,
+        x1, y1 - r,
+        x1, y1,
+        x1 - r, y1,
+        x0 + r, y1,
+        x0, y1,
+        x0, y1 - r,
+        x0, y0 + r,
+        x0, y0,
+    ]
+
+
+def draw_rounded_rect(
+    canvas: tk.Canvas,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    r: float,
+    fill: str,
+    outline: str = "",
+    width: float = 1.0,
+    tags: str = "",
+) -> int:
+    pts = rounded_rect_points(x0, y0, x1, y1, r)
+    return canvas.create_polygon(
+        pts,
+        smooth=True,
+        splinesteps=16,
+        fill=fill,
+        outline=outline,
+        width=width,
+        tags=tags,
+    )
+
+
+def compute_smooth_bar_bounds(elapsed_sec: float, track_w: float, pad: float = 0.0) -> tuple[float, float]:
+    """Compute smoothly oscillating indicator bar x0/x1 bounds using cosine easing."""
+    usable = max(8.0, track_w - 2.0 * pad)
+    bar_w = max(42.0, usable * 0.28)
+    u = 0.5 - 0.5 * math.cos(elapsed_sec * 0.95 * math.pi)
+    x0 = pad + u * max(0.0, usable - bar_w)
+    return x0, x0 + bar_w
+
+
+def is_port_listening(port: int = 8000, timeout: float = 0.25) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def resolve_app_dir() -> Path:
+    here = Path(__file__).resolve()
+    # installer/macos/hub_gui.py -> project root
+    if here.parent.name == "macos" and here.parent.parent.name == "installer":
+        return here.parent.parent.parent
+    return Path.cwd()
+
+
+class RoundedButton(tk.Canvas):
+    def __init__(
+        self,
+        parent: tk.Widget,
+        text: str,
+        width: int,
+        height: int,
+        bg_parent: str,
+        fill: str,
+        hover_fill: str,
+        border: str,
+        fg: str,
+        command,
+        radius: int = 9,
+        font=("Helvetica", 11, "bold"),
+    ) -> None:
+        super().__init__(
+            parent,
+            width=width,
+            height=height,
+            bg=bg_parent,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self._text = text
+        self._fill = fill
+        self._hover_fill = hover_fill
+        self._border = border
+        self._fg = fg
+        self._radius = radius
+        self._font = font
+        self._command = command
+        self._hover = False
+        self._enabled = True
+
+        self.bind("<Enter>", lambda _e: self._set_hover(True))
+        self.bind("<Leave>", lambda _e: self._set_hover(False))
+        self.bind("<Button-1>", self._on_click)
+        self._redraw()
+
+    def _set_hover(self, value: bool) -> None:
+        self._hover = value
+        self._redraw()
+
+    def _on_click(self, _e) -> None:
+        if self._enabled and self._command is not None:
+            self._command()
+
+    def configure_style(
+        self,
+        text: str | None = None,
+        fill: str | None = None,
+        hover_fill: str | None = None,
+        border: str | None = None,
+        fg: str | None = None,
+        enabled: bool | None = None,
+    ) -> None:
+        if text is not None:
+            self._text = text
+        if fill is not None:
+            self._fill = fill
+        if hover_fill is not None:
+            self._hover_fill = hover_fill
+        if border is not None:
+            self._border = border
+        if fg is not None:
+            self._fg = fg
+        if enabled is not None:
+            self._enabled = enabled
+            self.configure(cursor="hand2" if enabled else "arrow")
+        self._redraw()
+
+    def _redraw(self) -> None:
+        self.delete("all")
+        w = int(self.winfo_reqwidth())
+        h = int(self.winfo_reqheight())
+        if not self._enabled:
+            fill, border, fg = "#181E28", BORDER_SUBTLE, TEXT_MUTED
+        else:
+            fill = self._hover_fill if self._hover else self._fill
+            border = self._border
+            fg = self._fg
+        draw_rounded_rect(self, 1, 1, w - 1, h - 1, self._radius, fill=fill, outline=border, width=1.0)
+        tid = self.create_text(w / 2.0, h / 2.0, text=self._text, fill=fg, font=self._font)
+        bb = self.bbox(tid)
+        if bb:
+            self.move(tid, (w / 2.0) - (bb[0] + bb[2]) / 2.0, (h / 2.0) - (bb[1] + bb[3]) / 2.0)
+
+
+class AtratusMacHub(tk.Tk):
+    def __init__(self, app_dir: Path) -> None:
+        super().__init__()
+        self.app_dir = app_dir
+        os.chdir(self.app_dir)
+
+        self.lang_file = self.app_dir / ".lang"
+        self.lang = self._load_lang()
+        self.active_cat = "daily"
+        self.console_open = False
+        self.is_web_up = False
+        self.proc: subprocess.Popen[str] | None = None
+        self.proc_running = False
+        self.anim_start = 0.0
+        self.anim_after_id: str | None = None
+        self.log_queue: queue.Queue[str] = queue.Queue()
+        self.web_check_busy = False
+        self._cat_buttons: dict[str, tk.Canvas] = {}
+        self._bar_segments: list[int] = []
+
+        self.title("Atratus")
+        self.geometry("1120x740")
+        self.minsize(860, 560)
+        self.configure(bg=BG_CANVAS)
+
+        self._build_ui()
+        self._render_cards()
+        self._drain_logs()
+        self._poll_webui()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _load_lang(self) -> str:
+        try:
+            if self.lang_file.is_file():
+                val = self.lang_file.read_text(encoding="utf-8").strip().lower()
+                if val in ("ru", "en"):
+                    return val
+        except OSError:
+            pass
+        return "ru" if os.environ.get("LANG", "").startswith("ru") else "en"
+
+    def _toggle_lang(self) -> None:
+        self.lang = "en" if self.lang == "ru" else "ru"
+        try:
+            self.lang_file.write_text(self.lang, encoding="utf-8")
+        except OSError:
+            pass
+        self._refresh_texts()
+
+    def _t(self, en: str, ru: str) -> str:
+        return ru if self.lang == "ru" else en
+
+    def _build_ui(self) -> None:
+        # 1. Header
+        header = tk.Frame(self, bg=BG_SIDEBAR, height=62)
+        header.pack(side=tk.TOP, fill=tk.X)
+        header.pack_propagate(False)
+        tk.Frame(self, bg=BORDER_SUBTLE, height=1).pack(side=tk.TOP, fill=tk.X)
+
+        logo = tk.Canvas(header, width=34, height=34, bg=BG_SIDEBAR, highlightthickness=0, bd=0)
+        logo.pack(side=tk.LEFT, padx=(18, 10), pady=14)
+        draw_rounded_rect(logo, 1, 1, 33, 33, 9, fill="#103026", outline="#167656", width=1.0)
+        # Pixel-centered glyph using actual bbox metrics
+        aid = logo.create_text(17, 17, text="A", fill=ACCENT_EMERALD, font=("Helvetica", 18, "bold"))
+        bb = logo.bbox(aid)
+        if bb:
+            logo.move(aid, 17.0 - (bb[0] + bb[2]) / 2.0, 17.0 - (bb[1] + bb[3]) / 2.0)
+
+        brand_box = tk.Frame(header, bg=BG_SIDEBAR)
+        brand_box.pack(side=tk.LEFT, pady=10)
+        tk.Label(brand_box, text="Atratus", bg=BG_SIDEBAR, fg=TEXT_PRIMARY, font=("Helvetica", 15, "bold")).pack(
+            anchor="w"
+        )
+        self.lbl_sub = tk.Label(
+            brand_box,
+            text=self._t("Market signals, levels & portfolio control", "Сигналы рынка, уровни и управление портфелем"),
+            bg=BG_SIDEBAR,
+            fg=TEXT_MUTED,
+            font=("Helvetica", 10),
+        )
+        self.lbl_sub.pack(anchor="w")
+
+        right_box = tk.Frame(header, bg=BG_SIDEBAR)
+        right_box.pack(side=tk.RIGHT, padx=16, pady=16)
+
+        self.web_pill = tk.Canvas(right_box, width=136, height=30, bg=BG_SIDEBAR, highlightthickness=0, bd=0)
+        self.web_pill.pack(side=tk.LEFT, padx=(0, 8))
+        self._draw_web_pill()
+
+        self.btn_console = RoundedButton(
+            right_box,
+            self._t("Console ▸", "Лог ▸"),
+            98,
+            30,
+            BG_SIDEBAR,
+            BG_CARD,
+            BG_CARD_HOVER,
+            BORDER_COL,
+            TEXT_SECONDARY,
+            self._toggle_console,
+            radius=8,
+            font=("Helvetica", 10, "bold"),
+        )
+        self.btn_console.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.btn_lang = RoundedButton(
+            right_box,
+            "RU / EN" if self.lang == "ru" else "EN / RU",
+            78,
+            30,
+            BG_SIDEBAR,
+            BG_CARD,
+            BG_CARD_HOVER,
+            BORDER_COL,
+            TEXT_SECONDARY,
+            self._toggle_lang,
+            radius=8,
+            font=("Helvetica", 10, "bold"),
+        )
+        self.btn_lang.pack(side=tk.LEFT)
+
+        # 2. Body container
+        body = tk.Frame(self, bg=BG_CANVAS)
+        body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        # Sidebar
+        sidebar = tk.Frame(body, bg=BG_SIDEBAR, width=208)
+        sidebar.pack(side=tk.LEFT, fill=tk.Y)
+        sidebar.pack_propagate(False)
+        tk.Frame(body, bg=BORDER_SUBTLE, width=1).pack(side=tk.LEFT, fill=tk.Y)
+
+        self.lbl_cat_hdr = tk.Label(
+            sidebar,
+            text=self._t("WORKSPACE", "РАЗДЕЛЫ"),
+            bg=BG_SIDEBAR,
+            fg=TEXT_MUTED,
+            font=("Helvetica", 9, "bold"),
+        )
+        self.lbl_cat_hdr.pack(anchor="w", padx=18, pady=(16, 8))
+
+        self.cat_frame = tk.Frame(sidebar, bg=BG_SIDEBAR)
+        self.cat_frame.pack(fill=tk.BOTH, expand=True, padx=10)
+        self._build_sidebar()
+
+        # Right area: Workspace + collapsible console drawer
+        right_area = tk.Frame(body, bg=BG_CANVAS)
+        right_area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        # Console drawer (hidden by default)
+        self.console_drawer = tk.Frame(right_area, bg="#090C11", height=210)
+        self.console_drawer.pack_propagate(False)
+        tk.Frame(self.console_drawer, bg=BORDER_COL, height=1).pack(side=tk.TOP, fill=tk.X)
+
+        c_bar = tk.Frame(self.console_drawer, bg="#090C11", height=38)
+        c_bar.pack(side=tk.TOP, fill=tk.X, padx=12)
+        c_bar.pack_propagate(False)
+
+        self.lbl_proc = tk.Label(
+            c_bar,
+            text=self._t("Ready", "Готово"),
+            bg="#090C11",
+            fg=TEXT_SECONDARY,
+            font=("Helvetica", 10, "bold"),
+        )
+        self.lbl_proc.pack(side=tk.LEFT, pady=8)
+
+        c_btns = tk.Frame(c_bar, bg="#090C11")
+        c_btns.pack(side=tk.RIGHT, pady=6)
+
+        self.btn_stop = RoundedButton(
+            c_btns,
+            self._t("Stop", "Стоп"),
+            80,
+            26,
+            "#090C11",
+            "#7F1D1D",
+            ACCENT_RED,
+            ACCENT_RED,
+            "#FFFFFF",
+            self._stop_proc,
+            radius=6,
+            font=("Helvetica", 10, "bold"),
+        )
+        self.btn_stop.configure_style(enabled=False)
+        self.btn_stop.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_copy = RoundedButton(
+            c_btns,
+            self._t("Copy", "Копир."),
+            78,
+            26,
+            "#090C11",
+            BG_CARD,
+            BG_CARD_HOVER,
+            BORDER_COL,
+            TEXT_SECONDARY,
+            self._copy_log,
+            radius=6,
+            font=("Helvetica", 10),
+        )
+        self.btn_copy.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_clear = RoundedButton(
+            c_btns,
+            self._t("Clear", "Очистить"),
+            84,
+            26,
+            "#090C11",
+            BG_CARD,
+            BG_CARD_HOVER,
+            BORDER_COL,
+            TEXT_SECONDARY,
+            self._clear_log,
+            radius=6,
+            font=("Helvetica", 10),
+        )
+        self.btn_clear.pack(side=tk.LEFT)
+
+        self.txt_log = tk.Text(
+            self.console_drawer,
+            bg="#090C11",
+            fg="#CBD5E1",
+            insertbackground=TEXT_PRIMARY,
+            font=("Menlo", 11),
+            relief=tk.FLAT,
+            bd=0,
+            padx=12,
+            pady=6,
+            wrap=tk.WORD,
+        )
+        self.txt_log.pack(fill=tk.BOTH, expand=True)
+
+        # Workspace
+        self.ws = tk.Frame(right_area, bg=BG_CANVAS, padx=22, pady=18)
+        self.ws.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        # Hero Card
+        self.hero_wrap = tk.Frame(self.ws, bg=BG_CARD, highlightbackground=BORDER_COL, highlightthickness=1)
+        self.hero_wrap.pack(side=tk.TOP, fill=tk.X)
+
+        hero_top = tk.Frame(self.hero_wrap, bg=BG_CARD, padx=18, pady=14)
+        hero_top.pack(side=tk.TOP, fill=tk.X)
+
+        hero_txt = tk.Frame(hero_top, bg=BG_CARD)
+        hero_txt.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.lbl_hero_title = tk.Label(
+            hero_txt,
+            text=self._t("Quick Start", "Быстрый старт"),
+            bg=BG_CARD,
+            fg=TEXT_PRIMARY,
+            font=("Helvetica", 14, "bold"),
+        )
+        self.lbl_hero_title.pack(anchor="w")
+        self.lbl_hero_sub = tk.Label(
+            hero_txt,
+            text=self._t(
+                "Open the dashboard in your browser or run a one-click daily refresh.",
+                "Откройте дашборд в браузере или выполните ежедневное обновление в 1 клик.",
+            ),
+            bg=BG_CARD,
+            fg=TEXT_SECONDARY,
+            font=("Helvetica", 10),
+        )
+        self.lbl_hero_sub.pack(anchor="w", pady=(2, 0))
+
+        hero_btns = tk.Frame(hero_top, bg=BG_CARD)
+        hero_btns.pack(side=tk.RIGHT)
+        self.btn_hero_web = RoundedButton(
+            hero_btns,
+            self._t("Launch WebUI", "Запустить WebUI"),
+            152,
+            36,
+            BG_CARD,
+            ACCENT_EMERALD,
+            ACCENT_EMERALD_HOVER,
+            ACCENT_EMERALD,
+            "#06140E",
+            self._trigger_webui,
+            radius=9,
+            font=("Helvetica", 11, "bold"),
+        )
+        self.btn_hero_web.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.btn_hero_daily = RoundedButton(
+            hero_btns,
+            self._t("Daily Update & Forecast", "Обновить и прогноз"),
+            188,
+            36,
+            BG_CARD,
+            ACCENT_INDIGO,
+            ACCENT_INDIGO_HOVER,
+            ACCENT_INDIGO,
+            "#FFFFFF",
+            lambda: self._run_code("2"),
+            radius=9,
+            font=("Helvetica", 11, "bold"),
+        )
+        self.btn_hero_daily.pack(side=tk.LEFT)
+
+        hero_bot = tk.Frame(self.hero_wrap, bg=BG_CARD, padx=18, pady=10)
+        hero_bot.pack(side=tk.TOP, fill=tk.X)
+        self.lbl_hero_status = tk.Label(
+            hero_bot,
+            text=self._t("Ready", "Готово"),
+            bg=BG_CARD,
+            fg=TEXT_MUTED,
+            font=("Helvetica", 10),
+            width=36,
+            anchor="w",
+        )
+        self.lbl_hero_status.pack(side=tk.LEFT)
+
+        self.progress_canvas = tk.Canvas(hero_bot, height=8, bg=BG_CARD, highlightthickness=0, bd=0)
+        self.progress_canvas.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(10, 10))
+        self.progress_canvas.bind("<Configure>", lambda _e: self._draw_progress_frame())
+
+        self.btn_hero_stop = RoundedButton(
+            hero_bot,
+            self._t("Stop", "Стоп"),
+            74,
+            24,
+            BG_CARD,
+            "#7F1D1D",
+            ACCENT_RED,
+            ACCENT_RED,
+            "#FFFFFF",
+            self._stop_proc,
+            radius=6,
+            font=("Helvetica", 9, "bold"),
+        )
+
+        # Search box
+        s_row = tk.Frame(self.ws, bg=BG_CANVAS, pady=12)
+        s_row.pack(side=tk.TOP, fill=tk.X)
+        s_box = tk.Frame(s_row, bg=BG_INPUT, highlightbackground=BORDER_COL, highlightthickness=1)
+        s_box.pack(side=tk.LEFT)
+        self.search_var = tk.StringVar()
+        self.search_var.trace_add("write", lambda *_a: self._render_cards())
+        self.entry_search = tk.Entry(
+            s_box,
+            textvariable=self.search_var,
+            bg=BG_INPUT,
+            fg=TEXT_PRIMARY,
+            insertbackground=TEXT_PRIMARY,
+            relief=tk.FLAT,
+            font=("Helvetica", 11),
+            width=34,
+        )
+        self.entry_search.pack(padx=10, pady=6)
+
+        # Scrollable cards canvas
+        cards_outer = tk.Frame(self.ws, bg=BG_CANVAS)
+        cards_outer.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.cards_canvas = tk.Canvas(cards_outer, bg=BG_CANVAS, highlightthickness=0, bd=0)
+        self.cards_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb = tk.Scrollbar(cards_outer, orient=tk.VERTICAL, command=self.cards_canvas.yview)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.cards_canvas.configure(yscrollcommand=sb.set)
+
+        self.cards_inner = tk.Frame(self.cards_canvas, bg=BG_CANVAS)
+        self.cards_win = self.cards_canvas.create_window((0, 0), window=self.cards_inner, anchor="nw")
+        self.cards_inner.bind("<Configure>", lambda _e: self.cards_canvas.configure(scrollregion=self.cards_canvas.bbox("all")))
+        self.cards_canvas.bind("<Configure>", self._on_cards_resize)
+
+    def _on_cards_resize(self, event) -> None:
+        self.cards_canvas.itemconfigure(self.cards_win, width=event.width)
+        self._render_cards()
+
+    def _draw_web_pill(self) -> None:
+        c = self.web_pill
+        c.delete("all")
+        pill_bg = "#0F2A22" if self.is_web_up else "#181F2A"
+        pill_bd = "#186248" if self.is_web_up else BORDER_COL
+        dot = ACCENT_EMERALD if self.is_web_up else TEXT_MUTED
+        txt = self._t("WebUI Online", "WebUI запущен") if self.is_web_up else self._t("WebUI Offline", "WebUI остановлен")
+        fg = ACCENT_EMERALD if self.is_web_up else TEXT_SECONDARY
+        draw_rounded_rect(c, 1, 1, 135, 29, 14, fill=pill_bg, outline=pill_bd, width=1.0)
+        c.create_oval(13, 11, 21, 19, fill=dot, outline="")
+        c.create_text(28, 15, text=txt, fill=fg, anchor="w", font=("Helvetica", 10, "bold"))
+
+    def _build_sidebar(self) -> None:
+        for child in self.cat_frame.winfo_children():
+            child.destroy()
+        self._cat_buttons.clear()
+        for cid, en, ru in CATEGORIES:
+            lbl = ru if self.lang == "ru" else en
+            b = tk.Canvas(self.cat_frame, width=188, height=36, bg=BG_SIDEBAR, highlightthickness=0, bd=0, cursor="hand2")
+            b.pack(pady=2)
+            self._draw_cat_btn(b, cid, lbl, hovered=False)
+            b.bind("<Enter>", lambda _e, w=b, i=cid, t=lbl: self._draw_cat_btn(w, i, t, True))
+            b.bind("<Leave>", lambda _e, w=b, i=cid, t=lbl: self._draw_cat_btn(w, i, t, False))
+            b.bind("<Button-1>", lambda _e, i=cid: self._select_cat(i))
+            self._cat_buttons[cid] = b
+
+    def _draw_cat_btn(self, w: tk.Canvas, cid: str, label: str, hovered: bool) -> None:
+        w.delete("all")
+        active = cid == self.active_cat
+        fill = "#1A2432" if active else ("#151C27" if hovered else BG_SIDEBAR)
+        draw_rounded_rect(w, 0, 0, 187, 35, 8, fill=fill, outline="")
+        if active:
+            w.create_rectangle(3, 8, 6, 27, fill=ACCENT_EMERALD, outline="")
+        fg = TEXT_PRIMARY if (active or hovered) else TEXT_SECONDARY
+        weight = "bold" if active else "normal"
+        w.create_text(16, 18, text=label, fill=fg, anchor="w", font=("Helvetica", 11, weight))
+
+    def _select_cat(self, cid: str) -> None:
+        self.active_cat = cid
+        self.search_var.set("")
+        for k, en, ru in CATEGORIES:
+            self._draw_cat_btn(self._cat_buttons[k], k, ru if self.lang == "ru" else en, False)
+        self._render_cards()
+
+    def _render_cards(self) -> None:
+        for child in self.cards_inner.winfo_children():
+            child.destroy()
+        q = self.search_var.get().strip().lower()
+        items = []
+        for a in ACTIONS:
+            name = a.name_ru if self.lang == "ru" else a.name_en
+            desc = a.desc_ru if self.lang == "ru" else a.desc_en
+            if q:
+                if q in a.code.lower() or q in name.lower() or q in desc.lower():
+                    items.append(a)
+            elif self.active_cat == "all" or a.cat == self.active_cat:
+                items.append(a)
+
+        cols = 2 if self.cards_canvas.winfo_width() >= 680 else 1
+        for col in range(cols):
+            self.cards_inner.grid_columnconfigure(col, weight=1, uniform="cards")
+
+        for idx, item in enumerate(items):
+            r, c = divmod(idx, cols)
+            card = tk.Frame(
+                self.cards_inner,
+                bg=BG_CARD,
+                highlightbackground=BORDER_COL,
+                highlightthickness=1,
+                padx=14,
+                pady=12,
+                cursor="hand2",
+            )
+            card.grid(row=r, column=c, sticky="nsew", padx=(0, 10 if c == 0 and cols == 2 else 0), pady=(0, 10))
+            accent = CAT_COLORS.get(item.cat, ACCENT_EMERALD)
+
+            top = tk.Frame(card, bg=BG_CARD)
+            top.pack(fill=tk.X)
+            badge = tk.Label(
+                top,
+                text=item.code,
+                bg="#1C2636",
+                fg=accent,
+                font=("Menlo", 10, "bold"),
+                padx=7,
+                pady=2,
+            )
+            badge.pack(side=tk.LEFT)
+            title = tk.Label(
+                top,
+                text=item.name_ru if self.lang == "ru" else item.name_en,
+                bg=BG_CARD,
+                fg=TEXT_PRIMARY,
+                font=("Helvetica", 11, "bold"),
+                padx=8,
+            )
+            title.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            tag = tk.Label(
+                top,
+                text=item.tag,
+                bg="#1E2938",
+                fg=TEXT_SECONDARY,
+                font=("Helvetica", 9, "bold"),
+                padx=6,
+                pady=2,
+            )
+            tag.pack(side=tk.RIGHT)
+
+            desc = tk.Label(
+                card,
+                text=item.desc_ru if self.lang == "ru" else item.desc_en,
+                bg=BG_CARD,
+                fg=TEXT_SECONDARY,
+                font=("Helvetica", 10),
+                justify=tk.LEFT,
+                anchor="w",
+                wraplength=310,
+            )
+            desc.pack(fill=tk.X, pady=(8, 0))
+
+            for w in (card, top, badge, title, tag, desc):
+                w.bind("<Button-1>", lambda _e, it=item: self._launch_action(it))
+                w.bind("<Enter>", lambda _e, f=card, t=top, d=desc, l=title: self._hover_card(f, t, d, l, True))
+                w.bind("<Leave>", lambda _e, f=card, t=top, d=desc, l=title: self._hover_card(f, t, d, l, False))
+
+    def _hover_card(self, card, top, desc, title, on: bool) -> None:
+        bg = BG_CARD_HOVER if on else BG_CARD
+        card.configure(bg=bg, highlightbackground="#475569" if on else BORDER_COL)
+        top.configure(bg=bg)
+        desc.configure(bg=bg)
+        title.configure(bg=bg)
+
+    def _toggle_console(self) -> None:
+        self.console_open = not self.console_open
+        if self.console_open:
+            self.console_drawer.pack(side=tk.BOTTOM, fill=tk.X)
+        else:
+            self.console_drawer.pack_forget()
+        self.btn_console.configure_style(
+            text=self._t("Console ▾" if self.console_open else "Console ▸", "Лог ▾" if self.console_open else "Лог ▸"),
+            fill="#1E293B" if self.console_open else BG_CARD,
+            border=ACCENT_INDIGO if self.console_open else BORDER_COL,
+            fg=TEXT_PRIMARY if self.console_open else TEXT_SECONDARY,
+        )
+
+    def _refresh_texts(self) -> None:
+        self.lbl_sub.configure(
+            text=self._t("Market signals, levels & portfolio control", "Сигналы рынка, уровни и управление портфелем")
+        )
+        self.lbl_cat_hdr.configure(text=self._t("WORKSPACE", "РАЗДЕЛЫ"))
+        self.lbl_hero_title.configure(text=self._t("Quick Start", "Быстрый старт"))
+        self.lbl_hero_sub.configure(
+            text=self._t(
+                "Open the dashboard in your browser or run a one-click daily refresh.",
+                "Откройте дашборд в браузере или выполните ежедневное обновление в 1 клик.",
+            )
+        )
+        self.btn_lang.configure_style(text="RU / EN" if self.lang == "ru" else "EN / RU")
+        self.btn_console.configure_style(
+            text=self._t("Console ▾" if self.console_open else "Console ▸", "Лог ▾" if self.console_open else "Лог ▸")
+        )
+        self.btn_hero_daily.configure_style(text=self._t("Daily Update & Forecast", "Обновить и прогноз"))
+        self.btn_hero_web.configure_style(
+            text=self._t("Open WebUI", "Открыть WebUI") if self.is_web_up else self._t("Launch WebUI", "Запустить WebUI")
+        )
+        self.btn_stop.configure_style(text=self._t("Stop", "Стоп"))
+        self.btn_hero_stop.configure_style(text=self._t("Stop", "Стоп"))
+        self.btn_copy.configure_style(text=self._t("Copy", "Копир."))
+        self.btn_clear.configure_style(text=self._t("Clear", "Очистить"))
+        if not self.proc_running:
+            self.lbl_hero_status.configure(text=self._t("Ready", "Готово"))
+            self.lbl_proc.configure(text=self._t("Ready", "Готово"))
+        self._draw_web_pill()
+        self._build_sidebar()
+        self._render_cards()
+
+    def _draw_progress_frame(self) -> None:
+        c = self.progress_canvas
+        w = float(c.winfo_width())
+        h = float(c.winfo_height())
+        if w < 10 or h < 4:
+            return
+        c.delete("all")
+        draw_rounded_rect(c, 0.5, 0.5, w - 0.5, h - 0.5, h / 2.0, fill=TRACK_BG, outline="")
+        if not self.proc_running:
+            return
+        elapsed = time.monotonic() - self.anim_start
+        x0, x1 = compute_smooth_bar_bounds(elapsed, w, pad=1.0)
+        # Soft red gradient layered segments for silky continuous movement
+        mid = (x0 + x1) / 2.0
+        half = max(1.0, (x1 - x0) / 2.0)
+        draw_rounded_rect(c, x0, 1.0, x1, h - 1.0, (h - 2.0) / 2.0, fill="#991B1B", outline="")
+        draw_rounded_rect(c, mid - half * 0.72, 1.0, mid + half * 0.72, h - 1.0, (h - 2.0) / 2.0, fill=ACCENT_RED, outline="")
+        draw_rounded_rect(c, mid - half * 0.34, 1.0, mid + half * 0.34, h - 1.0, (h - 2.0) / 2.0, fill=ACCENT_RED_SOFT, outline="")
+
+    def _tick_progress(self) -> None:
+        if not self.proc_running:
+            self.anim_after_id = None
+            self._draw_progress_frame()
+            return
+        self._draw_progress_frame()
+        self.anim_after_id = self.after(16, self._tick_progress)
+
+    def _start_progress(self) -> None:
+        self.proc_running = True
+        self.anim_start = time.monotonic()
+        if self.anim_after_id is None:
+            self._tick_progress()
+
+    def _stop_progress(self) -> None:
+        self.proc_running = False
+        if self.anim_after_id is not None:
+            try:
+                self.after_cancel(self.anim_after_id)
+            except tk.TclError:
+                pass
+            self.anim_after_id = None
+        self._draw_progress_frame()
+
+    def _trigger_webui(self) -> None:
+        if is_port_listening(8000):
+            webbrowser.open("http://127.0.0.1:8000")
+            return
+        self._run_code("WU")
+
+    def _run_code(self, code: str) -> None:
+        for item in ACTIONS:
+            if item.code == code:
+                self._launch_action(item)
+                return
+
+    def _python_exe(self) -> str:
+        venv_py = self.app_dir / ".venv" / "bin" / "python"
+        return str(venv_py) if venv_py.exists() else sys.executable
+
+    def _launch_action(self, item: ActionItem) -> None:
+        if item.code == "WU" and is_port_listening(8000):
+            webbrowser.open("http://127.0.0.1:8000")
+            return
+
+        if self.proc and self.proc.poll() is None:
+            ok = messagebox.askyesno(
+                self._t("Process Active", "Процесс уже активен"),
+                self._t("Stop the active task and start the new one?", "Остановить текущую задачу и запустить новую?"),
+            )
+            if not ok:
+                return
+            self._stop_proc()
+
+        if item.args == ("__BOOTSTRAP__",):
+            cmd = ["bash", str(self.app_dir / "installer" / "macos" / "bootstrap_env.sh"), str(self.app_dir)]
+        else:
+            cmd = [self._python_exe(), *item.args]
+
+        name = item.name_ru if self.lang == "ru" else item.name_en
+        msg = self._t(f"Running: {name}...", f"Выполняется: {name}...")
+        self.lbl_hero_status.configure(text=msg, fg=ACCENT_EMERALD)
+        self.lbl_proc.configure(text=msg, fg=ACCENT_EMERALD)
+        self.btn_stop.configure_style(enabled=True)
+        self.btn_hero_stop.pack(side=tk.RIGHT)
+        self._start_progress()
+        self.log_queue.put(f"\n>>> {' '.join(cmd)}\n")
+
+        if item.code == "WU":
+            threading.Thread(target=self._wait_and_open_browser, daemon=True).start()
+
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                cwd=str(self.app_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                env=env,
+            )
+        except OSError as exc:
+            self.log_queue.put(f"[ERROR] {exc}\n")
+            self._finish_proc(-1, name)
+            if not self.console_open:
+                self._toggle_console()
+            return
+
+        threading.Thread(target=self._read_proc_output, args=(self.proc, name), daemon=True).start()
+
+    def _wait_and_open_browser(self) -> None:
+        for _ in range(40):
+            time.sleep(0.3)
+            if is_port_listening(8000):
+                webbrowser.open("http://127.0.0.1:8000")
+                return
+
+    def _read_proc_output(self, proc: subprocess.Popen[str], name: str) -> None:
+        if proc.stdout is not None:
+            for line in proc.stdout:
+                self.log_queue.put(line)
+        rc = proc.wait()
+        self.after(0, lambda: self._finish_proc(rc, name))
+
+    def _finish_proc(self, rc: int, name: str) -> None:
+        self._stop_progress()
+        self.btn_stop.configure_style(enabled=False)
+        self.btn_hero_stop.pack_forget()
+        if rc == 0:
+            done_txt = self._t(f"Done: {name}", f"Готово: {name}")
+            col = ACCENT_EMERALD
+        else:
+            done_txt = self._t(f"Exited ({rc}): {name}", f"Завершено ({rc}): {name}")
+            col = ACCENT_AMBER
+        self.lbl_hero_status.configure(text=done_txt, fg=col)
+        self.lbl_proc.configure(text=self._t("Ready", "Готово"), fg=TEXT_SECONDARY)
+        self.log_queue.put(f"--- {done_txt} ---\n")
+
+    def _stop_proc(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+            except OSError:
+                pass
+        self._stop_progress()
+        self.btn_stop.configure_style(enabled=False)
+        self.btn_hero_stop.pack_forget()
+        self.lbl_hero_status.configure(text=self._t("Stopped", "Остановлено"), fg=TEXT_MUTED)
+        self.lbl_proc.configure(text=self._t("Ready", "Готово"), fg=TEXT_SECONDARY)
+
+    def _drain_logs(self) -> None:
+        try:
+            while True:
+                chunk = self.log_queue.get_nowait()
+                self.txt_log.insert(tk.END, chunk)
+                self.txt_log.see(tk.END)
+        except queue.Empty:
+            pass
+        self.after(80, self._drain_logs)
+
+    def _copy_log(self) -> None:
+        txt = self.txt_log.get("1.0", tk.END).strip()
+        if txt:
+            self.clipboard_clear()
+            self.clipboard_append(txt)
+            self.lbl_hero_status.configure(text=self._t("Log copied", "Лог скопирован"), fg=TEXT_SECONDARY)
+
+    def _clear_log(self) -> None:
+        self.txt_log.delete("1.0", tk.END)
+
+    def _poll_webui(self) -> None:
+        if not self.web_check_busy:
+            self.web_check_busy = True
+
+            def _check() -> None:
+                up = is_port_listening(8000)
+
+                def _apply() -> None:
+                    self.web_check_busy = False
+                    if up != self.is_web_up:
+                        self.is_web_up = up
+                        self._draw_web_pill()
+                        self.btn_hero_web.configure_style(
+                            text=self._t("Open WebUI", "Открыть WebUI")
+                            if up
+                            else self._t("Launch WebUI", "Запустить WebUI")
+                        )
+
+                self.after(0, _apply)
+
+            threading.Thread(target=_check, daemon=True).start()
+        self.after(2500, self._poll_webui)
+
+    def _on_close(self) -> None:
+        self._stop_progress()
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+            except OSError:
+                pass
+        self.destroy()
+
+
+def main() -> int:
+    app = AtratusMacHub(resolve_app_dir())
+    app.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

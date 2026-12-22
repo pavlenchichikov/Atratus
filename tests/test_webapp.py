@@ -2456,3 +2456,27 @@ def test_api_intraday_reconcile_reuses_cached_rl_recommendations(client, monkeyp
     assert seen["recs"] is sentinel_recs
 
 
+def test_palette_includes_human_readable_labels(client):
+    d = client.get("/api/palette").json()
+    assert "pages" in d and "assets" in d and "labels" in d
+    assert "BTC" in d["labels"]
+    assert "SBER" in d["labels"]
+
+
+def test_ux_shell_and_no_dev_leaks(client):
+    for path in ("/", "/today", "/asset/BTC", "/portfolio", "/sessions", "/intraday", "/live", "/ta"):
+        r = client.get(path)
+        assert r.status_code == 200, f"{path} returned {r.status_code}"
+        assert 'id="search-trigger"' in r.text
+        assert 'id="mode-toggle"' in r.text
+        assert 'id="view-settings-pop"' in r.text
+        assert "ui_ux.js" in r.text
+        assert "menu [SB]" not in r.text
+        assert "menu [TP], signal 2" not in r.text
+        assert "Run <code>python predict.py</code>" not in r.text
+    asset_html = client.get("/asset/BTC").text
+    assert "decision-hero" in asset_html
+    assert "<summary>How to read the header</summary>" in asset_html
+
+
+

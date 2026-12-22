@@ -68,7 +68,7 @@ namespace Atratus.Launcher
         // UI Strings
         public static string AppTitle
         {
-            get { return "ATRATUS // QUANT HUB"; }
+            get { return "Atratus"; }
         }
 
         public static string AppSubtitle
@@ -76,8 +76,8 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN
-                    ? "Multi-Model Quantitative Trading Platform // Signals, Levels, Universal RL"
-                    : "Мульти-модельная количественная торговая платформа // Сигналы, Уровни, Universal RL";
+                    ? "Market signals, levels & portfolio control"
+                    : "Сигналы рынка, уровни и управление портфелем";
             }
         }
 
@@ -85,7 +85,7 @@ namespace Atratus.Launcher
         {
             get
             {
-                return CurrentLanguage == AppLanguage.EN ? "SYSTEM SECTIONS" : "РАЗДЕЛЫ СИСТЕМЫ";
+                return CurrentLanguage == AppLanguage.EN ? "WORKSPACE" : "РАЗДЕЛЫ";
             }
         }
 
@@ -94,8 +94,8 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN
-                    ? "Search command by name or code (e.g. rl, predict, 5)..."
-                    : "Поиск команды по коду или названию (напр. rl, predict, 5)...";
+                    ? "Search actions..."
+                    : "Поиск действия...";
             }
         }
 
@@ -104,8 +104,8 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN
-                    ? "[ONLINE] WebUI (port 8000)"
-                    : "[ОНЛАЙН] WebUI (порт 8000)";
+                    ? "WebUI Online"
+                    : "WebUI запущен";
             }
         }
 
@@ -114,8 +114,8 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN
-                    ? "[OFFLINE] WebUI"
-                    : "[ВЫКЛЮЧЕН] WebUI";
+                    ? "WebUI Offline"
+                    : "WebUI остановлен";
             }
         }
 
@@ -124,8 +124,8 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN
-                    ? "[...] WebUI Checking..."
-                    : "[...] Проверка WebUI...";
+                    ? "Checking..."
+                    : "Проверка...";
             }
         }
 
@@ -134,9 +134,36 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN
-                    ? "Open WebUI in Browser"
-                    : "Открыть WebUI в браузере";
+                    ? "Open WebUI"
+                    : "Открыть WebUI";
             }
+        }
+
+        public static string LaunchWebUiBtn
+        {
+            get
+            {
+                return CurrentLanguage == AppLanguage.EN
+                    ? "Launch WebUI"
+                    : "Запустить WebUI";
+            }
+        }
+
+        public static string DailyUpdateBtn
+        {
+            get
+            {
+                return CurrentLanguage == AppLanguage.EN
+                    ? "Daily Update & Forecast"
+                    : "Обновить и прогноз";
+            }
+        }
+
+        public static string ConsoleToggleBtn(bool open)
+        {
+            if (CurrentLanguage == AppLanguage.RU)
+                return open ? "Лог ▾" : "Лог ▸";
+            return open ? "Console ▾" : "Console ▸";
         }
 
         public static string StatusIdle
@@ -144,16 +171,36 @@ namespace Atratus.Launcher
             get
             {
                 return CurrentLanguage == AppLanguage.EN
-                    ? "Status: Idle (Ready to launch)"
-                    : "Статус: Простой (Готов к запуску)";
+                    ? "Ready"
+                    : "Готово";
             }
+        }
+
+        public static string HeroReadySubtitle
+        {
+            get
+            {
+                return CurrentLanguage == AppLanguage.EN
+                    ? "Open the dashboard in your browser or run a one-click daily refresh."
+                    : "Откройте дашборд в браузере или выполните ежедневное обновление в 1 клик.";
+            }
+        }
+
+        public static string HeroRunLabel
+        {
+            get { return CurrentLanguage == AppLanguage.EN ? "Run" : "Запуск"; }
+        }
+
+        public static string HeroOptionsLabel
+        {
+            get { return CurrentLanguage == AppLanguage.EN ? "Options" : "Опции"; }
         }
 
         public static string StatusRunning(string id, string name)
         {
             return CurrentLanguage == AppLanguage.EN
-                ? string.Format("Running: [{0}] {1}...", id, name)
-                : string.Format("Выполняется: [{0}] {1}...", id, name);
+                ? string.Format("Running: {0}...", name)
+                : string.Format("Выполняется: {0}...", name);
         }
 
         public static string StatusFinished(string name, int exitCode)
@@ -189,7 +236,7 @@ namespace Atratus.Launcher
         {
             get
             {
-                return CurrentLanguage == AppLanguage.EN ? "Lang: EN" : "Язык: RU";
+                return CurrentLanguage == AppLanguage.EN ? "EN / RU" : "RU / EN";
             }
         }
 
