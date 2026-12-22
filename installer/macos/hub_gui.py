@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Minimalist desktop launcher for Atratus on macOS (standard library only)."""
 
 from __future__ import annotations
