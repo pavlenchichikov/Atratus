@@ -368,3 +368,134 @@ def test_fx_counter_trend_guard_and_bandit_logging_and_chart_overlays(tmp_path):
     # Intraday ATR levels should be synthesized when daily levels are absent
     assert payload["levels"]["stop"] is not None
     assert payload["levels"]["target"] is not None
+
+
+def test_mistake_driven_rl_blocks_losing_side_and_serial_asset_and_afterhours(tmp_path):
+    from datetime import UTC, datetime
+
+    from core import live_rl_online as lro
+
+    # 1. Liquid session hours check blocks night US after-hours (00:15 UTC) & closed MOEX (00:15 UTC)
+    night_utc = datetime(2026, 12, 23, 0, 15, tzinfo=UTC)
+    assert lt.is_liquid_session_utc("CRYPTO", now_utc=night_utc) is True
+    assert lt.is_liquid_session_utc("RUS", now_utc=night_utc) is False
+    assert lt.is_liquid_session_utc("US", now_utc=night_utc) is False
+    us_open_utc = datetime(2026, 12, 23, 15, 30, tzinfo=UTC)
+    assert lt.is_liquid_session_utc("US", now_utc=us_open_utc) is True
+
+    # 2. Populate 3 recent consecutive misses on RUS SHORT (YAKG) -> RL puts RUS:SHORT & YAKG on soft throttle
+    db = str(tmp_path / "mistake_rl.db")
+    li.ensure_live_schema(db)
+    now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with li.connect_intraday(db, ro=False) as con:
+        for i in range(3):
+            con.execute(
+                "INSERT INTO live_signals_log "
+                "(bucket_ts, recorded_at, asset, market, side, verdict, exec_score, "
+                "entry_price, vwap, ofi, wait_adv_bp, ret_60m_bp, hit_60m, engine_ver) "
+                "VALUES (?, ?, 'YAKG', 'RUS', -1, 'EXECUTE NOW', 92.0, 30.0, 29.8, -0.35, -10.0, -45.0, 0, 4)",
+                (f"2026-12-22T1{i}:00:00Z", now_iso),
+            )
+        con.commit()
+
+    res = lro.update_online_rl_policies(intraday_db=db, target_hit_pct=90.0)
+    assert res["blocked_sides"] >= 1
+    assert res["blocked_assets"] >= 1
+
+    guards = lro.load_mistake_guards(intraday_db=db)
+    assert guards["sides"]["RUS:SHORT"]["blocked"] is True
+    assert guards["assets"]["YAKG"]["blocked"] is True
+    assert len(lro.latest_learning_log(limit=5, intraday_db=db)) == 1
+
+    # 3. Medium-conviction setup is throttled to WAIT PULLBACK, while high-conviction recovery passes!
+    micro_med = {"price": 30.0, "vwap": 29.8, "vwap_z": 0.2, "ofi": -0.10, "spread_bp": 2.0, "rsi_14m": 45.0}
+    v_throt, _, r_throt = lt.decide_live_execution(
+        side=-1,
+        base_1h_decision="EXECUTE NOW",
+        live_wait_bp=2.0,
+        micro=micro_med,
+        confluence=2,
+        feed_age_min=1.0,
+        market="RUS",
+        side_guard=guards["sides"]["RUS:SHORT"],
+    )
+    assert v_throt == "WAIT PULLBACK"
+    assert "RL side throttle" in r_throt
+
+    micro_strong = {
+        "price": 30.0,
+        "vwap": 29.3,
+        "vwap_z": 1.1,
+        "ofi": -0.55,
+        "spread_bp": 1.0,
+        "rsi_14m": 48.0,
+        "ret_5m_bp": -12.0,
+        "ret_15m_bp": -18.0,
+    }
+    v_rec, sc_rec, _ = lt.decide_live_execution(
+        side=-1,
+        base_1h_decision="EXECUTE NOW",
+        live_wait_bp=-8.0,
+        micro=micro_strong,
+        entry_low=29.8,
+        entry_high=30.2,
+        confluence=3,
+        feed_age_min=1.0,
+        market="RUS",
+        side_guard=guards["sides"]["RUS:SHORT"],
+    )
+    assert v_rec == "EXECUTE NOW"
+    assert sc_rec >= 86.0
+
+
+def test_barrier_first_reconciliation_counterfactuals_and_db_pruning(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    from core import live_rl_online as lro
+
+    db = str(tmp_path / "barrier_cf.db")
+    li.ensure_live_schema(db)
+    lro.ensure_online_rl_schema(db)
+
+    # 1. Price hits TARGET=102.0 at +20m, then pulls back to 99.5 at +60m -> barrier-first must grade HIT (+200 bp)!
+    bars = [
+        {"ts": "2026-12-22T10:00:00Z", "open": 100.0, "high": 100.2, "low": 99.9, "close": 100.0, "volume": 10.0, "buy_volume": 6.0, "trades": 2},
+        {"ts": "2026-12-22T10:20:00Z", "open": 100.5, "high": 102.3, "low": 100.4, "close": 102.1, "volume": 20.0, "buy_volume": 15.0, "trades": 5},
+        {"ts": "2026-12-22T11:02:00Z", "open": 99.8, "high": 99.9, "low": 99.4, "close": 99.5, "volume": 15.0, "buy_volume": 5.0, "trades": 3},
+    ]
+    li.store_live_batch(bars_1m_by_asset={"BTC": bars}, db_path=db)
+
+    with li.connect_intraday(db, ro=False) as con:
+        con.execute(
+            "INSERT INTO live_signals_log "
+            "(bucket_ts, recorded_at, asset, market, side, verdict, exec_score, entry_price, stop_price, target_price, engine_ver) "
+            "VALUES ('2026-12-22T10:00:00Z', '2026-12-22T10:00:00Z', 'BTC', 'CRYPTO', 1, 'EXECUTE NOW', 85.0, 100.0, 98.5, 102.0, 4)"
+        )
+        # Also insert an old 1s bar (10 days ago) to verify prune_old_intraday_data
+        old_ts = (datetime.now(UTC) - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        con.execute(
+            "INSERT INTO bars_1s (asset, ts, open, high, low, close, volume, buy_volume, trades) "
+            "VALUES ('BTC', ?, 100.0, 100.1, 99.9, 100.0, 1.0, 0.5, 1)",
+            (old_ts,),
+        )
+        # Insert 1 throttled bandit row at 10:00Z for counterfactual reconciliation
+        con.execute(
+            "INSERT INTO live_bandit_log "
+            "(bucket_ts, recorded_at, asset, market, arm, action, side, verdict, exec_score, price, reason) "
+            "VALUES ('2026-12-22T10:00:00Z', '2026-12-22T10:00:00Z', 'BTC', 'CRYPTO', 'WAIT_PATIENCE', 'WAIT', -1, 'WAIT PULLBACK', 54.0, 100.0, 'RL side throttle')"
+        )
+        con.commit()
+
+    rec = lt.reconcile_live_signals(intraday_db=db)
+    assert rec == 1
+    perf = lt.live_performance_summary(intraday_db=db)
+    assert perf["hit_rate_60m"] == 100.0
+    assert perf["mean_60m_bp"] == 200.0
+
+    # Counterfactual short at 100.0 -> 99.5 at +60m should be evaluated as cf_hit_60m = 1
+    with li.connect_intraday(db, ro=True) as con:
+        cf = con.execute("SELECT cf_hit_60m, cf_ret_60m_bp FROM live_bandit_log LIMIT 1").fetchone()
+    assert cf is not None and cf[0] == 1 and cf[1] == 50.0
+
+    pruned = li.prune_old_intraday_data(db_path=db, keep_1s_days=3, force=True)
+    assert pruned["bars_1s"] == 1

@@ -106,8 +106,17 @@
           <label class="live-set-item">
             <span>Online RL Layer</span>
             <select id="set-online-rl" class="fbtn mono">
-              <option value="1">Trust-Region RL (On)</option>
+              <option value="1">Mistake-Driven RL (On)</option>
               <option value="0">Base Anchor Only (Off)</option>
+            </select>
+          </label>
+          <label class="live-set-item">
+            <span>Target Precision</span>
+            <select id="set-target-prec" class="fbtn mono">
+              <option value="90">90% (Ultra Sniper)</option>
+              <option value="85">85% (High Precision)</option>
+              <option value="80">80% (Balanced)</option>
+              <option value="75">75% (High Volume)</option>
             </select>
           </label>
         </div>
@@ -342,8 +351,9 @@
           <th>Mean Net PnL</th>
           <th>OOS Lift</th>
           <th>Adapted Snell Thr</th>
-          <th>VWAP Weight</th>
-          <th>OFI Weight</th>
+          <th>Min Score / OFI</th>
+          <th>OOS Hit</th>
+          <th>VWAP / OFI W</th>
           <th>Caution Guard</th>
         </tr>
       </thead>
@@ -364,14 +374,36 @@
             <td class="{{ 't-buy' if pol.mean_net_bp > 0 else ('t-sell' if pol.mean_net_bp < 0 else 'dim') }}">{{ "%+.1f"|format(pol.mean_net_bp) }} bp</td>
             <td class="{{ 't-buy' if pol.oos_lift_bp > 0 else 'dim' }}">{{ "%+.1f"|format(pol.oos_lift_bp) }} bp</td>
             <td>{{ "%.1f"|format(pol.snell_thr_bp) }} bp</td>
-            <td>&times;{{ "%.2f"|format(pol.w_vwap) }}</td>
-            <td>&times;{{ "%.2f"|format(pol.w_ofi) }}</td>
+            <td>{{ "%.0f"|format(pol.min_score_thr or 62) }} / {{ "%.2f"|format(pol.min_ofi_thr or 0.04) }}</td>
+            <td class="{{ 't-buy' if (pol.oos_hit_pct or 0) >= 80 else '' }}">{{ "%.1f"|format(pol.oos_hit_pct or 0) }}%</td>
+            <td>&times;{{ "%.2f"|format(pol.w_vwap) }} / &times;{{ "%.2f"|format(pol.w_ofi) }}</td>
             <td class="{{ 't-sell' if pol.caution_score > 0 else 'dim' }}">+{{ "%.1f"|format(pol.caution_score) }}</td>
           </tr>
           {% endfor %}
         {% endif %}
       </tbody>
     </table>
+  </div>
+
+  <!-- Autonomous Mistake-Driven RL Guardrails & Learning History -->
+  <div id="rl-mistake-panel" class="live-drawer" style="margin-bottom:14px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+      <span class="mono" style="font-weight:600; font-size:0.88em;">Mistake-Driven RL Guards (Autonomous Local Loop &middot; Hard-Negative 2.5&times;)</span>
+      <span class="mono dim" id="rl-learn-latest" style="font-size:0.82em;">
+        {% if board.learning_log %}{{ board.learning_log[0].recorded_at }} &middot; {{ board.learning_log[0].summary }}{% else %}Awaiting evaluated outcomes to calibrate guards{% endif %}
+      </span>
+    </div>
+    <div id="rl-blocked-chips" class="mono" style="display:flex; flex-wrap:wrap; gap:6px; font-size:0.82em;">
+      {% if board.mistake_guards and board.mistake_guards.blocked_list %}
+        {% for g in board.mistake_guards.blocked_list %}
+          <span class="chip" style="color:#f59e0b; border-color:rgba(245,158,11,0.55);" title="{{ g.reason }}">
+            {{ 'STRICT THROTTLE' if g.scope_type == 'MKT_SIDE' else 'COOLDOWN' }}: {{ g.scope_key }} ({{ g.n_hits }}/{{ g.n_eval }})
+          </span>
+        {% endfor %}
+      {% else %}
+        <span class="dim">No markets or assets currently blocked by RL mistake memory.</span>
+      {% endif %}
+    </div>
   </div>
 
   <!-- Live Journal Fact-Reconciliation Table -->
@@ -554,6 +586,7 @@
     limit: 45,
     maxSpreadBp: 45,
     onlineRl: true,
+    targetPrecision: 90,
     showVwap: true,
     showEma: true,
     showBandit: true,
@@ -670,6 +703,8 @@
     if (setSpread) setSpread.value = String(settings.maxSpreadBp);
     const setOrl = document.getElementById('set-online-rl');
     if (setOrl) setOrl.value = settings.onlineRl ? '1' : '0';
+    const setTp = document.getElementById('set-target-prec');
+    if (setTp) setTp.value = String(settings.targetPrecision || 90);
     const sv = document.getElementById('set-show-vwap'); if (sv) sv.checked = !!settings.showVwap;
     const sema = document.getElementById('set-show-ema'); if (sema) sema.checked = !!settings.showEma;
     const sban = document.getElementById('set-show-bandit'); if (sban) sban.checked = !!settings.showBandit;
@@ -1048,7 +1083,8 @@
         refresh: '1',
         limit: String(settings.limit || 28),
         max_spread_bp: String(settings.maxSpreadBp || 45),
-        online_rl: settings.onlineRl ? '1' : '0'
+        online_rl: settings.onlineRl ? '1' : '0',
+        target_precision: String(settings.targetPrecision || 90)
       });
       if (pinnedAssets.length) qs.set('assets', pinnedAssets.join(','));
       const resp = await fetch('/api/live/board?' + qs.toString());
@@ -1154,12 +1190,26 @@
             <td class="${p.mean_net_bp > 0 ? 't-buy' : (p.mean_net_bp < 0 ? 't-sell' : 'dim')}">${(p.mean_net_bp >= 0 ? '+' : '') + Number(p.mean_net_bp || 0).toFixed(1)} bp</td>
             <td class="${p.oos_lift_bp > 0 ? 't-buy' : 'dim'}">${(p.oos_lift_bp >= 0 ? '+' : '') + Number(p.oos_lift_bp || 0).toFixed(1)} bp</td>
             <td>${Number(p.snell_thr_bp || 14).toFixed(1)} bp</td>
-            <td>&times;${Number(p.w_vwap || 1).toFixed(2)}</td>
-            <td>&times;${Number(p.w_ofi || 1).toFixed(2)}</td>
+            <td>${Math.round(p.min_score_thr || 62)} / ${Number(p.min_ofi_thr || 0.04).toFixed(2)}</td>
+            <td class="${(p.oos_hit_pct || 0) >= 80 ? 't-buy' : ''}">${Number(p.oos_hit_pct || 0).toFixed(1)}%</td>
+            <td>&times;${Number(p.w_vwap || 1).toFixed(2)} / &times;${Number(p.w_ofi || 1).toFixed(2)}</td>
             <td class="${p.caution_score > 0 ? 't-sell' : 'dim'}">+${Number(p.caution_score || 0).toFixed(1)}</td>
           </tr>`;
         }).join('');
       }
+    }
+    if (b.mistake_guards) {
+      const chipsEl = document.getElementById('rl-blocked-chips');
+      const bl = b.mistake_guards.blocked_list || [];
+      if (chipsEl) {
+        chipsEl.innerHTML = bl.length
+          ? bl.map(g => `<span class="chip" style="color:#f59e0b; border-color:rgba(245,158,11,0.55);" title="${String(g.reason || '').replace(/"/g, '&quot;')}">${g.scope_type === 'MKT_SIDE' ? 'STRICT THROTTLE' : 'COOLDOWN'}: ${g.scope_key} (${g.n_hits}/${g.n_eval})</span>`).join('')
+          : '<span class="dim">No markets or assets currently throttled by RL mistake memory.</span>';
+      }
+    }
+    if (b.learning_log && b.learning_log.length) {
+      const llEl = document.getElementById('rl-learn-latest');
+      if (llEl) llEl.textContent = `${b.learning_log[0].recorded_at} · ${b.learning_log[0].summary}`;
     }
     if (b.journal && b.journal.length) {
       const jtbody = document.getElementById('live-journal-tbody');
@@ -1228,13 +1278,15 @@
       recBtn.disabled = true;
       if (stEl) stEl.textContent = 'Reconciling & stepping Online RL...';
       try {
-        const resp = await fetch('/api/live/reconcile', { method: 'POST' });
+        const resp = await fetch(`/api/live/reconcile?target_precision=${encodeURIComponent(settings.targetPrecision || 90)}`, { method: 'POST' });
         if (resp.ok) {
           const data = await resp.json();
           if (stEl) stEl.textContent = `Reconciled: ${data.reconciled || 0}`;
           renderJournalAndPolicies({
             perf: data.perf,
             online_rl: data.online_rl ? { _GLOBAL: data.online_rl.global, ...(data.online_rl.markets || {}) } : null,
+            mistake_guards: data.mistake_guards,
+            learning_log: data.learning_log,
             journal: data.journal
           });
         }
@@ -1327,6 +1379,14 @@
     saveSettings();
     refreshBoard();
   });
+  const tpEl = document.getElementById('set-target-prec');
+  if (tpEl) {
+    tpEl.addEventListener('change', function() {
+      settings.targetPrecision = parseInt(this.value, 10) || 90;
+      saveSettings();
+      refreshBoard();
+    });
+  }
   ['set-show-vwap', 'set-show-ema', 'set-show-bandit', 'set-show-signals', 'set-show-entry', 'set-show-stop', 'set-show-target', 'set-sound-alert'].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;

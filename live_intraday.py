@@ -846,6 +846,69 @@ def _format_cli_table(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+_LAST_PRUNE_TS = 0.0
+
+
+def prune_old_intraday_data(
+    db_path: str | None = None,
+    keep_1s_days: int = 3,
+    keep_1m_days: int = 30,
+    keep_bandit_days: int = 30,
+    force: bool = False,
+) -> dict[str, int]:
+    """Rotate old high-frequency ticks and bandit logs so `intraday.db` stays fast 24/7."""
+    global _LAST_PRUNE_TS
+    now_t = time.time()
+    if not force and (now_t - _LAST_PRUNE_TS) < 12 * 3600:
+        return {"bars_1s": 0, "bars_1m": 0, "bandit": 0}
+    target = db_path or INTRADAY_DB
+    if not os.path.exists(target):
+        return {"bars_1s": 0, "bars_1m": 0, "bandit": 0}
+    now = datetime.now(UTC)
+    cut_1s = (now - timedelta(days=max(1, int(keep_1s_days)))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cut_1m = (now - timedelta(days=max(3, int(keep_1m_days)))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cut_bd = (now - timedelta(days=max(3, int(keep_bandit_days)))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    deleted = {"bars_1s": 0, "bars_1m": 0, "bandit": 0}
+    with _WRITE_LOCK, closing(connect_intraday(target, ro=False)) as con:
+        tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "bars_1s" in tbls:
+            deleted["bars_1s"] = con.execute("DELETE FROM bars_1s WHERE ts < ?", (cut_1s,)).rowcount
+        if "bars_1m" in tbls:
+            deleted["bars_1m"] = con.execute("DELETE FROM bars_1m WHERE ts < ?", (cut_1m,)).rowcount
+        if "live_bandit_log" in tbls:
+            deleted["bandit"] = con.execute("DELETE FROM live_bandit_log WHERE recorded_at < ?", (cut_bd,)).rowcount
+        con.execute("PRAGMA optimize")
+        con.commit()
+    _LAST_PRUNE_TS = now_t
+    return deleted
+
+
+def refresh_pending_signal_assets(
+    db_path: str | None = None,
+    max_assets: int = 8,
+    http=None,
+) -> int:
+    """Targeted 1m bar refresh for matured (>15m old) pending signals when `/live` UI is closed."""
+    target = db_path or INTRADAY_DB
+    if not os.path.exists(target):
+        return 0
+    cutoff = (datetime.now(UTC) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with closing(connect_intraday(target, ro=True)) as con:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_signals_log'").fetchone():
+            return 0
+        rows = con.execute(
+            "SELECT DISTINCT asset FROM live_signals_log "
+            "WHERE (hit_15m IS NULL OR hit_60m IS NULL) AND recorded_at <= ? "
+            "ORDER BY id DESC LIMIT ?",
+            (cutoff, int(max_assets)),
+        ).fetchall()
+    assets = [str(r[0]).upper() for r in rows if r and r[0]]
+    if not assets:
+        return 0
+    refresh_live_universe(assets, include_1s=False, workers=min(4, len(assets)), db_path=target, http=http)
+    return len(assets)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Atratus 1m/1s Live Intraday Feed & Execution Monitor")
     parser.add_argument("--monitor", action="store_true", help="Run continuous live console monitor")
@@ -853,23 +916,58 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--top-up", action="store_true", help="Top up 1m/1s bars for active universe and reconcile")
     parser.add_argument("--reconcile", action="store_true", help="Reconcile logged live signals against 1m bars")
     parser.add_argument("--learn", action="store_true", help="Reconcile outcomes and update Trust-Region Online RL")
+    parser.add_argument("--autolearn", action="store_true", help="Run autonomous local 24/7 feed + mistake-driven RL self-learning loop")
+    parser.add_argument("--target-precision", type=float, default=90.0, help="Target OOS precision pct for adaptive RL controller (default 90.0)")
     parser.add_argument("--market", default="ALL", help="Filter by market (ALL, CRYPTO, RUS, US, EU, FOREX, COMMOD)")
-    parser.add_argument("--interval", type=float, default=5.0, help="Refresh interval in seconds for --monitor")
+    parser.add_argument("--interval", type=float, default=5.0, help="Refresh interval in seconds for --monitor / --autolearn")
     parser.add_argument("--limit", type=int, default=30, help="Max active assets to stream simultaneously")
     args = parser.parse_args(argv)
 
     from core import live_rl_online as lro
     from core import live_trading as lt
 
+    tp = max(65.0, min(98.0, float(args.target_precision)))
+
     if args.reconcile or args.learn:
-        rec = lt.reconcile_live_signals()
-        res = lro.update_online_rl_policies()
+        rec = lt.reconcile_live_signals(target_hit_pct=tp)
+        res = lro.update_online_rl_policies(target_hit_pct=tp)
         g = res["global"]
         print(
-            f"[Online RL] Reconciled {rec} new outcomes | Total verified: {g['n_eval']} | "
-            f"Global status: {g['status']} (hit={g['hit_rate_pct']}%, net={g['mean_net_bp']:+.1f}bp, "
-            f"snell_thr={g['snell_thr_bp']}bp, w_vwap={g['w_vwap']}, w_ofi={g['w_ofi']})"
+            f"[Online RL] Reconciled {rec} new outcomes | Total verified: {g['n_eval']} ({g.get('n_mistakes', 0)} misses) | "
+            f"Global: {g['status']} hit={g['hit_rate_pct']}% -> OOS {g.get('oos_hit_pct', 0.0)}% (target {tp:.0f}%) | "
+            f"min_score={g.get('min_score_thr', 62.0)}, min_ofi={g.get('min_ofi_thr', 0.04):.2f} | "
+            f"blocked={res.get('blocked_sides', 0)} sides, {res.get('blocked_assets', 0)} assets"
         )
+        return 0
+
+    if args.autolearn:
+        step_sec = max(30.0, float(args.interval) if args.interval != 5.0 else 60.0)
+        print(
+            f"Starting Atratus Autonomous Live RL Self-Learner (market={args.market}, "
+            f"target_precision={tp:.0f}%, interval={step_sec:.0f}s, Ctrl+C to stop)..."
+        )
+        try:
+            while True:
+                t0 = time.time()
+                snap = lt.build_live_board(
+                    market=None if args.market.upper() == "ALL" else args.market.upper(),
+                    limit=args.limit,
+                    refresh_feeds=True,
+                    target_precision=tp,
+                )
+                rec = lt.reconcile_live_signals(target_hit_pct=tp)
+                res = lro.update_online_rl_policies(target_hit_pct=tp)
+                prune_old_intraday_data()
+                g = res["global"]
+                print(
+                    f"[{snap['updated_at']} UTC] exec={snap['counts']['execute_now']} "
+                    f"pull={snap['counts']['pullback_hit']} | rec=+{rec} | "
+                    f"{res.get('summary') or g['status']}",
+                    flush=True,
+                )
+                time.sleep(max(5.0, step_sec - (time.time() - t0)))
+        except KeyboardInterrupt:
+            print("\nAutonomous RL self-learner stopped.")
         return 0
 
     def run_cycle():
@@ -877,8 +975,9 @@ def main(argv: list[str] | None = None) -> int:
             market=None if args.market.upper() == "ALL" else args.market.upper(),
             limit=args.limit,
             refresh_feeds=True,
+            target_precision=tp,
         )
-        lt.reconcile_live_signals()
+        lt.reconcile_live_signals(target_hit_pct=tp)
         return snap
 
     if args.top_up or args.once or not args.monitor:

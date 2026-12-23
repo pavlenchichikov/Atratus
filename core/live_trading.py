@@ -55,7 +55,29 @@ SESSION_MINUTES = {
     "INDICES": 390.0,
 }
 
-LIVE_ENGINE_VER = 3
+LIVE_ENGINE_VER = 4
+
+
+def is_liquid_session_utc(market: str, now_utc: datetime | None = None) -> bool:
+    """Return True only during liquid regular/active intraday hours (blocks dead after-hours/closed feeds)."""
+    now = now_utc or datetime.now(UTC)
+    m = str(market or "US").upper()
+    if m == "CRYPTO":
+        return True
+    wd = now.weekday()  # 0=Mon .. 6=Sun
+    hhmm = now.hour * 60 + now.minute
+    if wd >= 5:
+        return False
+    if m == "RUS":
+        # MOEX main + active evening session: 07:00..20:45 UTC (10:00..23:45 MSK)
+        return 7 * 60 <= hhmm <= 20 * 60 + 45
+    if m == "EU":
+        return 7 * 60 <= hhmm <= 16 * 60 + 30
+    if m in ("FOREX", "COMMOD"):
+        # London + NY liquid sessions: 06:00..21:00 UTC (avoids thin rollover)
+        return 6 * 60 <= hhmm <= 21 * 60
+    # US / ETFS / INDICES: active pre-market + regular session 12:00..20:55 UTC (no dead night after-hours)
+    return 12 * 60 <= hhmm <= 20 * 60 + 55
 
 
 def is_market_open_utc(market: str, now_utc: datetime | None = None) -> bool:
@@ -387,6 +409,9 @@ def decide_live_execution(
     confluence: int = 2,
     feed_age_min: float | None = None,
     market: str | None = None,
+    asset_guard: dict | None = None,
+    side_guard: dict | None = None,
+    enforce_session_hours: bool = False,
 ) -> tuple[str, float, str]:
     """Synthesize sub-hourly Snell `live_wait_bp`, `VWAP`, `OFI`, `Sniper80` levels, and Online RL.
 
@@ -456,15 +481,32 @@ def decide_live_execution(
     if spread_bp > float(max_spread_bp):
         return "WAIT SPREAD", score, f"Wide order-book spread ({spread_bp:.0f} bp > {max_spread_bp:.0f} bp)"
 
-    # Freshness & live VWAP presence guard: never fire blind entries without live 1m/1s bars
+    # Freshness, liquid session hours, & live VWAP presence guard: never fire blind/after-hours entries
+    if enforce_session_hours and mkt_up and not is_liquid_session_utc(mkt_up):
+        return "WAIT PULLBACK", min(score, 45.0), f"Outside liquid {mkt_up} session hours (after-hours / closed)"
     if vwap is None or float(vwap) <= 0:
         return "WAIT PULLBACK", min(score, 52.0), "Awaiting live 1m VWAP bars"
     if feed_age_min is not None and feed_age_min > 35.0:
         return "WAIT PULLBACK", min(score, 48.0), f"Market closed or stale feed ({feed_age_min:.0f}m old)"
 
-    # Online RL negative-expectancy veto (only active when OOS-gated ADOPTED and delta_q < -5 bp)
-    if rl_adopted and online_q_bp < -5.0:
-        return "WAIT PULLBACK", min(score, 64.0), f"Online RL filter: unfavorable microstructure ({online_q_bp:+.1f} bp)"
+    # Mistake-Driven Online RL Soft Throttle Guards (never hard-ban a side/asset permanently;
+    # high-conviction setups with strong aligned OFI + momentum still pass so RL can self-heal)
+    high_conviction_recovery = (
+        score >= 86.0
+        and ofi_signed >= 0.28
+        and (in_zone or (ret_5m_signed > 0.0 and ret_15m_signed >= 0.0))
+    )
+    if side_guard and side_guard.get("blocked") and not high_conviction_recovery:
+        return "WAIT PULLBACK", min(score, 54.0), f"RL side throttle (needs score>=86 & OFI>=0.28): {side_guard.get('reason') or 'recent misses'}"
+    if asset_guard and asset_guard.get("blocked") and not (score >= 84.0 and ofi_signed >= 0.25 and (in_zone or ret_5m_signed > 0.0)):
+        return "WAIT PULLBACK", min(score, 54.0), f"RL asset cooldown (needs score>=84 & OFI>=0.25): {asset_guard.get('reason') or 'recent misses'}"
+    guard_pen = float((asset_guard or {}).get("penalty_score") or 0.0) + float((side_guard or {}).get("penalty_score") or 0.0)
+    if guard_pen > 0 and not high_conviction_recovery:
+        score = round(float(np.clip(score - min(guard_pen, 10.0), 5.0, 99.0)), 1)
+
+    # Online RL negative-expectancy veto (active when OOS-gated ADOPTED and delta_q < -4 bp)
+    if rl_adopted and online_q_bp < -4.0:
+        return "WAIT PULLBACK", min(score, 62.0), f"Online RL filter: unfavorable microstructure ({online_q_bp:+.1f} bp)"
 
     # Counter-trend fade guard: never enter blindly against an active intraday trend
     counter_trend_15m = (ret_15m_signed < -10.0 and ret_5m_signed < -3.0 and ofi_signed < 0.12)
@@ -495,15 +537,21 @@ def decide_live_execution(
     ):
         return "PULLBACK HIT", max(score, 78.0), "Pullback to VWAP/entry zone confirmed with supportive OFI"
 
+    # Adaptive Target Precision Controller thresholds from Online RL (defaults match base anchor)
+    rl_min_score = float((online_policy or {}).get("min_score_thr") or 60.0) if (online_policy and online_policy.get("n_eval", 0) >= 6) else 60.0
+    rl_min_ofi = float((online_policy or {}).get("min_ofi_thr") or 0.02) if (online_policy and online_policy.get("n_eval", 0) >= 6) else 0.02
+    eff_min_score = max(60.0 + caution_score, rl_min_score)
+    eff_min_ofi = max(0.02, rl_min_ofi)
+
     # Case 2: High-precision immediate execution:
     # Either favorable VWAP discount OR strong OFI + momentum surge inside/near entry zone
     vwap_ok = (
         (vwap_z >= 0.0)
-        or (in_zone and vwap_z >= -0.15 and ofi_signed >= 0.08)
-        or (vwap_z >= -0.25 and ofi_signed >= 0.18 and ret_5m_signed > 0.0 and ret_15m_signed > 0.0)
+        or (in_zone and vwap_z >= -0.15 and ofi_signed >= max(0.08, eff_min_ofi))
+        or (vwap_z >= -0.25 and ofi_signed >= max(0.18, eff_min_ofi) and ret_5m_signed > 0.0 and ret_15m_signed > 0.0)
     )
-    flow_ok = (ofi_signed >= 0.02) or (zero_vol_feed and ret_5m_signed > 0.0 and ret_15m_signed >= 0.0)
-    confluence_ok = (confluence >= 2) or (in_zone and vwap_z >= 0.35 and ofi_signed >= 0.05)
+    flow_ok = (ofi_signed >= eff_min_ofi) or (zero_vol_feed and ret_5m_signed > 0.0 and ret_15m_signed >= 0.0)
+    confluence_ok = (confluence >= 2) or (in_zone and vwap_z >= 0.35 and ofi_signed >= max(0.05, eff_min_ofi))
     no_chase_ok = not (ret_5m_signed > 40.0 and vwap_z < 0.25)
     if (
         vwap_ok
@@ -511,7 +559,7 @@ def decide_live_execution(
         and confluence_ok
         and no_chase_ok
         and live_wait_bp <= snell_thr
-        and score >= (60.0 + caution_score)
+        and score >= eff_min_score
         and not ((side > 0 and rsi > 75.0) or (side < 0 and rsi < 25.0))
     ):
         reason = "Sniper80 zone + favorable VWAP & OFI" if in_zone else "Aligned OFI flow + favorable VWAP + low Snell wait"
@@ -524,7 +572,9 @@ def decide_live_execution(
     if not vwap_ok:
         reasons.append(f"chasing against VWAP ({vwap_z:+.1f}z)")
     if not flow_ok:
-        reasons.append(f"unconfirmed order flow (OFI {ofi_signed:+.2f})")
+        reasons.append(f"order flow below RL min (OFI {ofi_signed:+.2f} < {eff_min_ofi:.2f})")
+    if score < eff_min_score:
+        reasons.append(f"score {score:.0f} < RL target thr {eff_min_score:.0f}")
     if not confluence_ok:
         reasons.append(f"single-engine setup (confluence {confluence}/5)")
     if live_wait_bp > snell_thr:
@@ -761,7 +811,10 @@ def record_live_signals(rows: list[dict], intraday_db: str | None = None) -> int
         return cur.rowcount
 
 
-def reconcile_live_signals(intraday_db: str | None = None) -> int:
+def reconcile_live_signals(
+    intraday_db: str | None = None,
+    target_hit_pct: float = 90.0,
+) -> int:
     """Evaluate logged live signals at `+15m` and `+60m` horizons against `bars_1m`."""
     target = intraday_db or li.INTRADAY_DB
     if not os.path.exists(target):
@@ -774,7 +827,7 @@ def reconcile_live_signals(intraday_db: str | None = None) -> int:
             if not exists:
                 return 0
             pending = con.execute(
-                "SELECT id, recorded_at, asset, side, entry_price, hit_15m, hit_60m "
+                "SELECT id, recorded_at, asset, side, entry_price, hit_15m, hit_60m, stop_price, target_price "
                 "FROM live_signals_log WHERE hit_15m IS NULL OR hit_60m IS NULL "
                 "ORDER BY id ASC LIMIT 500"
             ).fetchall()
@@ -787,11 +840,12 @@ def reconcile_live_signals(intraday_db: str | None = None) -> int:
     updates = []
     now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     with closing(li.connect_intraday(target, ro=True)) as con:
-        for sid, rec_at, asset, side, entry_px, h15_old, h60_old in pending:
+        for sid, rec_at, asset, side, entry_px, h15_old, h60_old, stop_px, target_px in pending:
             try:
                 t0 = datetime.fromisoformat(rec_at)
             except ValueError:
                 continue
+            t0_iso = t0.strftime("%Y-%m-%dT%H:%M:%SZ")
             t15 = (t0 + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
             t15_max = (t0 + timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
             t60 = (t0 + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -809,15 +863,45 @@ def reconcile_live_signals(intraday_db: str | None = None) -> int:
                     h15 = 1 if r15 > 0 else 0
 
             p60 = r60 = h60 = None
-            if h60_old is None:
-                row60 = con.execute(
-                    "SELECT close FROM bars_1m WHERE asset = ? AND ts >= ? AND ts <= ? ORDER BY ts ASC LIMIT 1",
-                    (asset, t60, t60_max),
-                ).fetchone()
-                if row60 and row60[0] and entry_px > 0:
-                    p60 = float(row60[0])
-                    r60 = round(float(side) * (p60 / float(entry_px) - 1.0) * 10000.0, 2)
-                    h60 = 1 if r60 > 0 else 0
+            if h60_old is None and entry_px > 0:
+                # Barrier-first check inside [t0 .. t0+60m]: if TARGET or STOP is hit first, grade that real outcome!
+                tp_v = float(target_px) if target_px and float(target_px) > 0 else None
+                sl_v = float(stop_px) if stop_px and float(stop_px) > 0 else None
+                if tp_v is not None or sl_v is not None:
+                    path_bars = con.execute(
+                        "SELECT high, low FROM bars_1m WHERE asset = ? AND ts > ? AND ts <= ? ORDER BY ts ASC",
+                        (asset, t0_iso, t60),
+                    ).fetchall()
+                    for bh, bl in path_bars:
+                        hi_v = float(bh or 0.0)
+                        lo_v = float(bl or 0.0)
+                        if int(side) > 0:
+                            hit_sl = sl_v is not None and lo_v > 0 and lo_v <= sl_v
+                            hit_tp = tp_v is not None and hi_v >= tp_v
+                        else:
+                            hit_sl = sl_v is not None and hi_v >= sl_v
+                            hit_tp = tp_v is not None and lo_v > 0 and lo_v <= tp_v
+                        if hit_sl and not hit_tp:
+                            p60 = sl_v
+                            r60 = round(float(side) * (p60 / float(entry_px) - 1.0) * 10000.0, 2)
+                            h60 = 0
+                            break
+                        if hit_tp:
+                            p60 = tp_v
+                            r60 = round(float(side) * (p60 / float(entry_px) - 1.0) * 10000.0, 2)
+                            h60 = 1
+                            break
+
+                # Fallback when neither barrier was touched within 60m: grade at +60m close
+                if h60 is None:
+                    row60 = con.execute(
+                        "SELECT close FROM bars_1m WHERE asset = ? AND ts >= ? AND ts <= ? ORDER BY ts ASC LIMIT 1",
+                        (asset, t60, t60_max),
+                    ).fetchone()
+                    if row60 and row60[0]:
+                        p60 = float(row60[0])
+                        r60 = round(float(side) * (p60 / float(entry_px) - 1.0) * 10000.0, 2)
+                        h60 = 1 if r60 > 0 else 0
 
             if h15 is not None or h60 is not None:
                 updates.append((p15, r15, h15, p60, r60, h60, now_iso, sid))
@@ -839,11 +923,12 @@ def reconcile_live_signals(intraday_db: str | None = None) -> int:
                 )
         con.commit()
 
-    # Automatically step the Trust-Region Online RL learner whenever new outcomes reconcile
+    # Automatically reconcile throttled bandit counterfactuals & step Online RL whenever outcomes close
     try:
         from core import live_rl_online as lro
 
-        lro.update_online_rl_policies(intraday_db=target)
+        lro.reconcile_bandit_counterfactuals(intraday_db=target)
+        lro.update_online_rl_policies(intraday_db=target, target_hit_pct=target_hit_pct)
     except Exception:
         pass
     return len(updates)
@@ -1047,10 +1132,11 @@ def build_live_board(
     pinned_assets: list[str] | None = None,
     max_spread_bp: float = 45.0,
     use_online_rl: bool = True,
+    target_precision: float = 90.0,
 ) -> dict:
     """Build real-time `1m` / `1s` Live Trading Monitor state for the active watch-universe."""
     pinned_clean = [a.strip().upper() for a in (pinned_assets or []) if a and a.strip()]
-    cache_key = (market, tuple(pinned_clean), int(limit), round(float(max_spread_bp), 1), bool(use_online_rl))
+    cache_key = (market, tuple(pinned_clean), int(limit), round(float(max_spread_bp), 1), bool(use_online_rl), round(float(target_precision), 0))
     with _CACHE_LOCK:
         now_t = time.time()
         if (
@@ -1159,13 +1245,14 @@ def build_live_board(
         if (time.time() - float(_LIVE_BOARD_CACHE.get("reconcile_ts") or 0.0)) >= 45.0:
             _LIVE_BOARD_CACHE["reconcile_ts"] = time.time()
             try:
-                reconcile_live_signals(intraday_db=target_intra)
+                reconcile_live_signals(intraday_db=target_intra, target_hit_pct=target_precision)
             except Exception:
                 pass
 
     from core import live_rl_online as lro
 
     online_policies = lro.load_online_rl_policies(intraday_db=target_intra)
+    mistake_guards = lro.load_mistake_guards(intraday_db=target_intra) if use_online_rl else {"assets": {}, "sides": {}, "blocked_list": []}
     quotes_map = li.load_live_quotes(db_path=target_intra)
     enriched = []
     counts = {"execute_now": 0, "pullback_hit": 0, "wait_pullback": 0, "hold": 0, "alerts": 0}
@@ -1225,6 +1312,9 @@ def build_live_board(
         if r.get("side_label") == "WATCH":
             verdict, exec_score, reason = "WATCH", 50.0, "Pinned ticker awaiting live directional flow or 1m bars"
         else:
+            s_lbl_g = "LONG" if int(r["side"]) > 0 else "SHORT"
+            a_guard = (mistake_guards.get("assets") or {}).get(asset) if use_online_rl else None
+            s_guard = (mistake_guards.get("sides") or {}).get(f"{str(r['market']).upper()}:{s_lbl_g}") if use_online_rl else None
             verdict, exec_score, reason = decide_live_execution(
                 side=r["side"],
                 base_1h_decision=r["decision_1h"],
@@ -1240,6 +1330,9 @@ def build_live_board(
                 confluence=int(r.get("confluence") or 2),
                 feed_age_min=_feed_age_minutes(micro.get("ts")),
                 market=r["market"],
+                asset_guard=a_guard,
+                side_guard=s_guard,
+                enforce_session_hours=True,
             )
 
         if r["live_verdict"] == "HOLD POSITION" and verdict == "WAIT PULLBACK":
@@ -1343,6 +1436,8 @@ def build_live_board(
         "feed_stats": feed_stats,
         "perf": live_performance_summary(intraday_db=target_intra),
         "online_rl": lro.load_online_rl_policies(intraday_db=target_intra),
+        "mistake_guards": lro.load_mistake_guards(intraday_db=target_intra),
+        "learning_log": lro.latest_learning_log(limit=12, intraday_db=target_intra),
         "journal": lro.latest_live_signals_journal(limit=60, intraday_db=target_intra),
         "bandit_journal": lro.latest_bandit_journal(limit=80, intraday_db=target_intra),
         "rows": enriched,

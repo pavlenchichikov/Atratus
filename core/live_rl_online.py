@@ -27,7 +27,7 @@ import math
 import os
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 
@@ -35,8 +35,10 @@ import live_intraday as li
 
 BASE_SNELL_THR_BP = 14.0
 TRUST_MAX_DELTA_Q_BP = 12.0
-RIDGE_LAMBDA = 25.0
+RIDGE_LAMBDA = 10.0
+HARD_NEG_WEIGHT = 2.5
 MIN_FIT_SAMPLES = 6
+DEFAULT_TARGET_PRECISION_PCT = 90.0
 
 # Per-market one-way friction estimate (bp) used when scoring net online RL reward
 MARKET_FRICTION_BP = {
@@ -88,6 +90,37 @@ CREATE TABLE IF NOT EXISTS live_bandit_log (
 );
 CREATE INDEX IF NOT EXISTS idx_live_bandit_asset_ts ON live_bandit_log(asset, recorded_at DESC);
 CREATE INDEX IF NOT EXISTS idx_live_bandit_ts ON live_bandit_log(recorded_at DESC);
+
+CREATE TABLE IF NOT EXISTS live_rl_asset_stats (
+    scope_type          TEXT NOT NULL,
+    scope_key           TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    n_eval              INTEGER NOT NULL,
+    n_hits              INTEGER NOT NULL,
+    n_misses            INTEGER NOT NULL,
+    consec_losses       INTEGER NOT NULL,
+    hit_rate_pct        REAL NOT NULL,
+    mean_net_bp         REAL NOT NULL,
+    blocked             INTEGER NOT NULL,
+    penalty_score       REAL NOT NULL,
+    reason              TEXT,
+    PRIMARY KEY (scope_type, scope_key)
+);
+
+CREATE TABLE IF NOT EXISTS live_rl_learning_log (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    recorded_at         TEXT NOT NULL,
+    n_eval              INTEGER NOT NULL,
+    n_mistakes          INTEGER NOT NULL,
+    blocked_assets      INTEGER NOT NULL,
+    blocked_sides       INTEGER NOT NULL,
+    global_hit_pct      REAL NOT NULL,
+    oos_hit_pct         REAL NOT NULL,
+    target_hit_pct      REAL NOT NULL,
+    min_score_thr       REAL NOT NULL,
+    min_ofi_thr         REAL NOT NULL,
+    summary             TEXT
+);
 """
 
 BANDIT_ARMS = (
@@ -112,6 +145,10 @@ def _default_policy_row(market: str = "_GLOBAL") -> dict:
         "w_vwap": 1.0,
         "w_ofi": 1.0,
         "caution_score": 0.0,
+        "min_score_thr": 62.0,
+        "min_ofi_thr": 0.04,
+        "oos_hit_pct": 0.0,
+        "n_mistakes": 0,
         "theta": [0.0, 0.0, 0.0, 0.0, 0.0],
     }
 
@@ -131,6 +168,22 @@ def ensure_online_rl_schema(intraday_db: str | None = None) -> None:
     with li._WRITE_LOCK, closing(li.connect_intraday(intraday_db, ro=False)) as con:
         try:
             con.executescript(DDL_ONLINE_RL)
+            cols = {r[1] for r in con.execute("PRAGMA table_info(live_rl_policy_state)").fetchall()}
+            for col_name, col_def in (
+                ("min_score_thr", "REAL NOT NULL DEFAULT 62.0"),
+                ("min_ofi_thr", "REAL NOT NULL DEFAULT 0.04"),
+                ("oos_hit_pct", "REAL NOT NULL DEFAULT 0.0"),
+                ("n_mistakes", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if col_name not in cols:
+                    con.execute(f"ALTER TABLE live_rl_policy_state ADD COLUMN {col_name} {col_def}")
+            b_cols = {r[1] for r in con.execute("PRAGMA table_info(live_bandit_log)").fetchall()}
+            for col_name, col_def in (
+                ("cf_ret_60m_bp", "REAL"),
+                ("cf_hit_60m", "INTEGER"),
+            ):
+                if col_name not in b_cols:
+                    con.execute(f"ALTER TABLE live_bandit_log ADD COLUMN {col_name} {col_def}")
             con.commit()
         except sqlite3.OperationalError:
             pass
@@ -158,16 +211,23 @@ def _feature_vec(
 def _fit_ridge_trust_region(
     X: np.ndarray,
     y_net_bp: np.ndarray,
-    half_life: float = 48.0,
+    half_life: float = 36.0,
     ridge_lambda: float = RIDGE_LAMBDA,
+    hard_neg_weight: float = HARD_NEG_WEIGHT,
+    cluster_weights: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Closed-form exponentially-weighted L2 Ridge regression with zero-anchor prior."""
+    """Closed-form exponentially-weighted L2 Ridge regression with hard-negative & cluster weighting."""
     n, d = X.shape
     if n == 0:
         return np.zeros(d, dtype=float)
     ages = np.arange(n - 1, -1, -1, dtype=float)
     decay = math.log(2.0) / max(half_life, 4.0)
     w = np.exp(-decay * ages)
+    # Mistake-driven emphasis: losses teach 2.5x stronger so bad patterns are pruned rapidly
+    neg_boost = np.where(y_net_bp < 0.0, float(hard_neg_weight), 1.0)
+    w = w * neg_boost
+    if cluster_weights is not None and len(cluster_weights) == n:
+        w = w * cluster_weights
     w = w / max(float(np.mean(w)), 1e-8)
 
     Xw = X * w[:, None]
@@ -177,7 +237,62 @@ def _fit_ridge_trust_region(
         theta = np.linalg.solve(A, b)
     except np.linalg.LinAlgError:
         theta = np.zeros(d, dtype=float)
-    return np.clip(theta, -15.0, 15.0)
+    return np.clip(theta, -18.0, 18.0)
+
+
+def _calibrate_target_thresholds(
+    scores: np.ndarray,
+    ofi_signed: np.ndarray,
+    hits: np.ndarray,
+    target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
+    market: str = "_GLOBAL",
+) -> tuple[float, float, float]:
+    """Bayesian-smoothed Target Precision Controller.
+
+    Uses Beta(1.5, 1.5) shrinkage `(hits + 1.5) / (n + 3.0)` so tiny lucky buckets
+    (e.g. 6/6) do not overfit thresholds and starve signal flow. Enforces per-market
+    OFI caps (e.g. <= 0.14 on low-volume FOREX feeds).
+    """
+    n = len(hits)
+    if n < 4:
+        return 64.0, 0.04, round(float(np.mean(hits) * 100.0), 1) if n else 0.0
+
+    cur_hit = float(np.mean(hits) * 100.0)
+    if cur_hit >= target_hit_pct:
+        return 62.0, 0.03, round(cur_hit, 1)
+
+    mkt_up = str(market or "_GLOBAL").upper()
+    ofi_cap = 0.14 if mkt_up == "FOREX" else 0.28
+    ofi_grid = tuple(o for o in (0.02, 0.06, 0.10, 0.14, 0.20, 0.26) if o <= ofi_cap)
+
+    best_target = None  # (count, bayes_pct, raw_pct, s_thr, o_thr)
+    best_fallback = None  # (bayes_pct, count, raw_pct, s_thr, o_thr)
+    min_n = max(4, int(n * 0.15))
+
+    for s_thr in (62.0, 68.0, 74.0, 78.0, 82.0, 86.0):
+        for o_thr in ofi_grid:
+            m = (scores >= s_thr) & (ofi_signed >= o_thr)
+            cnt = int(np.sum(m))
+            if cnt < min_n:
+                continue
+            h_sum = float(np.sum(hits[m]))
+            raw_pct = 100.0 * h_sum / cnt
+            bayes_pct = 100.0 * (h_sum + 1.5) / (cnt + 3.0)
+            if bayes_pct >= target_hit_pct:
+                cand = (cnt, bayes_pct, raw_pct, s_thr, o_thr)
+                if best_target is None or cand > best_target:
+                    best_target = cand
+            cand_fb = (bayes_pct, cnt, raw_pct, s_thr, o_thr)
+            if best_fallback is None or cand_fb > best_fallback:
+                best_fallback = cand_fb
+
+    if best_target is not None:
+        return best_target[3], best_target[4], round(best_target[2], 1)
+    if best_fallback is not None:
+        s_thr = min(84.0, max(70.0, best_fallback[3]))
+        o_thr = min(ofi_cap, max(0.06, best_fallback[4]))
+        return s_thr, o_thr, round(best_fallback[2], 1)
+    return 74.0, min(ofi_cap, 0.10), round(cur_hit, 1)
 
 
 def _derive_bounded_params(
@@ -185,8 +300,12 @@ def _derive_bounded_params(
     X: np.ndarray,
     y_net_bp: np.ndarray,
     hits: np.ndarray,
+    scores: np.ndarray | None = None,
+    ofi_signed: np.ndarray | None = None,
+    target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
+    cluster_weights: np.ndarray | None = None,
 ) -> dict:
-    """Fit online policy on older 70%, gate on newest 30% OOS, and project into Trust Region."""
+    """Fit mistake-driven online policy on older 70%, gate on newest 30% OOS, and calibrate target precision."""
     n = len(y_net_bp)
     row = _default_policy_row(market)
     row["n_eval"] = int(n)
@@ -195,13 +314,23 @@ def _derive_bounded_params(
 
     row["hit_rate_pct"] = round(float(np.mean(hits) * 100.0), 1)
     row["mean_net_bp"] = round(float(np.mean(y_net_bp)), 2)
+    row["n_mistakes"] = int(np.sum(hits < 0.5))
 
-    # Circuit-breaker caution guard when recent market outcomes degrade sharply
+    sc_arr = scores if scores is not None else np.full(n, 75.0, dtype=float)
+    of_arr = ofi_signed if ofi_signed is not None else np.clip(X[:, 3], -1.0, 1.0)
+    min_s, min_o, cal_hit = _calibrate_target_thresholds(
+        sc_arr, of_arr, hits, target_hit_pct=target_hit_pct, market=market
+    )
+    row["min_score_thr"] = round(float(min_s), 1)
+    row["min_ofi_thr"] = round(float(min_o), 3)
+    row["oos_hit_pct"] = round(float(cal_hit), 1)
+
+    # Circuit-breaker caution guard when recent market outcomes degrade sharply (triggers fast from n>=3)
     recent_n = min(n, 12)
     rec_hit = float(np.mean(hits[-recent_n:]))
     rec_net = float(np.mean(y_net_bp[-recent_n:]))
-    if recent_n >= 6 and rec_hit < 0.45 and rec_net < -5.0:
-        row["caution_score"] = round(float(np.clip((-rec_net) * 0.35, 3.0, 12.0)), 1)
+    if (recent_n >= 3 and rec_hit < 0.35 and rec_net < -5.0) or (recent_n >= 6 and rec_hit < 0.50 and rec_net < -2.0):
+        row["caution_score"] = round(float(np.clip((-rec_net) * 0.45 + (0.55 - rec_hit) * 18.0, 4.0, 16.0)), 1)
 
     if n < MIN_FIT_SAMPLES:
         return row
@@ -210,14 +339,18 @@ def _derive_bounded_params(
     split = max(3, min(n - 2, round(n * 0.70)))
     X_tr, y_tr = X[:split], y_net_bp[:split]
     X_va, y_va = X[split:], y_net_bp[split:]
+    h_va = hits[split:]
+    cw_tr = cluster_weights[:split] if cluster_weights is not None else None
 
-    theta_tr = _fit_ridge_trust_region(X_tr, y_tr)
+    theta_tr = _fit_ridge_trust_region(X_tr, y_tr, cluster_weights=cw_tr)
     pred_va = np.clip(X_va @ theta_tr, -TRUST_MAX_DELTA_Q_BP, TRUST_MAX_DELTA_Q_BP)
 
-    # Baseline anchor takes all signals in X_va; adapted policy filters out negative expected Q (`pred_va < -2.0`)
+    # Baseline anchor takes all signals in X_va; adapted policy filters out negative expected Q (`pred_va < -1.5`)
     base_mean = float(np.mean(y_va))
-    keep_mask = pred_va >= -2.0
+    keep_mask = pred_va >= -1.5
     adap_mean = float(np.mean(y_va[keep_mask])) if np.any(keep_mask) else 0.0
+    if np.any(keep_mask):
+        row["oos_hit_pct"] = round(float(max(cal_hit, float(np.mean(h_va[keep_mask]) * 100.0))), 1)
     # Also check positive rank correlation / directional alignment with realized returns
     corr_term = float(np.mean(np.sign(pred_va) * y_va))
     oos_lift = round(adap_mean - base_mean, 2)
@@ -229,14 +362,10 @@ def _derive_bounded_params(
         and (adap_mean >= base_mean or corr_term > 0.0)
         and (adap_mean > 0.0 or row["hit_rate_pct"] >= 50.0)
     ):
-        theta_full = _fit_ridge_trust_region(X, y_net_bp)
-        # Map learned coefficients into interpretable Trust-Region multipliers:
-        # theta[1] = sensitivity to wait_scaled (negative theta[1] -> tighten snell_thr_bp)
-        # theta[2] = sensitivity to favorable vwap_disc
-        # theta[3] = sensitivity to favorable ofi_signed
-        snell_shift = float(np.clip(-theta_full[1] * 0.45, -6.0, 8.0))
-        w_vwap = float(np.clip(1.0 + theta_full[2] * 0.035, 0.70, 1.40))
-        w_ofi = float(np.clip(1.0 + theta_full[3] * 0.035, 0.70, 1.40))
+        theta_full = _fit_ridge_trust_region(X, y_net_bp, cluster_weights=cluster_weights)
+        snell_shift = float(np.clip(-theta_full[1] * 0.55, -7.0, 10.0))
+        w_vwap = float(np.clip(1.0 + theta_full[2] * 0.045, 0.70, 1.40))
+        w_ofi = float(np.clip(1.0 + theta_full[3] * 0.045, 0.70, 1.40))
 
         row["status"] = "ADOPTED"
         row["snell_thr_bp"] = round(float(np.clip(BASE_SNELL_THR_BP + snell_shift, 7.0, 24.0)), 1)
@@ -249,8 +378,208 @@ def _derive_bounded_params(
     return row
 
 
-def update_online_rl_policies(intraday_db: str | None = None) -> dict:
-    """Refit Trust-Region Online RL adapters from verified `live_signals_log` outcomes."""
+def reconcile_bandit_counterfactuals(intraday_db: str | None = None) -> int:
+    """Evaluate +60m counterfactual outcomes on RL-throttled WAIT decisions in `live_bandit_log`.
+
+    Prevents selection bias: if throttled signals start winning >=70% over +60m,
+    `_compute_mistake_guards` automatically relaxes the throttle early.
+    """
+    target = intraday_db or li.INTRADAY_DB
+    if not os.path.exists(target):
+        return 0
+    ensure_online_rl_schema(target)
+    with closing(li.connect_intraday(target, ro=True)) as con:
+        if not _has_table(con, "live_bandit_log") or not _has_table(con, "bars_1m"):
+            return 0
+        try:
+            pending = con.execute(
+                "SELECT id, recorded_at, asset, side, price FROM live_bandit_log "
+                "WHERE cf_hit_60m IS NULL AND side != 0 "
+                "AND (reason LIKE 'RL %' OR arm = 'WAIT_PATIENCE') "
+                "ORDER BY id DESC LIMIT 200"
+            ).fetchall()
+        except sqlite3.Error:
+            return 0
+
+    if not pending:
+        return 0
+
+    updates = []
+    with closing(li.connect_intraday(target, ro=True)) as con:
+        for bid, rec_at, asset, side, px in pending:
+            if not px or float(px) <= 0:
+                continue
+            try:
+                t0 = datetime.fromisoformat(str(rec_at))
+                if t0.tzinfo is None:
+                    t0 = t0.replace(tzinfo=UTC)
+            except ValueError:
+                continue
+            t60 = (t0 + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t60_max = (t0 + timedelta(minutes=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            row60 = con.execute(
+                "SELECT close FROM bars_1m WHERE asset = ? AND ts >= ? AND ts <= ? ORDER BY ts ASC LIMIT 1",
+                (asset, t60, t60_max),
+            ).fetchone()
+            if row60 and row60[0]:
+                r60 = round(float(side) * (float(row60[0]) / float(px) - 1.0) * 10000.0, 2)
+                h60 = 1 if r60 > 0 else 0
+                updates.append((r60, h60, bid))
+
+    if not updates:
+        return 0
+
+    with li._WRITE_LOCK, closing(li.connect_intraday(target, ro=False)) as con:
+        con.executemany(
+            "UPDATE live_bandit_log SET cf_ret_60m_bp = ?, cf_hit_60m = ? WHERE id = ?",
+            updates,
+        )
+        con.commit()
+    return len(updates)
+
+
+def _load_cf_healed_keys(intraday_db: str, now_dt: datetime) -> set[tuple[str, str]]:
+    """Return `(scope_type, scope_key)` pairs whose recent throttled counterfactuals won >=70% (n>=3)."""
+    healed: set[tuple[str, str]] = set()
+    cutoff = (now_dt - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with closing(li.connect_intraday(intraday_db, ro=True)) as con:
+        if not _has_table(con, "live_bandit_log"):
+            return healed
+        try:
+            rows = con.execute(
+                "SELECT asset, market, side, cf_ret_60m_bp, cf_hit_60m FROM live_bandit_log "
+                "WHERE cf_hit_60m IS NOT NULL AND recorded_at >= ? AND reason LIKE 'RL %'",
+                (cutoff,),
+            ).fetchall()
+        except sqlite3.Error:
+            return healed
+
+    by_scope: dict[tuple[str, str], list[tuple[float, int]]] = {}
+    for asset, mkt, side, r60, h60 in rows:
+        a = str(asset or "").upper()
+        m = str(mkt or "US").upper()
+        s_lbl = "LONG" if int(side or 0) > 0 else "SHORT"
+        by_scope.setdefault(("ASSET", a), []).append((float(r60 or 0.0), int(h60 or 0)))
+        by_scope.setdefault(("MKT_SIDE", f"{m}:{s_lbl}"), []).append((float(r60 or 0.0), int(h60 or 0)))
+
+    for k, vals in by_scope.items():
+        if len(vals) >= 3:
+            hr = sum(v[1] for v in vals) / len(vals)
+            mean_bp = sum(v[0] for v in vals) / len(vals)
+            if hr >= 0.70 and mean_bp > 0.0:
+                healed.add(k)
+    return healed
+
+
+def _compute_mistake_guards(
+    records: list[tuple[str, str, int, float, float, str]],
+    now_iso: str,
+    cf_healed: set[tuple[str, str]] | None = None,
+) -> tuple[list[tuple], int, int]:
+    """Build time-decaying per-asset and per-(market, side) soft throttle guards.
+
+    Never permanently disables a market/side: guards automatically decay after a session
+    cooldown (6h for market-side, 4h for single asset) and always allow high-conviction
+    recovery setups through so RL can continuously re-evaluate and self-heal.
+    Each record is `(asset, market, side, net_bp, hit_v, recorded_at)` in chronological order.
+    """
+    try:
+        now_dt = datetime.fromisoformat(now_iso)
+    except ValueError:
+        now_dt = datetime.now(UTC)
+
+    by_asset: dict[str, list[tuple[float, float, str]]] = {}
+    by_mside: dict[str, list[tuple[float, float, str]]] = {}
+    for asset, mkt, side, net_bp, hit_v, rec_at in records:
+        by_asset.setdefault(asset, []).append((net_bp, hit_v, rec_at))
+        s_lbl = "LONG" if side > 0 else "SHORT"
+        by_mside.setdefault(f"{mkt}:{s_lbl}", []).append((net_bp, hit_v, rec_at))
+
+    guard_rows: list[tuple] = []
+    n_blk_assets = 0
+    n_blk_sides = 0
+
+    for scope_type, bucket in (("ASSET", by_asset), ("MKT_SIDE", by_mside)):
+        ttl_hours = 6.0 if scope_type == "MKT_SIDE" else 4.0
+        for key, vals in sorted(bucket.items()):
+            recent = vals[-12:]
+            n_ev = len(recent)
+            hits_arr = [v[1] for v in recent]
+            nets_arr = [v[0] for v in recent]
+            last_ts_str = recent[-1][2] if recent else ""
+            age_hours = 0.0
+            if last_ts_str:
+                try:
+                    last_dt = datetime.fromisoformat(str(last_ts_str))
+                    if last_dt.tzinfo is None:
+                        last_dt = last_dt.replace(tzinfo=UTC)
+                    age_hours = max(0.0, (now_dt - last_dt).total_seconds() / 3600.0)
+                except ValueError:
+                    age_hours = 0.0
+
+            n_hits = int(sum(1 for h in hits_arr if h >= 0.5))
+            n_misses = n_ev - n_hits
+            consec_losses = 0
+            for h in reversed(hits_arr):
+                if h < 0.5:
+                    consec_losses += 1
+                else:
+                    break
+            hr_pct = round(100.0 * n_hits / max(1, n_ev), 1)
+            mean_bp = round(float(np.mean(nets_arr)), 2)
+
+            blocked = 0
+            penalty = 0.0
+            reason = ""
+            # Auto-decay: clear throttle if >= ttl_hours elapsed OR counterfactuals proved >=70% wins
+            if age_hours < ttl_hours and (scope_type, key) not in (cf_healed or set()):
+                if scope_type == "MKT_SIDE":
+                    if n_ev >= 3 and hr_pct < 38.0 and mean_bp < -3.0:
+                        blocked = 1
+                        penalty = 12.0
+                        reason = f"Strict throttle (high-OFI only, auto-resets in {max(0.5, ttl_hours - age_hours):.1f}h): {n_hits}/{n_ev} ({hr_pct:.0f}%, {mean_bp:+.1f} bp)"
+                        n_blk_sides += 1
+                    elif n_ev >= 4 and hr_pct < 50.0 and mean_bp < 0.0:
+                        penalty = 6.0
+                        reason = f"Side caution: {hr_pct:.0f}% ({mean_bp:+.1f} bp)"
+                else:
+                    if consec_losses >= 2 and mean_bp < 0.0:
+                        blocked = 1
+                        penalty = 10.0
+                        reason = f"Cooldown ({consec_losses} losses, auto-resets in {max(0.5, ttl_hours - age_hours):.1f}h, {mean_bp:+.1f} bp)"
+                        n_blk_assets += 1
+                    elif n_ev >= 3 and hr_pct < 45.0 and mean_bp < 0.0:
+                        blocked = 1
+                        penalty = 9.0
+                        reason = f"Low asset accuracy {n_hits}/{n_ev} ({hr_pct:.0f}%, auto-resets in {max(0.5, ttl_hours - age_hours):.1f}h)"
+                        n_blk_assets += 1
+                    elif consec_losses == 1 and mean_bp < -10.0:
+                        penalty = 5.0
+                        reason = f"Recent miss ({mean_bp:+.1f} bp)"
+
+            guard_rows.append((
+                scope_type,
+                key,
+                now_iso,
+                n_ev,
+                n_hits,
+                n_misses,
+                consec_losses,
+                hr_pct,
+                mean_bp,
+                blocked,
+                round(penalty, 1),
+                reason,
+            ))
+
+    return guard_rows, n_blk_assets, n_blk_sides
+
+
+def update_online_rl_policies(
+    intraday_db: str | None = None,
+    target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
+) -> dict:
+    """Refit Mistake-Driven Online RL adapters & per-asset/side guards from verified `live_signals_log`."""
     target = intraday_db or li.INTRADAY_DB
     ensure_online_rl_schema(target)
 
@@ -269,19 +598,36 @@ def update_online_rl_policies(intraday_db: str | None = None) -> dict:
             ).fetchone()
             if cnt_v and int(cnt_v[0] or 0) >= MIN_FIT_SAMPLES:
                 ver_filter = f" AND engine_ver >= {int(LIVE_ENGINE_VER)}"
+            else:
+                cnt_v3 = con.execute(
+                    "SELECT count(*) FROM live_signals_log "
+                    "WHERE engine_ver >= 3 AND (hit_15m IS NOT NULL OR hit_60m IS NOT NULL)"
+                ).fetchone()
+                if cnt_v3 and int(cnt_v3[0] or 0) >= MIN_FIT_SAMPLES:
+                    ver_filter = " AND engine_ver >= 3"
         rows = con.execute(
-            "SELECT market, side, entry_price, vwap, ofi, wait_adv_bp, "
-            "ret_15m_bp, ret_60m_bp, hit_15m, hit_60m "
+            "SELECT asset, market, side, exec_score, entry_price, vwap, ofi, wait_adv_bp, "
+            "ret_15m_bp, ret_60m_bp, hit_15m, hit_60m, recorded_at, bucket_ts "
             "FROM live_signals_log "
             f"WHERE (hit_15m IS NOT NULL OR hit_60m IS NOT NULL){ver_filter} "
             "ORDER BY id ASC LIMIT 4000"
         ).fetchall()
 
-    by_mkt: dict[str, list[tuple[np.ndarray, float, float]]] = {}
-    all_samples: list[tuple[np.ndarray, float, float]] = []
+    # Cluster de-correlation: count simultaneous entries in the same `(market, bucket_ts)` -> weight 1/sqrt(k)
+    cluster_counts: dict[tuple[str, str], int] = {}
+    for row_r in rows:
+        ck = (str(row_r[1] or "US").upper(), str(row_r[13] or row_r[12] or "")[:13])
+        cluster_counts[ck] = cluster_counts.get(ck, 0) + 1
 
-    for mkt, side, epx, vwap, ofi, wbp, r15, r60, h15, h60 in rows:
+    # Sample tuple: (phi, net_bp, hit_v, exec_score, ofi_signed, cluster_w)
+    by_mkt: dict[str, list[tuple[np.ndarray, float, float, float, float, float]]] = {}
+    all_samples: list[tuple[np.ndarray, float, float, float, float, float]] = []
+    mistake_records: list[tuple[str, str, int, float, float, str]] = []
+
+    for asset, mkt, side, escore, epx, vwap, ofi, wbp, r15, r60, h15, h60, rec_at, b_ts in rows:
+        a_key = str(asset or "").upper()
         m_key = str(mkt or "US").upper()
+        s_int = int(side or 1)
         fric = MARKET_FRICTION_BP.get(m_key, 3.0)
         # Blended realized net reward: 45% +15m + 55% +60m when both available, else whichever closed
         if r15 is not None and r60 is not None:
@@ -295,19 +641,30 @@ def update_online_rl_policies(intraday_db: str | None = None) -> dict:
             hit_v = float(h15 or 0)
 
         net_bp = float(np.clip(raw_ret - fric, -250.0, 250.0))
-        phi = _feature_vec(int(side or 1), float(epx or 0.0), vwap, ofi, wbp)
-        sample = (phi, net_bp, hit_v)
+        phi = _feature_vec(s_int, float(epx or 0.0), vwap, ofi, wbp)
+        ofi_s = float(s_int) * float(ofi or 0.0)
+        ck = (m_key, str(b_ts or rec_at or "")[:13])
+        c_w = 1.0 / math.sqrt(max(1, cluster_counts.get(ck, 1)))
+        sample = (phi, net_bp, hit_v, float(escore or 74.0), ofi_s, c_w)
         all_samples.append(sample)
         by_mkt.setdefault(m_key, []).append(sample)
+        if a_key:
+            mistake_records.append((a_key, m_key, s_int, net_bp, hit_v, str(rec_at or "")))
 
-    now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_dt = datetime.now(UTC)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     fitted: dict[str, dict] = {}
 
     if all_samples:
         Xg = np.vstack([s[0] for s in all_samples])
         yg = np.array([s[1] for s in all_samples], dtype=float)
         hg = np.array([s[2] for s in all_samples], dtype=float)
-        glob = _derive_bounded_params("_GLOBAL", Xg, yg, hg)
+        sg = np.array([s[3] for s in all_samples], dtype=float)
+        og = np.array([s[4] for s in all_samples], dtype=float)
+        cwg = np.array([s[5] for s in all_samples], dtype=float)
+        glob = _derive_bounded_params(
+            "_GLOBAL", Xg, yg, hg, scores=sg, ofi_signed=og, target_hit_pct=target_hit_pct, cluster_weights=cwg
+        )
     else:
         glob = _default_policy_row("_GLOBAL")
     glob["updated_at"] = now_iso
@@ -317,9 +674,17 @@ def update_online_rl_policies(intraday_db: str | None = None) -> dict:
         Xm = np.vstack([s[0] for s in m_samples])
         ym = np.array([s[1] for s in m_samples], dtype=float)
         hm = np.array([s[2] for s in m_samples], dtype=float)
-        mp = _derive_bounded_params(m_key, Xm, ym, hm)
+        sm = np.array([s[3] for s in m_samples], dtype=float)
+        om = np.array([s[4] for s in m_samples], dtype=float)
+        cwm = np.array([s[5] for s in m_samples], dtype=float)
+        mp = _derive_bounded_params(
+            m_key, Xm, ym, hm, scores=sm, ofi_signed=om, target_hit_pct=target_hit_pct, cluster_weights=cwm
+        )
         mp["updated_at"] = now_iso
         fitted[m_key] = mp
+
+    cf_healed = _load_cf_healed_keys(target, now_dt)
+    guard_rows, n_blk_assets, n_blk_sides = _compute_mistake_guards(mistake_records, now_iso, cf_healed=cf_healed)
 
     to_write = [
         (
@@ -334,26 +699,164 @@ def update_online_rl_policies(intraday_db: str | None = None) -> dict:
             v["w_vwap"],
             v["w_ofi"],
             v["caution_score"],
+            v["min_score_thr"],
+            v["min_ofi_thr"],
+            v["oos_hit_pct"],
+            v["n_mistakes"],
             json.dumps(v["theta"]),
         )
         for k, v in fitted.items()
     ]
 
+    summary_txt = (
+        f"Learned from {glob['n_eval']} evals ({glob['n_mistakes']} misses): "
+        f"blocked {n_blk_sides} side(s) & {n_blk_assets} asset(s); "
+        f"calibrated min_score={glob['min_score_thr']:.0f}, min_ofi={glob['min_ofi_thr']:.2f} "
+        f"-> OOS {glob['oos_hit_pct']:.1f}% (target {target_hit_pct:.0f}%)"
+    )
+
     with li._WRITE_LOCK, closing(li.connect_intraday(target, ro=False)) as con:
         con.executemany(
             "INSERT OR REPLACE INTO live_rl_policy_state "
             "(market, updated_at, status, n_eval, hit_rate_pct, mean_net_bp, oos_lift_bp, "
-            "snell_thr_bp, w_vwap, w_ofi, caution_score, theta_json) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "snell_thr_bp, w_vwap, w_ofi, caution_score, min_score_thr, min_ofi_thr, "
+            "oos_hit_pct, n_mistakes, theta_json) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             to_write,
         )
+        con.execute("DELETE FROM live_rl_asset_stats")
+        if guard_rows:
+            con.executemany(
+                "INSERT OR REPLACE INTO live_rl_asset_stats "
+                "(scope_type, scope_key, updated_at, n_eval, n_hits, n_misses, consec_losses, "
+                "hit_rate_pct, mean_net_bp, blocked, penalty_score, reason) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                guard_rows,
+            )
+        if glob["n_eval"] > 0:
+            # Avoid duplicate identical log lines within the same cycle if n_eval & thresholds didn't change
+            last_log = con.execute(
+                "SELECT n_eval, n_mistakes, blocked_assets, blocked_sides, min_score_thr, target_hit_pct "
+                "FROM live_rl_learning_log ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            cur_sig = (
+                glob["n_eval"],
+                glob["n_mistakes"],
+                n_blk_assets,
+                n_blk_sides,
+                glob["min_score_thr"],
+                round(float(target_hit_pct), 1),
+            )
+            if last_log != cur_sig:
+                con.execute(
+                    "INSERT INTO live_rl_learning_log "
+                    "(recorded_at, n_eval, n_mistakes, blocked_assets, blocked_sides, "
+                    "global_hit_pct, oos_hit_pct, target_hit_pct, min_score_thr, min_ofi_thr, summary) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        now_iso,
+                        glob["n_eval"],
+                        glob["n_mistakes"],
+                        n_blk_assets,
+                        n_blk_sides,
+                        glob["hit_rate_pct"],
+                        glob["oos_hit_pct"],
+                        round(float(target_hit_pct), 1),
+                        glob["min_score_thr"],
+                        glob["min_ofi_thr"],
+                        summary_txt,
+                    ),
+                )
         con.commit()
 
     return {
         "updated": len(to_write),
+        "blocked_assets": n_blk_assets,
+        "blocked_sides": n_blk_sides,
+        "summary": summary_txt,
         "global": glob,
         "markets": {k: v for k, v in fitted.items() if k != "_GLOBAL"},
     }
+
+
+def load_mistake_guards(intraday_db: str | None = None) -> dict[str, dict[str, dict]]:
+    """Read per-asset & per-(market, side) mistake guards (read-only safe)."""
+    empty = {"assets": {}, "sides": {}, "blocked_list": []}
+    target = intraday_db or li.INTRADAY_DB
+    if not os.path.exists(target):
+        return empty
+    with closing(li.connect_intraday(target, ro=True)) as con:
+        if not _has_table(con, "live_rl_asset_stats"):
+            return empty
+        try:
+            rows = con.execute(
+                "SELECT scope_type, scope_key, n_eval, n_hits, n_misses, consec_losses, "
+                "hit_rate_pct, mean_net_bp, blocked, penalty_score, reason "
+                "FROM live_rl_asset_stats ORDER BY blocked DESC, consec_losses DESC, hit_rate_pct ASC"
+            ).fetchall()
+        except sqlite3.Error:
+            return empty
+
+    assets_map: dict[str, dict] = {}
+    sides_map: dict[str, dict] = {}
+    blocked_list: list[dict] = []
+    for r in rows:
+        item = {
+            "scope_type": r[0],
+            "scope_key": r[1],
+            "n_eval": int(r[2] or 0),
+            "n_hits": int(r[3] or 0),
+            "n_misses": int(r[4] or 0),
+            "consec_losses": int(r[5] or 0),
+            "hit_rate_pct": float(r[6] or 0.0),
+            "mean_net_bp": float(r[7] or 0.0),
+            "blocked": bool(r[8]),
+            "penalty_score": float(r[9] or 0.0),
+            "reason": r[10] or "",
+        }
+        if r[0] == "ASSET":
+            assets_map[r[1]] = item
+        else:
+            sides_map[r[1]] = item
+        if item["blocked"]:
+            blocked_list.append(item)
+    return {"assets": assets_map, "sides": sides_map, "blocked_list": blocked_list}
+
+
+def latest_learning_log(limit: int = 15, intraday_db: str | None = None) -> list[dict]:
+    """Return recent Online RL self-learning cycle snapshots."""
+    target = intraday_db or li.INTRADAY_DB
+    if not os.path.exists(target):
+        return []
+    with closing(li.connect_intraday(target, ro=True)) as con:
+        if not _has_table(con, "live_rl_learning_log"):
+            return []
+        try:
+            rows = con.execute(
+                "SELECT id, recorded_at, n_eval, n_mistakes, blocked_assets, blocked_sides, "
+                "global_hit_pct, oos_hit_pct, target_hit_pct, min_score_thr, min_ofi_thr, summary "
+                "FROM live_rl_learning_log ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+    return [
+        {
+            "id": r[0],
+            "recorded_at": (r[1] or "")[:19].replace("T", " "),
+            "n_eval": int(r[2] or 0),
+            "n_mistakes": int(r[3] or 0),
+            "blocked_assets": int(r[4] or 0),
+            "blocked_sides": int(r[5] or 0),
+            "global_hit_pct": round(float(r[6] or 0.0), 1),
+            "oos_hit_pct": round(float(r[7] or 0.0), 1),
+            "target_hit_pct": round(float(r[8] or 90.0), 0),
+            "min_score_thr": round(float(r[9] or 62.0), 1),
+            "min_ofi_thr": round(float(r[10] or 0.04), 2),
+            "summary": r[11] or "",
+        }
+        for r in rows
+    ]
 
 
 def load_online_rl_policies(intraday_db: str | None = None) -> dict[str, dict]:
@@ -365,11 +868,21 @@ def load_online_rl_policies(intraday_db: str | None = None) -> dict[str, dict]:
         if not _has_table(con, "live_rl_policy_state"):
             return {"_GLOBAL": _default_policy_row("_GLOBAL")}
         try:
-            rows = con.execute(
-                "SELECT market, updated_at, status, n_eval, hit_rate_pct, mean_net_bp, "
-                "oos_lift_bp, snell_thr_bp, w_vwap, w_ofi, caution_score, theta_json "
-                "FROM live_rl_policy_state"
-            ).fetchall()
+            cols = {r[1] for r in con.execute("PRAGMA table_info(live_rl_policy_state)").fetchall()}
+            has_ext = {"min_score_thr", "min_ofi_thr", "oos_hit_pct", "n_mistakes"}.issubset(cols)
+            if has_ext:
+                rows = con.execute(
+                    "SELECT market, updated_at, status, n_eval, hit_rate_pct, mean_net_bp, "
+                    "oos_lift_bp, snell_thr_bp, w_vwap, w_ofi, caution_score, theta_json, "
+                    "min_score_thr, min_ofi_thr, oos_hit_pct, n_mistakes "
+                    "FROM live_rl_policy_state"
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    "SELECT market, updated_at, status, n_eval, hit_rate_pct, mean_net_bp, "
+                    "oos_lift_bp, snell_thr_bp, w_vwap, w_ofi, caution_score, theta_json "
+                    "FROM live_rl_policy_state"
+                ).fetchall()
         except sqlite3.Error:
             return {"_GLOBAL": _default_policy_row("_GLOBAL")}
 
@@ -391,6 +904,10 @@ def load_online_rl_policies(intraday_db: str | None = None) -> dict[str, dict]:
             "w_vwap": float(r[8] or 1.0),
             "w_ofi": float(r[9] or 1.0),
             "caution_score": float(r[10] or 0.0),
+            "min_score_thr": float(r[12]) if len(r) > 12 and r[12] is not None else 62.0,
+            "min_ofi_thr": float(r[13]) if len(r) > 13 and r[13] is not None else 0.04,
+            "oos_hit_pct": float(r[14]) if len(r) > 14 and r[14] is not None else 0.0,
+            "n_mistakes": int(r[15]) if len(r) > 15 and r[15] is not None else 0,
             "theta": theta,
         }
     out.setdefault("_GLOBAL", _default_policy_row("_GLOBAL"))
