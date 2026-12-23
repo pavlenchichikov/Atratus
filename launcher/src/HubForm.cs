@@ -1412,5 +1412,23 @@ namespace Atratus.Launcher
                 }
             });
         }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            try { StopCurrentProcess(); } catch { }
+            try
+            {
+                if (IsPortListening(8000))
+                {
+                    var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:8000/api/system/shutdown");
+                    req.Method = "POST";
+                    req.Timeout = 1200;
+                    req.ContentLength = 0;
+                    using (req.GetResponse()) { }
+                }
+            }
+            catch { }
+            base.OnFormClosing(e);
+        }
     }
 }

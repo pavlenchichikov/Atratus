@@ -203,6 +203,10 @@ def test_webapp_live_and_intraday_endpoints(tmp_path, monkeypatch):
     assert r_rec.status_code == 200
     assert r_rec.json()["status"] == "ok"
 
+    r_shut = client.post("/api/system/shutdown")
+    assert r_shut.status_code == 200
+    assert r_shut.json()["status"] == "shutting_down"
+
 
 def test_online_rl_trust_region_cold_start_and_oos_gated_adoption(tmp_path):
     from core import live_rl_online as lro

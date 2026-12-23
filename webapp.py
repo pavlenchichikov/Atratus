@@ -1839,6 +1839,21 @@ def api_live_reconcile(target_precision: float = 90.0):
     }
 
 
+@app.post("/api/system/shutdown")
+def api_system_shutdown(request: Request):
+    """Gracefully terminate the local WebUI server (localhost only)."""
+    host = (request.client.host if request.client else "") or ""
+    if host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(403, "Shutdown is only permitted from localhost")
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        def _exit_soon() -> None:
+            time.sleep(0.25)
+            os._exit(0)
+
+        threading.Thread(target=_exit_soon, name="atratus-shutdown", daemon=True).start()
+    return {"status": "shutting_down"}
+
+
 @app.get("/api/live/online_rl")
 def api_live_online_rl():
     from core import live_rl_online, live_trading

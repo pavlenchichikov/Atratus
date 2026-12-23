@@ -121,6 +121,7 @@
           <span class="lang-sep" aria-hidden="true">/</span>
           <span class="lang-opt" data-lang-opt="ru">RU</span>
         </button>
+        <button id="webui-exit-btn" type="button" class="tb-icon-btn" title="Shut down Atratus WebUI server / Выйти и остановить сервер" aria-label="Exit WebUI" style="color:#f87171; border-color:rgba(248,113,113,0.4); font-size:0.82em; padding:4px 9px; width:auto; gap:4px;">⏻ Exit</button>
       </div>
     </div>
   </header>
@@ -176,6 +177,27 @@
       prefetched.add(a.pathname);
       fetch(a.pathname, { credentials: "same-origin" }).catch(function () {});
     }, true);
+  })();
+  (function () {
+    const exitBtn = document.getElementById("webui-exit-btn");
+    if (!exitBtn) return;
+    exitBtn.addEventListener("click", async function () {
+      const isRu = document.documentElement.lang === "ru";
+      const msg = isRu
+        ? "Остановить сервер Atratus WebUI и выгрузить приложение?"
+        : "Shut down the Atratus WebUI server and release port 8000?";
+      if (!window.confirm(msg)) return;
+      exitBtn.disabled = true;
+      try {
+        await fetch("/api/system/shutdown", { method: "POST" });
+      } catch (e) {}
+      document.body.innerHTML =
+        '<div style="display:flex;align-items:center;justify-content:center;min-height:100vh;font-family:system-ui,sans-serif;text-align:center;padding:24px;">' +
+        '<div><h1 style="margin:0 0 10px;font-size:1.6rem;">Atratus WebUI Stopped</h1>' +
+        '<p style="opacity:0.75;margin:0;">' +
+        (isRu ? 'Сервер корректно остановлен, порт 8000 освобождён. Вкладку можно закрыть.' : 'Server shut down cleanly and port 8000 is released. You can close this tab.') +
+        '</p></div></div>';
+    });
   })();</script>
 </body>
 </html>
