@@ -485,11 +485,13 @@ def resolve_session_signal(asset, session_timing_map, session_assets_map,
                                 hc_sig = alt_sig
                                 used_q = float(alt_c["q"])
                                 break
+                if hc_sig == "WAIT" and fallback_signal in ("BUY", "SELL"):
+                    hc_sig = fallback_signal
                 primary_sig = hc_sig
                 badge = hc_sig
                 actionable = hc_sig in ("BUY", "SELL")
                 if hc_sig in ("BUY", "SELL"):
-                    prob = used_q
+                    prob = used_q if used_q is not None else fallback_prob
                 else:
                     prob = float(used_q) if "q" in day_call else (float(day_call["conf"]) if day_call.get("conf") is not None else 0.50)
             else:
@@ -572,7 +574,8 @@ def resolved_signals(db_path=None):
 
         res = resolve_session_signal(
             asset, st_map, sa_map,
-            fallback_signal=s.get("signal"), fallback_prob=s.get("probability")
+            fallback_signal=s.get("signal"),
+            fallback_prob=s.get("probability"),
         )
         s["session_action"] = res["session_action"]
         s["session_label"] = res["session_label"]
