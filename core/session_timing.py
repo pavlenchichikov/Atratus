@@ -271,24 +271,24 @@ def step(today, db_path=None, log=print):
                             z_edge = float(z_edge * 0.5)
 
                 c_side = conf_sides.get(str(r.asset), 0)
-                min_q_conf = 0.84 if market in ("US", "EU", "ETFS", "INDICES") else 0.68
+                min_q_conf = 0.82 if market in ("US", "EU", "ETFS", "INDICES") else 0.62
                 is_confirmed = bool(
                     (c_side == 1 and q_now >= min_q_conf)
                     or (c_side == -1 and q_now <= (1.0 - min_q_conf))
                 )
                 if is_confirmed:
-                    sig_in = float(np.clip(sig_in + 0.12 * c_side, 0.01, 0.99))
-                    z_edge = float(z_edge + 0.35 * c_side)
+                    sig_in = float(np.clip(sig_in + 0.13 * c_side, 0.01, 0.99))
+                    z_edge = float(z_edge + 0.40 * c_side)
 
-                min_q_brk = 0.86 if market in ("US", "EU", "ETFS", "INDICES") else 0.75
+                min_q_brk = 0.84 if market in ("US", "EU", "ETFS", "INDICES") else 0.68
                 breakout_ok = bool(
                     (brk_hi20 and q_now >= min_q_brk and mkt_r5_now >= -0.005)
                     or (brk_lo20 and q_now <= (1.0 - min_q_brk) and mkt_r5_now <= 0.005)
                 )
                 if breakout_ok and not is_confirmed:
                     b_dir = 1 if brk_hi20 else -1
-                    sig_in = float(np.clip(sig_in + 0.10 * b_dir, 0.01, 0.99))
-                    z_edge = float(z_edge + 0.25 * b_dir)
+                    sig_in = float(np.clip(sig_in + 0.11 * b_dir, 0.01, 0.99))
+                    z_edge = float(z_edge + 0.30 * b_dir)
 
                 act, reason, st2 = tp.policy_step(pol, sig_in, 0.5, 0.5, atr, taleb_hi,
                                                   market in ("FOREX", "CRYPTO"), st, mkt_r21=mkt_now,
