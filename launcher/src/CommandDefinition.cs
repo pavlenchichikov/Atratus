@@ -104,6 +104,12 @@ namespace Atratus.Launcher
                     "Поток поминутных и посекундных баров (Binance, MOEX, Yahoo) с живыми сигналами входа и стопами",
                     "live_intraday.py --monitor", "LIVE", false, "base"),
 
+                new CommandItem("daily", "Daily Operations", "Главные операции", "AL",
+                    "Live RL Auto-Learner (24/7)", "Автообучение Live RL (24/7)",
+                    "Continuously fetch 1m/1s bars, reconcile TP/SL outcomes, and retrain Online RL on mistakes",
+                    "Непрерывная загрузка 1m/1s баров, сверка TP/SL исходов и автообучение Online RL на ошибках",
+                    "live_intraday.py --autolearn --interval 60 --target-precision 90", "RL", false, "base"),
+
                 new CommandItem("daily", "Daily Operations", "Главные операции", "HREC",
                     "Hourly Reconcile & Accuracy", "Сверка почасовых рекомендаций",
                     "Reconcile past 1H recommendations against realized market bars and compute hit rates",

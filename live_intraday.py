@@ -944,27 +944,41 @@ def main(argv: list[str] | None = None) -> int:
         step_sec = max(30.0, float(args.interval) if args.interval != 5.0 else 60.0)
         print(
             f"Starting Atratus Autonomous Live RL Self-Learner (market={args.market}, "
-            f"target_precision={tp:.0f}%, interval={step_sec:.0f}s, Ctrl+C to stop)..."
+            f"target_precision={tp:.0f}%, interval={step_sec:.0f}s, Ctrl+C to stop)...",
+            flush=True,
         )
+        cycle_idx = 0
         try:
             while True:
+                cycle_idx += 1
                 t0 = time.time()
+                print(f"[Cycle #{cycle_idx}] Refreshing 1m/1s feeds & quotes ({args.market}, limit={args.limit})...", flush=True)
                 snap = lt.build_live_board(
                     market=None if args.market.upper() == "ALL" else args.market.upper(),
                     limit=args.limit,
                     refresh_feeds=True,
                     target_precision=tp,
                 )
+                fs = snap.get("feed_stats") or {}
                 rec = lt.reconcile_live_signals(target_hit_pct=tp)
                 res = lro.update_online_rl_policies(target_hit_pct=tp)
                 prune_old_intraday_data()
                 g = res["global"]
+                elapsed = time.time() - t0
                 print(
-                    f"[{snap['updated_at']} UTC] exec={snap['counts']['execute_now']} "
-                    f"pull={snap['counts']['pullback_hit']} | rec=+{rec} | "
+                    f"[{snap['updated_at']} UTC | {elapsed:.1f}s] "
+                    f"feeds: +1m={fs.get('bars_1m', 0)}, +1s={fs.get('bars_1s', 0)}, quotes={fs.get('quotes', 0)} | "
+                    f"exec={snap['counts']['execute_now']} pull={snap['counts']['pullback_hit']} | rec=+{rec} | "
                     f"{res.get('summary') or g['status']}",
                     flush=True,
                 )
+                active_now = [
+                    f"{r['asset']}({r['side_label']} {r['live_verdict']} {r['exec_score']:.0f})"
+                    for r in (snap.get("rows") or [])
+                    if r.get("live_verdict") in ("EXECUTE NOW", "PULLBACK HIT")
+                ]
+                if active_now:
+                    print("  Active: " + ", ".join(active_now[:10]), flush=True)
                 time.sleep(max(5.0, step_sec - (time.time() - t0)))
         except KeyboardInterrupt:
             print("\nAutonomous RL self-learner stopped.")

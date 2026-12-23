@@ -244,6 +244,16 @@ ACTIONS: tuple[ActionItem, ...] = (
     ),
     ActionItem(
         "services",
+        "AL",
+        "Live RL Auto-Learner (24/7)",
+        "Автообучение Live RL (24/7)",
+        "Fetch 1m/1s bars, reconcile TP/SL outcomes, and retrain Online RL continuously.",
+        "Загрузка 1m/1s баров, сверка TP/SL и непрерывное автообучение Online RL на ошибках.",
+        ("live_intraday.py", "--autolearn", "--interval", "60", "--target-precision", "90"),
+        "RL",
+    ),
+    ActionItem(
+        "services",
         "ENV",
         "Repair Python Env",
         "Обновить окружение Python",
