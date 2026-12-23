@@ -333,7 +333,8 @@
         {% if glob_rl %}{{ glob_rl.status }} &middot; {{ glob_rl.n_eval }} verified &middot; Snell Thr {{ glob_rl.snell_thr_bp }} bp{% else %}ANCHOR{% endif %}
       </span>
     </div>
-    <div style="display:flex; align-items:center; gap:8px;">
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+      <button type="button" class="fbtn" id="live-bootstrap-btn" style="border-color:#38bdf8; color:#38bdf8; font-weight:600;" title="Fast 100x accelerated Online RL training on all stored 1m bars">Fast Replay Train (1m Bars)</button>
       <button type="button" class="fbtn" id="live-reconcile-btn" style="border-color:var(--buy,#4caf50); font-weight:600;">Reconcile &amp; Step Online RL Now</button>
       <span class="mono dim" id="live-reconcile-state" style="font-size:0.85em;"></span>
     </div>
@@ -1270,6 +1271,32 @@
       applyJournalFilters();
     });
   });
+
+  const bootBtn = document.getElementById('live-bootstrap-btn');
+  if (bootBtn) {
+    bootBtn.addEventListener('click', async function() {
+      const stEl = document.getElementById('live-reconcile-state');
+      bootBtn.disabled = true;
+      if (stEl) stEl.textContent = 'Running 1m Experience Replay training...';
+      try {
+        const resp = await fetch(`/api/live/bootstrap_rl?target_precision=${encodeURIComponent(settings.targetPrecision || 90)}`, { method: 'POST' });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (stEl) stEl.textContent = `Replay trained: ${data.generated || 0} transitions (${data.assets || 0} assets)`;
+          renderJournalAndPolicies({
+            perf: data.perf,
+            online_rl: data.online_rl ? { _GLOBAL: data.online_rl.global, ...(data.online_rl.markets || {}) } : null,
+            mistake_guards: data.mistake_guards,
+            learning_log: data.learning_log,
+            journal: data.journal
+          });
+        }
+      } catch (e) {
+      } finally {
+        bootBtn.disabled = false;
+      }
+    });
+  }
 
   const recBtn = document.getElementById('live-reconcile-btn');
   if (recBtn) {

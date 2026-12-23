@@ -1819,6 +1819,26 @@ def api_live_chart(asset: str, tf: str = "1m", refresh: int = 1, bars: int = 180
     )
 
 
+@app.post("/api/live/bootstrap_rl")
+def api_live_bootstrap_rl(target_precision: float = 90.0):
+    from core import live_rl_online, live_trading
+    target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
+    tp = max(65.0, min(98.0, float(target_precision)))
+    res = live_rl_online.bootstrap_replay_from_bars(intraday_db=target_intra, target_hit_pct=tp)
+    with live_trading._CACHE_LOCK:
+        live_trading._LIVE_BOARD_CACHE["ts"] = 0.0
+    return {
+        "status": "ok",
+        "generated": res.get("generated", 0),
+        "assets": res.get("assets", 0),
+        "perf": live_trading.live_performance_summary(intraday_db=target_intra),
+        "online_rl": res.get("online_rl"),
+        "mistake_guards": live_rl_online.load_mistake_guards(intraday_db=target_intra),
+        "learning_log": live_rl_online.latest_learning_log(limit=12, intraday_db=target_intra),
+        "journal": live_rl_online.latest_live_signals_journal(limit=60, intraday_db=target_intra),
+    }
+
+
 @app.post("/api/live/reconcile")
 def api_live_reconcile(target_precision: float = 90.0):
     from core import live_rl_online, live_trading

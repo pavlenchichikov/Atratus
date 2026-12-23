@@ -625,6 +625,14 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
         levels_map = dashboard.levels_by_asset(db_path=mkt_db) or {}
     except Exception:
         levels_map = {}
+    try:
+        radar_map = {
+            str(s["asset"]): s
+            for s in (dashboard.resolved_signals(mkt_db) or [])
+            if s.get("signal") in ("BUY", "SELL")
+        }
+    except Exception:
+        radar_map = {}
 
     sess_assets = sess_data.get("assets") or {}
     timing_assets = (sess_data.get("timing") or {}).get("assets") or {}
@@ -633,7 +641,14 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
     items = []
     counts = {"execute_now": 0, "pullback_hit": 0, "wait_pullback": 0, "hold": 0, "total": 0}
 
-    for asset, r in rl_map.items():
+    all_candidate_assets = list(rl_map.keys())
+    seen_rl = set(all_candidate_assets)
+    for ra in radar_map:
+        if ra not in seen_rl:
+            all_candidate_assets.append(ra)
+
+    for asset in all_candidate_assets:
+        r = rl_map.get(asset) or {}
         side = int(r.get("side") or 0)
         consensus = str(r.get("consensus") or "FLAT")
         intra = r.get("intraday") or {}
@@ -642,13 +657,15 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
         tm = timing_assets.get(asset) or {}
         tm_act = str(tm.get("action") or "")
         sa = sess_assets.get(asset) or {}
+        rad = radar_map.get(asset) or {}
 
-        # Determine if asset has an active intraday or session setup
+        # Determine if asset has an active intraday, session, or fresh daily radar setup
         is_rl_exec = dec_1h in ("EXECUTE NOW", "WAIT PULLBACK") and side != 0
         is_tm_active = tm_act in ("ENTER", "HOLD") and int(tm.get("pos") or 0) != 0
         is_strong_sess = bool(sa.get("strong")) and str(sa.get("side") or "") in ("BUY", "SELL")
+        is_radar_active = rad.get("signal") in ("BUY", "SELL")
 
-        if not (is_rl_exec or is_tm_active or is_strong_sess):
+        if not (is_rl_exec or is_tm_active or is_strong_sess or is_radar_active):
             continue
 
         if side == 0:
@@ -656,6 +673,8 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
                 side = 1 if int(tm.get("pos") or 0) > 0 else -1
             elif is_strong_sess:
                 side = 1 if sa.get("side") == "BUY" else -1
+            elif is_radar_active:
+                side = 1 if rad.get("signal") == "BUY" else -1
         if side == 0:
             continue
 
@@ -950,12 +969,18 @@ def live_performance_summary(intraday_db: str | None = None) -> dict:
             cols = {r[1] for r in con.execute("PRAGMA table_info(live_signals_log)").fetchall()}
             where_v2 = ""
             if "engine_ver" in cols:
-                v2_eval = con.execute(
+                v_cur = con.execute(
                     "SELECT count(*) FROM live_signals_log WHERE engine_ver >= ? AND (hit_15m IS NOT NULL OR hit_60m IS NOT NULL)",
                     (LIVE_ENGINE_VER,),
                 ).fetchone()
-                if v2_eval and int(v2_eval[0] or 0) > 0:
+                if v_cur and int(v_cur[0] or 0) >= 20:
                     where_v2 = f" WHERE engine_ver >= {LIVE_ENGINE_VER}"
+                else:
+                    v3_eval = con.execute(
+                        "SELECT count(*) FROM live_signals_log WHERE engine_ver >= 3 AND (hit_15m IS NOT NULL OR hit_60m IS NOT NULL)"
+                    ).fetchone()
+                    if v3_eval and int(v3_eval[0] or 0) > 0:
+                        where_v2 = " WHERE engine_ver >= 3"
             row = con.execute(
                 "SELECT count(*), "
                 "sum(CASE WHEN hit_15m IS NOT NULL THEN 1 ELSE 0 END), "

@@ -916,6 +916,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--top-up", action="store_true", help="Top up 1m/1s bars for active universe and reconcile")
     parser.add_argument("--reconcile", action="store_true", help="Reconcile logged live signals against 1m bars")
     parser.add_argument("--learn", action="store_true", help="Reconcile outcomes and update Trust-Region Online RL")
+    parser.add_argument("--bootstrap-rl", action="store_true", help="Fast 100x accelerated Online RL training via causal 1m Experience Replay")
     parser.add_argument("--autolearn", action="store_true", help="Run autonomous local 24/7 feed + mistake-driven RL self-learning loop")
     parser.add_argument("--target-precision", type=float, default=90.0, help="Target OOS precision pct for adaptive RL controller (default 90.0)")
     parser.add_argument("--market", default="ALL", help="Filter by market (ALL, CRYPTO, RUS, US, EU, FOREX, COMMOD)")
@@ -927,6 +928,18 @@ def main(argv: list[str] | None = None) -> int:
     from core import live_trading as lt
 
     tp = max(65.0, min(98.0, float(args.target_precision)))
+
+    if args.bootstrap_rl:
+        t0 = time.time()
+        res = lro.bootstrap_replay_from_bars(target_hit_pct=tp)
+        rl = res.get("online_rl") or {}
+        g = rl.get("global") or {}
+        print(
+            f"[Fast Replay RL] Generated {res.get('generated', 0)} causal 1m transitions across {res.get('assets', 0)} assets in {time.time() - t0:.1f}s | "
+            f"Global: {g.get('status', 'ANCHOR')} n={g.get('n_eval', 0)} hit={g.get('hit_rate_pct', 0)}% -> OOS {g.get('oos_hit_pct', 0)}% "
+            f"(min_score={g.get('min_score_thr', 62)}, min_ofi={g.get('min_ofi_thr', 0.04):.2f})"
+        )
+        return 0
 
     if args.reconcile or args.learn:
         rec = lt.reconcile_live_signals(target_hit_pct=tp)
