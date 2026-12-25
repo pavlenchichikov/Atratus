@@ -21,7 +21,7 @@
 ## Sommaire
 
 - [Architecture principale](#architecture-principale)
-- [Interface Web](#interface-web)
+- [Interface Web et fenêtre bureau](#interface-web-et-fenêtre-bureau)
 - [Captures d'écran](#captures-décran)
 - [Démarrage rapide](#démarrage-rapide)
 - [Pipeline quotidien et entraînement](#pipeline-quotidien-et-entraînement)
@@ -44,6 +44,8 @@ Atratus sépare la prévision directionnelle du filtrage des trades, du timing d
   Convertit les signaux actifs `BUY` / `SELL` en zones d'entrée ATR, stops suiveurs/seuil de rentabilité, objectifs de prise de profit et tailles de position bornées par le stop (`levels_policy.json`). Les niveaux sont affichés sur `/levels`, `/radar`, `/today`, `/intraday` et `/asset/{name}`, avec réconciliation en direct sur `level_log`.
 - **Apprentissage par renforcement universel (`train_rl.py`, `core/timing_dpg.py`, `core/timing_iql.py`, `core/intraday_exec_rl.py`, `core/rl_recommendations.py`, `core/hourly_tracker.py`)**
   Coordonne trois politiques 1H multi-marchés sur l'ensemble de l'univers : bandes de non-échange continues de Shreve-Soner (DPG), estimations hors ligne Double-IQL d'avantage/taille, et arrêt optimal de Snell à horizon fini (`EXECUTE NOW` vs `WAIT PULLBACK`), réconciliés chaque heure dans `hourly_recommendations_log`.
+- **Moniteur intrajournalier Live et Online RL sur erreurs (`live_intraday.py`, `core/live_trading.py`, `core/live_rl_online.py`)**
+  Diffuse les barres `1m` / `1s` et cotations L1 (Binance, MOEX, Yahoo) avec VWAP `±1σ`, Order Flow Imbalance (OFI), garde de spread et scoring Snell sous-horaire jusqu'à **300 actifs simultanés** (`8–32` threads parallèles configurables). Inclut la réconciliation TP/SL par barrière, des filtres de séances liquides, le journal du bandit contextuel et l'apprentissage autonome Online RL (`--autolearn` 24/7 et `--bootstrap-rl` rapide par Experience Replay 1m).
 - **Moteur de confluence (`core/confluence_engine.py`)**
   Unifie Session Split, Session Timing, Hybrid Rank, Volatility Regime et l'exécution RL 1H en signaux de confluence à forte conviction affichés dans le tableau de bord.
 - **Analyse technique BH-FDR de niveau 2 (`ta_scan.py`, `ta_scan_hourly.py`, `core/ta/`)**
@@ -57,23 +59,28 @@ Atratus sépare la prévision directionnelle du filtrage des trades, du timing d
 
 ---
 
-## Interface Web
+## Interface Web et fenêtre bureau
 
-Démarrer le tableau de bord FastAPI (lit les tables SQLite précalculées avec cache TTL/mtime et SWR HTML, plus bascule instantanée **EN / RU**) :
+Démarrer le tableau de bord FastAPI (lit les tables SQLite précalculées avec cache TTL/mtime et SWR HTML, prend en charge les thèmes **Sombre / Clair / Système**, les modes **Simple / Pro**, la localisation stricte **EN / RU** avec dates adaptées et l'arrêt propre en un clic **Exit**) :
 
 ```bash
-uvicorn webapp:app --host 0.0.0.0 --port 8000
+# Interface Web classique dans le navigateur
+uvicorn webapp:app --host 127.0.0.1 --port 8000
+
+# Fenêtre bureau native légère (faible RAM, WebView2 sous Windows / WebKit sous macOS)
+# Détecte automatiquement l'environnement Python du projet et partage le port 8000
+python desktop_app.py
 ```
 
 | Domaine | Routes | Rôle |
 | --- | --- | --- |
-| **Signaux en direct** | `/`, `/radar`, `/today`, `/asset/{name}` | Radar avec niveaux actifs, feuille d'action quotidienne (`Entry / Stop / Target + R:R`), graphiques par actif, probabilités intrajournalières |
+| **Signaux en direct** | `/`, `/radar`, `/today`, `/live`, `/asset/{name}` | Radar avec niveaux actifs, feuille d'action quotidienne (`Entry / Stop / Target + R:R`), moniteur Live RL `1m/1s` en temps réel (jusqu'à 300 flux et 32 threads, marqueurs Bandit, alertes Telegram), graphiques par actif, probabilités intrajournalières |
 | **Exécution et politiques** | `/levels`, `/rl`, `/ta`, `/intraday`, `/sessions` | Niveaux Sniper + réconciliation `level_log`, Universal RL 1H (DPG/IQL/Snell), scanner TA BH-FDR, journal horaire, session split |
 | **Portefeuille et risque** | `/portfolio`, `/risk`, `/whatif`, `/performance` | Positions ouvertes, diversification et exposition sectorielle, veille Taleb, simulateur What-If, courbes de précision réalisée |
 | **Transversal et macro** | `/market`, `/sectors`, `/strength`, `/hybrid`, `/correlations`, `/guru`, `/news` | Régime de marché, largeur, carte sectorielle chronologique, force relative, Hybrid Rank, corrélations `20d/60d/120d` et décalages, Conseil Guru, flux RSS parallèle |
 | **Diagnostics et recherche** | `/research`, `/models`, `/experience` | Audit direct vs hors échantillon, matrice de confluence, quarantaine de dérive, santé des modèles, archive d'expériences |
 
-Toutes les vues exposent des points de terminaison JSON correspondants sous `/api/...`, une actualisation automatique et une navigation rapide via `Ctrl/Cmd + K`.
+Toutes les vues exposent des points de terminaison JSON correspondants sous `/api/...`, une actualisation automatique et une navigation rapide via `Ctrl/Cmd + K`. La page `/live` s'ouvre instantanément depuis le cache local et diffuse les cotations en arrière-plan.
 
 ---
 
@@ -156,13 +163,15 @@ python predict.py
 python performance_tracker.py
 python policy_status.py
 
-# 5. Lancer le tableau de bord web
+# 5. Lancer le tableau de bord web (navigateur ou fenêtre bureau légère)
 uvicorn webapp:app --host 127.0.0.1 --port 8000
+# ou :
+python desktop_app.py
 ```
 
-Sous Windows, vous pouvez installer Atratus directement via **`Atratus-Setup.exe`** depuis [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) (installation dans `%LOCALAPPDATA%\Atratus` avec Python 3.12 isolé `.venv` et choix CPU/CUDA), compiler l'installateur localement via `installer\build_installer.bat`, ou exécuter `run_gtrade.bat` et **`AtratusHub.exe`** / **`AtratusCli.exe`** (compilés via `launcher\build.bat`).
+Sous Windows, vous pouvez installer Atratus directement via **`Atratus-Setup.exe`** depuis [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) (installation dans `%LOCALAPPDATA%\Atratus` avec Python 3.12 isolé `.venv` et choix CPU/CUDA), compiler l'installateur localement via `installer\build_installer.bat`, ou exécuter `run_gtrade.bat` et **`AtratusHub.exe`** (lanceur bureau avec barre de progression `0–100 %`, chronomètre, statut en direct sans ouvrir la console, cartes Fenêtre bureau et Auto-Learner Live RL 24/7, et arrêt automatique du WebUI à la fermeture) / **`AtratusCli.exe`** (compilés via `launcher\build.bat`).
 
-Sur macOS, ouvrez **`Atratus-macOS.dmg`** depuis [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) et glissez `Atratus.app` dans `Applications` (Python 3.12 isolé `.venv` et données dans `~/Library/Application Support/Atratus`, ou compilation locale via `bash installer/macos/build_dmg.sh`). Pour une build non signée, levez la quarantaine une fois si besoin : `xattr -dr com.apple.quarantine /Applications/Atratus.app`.
+Sur macOS, ouvrez **`Atratus-macOS.dmg`** depuis [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) et glissez `Atratus.app` dans `Applications` (Python 3.12 isolé `.venv` et données dans `~/Library/Application Support/Atratus` ; inclut le Control Hub macOS équivalent avec barre de progression, Fenêtre bureau et Live RL ; compilation locale via `bash installer/macos/build_dmg.sh`). Pour une build non signée, levez la quarantaine une fois si besoin : `xattr -dr com.apple.quarantine /Applications/Atratus.app`.
 
 ---
 
@@ -182,10 +191,14 @@ Sur macOS, ouvrez **`Atratus-macOS.dmg`** depuis [GitHub Releases](https://githu
 | `python train_levels.py` | Calibrage et validation hors échantillon des paramètres Sniper ATR |
 | `python train_timing.py --signal session --by-market` | Calibrage et validation des politiques de timing sur 8 marchés (`timing_policy_session.json`) |
 | `python train_rl.py` | Entraînement des politiques RL multi-marchés DPG, Double-IQL et Snell 1H |
+| `python live_intraday.py --monitor --telegram` | Flux `1m/1s` en direct avec verdicts d'exécution et alertes Telegram texte brut optionnelles |
+| `python live_intraday.py --autolearn --telegram` | Boucle autonome 24/7 (flux `1m/1s`, réconciliation TP/SL, mise à jour Online RL sur erreurs et alertes Telegram) |
+| `python live_intraday.py --bootstrap-rl` | Amorçage vectorisé rapide Online RL par Experience Replay 1m |
+| `python desktop_app.py` | Ouvre Atratus dans une fenêtre bureau native légère (faible RAM, détection auto de Python) |
 | `python policy_status.py` | Calcule `policy_status.json` (comparaison backtest vs réel) |
 | `python backtest.py` | Évaluation hors échantillon portefeuille et par actif (PnL, Sharpe, Brier, alpha) |
 | `python db_check.py` / `python model_health.py` | Audit d'intégrité SQLite en lecture seule et diagnostics de couverture |
-| `python alert_bot.py` / `python scheduler.py` | Bot Telegram horaire et planificateur d'arrière-plan |
+| `python alert_bot.py` / `python scheduler.py` | Bot Telegram (`/top`, `/live [marché]`, `/livealert [on\|off]`, `/signal`, `/risk`, `/digest`) et planificateur d'arrière-plan |
 
 ---
 
@@ -205,6 +218,8 @@ Variables d'environnement courantes :
 | `GTRADE_ASSETS=BTC,ETH,NVDA` | Limiter l'entraînement ou le scoring à un sous-ensemble de tickers |
 | `GTRADE_TIMING_POLICY=1` | Activer la couche de timing (`GTRADE_TIMING_STAGE=a|b|shadow`) |
 | `GTRADE_LEVELS_OBJECTIVE` | Objectif d'optimisation des niveaux (`sniper80`, `equity`, `rate`) |
+| `GTRADE_LIVE_TG_ALERTS=1` | Activer l'envoi automatique des alertes Live RL dans `alert_bot.py` (aussi via `/livealert on\|off`) |
+| `ATRATUS_PYTHON` | Chemin explicite optionnel de l'interpréteur Python pour `desktop_app.py` |
 | `SOCKS5_PROXY` / `GTRADE_PROXY_MODE` | Routage proxy optionnel (`auto`, `on`, `off`) avec repli direct |
 
 ---
@@ -217,7 +232,9 @@ intraday_fetch.py       Ingestion 1H et réconciliation RL horaire -> intraday.d
 predict.py              Inférence sur tout l'univers, filtrage et journalisation
 performance_tracker.py  Réconciliation des résultats quotidiens, niveaux, TA et 1H
 policy_status.py        CLI d'audit backtest vs réel des politiques
-webapp.py               Tableau de bord FastAPI et API JSON (EN/RU)
+webapp.py               Tableau de bord FastAPI et API JSON (EN/RU, thèmes Sombre/Clair/Système)
+desktop_app.py          Fenêtre bureau native légère (pywebview WebView2/WebKit + repli --app)
+live_intraday.py        Collecteur 1m/1s multi-marchés, moniteur CLI, --autolearn et --bootstrap-rl
 train_levels.py         Optimiseur et validateur hors échantillon des niveaux Sniper
 train_timing.py         Ajustement des politiques de session et de timing
 train_rl.py             Entraînement Universal RL (DPG, IQL, Snell 1H)
@@ -233,7 +250,7 @@ guru_tracker.py         Suivi et calibration à 60 jours du Conseil Guru
 alert_bot.py            Notifications horaires Telegram
 scheduler.py            Planificateur d'arrière-plan données/prédictions/santé
 run_gtrade.bat          Lanceur interactif Windows
-core/                   Bibliothèque quantitative partagée (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, hourly_tracker, dashboard, ...)
+core/                   Bibliothèque quantitative partagée (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, live_trading, live_rl_online, hourly_tracker, dashboard, ...)
 templates/              Gabarits Jinja2 pour l'interface FastAPI
 launcher/               Sources des lanceurs Windows natifs (AtratusHub.exe, AtratusCli.exe)
 installer/              Installateurs Windows (Inno Setup 6) & macOS (.dmg / Atratus.app) + bootstrap Python
