@@ -49,11 +49,11 @@ MOEX_SNAPSHOT_URL = (
 )
 MOEX_1M_URL = (
     "https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/"
-    "securities/{sym}/candles.json?iss.meta=off&interval=1&from={start}&start={offset}"
+    "securities/{sym}/candles.json?iss.meta=off&interval=1&from={start}&iss.reverse=true&start={offset}"
 )
 MOEX_INDEX_1M_URL = (
     "https://iss.moex.com/iss/engines/stock/markets/index/boards/SNDX/"
-    "securities/{sym}/candles.json?iss.meta=off&interval=1&from={start}&start={offset}"
+    "securities/{sym}/candles.json?iss.meta=off&interval=1&from={start}&iss.reverse=true&start={offset}"
 )
 MOEX_TRADES_URL = (
     "https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/"
@@ -342,6 +342,7 @@ def parse_moex_1m(payload: dict) -> list[dict]:
             })
         except (ValueError, TypeError, KeyError, IndexError):
             continue
+    out.sort(key=lambda x: x["ts"])
     return out
 
 
@@ -451,6 +452,7 @@ def parse_moex_snapshot(payload: dict, secid_to_asset: dict[str, str], today_msk
             })
         except (ValueError, TypeError, KeyError, IndexError):
             continue
+    out.sort(key=lambda x: x["ts"])
     return out
 
 
