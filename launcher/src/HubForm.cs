@@ -67,6 +67,7 @@ namespace Atratus.Launcher
         private Label lblHeroTitle;
         private Label lblHeroSub;
         private Label lblHeroStatus;
+        private Label lblHeroPct;
         private Label lblWebPill;
         private Label lblProcStatus;
 
@@ -92,6 +93,13 @@ namespace Atratus.Launcher
         private bool isProcRunning = false;
         private bool isWebUp = false;
         private bool consoleOpen = false;
+        private double progressPercent = -1.0;
+        private string activeTaskName = "";
+        private long lastMetaTickMs = 0;
+        private static readonly System.Text.RegularExpressions.Regex PctRegex =
+            new System.Text.RegularExpressions.Regex(@"(?<!\d)(\d{1,3}(?:\.\d+)?)\s*%", System.Text.RegularExpressions.RegexOptions.Compiled);
+        private static readonly System.Text.RegularExpressions.Regex FracRegex =
+            new System.Text.RegularExpressions.Regex(@"(?:\[|\(|\b(?:step|epoch|iter|bar|batch|trial|stage|asset|assets|item|done)\s*)(\d{1,6})\s*/\s*(\d{1,6})(?:\]|\)|\b)", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         private string rootDir;
         private string activeCategory = "daily";
         private List<Button> categoryButtons = new List<Button>();
@@ -579,9 +587,20 @@ namespace Atratus.Launcher
 
             heroProgressTrack = new SmoothPanel
             {
-                Location = new Point(370, 85),
-                Size = new Size(200, 6),
+                Location = new Point(370, 84),
+                Size = new Size(200, 8),
                 BackColor = BgCard
+            };
+            lblHeroPct = new Label
+            {
+                Text = "",
+                Font = new Font("Consolas", 8.5f, FontStyle.Bold),
+                ForeColor = TextSecondary,
+                BackColor = BgCard,
+                Location = new Point(580, 80),
+                Size = new Size(96, 18),
+                TextAlign = ContentAlignment.MiddleRight,
+                AutoSize = false
             };
             heroProgressTrack.Paint += delegate(object s, PaintEventArgs e)
             {
@@ -598,35 +617,77 @@ namespace Atratus.Launcher
                 using (SolidBrush br = new SolidBrush(Color.FromArgb(34, 44, 58)))
                 {
                     e.Graphics.FillPath(br, gp);
-                    if (isProcRunning)
+                    if (isProcRunning || progressPercent >= 100.0)
                     {
                         Region oldClip = e.Graphics.Clip;
                         e.Graphics.SetClip(gp, CombineMode.Intersect);
-                        double t = progressWatch.Elapsed.TotalSeconds * 0.95;
-                        float u = (float)(0.5 - 0.5 * Math.Cos(t * Math.PI));
-                        float barW = Math.Max(42f, w * 0.28f);
-                        float x = tr.X + u * Math.Max(0f, w - barW);
-                        RectangleF barRect = new RectangleF(x, tr.Y, barW, h);
-                        using (LinearGradientBrush lb = new LinearGradientBrush(
-                            new PointF(barRect.Left - 1f, 0f),
-                            new PointF(barRect.Right + 1f, 0f),
-                            Color.FromArgb(153, 27, 27),
-                            Color.FromArgb(153, 27, 27)))
+                        if (progressPercent >= 0.0)
                         {
-                            ColorBlend cb = new ColorBlend(5);
-                            cb.Positions = new float[] { 0f, 0.25f, 0.5f, 0.75f, 1f };
-                            cb.Colors = new Color[]
+                            float frac = (float)Math.Max(0.02, Math.Min(1.0, progressPercent / 100.0));
+                            float fillW = Math.Max(h, w * frac);
+                            RectangleF fillRect = new RectangleF(tr.X, tr.Y, fillW, h);
+                            using (LinearGradientBrush fb = new LinearGradientBrush(
+                                new PointF(tr.X, 0f),
+                                new PointF(tr.X + Math.Max(4f, fillW), 0f),
+                                Color.FromArgb(16, 185, 129),
+                                Color.FromArgb(56, 189, 248)))
+                            using (GraphicsPath fp = CreateRoundedRectF(fillRect, h / 2f))
                             {
-                                Color.FromArgb(40, 239, 68, 68),
-                                Color.FromArgb(220, 239, 68, 68),
-                                Color.FromArgb(255, 248, 113, 113),
-                                Color.FromArgb(220, 239, 68, 68),
-                                Color.FromArgb(40, 239, 68, 68)
-                            };
-                            lb.InterpolationColors = cb;
-                            using (GraphicsPath bp = CreateRoundedRectF(barRect, h / 2f))
+                                e.Graphics.FillPath(fb, fp);
+                            }
+                            if (isProcRunning && fillW > 24f)
                             {
-                                e.Graphics.FillPath(lb, bp);
+                                double st = (progressWatch.Elapsed.TotalSeconds * 0.75) % 1.0;
+                                float sheenW = Math.Max(22f, fillW * 0.25f);
+                                float sx = tr.X - sheenW + (float)st * (fillW + sheenW);
+                                RectangleF sheenRect = new RectangleF(sx, tr.Y, sheenW, h);
+                                using (LinearGradientBrush sb = new LinearGradientBrush(
+                                    new PointF(sheenRect.Left - 1f, 0f),
+                                    new PointF(sheenRect.Right + 1f, 0f),
+                                    Color.FromArgb(0, 255, 255, 255),
+                                    Color.FromArgb(0, 255, 255, 255)))
+                                {
+                                    ColorBlend scb = new ColorBlend(3);
+                                    scb.Positions = new float[] { 0f, 0.5f, 1f };
+                                    scb.Colors = new Color[]
+                                    {
+                                        Color.FromArgb(0, 255, 255, 255),
+                                        Color.FromArgb(115, 255, 255, 255),
+                                        Color.FromArgb(0, 255, 255, 255)
+                                    };
+                                    sb.InterpolationColors = scb;
+                                    e.Graphics.FillRectangle(sb, sheenRect);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            double t = progressWatch.Elapsed.TotalSeconds * 0.95;
+                            float u = (float)(0.5 - 0.5 * Math.Cos(t * Math.PI));
+                            float barW = Math.Max(42f, w * 0.28f);
+                            float x = tr.X + u * Math.Max(0f, w - barW);
+                            RectangleF barRect = new RectangleF(x, tr.Y, barW, h);
+                            using (LinearGradientBrush lb = new LinearGradientBrush(
+                                new PointF(barRect.Left - 1f, 0f),
+                                new PointF(barRect.Right + 1f, 0f),
+                                Color.FromArgb(153, 27, 27),
+                                Color.FromArgb(153, 27, 27)))
+                            {
+                                ColorBlend cb = new ColorBlend(5);
+                                cb.Positions = new float[] { 0f, 0.25f, 0.5f, 0.75f, 1f };
+                                cb.Colors = new Color[]
+                                {
+                                    Color.FromArgb(40, 239, 68, 68),
+                                    Color.FromArgb(220, 239, 68, 68),
+                                    Color.FromArgb(255, 248, 113, 113),
+                                    Color.FromArgb(220, 239, 68, 68),
+                                    Color.FromArgb(40, 239, 68, 68)
+                                };
+                                lb.InterpolationColors = cb;
+                                using (GraphicsPath bp = CreateRoundedRectF(barRect, h / 2f))
+                                {
+                                    e.Graphics.FillPath(lb, bp);
+                                }
                             }
                         }
                         e.Graphics.Clip = oldClip;
@@ -641,6 +702,7 @@ namespace Atratus.Launcher
             heroCard.Controls.Add(btnHeroStop);
             heroCard.Controls.Add(lblHeroStatus);
             heroCard.Controls.Add(heroProgressTrack);
+            heroCard.Controls.Add(lblHeroPct);
             heroCard.Resize += delegate { LayoutHeroCard(); };
 
             // Search Bar Toolbar
@@ -744,10 +806,18 @@ namespace Atratus.Launcher
             lblHeroSub.Width = textW;
 
             btnHeroStop.Location = new Point(heroCard.Width - rightPad - btnHeroStop.Width, 74);
-            int trackRight = btnHeroStop.Visible ? (btnHeroStop.Left - 12) : (heroCard.Width - rightPad);
-            lblHeroStatus.Width = Math.Min(360, Math.Max(140, (trackRight - 22) / 2));
+            int rightEdge = btnHeroStop.Visible ? (btnHeroStop.Left - 10) : (heroCard.Width - rightPad);
+            int pctW = string.IsNullOrEmpty(lblHeroPct.Text) ? 0 : 96;
+            lblHeroPct.Visible = pctW > 0;
+            if (pctW > 0)
+            {
+                lblHeroPct.Location = new Point(rightEdge - pctW, 80);
+                lblHeroPct.Width = pctW;
+            }
+            int trackRight = pctW > 0 ? (lblHeroPct.Left - 10) : rightEdge;
+            lblHeroStatus.Width = Math.Min(380, Math.Max(150, (trackRight - 22) / 2));
             int trackLeft = lblHeroStatus.Right + 14;
-            heroProgressTrack.Location = new Point(trackLeft, 85);
+            heroProgressTrack.Location = new Point(trackLeft, 84);
             heroProgressTrack.Width = Math.Max(60, trackRight - trackLeft);
             heroCard.Invalidate();
         }
@@ -1054,12 +1124,17 @@ namespace Atratus.Launcher
             AppendLog(Loc.StatusStart(item.Name, spec.Arguments, pyPath), AccentEmerald);
 
             isProcRunning = true;
+            progressPercent = -1.0;
+            activeTaskName = item.Name;
+            lastMetaTickMs = 0;
             progressWatch.Restart();
             string runMsg = Loc.StatusRunning(item.Id, item.Name);
             lblProcStatus.Text = runMsg;
             lblProcStatus.ForeColor = AccentEmerald;
             lblHeroStatus.Text = runMsg;
             lblHeroStatus.ForeColor = AccentEmerald;
+            lblHeroPct.Text = "00:00";
+            lblHeroPct.ForeColor = TextSecondary;
             btnStop.Enabled = true;
             btnHeroStop.Visible = true;
             LayoutHeroCard();
@@ -1120,10 +1195,13 @@ namespace Atratus.Launcher
                         {
                             currentLineStart = txtLog.TextLength;
                             AppendLog("\n" + Loc.StatusFinished(item.Name, code), Color.FromArgb(56, 189, 248));
+                            progressPercent = (code == 0) ? 100.0 : -1.0;
+                            string finalPct = (code == 0) ? "100%" : "";
                             SetIdleState(code == 0
                                 ? (Loc.CurrentLanguage == AppLanguage.RU ? "Готово: " + item.Name : "Done: " + item.Name)
                                 : (Loc.CurrentLanguage == AppLanguage.RU ? "Ошибка (код " + code + ")" : "Exited with code " + code),
-                                code == 0 ? AccentEmerald : AccentAmber);
+                                code == 0 ? AccentEmerald : AccentAmber,
+                                finalPct);
                         }));
                     }
                 };
@@ -1167,19 +1245,89 @@ namespace Atratus.Launcher
             t.Start();
         }
 
-        private void SetIdleState(string statusText, Color statusCol)
+        private void SetIdleState(string statusText, Color statusCol, string pctText = "")
         {
             isProcRunning = false;
             progressTimer.Stop();
             progressWatch.Reset();
+            if (string.IsNullOrEmpty(pctText)) progressPercent = -1.0;
             lblProcStatus.Text = Loc.StatusIdle;
             lblProcStatus.ForeColor = TextSecondary;
             lblHeroStatus.Text = statusText;
             lblHeroStatus.ForeColor = statusCol;
+            lblHeroPct.Text = pctText;
+            lblHeroPct.ForeColor = statusCol;
             btnStop.Enabled = false;
             btnHeroStop.Visible = false;
             LayoutHeroCard();
             heroProgressTrack.Invalidate();
+        }
+
+        private string FormatElapsed()
+        {
+            TimeSpan ts = progressWatch.Elapsed;
+            if (ts.TotalHours >= 1.0)
+                return string.Format("{0:00}:{1:00}:{2:00}", (int)ts.TotalHours, ts.Minutes, ts.Seconds);
+            return string.Format("{0:00}:{1:00}", ts.Minutes, ts.Seconds);
+        }
+
+        private void UpdateHeroProgressLabel()
+        {
+            if (!isProcRunning) return;
+            string elapsed = FormatElapsed();
+            if (progressPercent >= 0.0)
+            {
+                int pctInt = (int)Math.Round(Math.Max(0.0, Math.Min(100.0, progressPercent)));
+                lblHeroPct.Text = string.Format("{0}% · {1}", pctInt, elapsed);
+                lblHeroPct.ForeColor = AccentEmerald;
+            }
+            else
+            {
+                lblHeroPct.Text = elapsed;
+                lblHeroPct.ForeColor = TextSecondary;
+            }
+        }
+
+        private void ParseProgressFromSegment(string rawSegment)
+        {
+            if (!isProcRunning || string.IsNullOrEmpty(rawSegment)) return;
+            string clean = AnsiRegex.Replace(rawSegment, "").Trim();
+            if (clean.Length < 2) return;
+
+            // 1. Explicit percentage (e.g. tqdm "42%|...", "73.5%")
+            var pm = PctRegex.Match(clean);
+            if (pm.Success)
+            {
+                double v;
+                if (double.TryParse(pm.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) && v >= 0.0 && v <= 100.0)
+                {
+                    progressPercent = v;
+                    UpdateHeroProgressLabel();
+                }
+            }
+            else
+            {
+                // 2. Fraction counter (e.g. "[120/846]", "step 2/5", "Epoch 3/10")
+                var fm = FracRegex.Match(clean);
+                if (fm.Success)
+                {
+                    int done, total;
+                    if (int.TryParse(fm.Groups[1].Value, out done) && int.TryParse(fm.Groups[2].Value, out total) && total >= 2 && done >= 0 && done <= total)
+                    {
+                        progressPercent = (100.0 * done) / total;
+                        UpdateHeroProgressLabel();
+                    }
+                }
+            }
+
+            // 3. Compact live status line without needing to open console
+            string summary = clean.Replace("\t", " ");
+            while (summary.Contains("  ")) summary = summary.Replace("  ", " ");
+            if (summary.Length >= 4 && !summary.StartsWith("---") && !summary.StartsWith("==="))
+            {
+                if (summary.Length > 54) summary = summary.Substring(0, 51) + "...";
+                lblHeroStatus.Text = string.IsNullOrEmpty(activeTaskName) ? summary : (activeTaskName + " · " + summary);
+            }
         }
 
         private void StopCurrentProcess()
@@ -1248,7 +1396,9 @@ namespace Atratus.Launcher
                 }
                 int nextCr = text.IndexOfAny(new char[] { '\r', '\n' }, i);
                 int segLen = (nextCr >= 0) ? (nextCr - i) : (text.Length - i);
-                RenderSegmentWithAnsi(text.Substring(i, segLen), isStderr);
+                string seg = text.Substring(i, segLen);
+                RenderSegmentWithAnsi(seg, isStderr);
+                ParseProgressFromSegment(seg);
                 i += segLen;
             }
 
@@ -1346,7 +1496,16 @@ namespace Atratus.Launcher
             progressTimer = new System.Windows.Forms.Timer { Interval = 16 };
             progressTimer.Tick += delegate
             {
-                if (isProcRunning) heroProgressTrack.Invalidate();
+                if (isProcRunning)
+                {
+                    heroProgressTrack.Invalidate();
+                    long ms = progressWatch.ElapsedMilliseconds;
+                    if (ms - lastMetaTickMs >= 500)
+                    {
+                        lastMetaTickMs = ms;
+                        UpdateHeroProgressLabel();
+                    }
+                }
             };
 
             CheckWebUIStatus();

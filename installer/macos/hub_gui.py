@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import queue
+import re
 import socket
 import subprocess
 import sys
@@ -445,6 +446,9 @@ class AtratusMacHub(tk.Tk):
         self.is_web_up = False
         self.proc: subprocess.Popen[str] | None = None
         self.proc_running = False
+        self.progress_pct: float | None = None
+        self.active_task_name = ""
+        self._last_meta_tick = 0.0
         self.anim_start = 0.0
         self.anim_after_id: str | None = None
         self.log_queue: queue.Queue[str] = queue.Queue()
@@ -745,8 +749,19 @@ class AtratusMacHub(tk.Tk):
         self.lbl_hero_status.pack(side=tk.LEFT)
 
         self.progress_canvas = tk.Canvas(hero_bot, height=8, bg=BG_CARD, highlightthickness=0, bd=0)
-        self.progress_canvas.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(10, 10))
+        self.progress_canvas.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(10, 8))
         self.progress_canvas.bind("<Configure>", lambda _e: self._draw_progress_frame())
+
+        self.lbl_hero_pct = tk.Label(
+            hero_bot,
+            text="",
+            bg=BG_CARD,
+            fg=TEXT_SECONDARY,
+            font=("Menlo", 10, "bold"),
+            width=12,
+            anchor="e",
+        )
+        self.lbl_hero_pct.pack(side=tk.LEFT, padx=(0, 8))
 
         self.btn_hero_stop = RoundedButton(
             hero_bot,
@@ -984,7 +999,19 @@ class AtratusMacHub(tk.Tk):
             return
         c.delete("all")
         draw_rounded_rect(c, 0.5, 0.5, w - 0.5, h - 0.5, h / 2.0, fill=TRACK_BG, outline="")
-        if not self.proc_running:
+        if not self.proc_running and self.progress_pct is None:
+            return
+        if self.progress_pct is not None:
+            frac = max(0.02, min(1.0, self.progress_pct / 100.0))
+            fill_w = max(h, (w - 2.0) * frac)
+            draw_rounded_rect(c, 1.0, 1.0, 1.0 + fill_w, h - 1.0, (h - 2.0) / 2.0, fill=ACCENT_EMERALD, outline="")
+            if self.proc_running and fill_w > 24.0:
+                st = ((time.monotonic() - self.anim_start) * 0.75) % 1.0
+                sheen_w = max(18.0, fill_w * 0.22)
+                sx0 = max(1.0, 1.0 + st * fill_w - sheen_w * 0.5)
+                sx1 = min(1.0 + fill_w, sx0 + sheen_w)
+                if sx1 - sx0 > 3.0:
+                    draw_rounded_rect(c, sx0, 1.0, sx1, h - 1.0, (h - 2.0) / 2.0, fill="#34D399", outline="")
             return
         elapsed = time.monotonic() - self.anim_start
         x0, x1 = compute_smooth_bar_bounds(elapsed, w, pad=1.0)
@@ -995,28 +1022,86 @@ class AtratusMacHub(tk.Tk):
         draw_rounded_rect(c, mid - half * 0.72, 1.0, mid + half * 0.72, h - 1.0, (h - 2.0) / 2.0, fill=ACCENT_RED, outline="")
         draw_rounded_rect(c, mid - half * 0.34, 1.0, mid + half * 0.34, h - 1.0, (h - 2.0) / 2.0, fill=ACCENT_RED_SOFT, outline="")
 
+    def _format_elapsed(self) -> str:
+        secs = max(0, int(time.monotonic() - self.anim_start))
+        h, rem = divmod(secs, 3600)
+        m, s = divmod(rem, 60)
+        return f"{h:02d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+    def _update_pct_label(self) -> None:
+        if not self.proc_running:
+            return
+        el = self._format_elapsed()
+        if self.progress_pct is not None:
+            pct_int = round(max(0.0, min(100.0, self.progress_pct)))
+            self.lbl_hero_pct.configure(text=f"{pct_int}% · {el}", fg=ACCENT_EMERALD)
+        else:
+            self.lbl_hero_pct.configure(text=el, fg=TEXT_SECONDARY)
+
+    def _parse_progress_line(self, raw_line: str) -> None:
+        if not self.proc_running:
+            return
+        clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", raw_line).strip()
+        if len(clean) < 2:
+            return
+        pm = re.search(r"(?<!\d)(\d{1,3}(?:\.\d+)?)\s*%", clean)
+        if pm:
+            val = float(pm.group(1))
+            if 0.0 <= val <= 100.0:
+                self.progress_pct = val
+                self._update_pct_label()
+        else:
+            fm = re.search(
+                r"(?:\[|\(|\b(?:step|epoch|iter|bar|batch|trial|stage|asset|assets|item|done)\s*)(\d{1,6})\s*/\s*(\d{1,6})(?:\]|\)|\b)",
+                clean,
+                re.IGNORECASE,
+            )
+            if fm:
+                done, total = int(fm.group(1)), int(fm.group(2))
+                if total >= 2 and 0 <= done <= total:
+                    self.progress_pct = 100.0 * done / total
+                    self._update_pct_label()
+        summary = " ".join(clean.split())
+        if len(summary) >= 4 and not summary.startswith(("---", "===")):
+            if len(summary) > 48:
+                summary = summary[:45] + "..."
+            prefix = f"{self.active_task_name} · " if self.active_task_name else ""
+            self.lbl_hero_status.configure(text=prefix + summary)
+
     def _tick_progress(self) -> None:
         if not self.proc_running:
             self.anim_after_id = None
             self._draw_progress_frame()
             return
         self._draw_progress_frame()
+        now = time.monotonic()
+        if now - self._last_meta_tick >= 0.5:
+            self._last_meta_tick = now
+            self._update_pct_label()
         self.anim_after_id = self.after(16, self._tick_progress)
 
     def _start_progress(self) -> None:
         self.proc_running = True
+        self.progress_pct = None
         self.anim_start = time.monotonic()
+        self._last_meta_tick = 0.0
+        self.lbl_hero_pct.configure(text="00:00", fg=TEXT_SECONDARY)
         if self.anim_after_id is None:
             self._tick_progress()
 
-    def _stop_progress(self) -> None:
+    def _stop_progress(self, completed: bool = False) -> None:
         self.proc_running = False
+        self.progress_pct = 100.0 if completed else None
         if self.anim_after_id is not None:
             try:
                 self.after_cancel(self.anim_after_id)
             except tk.TclError:
                 pass
             self.anim_after_id = None
+        self.lbl_hero_pct.configure(
+            text="100%" if completed else "",
+            fg=ACCENT_EMERALD if completed else TEXT_SECONDARY,
+        )
         self._draw_progress_frame()
 
     def _trigger_webui(self) -> None:
@@ -1055,6 +1140,7 @@ class AtratusMacHub(tk.Tk):
             cmd = [self._python_exe(), *item.args]
 
         name = item.name_ru if self.lang == "ru" else item.name_en
+        self.active_task_name = name
         msg = self._t(f"Running: {name}...", f"Выполняется: {name}...")
         self.lbl_hero_status.configure(text=msg, fg=ACCENT_EMERALD)
         self.lbl_proc.configure(text=msg, fg=ACCENT_EMERALD)
@@ -1103,7 +1189,7 @@ class AtratusMacHub(tk.Tk):
         self.after(0, lambda: self._finish_proc(rc, name))
 
     def _finish_proc(self, rc: int, name: str) -> None:
-        self._stop_progress()
+        self._stop_progress(completed=(rc == 0))
         self.btn_stop.configure_style(enabled=False)
         self.btn_hero_stop.pack_forget()
         if rc == 0:
@@ -1134,6 +1220,9 @@ class AtratusMacHub(tk.Tk):
                 chunk = self.log_queue.get_nowait()
                 self.txt_log.insert(tk.END, chunk)
                 self.txt_log.see(tk.END)
+                for seg in chunk.replace("\r", "\n").split("\n"):
+                    if seg.strip():
+                        self._parse_progress_line(seg)
         except queue.Empty:
             pass
         self.after(80, self._drain_logs)

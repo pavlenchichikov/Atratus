@@ -12,6 +12,7 @@ a second instance.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import shutil
 import socket
@@ -23,6 +24,141 @@ import time
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent
+
+
+def _candidate_pythons() -> list[Path]:
+    """Return likely Python executables for Atratus (venv, Anaconda, Miniconda, conda envs)."""
+    candidates: list[Path] = []
+    env_py = os.environ.get("ATRATUS_PYTHON")
+    if env_py:
+        candidates.append(Path(env_py))
+
+    home = Path.home()
+    if sys.platform == "win32":
+        rel_py = Path("python.exe")
+        candidates.extend([
+            ROOT_DIR / ".venv" / "Scripts" / "python.exe",
+            ROOT_DIR / "venv" / "Scripts" / "python.exe",
+        ])
+        roots = [
+            home / "anaconda3",
+            home / "miniconda3",
+            home / "AppData" / "Local" / "anaconda3",
+            home / "AppData" / "Local" / "miniconda3",
+            Path(r"C:\ProgramData\anaconda3"),
+            Path(r"C:\ProgramData\miniconda3"),
+            Path(r"C:\anaconda3"),
+            Path(r"C:\miniconda3"),
+        ]
+        for r in roots:
+            candidates.append(r / rel_py)
+            for env_name in ("jackpot_gpu", "torch_gpu", "atratus"):
+                candidates.append(r / "envs" / env_name / rel_py)
+    else:
+        candidates.extend([
+            ROOT_DIR / ".venv" / "bin" / "python",
+            ROOT_DIR / "venv" / "bin" / "python",
+            home / "anaconda3" / "bin" / "python",
+            home / "miniconda3" / "bin" / "python",
+            home / "miniforge3" / "bin" / "python",
+            Path("/opt/homebrew/anaconda3/bin/python"),
+            Path("/opt/anaconda3/bin/python"),
+        ])
+
+    seen: set[str] = set()
+    out: list[Path] = []
+    cur = str(Path(sys.executable).resolve()).lower()
+    for p in candidates:
+        try:
+            if not p.exists():
+                continue
+            key = str(p.resolve()).lower()
+        except OSError:
+            continue
+        if key == cur or key in seen:
+            continue
+        seen.add(key)
+        out.append(p)
+    return out
+
+
+def _clean_env_for_python(py_exe: Path) -> dict[str, str]:
+    """Build a clean environment for `py_exe`, stripping Store Python vars and adding conda DLL paths."""
+    env = os.environ.copy()
+    for var in ("PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE"):
+        env.pop(var, None)
+    if sys.platform == "win32":
+        py_dir = py_exe.parent
+        extra = [
+            str(py_dir),
+            str(py_dir / "Library" / "mingw-w64" / "bin"),
+            str(py_dir / "Library" / "usr" / "bin"),
+            str(py_dir / "Library" / "bin"),
+            str(py_dir / "Scripts"),
+            str(py_dir / "DLLs"),
+        ]
+        existing = [p for p in extra if os.path.isdir(p)]
+        if existing:
+            env["PATH"] = os.pathsep.join(existing) + os.pathsep + env.get("PATH", "")
+    return env
+
+
+def _probe_python(py_exe: Path) -> tuple[bool, bool]:
+    """Check whether `py_exe` can import (uvicorn+fastapi+numpy, webview)."""
+    try:
+        r = subprocess.run(
+            [
+                str(py_exe),
+                "-c",
+                "import importlib.util as u, fastapi, numpy, uvicorn; print(1, int(bool(u.find_spec('webview'))))",
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=8,
+            env=_clean_env_for_python(py_exe),
+        )
+        if r.returncode == 0:
+            parts = r.stdout.strip().split()
+            if len(parts) == 2:
+                return (parts[0] == "1", parts[1] == "1")
+    except Exception:
+        pass
+    return (False, False)
+
+
+def _ensure_project_python(argv: list[str] | None) -> int | None:
+    """If the active Python lacks uvicorn/numpy/webview, transparently re-exec in the project env."""
+    if os.environ.get("ATRATUS_DESKTOP_REEXEC") == "1":
+        return None
+    has_core = (
+        importlib.util.find_spec("uvicorn") is not None
+        and importlib.util.find_spec("fastapi") is not None
+        and importlib.util.find_spec("numpy") is not None
+    )
+    has_webview = importlib.util.find_spec("webview") is not None
+    if has_core and has_webview:
+        return None
+
+    best_uv_only: Path | None = None
+    for cand in _candidate_pythons():
+        ok_uv, ok_wv = _probe_python(cand)
+        if ok_uv and ok_wv:
+            env = _clean_env_for_python(cand)
+            env["ATRATUS_DESKTOP_REEXEC"] = "1"
+            print(f"[Atratus Desktop] Switching to project Python: {cand}")
+            args = list(sys.argv[1:] if argv is None else argv)
+            return subprocess.call([str(cand), str(Path(__file__).resolve()), *args], env=env)
+        if ok_uv and best_uv_only is None:
+            best_uv_only = cand
+
+    if not has_core and best_uv_only is not None:
+        env = _clean_env_for_python(best_uv_only)
+        env["ATRATUS_DESKTOP_REEXEC"] = "1"
+        print(f"[Atratus Desktop] Switching to project Python: {best_uv_only}")
+        args = list(sys.argv[1:] if argv is None else argv)
+        return subprocess.call([str(best_uv_only), str(Path(__file__).resolve()), *args], env=env)
+    return None
 
 
 def is_port_listening(host: str = "127.0.0.1", port: int = 8000, timeout: float = 0.25) -> bool:
@@ -203,6 +339,9 @@ def launch_desktop(
 
 
 def main(argv: list[str] | None = None) -> int:
+    reexec_rc = _ensure_project_python(argv)
+    if reexec_rc is not None:
+        return reexec_rc
     parser = argparse.ArgumentParser(description="Atratus lightweight desktop window shell")
     parser.add_argument("--host", default="127.0.0.1", help="WebUI bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000, help="WebUI port (default: 8000)")
