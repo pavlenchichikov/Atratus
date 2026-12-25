@@ -55,7 +55,7 @@ SESSION_MINUTES = {
     "INDICES": 390.0,
 }
 
-LIVE_ENGINE_VER = 4
+LIVE_ENGINE_VER = 5
 
 
 def is_liquid_session_utc(market: str, now_utc: datetime | None = None) -> bool:
@@ -303,6 +303,76 @@ def compute_microstructure(
     }
 
 
+_INTRADAY_POLICY_CACHE: dict[str, object] = {"mtime": None, "policy": None}
+_MACRO_TODAY_CACHE: dict[tuple[str, str, str], tuple[float, float, float, float]] = {}
+_MACRO_TODAY_DATE: str = ""
+_ACTIVE_SIGNALS_CACHE: dict[tuple[str, str, int], tuple[float, dict]] = {}
+
+
+def _load_intraday_policy_fast():
+    """Load only the IntradayStoppingPolicy (CatBoost DoubleQ) without importing torch/DPG/IQL."""
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    mdir = os.path.join(base_dir, "models", "rl")
+    p_a = os.path.join(mdir, "intraday_fqi_a.cbm")
+    p_b = os.path.join(mdir, "intraday_fqi_b.cbm")
+    p_meta = os.path.join(mdir, "intraday_universal_meta.json")
+    if not (os.path.exists(p_a) and os.path.exists(p_b)):
+        return None
+    sig = (os.path.getmtime(p_a), os.path.getmtime(p_b), os.path.getmtime(p_meta) if os.path.exists(p_meta) else 0.0)
+    if _INTRADAY_POLICY_CACHE["mtime"] == sig and _INTRADAY_POLICY_CACHE["policy"] is not None:
+        return _INTRADAY_POLICY_CACHE["policy"]
+    try:
+        import json as _json
+
+        from catboost import CatBoostRegressor
+
+        from core import intraday_exec_rl as ier
+        from core import timing_fqi as fq
+
+        intra_meta = {}
+        if os.path.exists(p_meta):
+            with open(p_meta, encoding="utf-8") as fh:
+                intra_meta = _json.load(fh)
+        f_a, f_b = CatBoostRegressor(), CatBoostRegressor()
+        f_a.load_model(p_a)
+        f_b.load_model(p_b)
+        pol = ier.IntradayStoppingPolicy(
+            fq.DoubleQ(f_a, f_b),
+            wait_threshold=float(intra_meta.get("wait_threshold", 0.02)),
+        )
+        _INTRADAY_POLICY_CACHE["mtime"] = sig
+        _INTRADAY_POLICY_CACHE["policy"] = pol
+        return pol
+    except Exception:
+        return None
+
+
+def _macro_today_features(asset: str, market: str, today_s: str) -> tuple[float, float, float, float]:
+    """Cached per-day 4-channel macro context lookup (avoids repeated DataFrame scans per poll)."""
+    global _MACRO_TODAY_DATE
+    if _MACRO_TODAY_DATE != today_s:
+        _MACRO_TODAY_CACHE.clear()
+        _MACRO_TODAY_DATE = today_s
+    key = (today_s, asset, market or "US")
+    cached = _MACRO_TODAY_CACHE.get(key)
+    if cached is not None:
+        return cached
+    ms_v = lq_v = fl_v = ev_v = 0.0
+    try:
+        from core import macro_context as mc
+
+        ctx = mc.get_store().features_for_dates(asset, market or "US", [today_s])
+        ms_v = float(np.clip(ctx["macro_stress_c"][0], -1.0, 1.0))
+        lq_v = float(np.clip(ctx["liq_credit_c"][0], -1.0, 1.0))
+        fl_v = float(np.clip(ctx["flow_crowd_c"][0], -1.0, 1.0))
+        ev_v = float(np.clip(ctx["event_risk_f"][0], 0.0, 1.0))
+    except Exception:
+        pass
+    val = (ms_v, lq_v, fl_v, ev_v)
+    _MACRO_TODAY_CACHE[key] = val
+    return val
+
+
 def adapt_snell_subhourly(
     asset: str,
     market: str,
@@ -315,17 +385,10 @@ def adapt_snell_subhourly(
     if not micro or micro.get("price", 0.0) <= 0:
         return float(fallback_wait_bp)
 
-    try:
-        from core import rl_recommendations as rlr
-
-        bundle = rlr._load_models()
-    except Exception:
-        bundle = None
-
-    if not bundle or bundle.get("intraday") is None:
+    policy = _load_intraday_policy_fast()
+    if policy is None:
         return float(fallback_wait_bp)
 
-    policy = bundle["intraday"]
     model = getattr(policy, "model", None)
     if model is None:
         return float(fallback_wait_bp)
@@ -345,19 +408,9 @@ def adapt_snell_subhourly(
     q_loc = loc if q > 0 else (1.0 - loc)
     dow = float(min(4, datetime.now(UTC).weekday())) / 4.0
 
-    # Macro 4-channel universal context
-    ms_v = lq_v = fl_v = ev_v = 0.0
-    try:
-        from core import macro_context as mc
-
-        today_s = datetime.now(UTC).strftime("%Y-%m-%d")
-        ctx = mc.get_store().features_for_dates(asset, market or "US", [today_s])
-        ms_v = float(np.clip(ctx["macro_stress_c"][0], -1.0, 1.0))
-        lq_v = float(np.clip(ctx["liq_credit_c"][0], -1.0, 1.0))
-        fl_v = float(np.clip(ctx["flow_crowd_c"][0], -1.0, 1.0))
-        ev_v = float(np.clip(ctx["event_risk_f"][0], 0.0, 1.0))
-    except Exception:
-        pass
+    # Macro 4-channel universal context (cached per asset per UTC day)
+    today_s = datetime.now(UTC).strftime("%Y-%m-%d")
+    ms_v, lq_v, fl_v, ev_v = _macro_today_features(asset, market or "US", today_s)
 
     X = np.array([[
         1.0 if elapsed_min <= 45.0 else 0.0,           # bar_is_zero
@@ -550,7 +603,11 @@ def decide_live_execution(
         or (in_zone and vwap_z >= -0.15 and ofi_signed >= max(0.08, eff_min_ofi))
         or (vwap_z >= -0.25 and ofi_signed >= max(0.18, eff_min_ofi) and ret_5m_signed > 0.0 and ret_15m_signed > 0.0)
     )
-    flow_ok = (ofi_signed >= eff_min_ofi) or (zero_vol_feed and ret_5m_signed > 0.0 and ret_15m_signed >= 0.0)
+    flow_ok = (
+        (ofi_signed >= eff_min_ofi)
+        or (zero_vol_feed and ret_5m_signed > 0.0 and ret_15m_signed >= 0.0)
+        or (in_zone and vwap_z >= 0.20 and ofi_signed >= -0.02 and live_wait_bp <= snell_thr)
+    )
     confluence_ok = (confluence >= 2) or (in_zone and vwap_z >= 0.35 and ofi_signed >= max(0.05, eff_min_ofi))
     no_chase_ok = not (ret_5m_signed > 40.0 and vwap_z < 0.25)
     if (
@@ -613,6 +670,12 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
     from core import dashboard
 
     mkt_db = db_path or li.MARKET_DB
+    intra_key = _resolve_intraday_db(db_path, intraday_db)
+    sig_cache_key = (str(mkt_db), str(intra_key), int(limit))
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        hit = _ACTIVE_SIGNALS_CACHE.get(sig_cache_key)
+        if hit is not None and (time.time() - hit[0]) < 30.0:
+            return hit[1]
     try:
         rl_map = dashboard.rl_recommendations(mkt_db) or {}
     except Exception:
@@ -661,18 +724,34 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
 
         # Determine if asset has an active intraday, session, or fresh daily radar setup
         is_rl_exec = dec_1h in ("EXECUTE NOW", "WAIT PULLBACK") and side != 0
-        is_tm_active = tm_act in ("ENTER", "HOLD") and int(tm.get("pos") or 0) != 0
-        is_strong_sess = bool(sa.get("strong")) and str(sa.get("side") or "") in ("BUY", "SELL")
+        tm_is_enter = tm_act.startswith("ENTER")
+        is_tm_active = (tm_is_enter or tm_act == "HOLD") and int(tm.get("pos") or 0) != 0
+
+        today_parts = sa.get("today") or []
+        ss_side = str(sa.get("side") or "").upper()
+        is_strong_sess = bool(sa.get("strong")) and ss_side in ("BUY", "SELL")
+        is_ord_sess = False
+        if not is_strong_sess and today_parts:
+            for tp_c in today_parts:
+                sd_c = str(tp_c.get("side") or "").upper()
+                if sd_c in ("BUY", "SELL"):
+                    if int(tp_c.get("strong") or 0) == 1:
+                        is_strong_sess = True
+                        ss_side = sd_c
+                        break
+                    elif not is_ord_sess:
+                        is_ord_sess = True
+                        ss_side = sd_c
         is_radar_active = rad.get("signal") in ("BUY", "SELL")
 
-        if not (is_rl_exec or is_tm_active or is_strong_sess or is_radar_active):
+        if not (is_rl_exec or is_tm_active or is_strong_sess or is_ord_sess or is_radar_active):
             continue
 
         if side == 0:
             if is_tm_active:
                 side = 1 if int(tm.get("pos") or 0) > 0 else -1
-            elif is_strong_sess:
-                side = 1 if sa.get("side") == "BUY" else -1
+            elif is_strong_sess or is_ord_sess:
+                side = 1 if ss_side == "BUY" else -1
             elif is_radar_active:
                 side = 1 if rad.get("signal") == "BUY" else -1
         if side == 0:
@@ -708,8 +787,10 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
             verdict = "EXECUTE NOW"
         elif dec_1h == "WAIT PULLBACK":
             verdict = "WAIT PULLBACK"
-        elif tm_act == "ENTER" or is_strong_sess:
+        elif tm_is_enter or is_strong_sess:
             verdict = "EXECUTE NOW" if wait_bp <= 15.0 else "WAIT PULLBACK"
+        elif is_ord_sess:
+            verdict = "EXECUTE NOW" if wait_bp <= 10.0 else "WAIT PULLBACK"
         else:
             verdict = "HOLD POSITION"
 
@@ -730,7 +811,7 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
             conf += 1
         if is_tm_active and int(tm.get("pos") or 0) * side > 0:
             conf += 1
-        if is_strong_sess and ((side > 0 and sa.get("side") == "BUY") or (side < 0 and sa.get("side") == "SELL")):
+        if (is_strong_sess or is_ord_sess) and ((side > 0 and ss_side == "BUY") or (side < 0 and ss_side == "SELL")):
             conf += 1
         if lv and ((side > 0 and lv.get("side") == "BUY") or (side < 0 and lv.get("side") == "SELL")):
             conf += 1
@@ -762,7 +843,7 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
             "target": target_px,
             "dpg_action": dpg_act or "-",
             "iql_action": iql_act or "-",
-            "session_action": tm_act or (sa.get("side") or "-"),
+            "session_action": tm_act or (ss_side or "-"),
             "sig_strength": round(sig_strength, 3),
             "_prio": prio,
         })
@@ -772,11 +853,14 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
     trimmed = items[:limit]
     for it in trimmed:
         it.pop("_prio", None)
-    return {
+    result = {
         "counts": counts,
         "rows": trimmed,
         "updated_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
     }
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        _ACTIVE_SIGNALS_CACHE[sig_cache_key] = (time.time(), result)
+    return result
 
 
 def record_live_signals(rows: list[dict], intraday_db: str | None = None) -> int:
@@ -1158,10 +1242,21 @@ def build_live_board(
     max_spread_bp: float = 45.0,
     use_online_rl: bool = True,
     target_precision: float = 90.0,
+    workers: int = 16,
 ) -> dict:
     """Build real-time `1m` / `1s` Live Trading Monitor state for the active watch-universe."""
+    limit = max(1, min(300, int(limit)))
+    workers = max(2, min(32, int(workers)))
     pinned_clean = [a.strip().upper() for a in (pinned_assets or []) if a and a.strip()]
-    cache_key = (market, tuple(pinned_clean), int(limit), round(float(max_spread_bp), 1), bool(use_online_rl), round(float(target_precision), 0))
+    cache_key = (
+        market,
+        tuple(pinned_clean),
+        limit,
+        round(float(max_spread_bp), 1),
+        bool(use_online_rl),
+        round(float(target_precision), 0),
+        workers,
+    )
     with _CACHE_LOCK:
         now_t = time.time()
         if (
@@ -1180,7 +1275,7 @@ def build_live_board(
             return _LIVE_BOARD_CACHE["board"]  # type: ignore[return-value]
 
     target_intra = _resolve_intraday_db(db_path, intraday_db)
-    base = build_active_intraday_signals(db_path=db_path, limit=250, intraday_db=target_intra)
+    base = build_active_intraday_signals(db_path=db_path, limit=max(320, limit + 60), intraday_db=target_intra)
     candidates = base["rows"]
     if market and market.upper() != "ALL":
         m_up = market.upper()
@@ -1262,7 +1357,7 @@ def build_live_board(
         feed_stats = li.refresh_live_universe(
             watch_assets,
             include_1s=True,
-            workers=min(10, max(2, len(watch_assets))),
+            workers=min(workers, max(2, len(watch_assets))),
             db_path=target_intra,
             http=http,
         )
@@ -1460,8 +1555,8 @@ def build_live_board(
         "counts": counts,
         "feed_stats": feed_stats,
         "perf": live_performance_summary(intraday_db=target_intra),
-        "online_rl": lro.load_online_rl_policies(intraday_db=target_intra),
-        "mistake_guards": lro.load_mistake_guards(intraday_db=target_intra),
+        "online_rl": online_policies,
+        "mistake_guards": mistake_guards,
         "learning_log": lro.latest_learning_log(limit=12, intraday_db=target_intra),
         "journal": lro.latest_live_signals_journal(limit=60, intraday_db=target_intra),
         "bandit_journal": lro.latest_bandit_journal(limit=80, intraday_db=target_intra),

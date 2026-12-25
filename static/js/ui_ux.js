@@ -55,12 +55,14 @@
     var meta = document.querySelector('meta[name="color-scheme"]');
     var normalized = (pref === "light" || pref === "dark") ? pref : "system";
     if (meta) meta.content = normalized === "system" ? "light dark" : normalized;
-    document.documentElement.dataset.theme = resolveTheme(normalized);
+    var resolved = resolveTheme(normalized);
+    document.documentElement.dataset.theme = resolved;
     document.querySelectorAll("[data-set-theme]").forEach(function (btn) {
       var active = btn.getAttribute("data-set-theme") === normalized;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     });
+    document.dispatchEvent(new CustomEvent("atratus:theme", { detail: { theme: resolved, pref: normalized } }));
   }
   function setTheme(pref) {
     if (pref === "system") safeSet(THEME_KEY, null);
@@ -222,11 +224,12 @@
 
   // ---- Local timezone formatting for [data-utc] ----
   function formatLocalTimes() {
+    var locale = isRu() ? "ru-RU" : "en-US";
     var tzInfo = document.getElementById("tz-info");
     if (tzInfo) {
       try {
-        var tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-        var abbr = new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
+        var tz = Intl.DateTimeFormat(locale).resolvedOptions().timeZone || "";
+        var abbr = new Intl.DateTimeFormat(locale, { timeZoneName: "short" })
           .formatToParts(new Date()).find(function (p) { return p.type === "timeZoneName"; });
         tzInfo.textContent = (isRu() ? "Часовой пояс: " : "Timezone: ") + (abbr ? abbr.value : "") + (tz ? " (" + tz + ")" : "");
       } catch (e) {}
@@ -241,8 +244,8 @@
       var full = el.hasAttribute("data-utc-full");
       try {
         var fmt = full
-          ? new Intl.DateTimeFormat(undefined, { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short" })
-          : new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+          ? new Intl.DateTimeFormat(locale, { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", timeZoneName: "short" })
+          : new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
         el.title = raw + " UTC";
         el.textContent = fmt.format(dt);
       } catch (e) {}
@@ -418,6 +421,10 @@
       else if (mq.addListener) mq.addListener(onChange);
     }
     // Re-sync star button tooltips and TZ label when language flips
+    window.addEventListener("atratus:langchange", function () {
+      syncStarButtons();
+      formatLocalTimes();
+    });
     var langBtn = document.getElementById("lang-btn");
     if (langBtn) langBtn.addEventListener("click", function () {
       setTimeout(function () { syncStarButtons(); formatLocalTimes(); }, 80);

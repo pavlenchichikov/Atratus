@@ -84,6 +84,16 @@ ACTIONS: tuple[ActionItem, ...] = (
     ),
     ActionItem(
         "daily",
+        "DT",
+        "Desktop Window (Low RAM)",
+        "Десктоп-окно (минимум ОЗУ)",
+        "Native lightweight WebKit window for Atratus WebUI without full browser memory overhead.",
+        "Лёгкое нативное окно WebKit для Atratus без лишней нагрузки браузера, вкладок и расширений.",
+        ("desktop_app.py",),
+        "APP",
+    ),
+    ActionItem(
+        "daily",
         "2",
         "Daily Update & Forecast",
         "Обновить и прогноз",

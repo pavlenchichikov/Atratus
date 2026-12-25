@@ -34,21 +34,22 @@ THRESHOLDS_PATH = os.path.join(BASE_DIR, "models", "tuned_thresholds.json")
 STAGE_A_PATH = os.path.join(BASE_DIR, "timing_policy_session.json")
 STAGE_A_FALLBACK_PATH = os.path.join(BASE_DIR, "timing_policy.json")
 
-# High-precision causal 1H execution gates (85%+ empirical accuracy on live 1H bars)
-WAIT_MIN_ADV_BP = 50.0
-WAIT_MIN_RNG1H = 0.015
+# Calibrated causal 1H execution gates balancing precision and active coverage
+WAIT_MIN_ADV_BP = 20.0
+WAIT_MIN_RNG1H = 0.005
 WAIT_MAX_ADVERSE_DIR_R3H = -0.055
-EXEC_MAX_DIR_R3H = -0.030
-EXEC_MAX_DIR_R1H = 0.0
+EXEC_MAX_DIR_R3H = -0.007
+EXEC_MAX_DIR_R1H = 0.0025
 EXEC_MAX_WAIT_ADV_BP = 10.0
-EXEC_SHORT_MIN_R3H = 0.045
-EXEC_SHORT_MAX_R1H = 0.001
+EXEC_SHORT_MIN_R3H = 0.009
+EXEC_SHORT_MAX_R1H = 0.0025
 
 SKIP_RL_DIRECTIONAL = frozenset({
     "VIX", "TNX", "DXY", "TYX", "FVX", "IRX", "VVIX", "VXN", "OVX", "GVZ",
 })
 
 _MODEL_CACHE = {"mtime": None, "bundle": None}
+_LIVE_RECS_CACHE = {"key": None, "data": None}
 
 
 def _resolve_stage_a_market(asset, cat=None):
@@ -344,17 +345,20 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=160):
         sess_day_by_asset = {}
         day_cs = {}
         ov_cs = {}
+        in_cs = {}
         if "session_split_all" in existing_tables:
             try:
                 # Always load full cross-sectional market buckets so z_edge never collapses when assets is a subset
                 ss_rows = con.execute(
                     "SELECT date, market, target, asset, prob, q FROM session_split_all "
-                    "WHERE target IN ('day', 'overnight') ORDER BY asset, date"
+                    "WHERE target IN ('day', 'overnight', 'intraday') ORDER BY asset, date"
                 ).fetchall()
                 day_tuples = [(d, m, a, p, q) for d, m, t, a, p, q in ss_rows if t == "day"]
                 ov_tuples = [(d, m, a, p, q) for d, m, t, a, p, q in ss_rows if t == "overnight"]
+                in_tuples = [(d, m, a, p, q) for d, m, t, a, p, q in ss_rows if t == "intraday"]
                 day_cs = _compute_cs_z_lookup(day_tuples)
                 ov_cs = _compute_cs_z_lookup(ov_tuples)
+                in_cs = _compute_cs_z_lookup(in_tuples)
                 asset_filter = set(assets) if assets else None
                 for d, m, a, p, q in day_tuples:
                     a_str = str(a)
@@ -407,13 +411,32 @@ def _load_live_daily_series(db_path, assets=None, max_log_bars=160):
             if use_ss:
                 dates = [x[0] for x in ss_list]
                 q_arr = np.array([float(x[3]) if x[3] is not None else 0.5 for x in ss_list], dtype=float)
-                probs = q_arr.copy()
-                ranks = q_arr.copy()
                 z_edge_arr = np.array([day_cs.get((asset, d), (0.5, 0.0, 0.5, ""))[1] for d in dates], dtype=float)
                 z_ov_arr = np.array(
                     [ov_cs[(asset, d)][1] if (asset, d) in ov_cs else np.nan for d in dates],
                     dtype=float,
                 )
+                # Blend aligned overnight / intraday session synergy causally
+                q_blend = q_arr.copy()
+                for idx_d, d_str in enumerate(dates):
+                    ov_t = ov_cs.get((asset, d_str))
+                    in_t = in_cs.get((asset, d_str))
+                    d_dir = q_blend[idx_d] - 0.5
+                    if ov_t is not None:
+                        ov_dir = ov_t[0] - 0.5
+                        if d_dir * ov_dir > 0.0 and abs(ov_dir) >= 0.20:
+                            q_blend[idx_d] = float(np.clip(q_blend[idx_d] + 0.14 * ov_dir, 0.01, 0.99))
+                            z_edge_arr[idx_d] = float(z_edge_arr[idx_d] * (1.0 + 0.25 * abs(ov_dir)))
+                        elif d_dir * ov_dir < 0.0 and abs(ov_dir) >= 0.30:
+                            q_blend[idx_d] = float(0.5 + 0.65 * d_dir)
+                            z_edge_arr[idx_d] = float(z_edge_arr[idx_d] * 0.70)
+                    if in_t is not None:
+                        in_dir = in_t[0] - 0.5
+                        if d_dir * in_dir > 0.0 and abs(in_dir) >= 0.20:
+                            q_blend[idx_d] = float(np.clip(q_blend[idx_d] + 0.08 * in_dir, 0.01, 0.99))
+                            z_edge_arr[idx_d] = float(z_edge_arr[idx_d] + 0.15 * np.sign(in_dir))
+                probs = q_blend
+                ranks = q_blend.copy()
             else:
                 if not tail_rows:
                     continue
@@ -632,6 +655,12 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
                 continue
             raw_jobs.append((asset, q, sig_strength, ord_src, tz_map.get(asset) or "UTC", rows))
 
+    try:
+        from core import macro_context as mc
+        mc_store = mc.get_store()
+    except Exception:
+        mc_store = None
+
     def _build_one(job):
         asset, q, sig_strength, ord_src, tz_name, rows = job
         bars = [
@@ -649,12 +678,13 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
             grp = fr[fr["session"] == last_sess]
             last_row = grp.iloc[-1]
             sigma_h = float(last_row["f_sigma_h"]) if pd.notna(last_row["f_sigma_h"]) and last_row["f_sigma_h"] > 1e-6 else 0.005
-            try:
-                from core import macro_context as mc
-                _c = mc.get_store().features_for_dates(asset, "", [str(last_sess)[:10]])
-                _ctx = {k: float(v[-1]) for k, v in _c.items() if len(v)}
-            except Exception:
-                _ctx = None
+            _ctx = None
+            if mc_store is not None:
+                try:
+                    _c = mc_store.features_for_dates(asset, "", [str(last_sess)[:10]])
+                    _ctx = {k: float(v[-1]) for k, v in _c.items() if len(v)}
+                except Exception:
+                    _ctx = None
             X_sess = ier.build_session_State_matrix(grp, q=q, sig_strength=sig_strength, ctx=_ctx)
             bar_idx = int(last_row["bar_idx"])
             len_med = max(round(float(last_row["len_med"]) if pd.notna(last_row["len_med"]) else 8.0), bar_idx + 1)
@@ -716,28 +746,33 @@ def _score_live_intraday(intraday_pol, intraday_db_path, asset_orders, now=None,
             w_sigma = float(w_val)
             wait_adv_bp = round(w_sigma * m["sigma_h"] * 10000.0, 1)
             is_last_bar = m["bar_idx"] >= m["len_med"] - 1
+            dir_r1h = m["q"] * m["r1h"]
             dir_r3h = m["q"] * m["r3h"]
-            strong_src = m["source"] in ("confluence", "strong_rl", "session_timing")
+            strong_src = m["source"] in ("confluence", "strong_rl", "session_timing", "session_strong", "session_split")
             valid_dir = m["q"] != 0 and m["source"] not in ("flat", "session_exit", "rl_exit") and m["asset"] not in SKIP_RL_DIRECTIONAL
             exec_dir_ok = (
                 (m["q"] == 1 and m["r3h"] <= EXEC_MAX_DIR_R3H and m["r1h"] <= EXEC_MAX_DIR_R1H)
                 or (m["q"] == -1 and m["r3h"] >= EXEC_SHORT_MIN_R3H and m["r1h"] <= EXEC_SHORT_MAX_R1H)
             )
-            if (valid_dir and (not is_last_bar) and w_sigma > thr
-                    and wait_adv_bp >= WAIT_MIN_ADV_BP and m["rng1h"] >= WAIT_MIN_RNG1H
-                    and dir_r3h >= WAIT_MAX_ADVERSE_DIR_R3H):
+            non_chase_exec = (dir_r1h <= EXEC_MAX_DIR_R1H and dir_r3h <= 0.005) or exec_dir_ok
+            wait_spike = (dir_r1h >= 0.005 and wait_adv_bp >= 8.0 and m["rng1h"] >= WAIT_MIN_RNG1H)
+            if valid_dir and (not is_last_bar) and (
+                (w_sigma > thr and wait_adv_bp >= WAIT_MIN_ADV_BP and m["rng1h"] >= WAIT_MIN_RNG1H
+                 and dir_r3h >= WAIT_MAX_ADVERSE_DIR_R3H)
+                or wait_spike
+            ):
                 decision = "WAIT PULLBACK"
-                note = f"high-conviction pullback {wait_adv_bp:+.1f} bp ahead (1H rng {m['rng1h']*100:.1f}%)"
+                note = f"pullback {wait_adv_bp:+.1f} bp ahead (1H rng {m['rng1h']*100:.1f}%)"
                 out_q = m["q"]
                 side_lbl = "BUY" if m["q"] > 0 else "SELL"
-            elif valid_dir and strong_src and exec_dir_ok and wait_adv_bp <= EXEC_MAX_WAIT_ADV_BP:
+            elif valid_dir and strong_src and wait_adv_bp <= EXEC_MAX_WAIT_ADV_BP and m["rng1h"] >= 0.0025 and non_chase_exec:
                 decision = "EXECUTE NOW"
-                note = f"completed 3H pullback ({dir_r3h*100:+.1f}%) on strong consensus"
+                note = f"favorable 1H entry ({dir_r3h*100:+.1f}%) on {m['source'].replace('_', ' ')}"
                 out_q = m["q"]
                 side_lbl = "BUY" if m["q"] > 0 else "SELL"
             else:
                 decision = "FLAT"
-                note = f"awaiting high-conviction 1H setup (wait E[gain] {wait_adv_bp:+.1f} bp)"
+                note = f"awaiting 1H setup (wait E[gain] {wait_adv_bp:+.1f} bp)"
                 out_q = 0
                 side_lbl = "FLAT"
             out[m["asset"]] = {
@@ -1005,6 +1040,18 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
     if bundle is None:
         return {}
 
+    mkt_mt = round(os.path.getmtime(mkt_db), 2) if os.path.exists(mkt_db) else 0.0
+    intra_mt = round(os.path.getmtime(intraday_db_path), 2) if os.path.exists(intraday_db_path) else 0.0
+    cache_key = (
+        os.path.abspath(str(mkt_db)),
+        mkt_mt,
+        intra_mt,
+        _MODEL_CACHE["mtime"],
+        tuple(sorted(assets)) if assets else None,
+    )
+    if _LIVE_RECS_CACHE["key"] == cache_key and _LIVE_RECS_CACHE["data"] is not None:
+        return {k: v for k, v in _LIVE_RECS_CACHE["data"].items()}
+
     series_by_asset, latest_meta = _load_live_daily_series(mkt_db, assets=assets)
     if not series_by_asset:
         return {}
@@ -1015,14 +1062,17 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
     eval_series = {a: s for a, s in series_by_asset.items() if a not in SKIP_RL_DIRECTIONAL}
     per_asset_acc = (_eval_sides_over_series(all_sides, eval_series).get("by_asset") or {}) if eval_series else {}
 
-    # Load session timing policy actions to condition intraday execution on genuine alpha
+    # Load session timing policy actions & Session Split calls to condition intraday execution
     session_timing_map = {}
+    session_assets_map = {}
     try:
         from core import dashboard
         sessions_data = dashboard.session_split(mkt_db) or {}
         session_timing_map = (sessions_data.get("timing") or {}).get("assets") or {}
+        session_assets_map = sessions_data.get("assets") or {}
     except Exception:
         session_timing_map = {}
+        session_assets_map = {}
 
     # Determine execution order direction `q` for Algorithm 3 across ALL assets uniformly
     asset_orders = {}
@@ -1049,6 +1099,8 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
         st_pos = int(st.get("pos", 0))
 
         session_q = 0
+        ss_call_q = 0
+        ss_call_strong = False
         if asset not in SKIP_RL_DIRECTIONAL:
             if st_act.startswith("ENTER:+1"):
                 session_q = 1
@@ -1056,6 +1108,18 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
                 session_q = -1
             elif st_act == "HOLD" and st_pos != 0:
                 session_q = 1 if st_pos > 0 else -1
+            sa_info = session_assets_map.get(asset) or {}
+            t_calls = sa_info.get("today") or []
+            for tc in t_calls:
+                sd_c = str(tc.get("side") or "").upper()
+                if sd_c in ("BUY", "SELL"):
+                    c_dir = 1 if sd_c == "BUY" else -1
+                    if int(tc.get("strong") or 0) == 1:
+                        ss_call_q = c_dir
+                        ss_call_strong = True
+                        break
+                    elif ss_call_q == 0:
+                        ss_call_q = c_dir
 
         prob_now = latest_meta[asset]["prob"]
 
@@ -1115,9 +1179,16 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
             elif cons == "EXIT":
                 exec_q = 0
                 exec_src = "session_exit" if st_act == "EXIT" else "rl_exit"
+            elif ss_call_q != 0 and (s_dpg * ss_call_q >= 0) and (s_iql * ss_call_q >= 0):
+                exec_q = ss_call_q
+                exec_src = "session_strong" if ss_call_strong else "session_split"
             else:
                 exec_q = 0
                 exec_src = "flat"
+
+        if exec_src not in ("confluence", "strong_rl", "session_timing", "session_strong"):
+            exec_q = 0
+            exec_src = "flat"
 
         asset_orders[asset] = {
             "q": exec_q,
@@ -1170,4 +1241,6 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
             "intraday": im,
             "acc": per_asset_acc.get(asset),
         }
+    _LIVE_RECS_CACHE["key"] = cache_key
+    _LIVE_RECS_CACHE["data"] = results
     return results

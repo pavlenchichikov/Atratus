@@ -118,15 +118,22 @@ function taChart(hostId, listId, asset, open) {
       var i = Math.max(0, dates.indexOf(first) - 10);
       start = 100 * i / Math.max(1, dates.length - 1);
     }
+    var isLight = document.documentElement.dataset.theme === "light";
+    var axisCol = isLight ? "#94a3b8" : "#3a4558";
+    var labelCol = isLight ? "#334155" : "#9aa8be";
+    var splitCol = isLight ? "#e2e8f0" : "#1c2230";
+    var tipBg = isLight ? "#ffffff" : "#0f172a";
+    var tipBorder = isLight ? "#cbd5e1" : "#334155";
+    var tipText = isLight ? "#0f172a" : "#e2e8f0";
     chart.setOption({
       animation: false, backgroundColor: "transparent",
       grid: { left: 8, right: 70, top: 16, bottom: 48, containLabel: true },
-      tooltip: { trigger: "axis", axisPointer: { type: "cross" } },
-      xAxis: { type: "category", data: dates, axisLine: { lineStyle: { color: "#3a4558" } } },
-      yAxis: { scale: true, position: "right", splitLine: { lineStyle: { color: "#1c2230" } },
+      tooltip: { trigger: "axis", axisPointer: { type: "cross" }, backgroundColor: tipBg, borderColor: tipBorder, textStyle: { color: tipText } },
+      xAxis: { type: "category", data: dates, axisLine: { lineStyle: { color: axisCol } }, axisLabel: { color: labelCol } },
+      yAxis: { scale: true, position: "right", splitLine: { lineStyle: { color: splitCol } },
                min: function (v) { return taNice(Math.min.apply(null, [v.min].concat(lv)), v, -1); },
                max: function (v) { return taNice(Math.max.apply(null, [v.max].concat(lv)), v, 1); },
-               axisLine: { lineStyle: { color: "#3a4558" } } },
+               axisLine: { lineStyle: { color: axisCol } }, axisLabel: { color: labelCol } },
       dataZoom: [{ type: "inside", start: start, end: 100 }, { type: "slider", start: start, end: 100, height: 18 }],
       series: series,
     }, true);

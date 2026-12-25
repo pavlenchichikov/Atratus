@@ -72,24 +72,84 @@ def _overnight_map(today):
     return ov_map
 
 
-def _confirmed_sides_for_day(con, today_part, day):
-    """Return `{asset: +1|-1}` for assets with causal multi-engine confirmation on `day`
-    (Strong Session Rule, Proven/Validated TA signal, or Hybrid 5d + Model Rank 5d dual top/bottom 18%)."""
+def _intraday_map(today):
+    """Build causal `(market, asset, YYYY-MM-DD) -> (q_in, p_in, z_in)` lookup from `target == 'intraday'` rows."""
+    from core import session_split as ss
+    if "target" not in today.columns:
+        return {}
+    in_rows = today[today.target == "intraday"]
+    if in_rows.empty:
+        return {}
+    in_map = {}
+    for (m_in, d_in), grp in in_rows.groupby(["market", "date"]):
+        day_in = str(pd.Timestamp(d_in).date())
+        probs = pd.to_numeric(grp.prob, errors="coerce")
+        q_vals = probs.rank(pct=True) if len(grp) > 1 else probs
+        if "q" in grp.columns:
+            qv = pd.to_numeric(grp.q, errors="coerce")
+            q_vals = qv.where(qv.notna(), q_vals)
+        if "z" in grp.columns:
+            zv = pd.to_numeric(grp.z, errors="coerce")
+            z_fallback = pd.Series(ss._cs_z(probs.fillna(0.5).to_numpy(dtype=float)), index=grp.index)
+            z_vals = zv.where(zv.notna(), z_fallback)
+        else:
+            z_vals = pd.Series(ss._cs_z(probs.fillna(0.5).to_numpy(dtype=float)), index=grp.index)
+        for asset_in, q_v, p_v, z_v in zip(grp.asset, q_vals, probs, z_vals):
+            if np.isfinite(q_v) and np.isfinite(p_v):
+                zf = float(z_v) if np.isfinite(z_v) else 0.0
+                in_map[(str(m_in), str(asset_in), day_in)] = (float(q_v), float(p_v), zf)
+    return in_map
+
+
+def _confirmed_sides_for_day(con, today_part, day, ov_map=None, in_map=None):
+    """Return `(confirmed, strong_assets, rule_assets)` universally across all session targets and markets.
+
+    Combines Strong Session rules, calibrated Session Split calls (skipping conflicting BUY/SELL across
+    targets on the same day and weak CRYPTO BUY), multi-part session consensus, and dual cross-engine
+    rank agreement (`hybrid_rank_log` + `rel_model_log`).
+    """
     confirmed = {}
+    strong_assets = set()
+    rule_assets = set()
+
+    # Priority 1: Strong Session Rule across any session target (day, overnight, intraday)
     if "strong" in today_part.columns and "side" in today_part.columns:
         for r in today_part.itertuples():
             if int(getattr(r, "strong", 0) or 0) == 1:
                 sd = str(getattr(r, "side", "")).upper()
                 if sd in ("BUY", "SELL"):
-                    confirmed[str(r.asset)] = 1 if sd == "BUY" else -1
+                    a_s = str(r.asset)
+                    confirmed[a_s] = 1 if sd == "BUY" else -1
+                    strong_assets.add(a_s)
     try:
         from core import session_split as ss
         if {"size_q", "calm"} <= set(today_part.columns):
             for c in ss.apply_rules(today_part):
-                confirmed[str(c[3])] = 1 if c[4] == "BUY" else -1
+                a_s = str(c[3])
+                confirmed[a_s] = 1 if c[4] == "BUY" else -1
+                strong_assets.add(a_s)
     except Exception:
         pass
 
+    # Priority 2: Active calibrated Session Split calls across all targets (no conflicting parts)
+    if "side" in today_part.columns:
+        part_sides = {}
+        for r in today_part.itertuples():
+            a_s = str(r.asset)
+            sd = str(getattr(r, "side", "")).upper()
+            m_s = str(getattr(r, "market", ""))
+            if sd == "BUY" and m_s == "CRYPTO":
+                continue
+            if sd in ("BUY", "SELL"):
+                part_sides.setdefault(a_s, set()).add(1 if sd == "BUY" else -1)
+        for a_s, s_set in part_sides.items():
+            if len(s_set) == 1:
+                rule_assets.add(a_s)
+                if a_s not in confirmed:
+                    confirmed[a_s] = next(iter(s_set))
+
+    # Preload cross-engine rank tables once for universal Priority 3
+    day_rows = today_part[today_part.target == "day"] if "target" in today_part.columns else today_part
     min_d = (pd.Timestamp(day) - pd.Timedelta(days=6)).strftime("%Y-%m-%d")
     hyb_q, rm_q = {}, {}
     try:
@@ -113,25 +173,49 @@ def _confirmed_sides_for_day(con, today_part, day):
     except sqlite3.Error:
         pass
 
+    # Priority 3: Universal multi-part session consensus & top/bottom quantile ML conviction (all 8 markets)
+    for r in day_rows.itertuples():
+        a_s = str(r.asset)
+        if a_s in confirmed:
+            continue
+        m_s = str(getattr(r, "market", ""))
+        q_d = float(getattr(r, "q", 0.5) if getattr(r, "q", None) is not None else 0.5)
+        ov_t = ov_map.get((m_s, a_s, day)) if ov_map else None
+        in_t = in_map.get((m_s, a_s, day)) if in_map else None
+        q_ov = ov_t[0] if ov_t is not None else None
+        q_in = in_t[0] if in_t is not None else None
+        hq = hyb_q.get(a_s)
+        rq = rm_q.get(a_s)
+
+        buy_multi = (
+            (q_d >= 0.82 and ((q_ov is not None and q_ov >= 0.82) or (q_in is not None and q_in >= 0.84)))
+            or (q_ov is not None and q_ov >= 0.90 and q_d >= 0.68)
+        )
+        buy_conv = (
+            q_d >= 0.82 and hq is not None and hq >= 0.84 and (rq is None or rq >= 0.80)
+        )
+        sell_multi = (
+            (q_d <= 0.18 and ((q_ov is not None and q_ov <= 0.18) or (q_in is not None and q_in <= 0.16)))
+            or (q_in is not None and q_in <= 0.14 and q_d <= 0.28)
+        )
+        sell_conv = (
+            q_d <= 0.18 and hq is not None and hq <= 0.16 and (rq is None or rq <= 0.20)
+        )
+        if m_s != "CRYPTO" and (buy_multi or buy_conv):
+            confirmed[a_s] = 1
+        elif sell_multi or sell_conv:
+            confirmed[a_s] = -1
+
+    mkt_of = {str(r.asset): str(getattr(r, "market", "")) for r in day_rows.itertuples()}
     for a, hq in hyb_q.items():
         rq = rm_q.get(a)
         if rq is None or a in confirmed:
             continue
-        if hq >= 0.82 and rq >= 0.82:
+        if hq >= 0.86 and rq >= 0.86 and mkt_of.get(a) != "CRYPTO":
             confirmed[a] = 1
-        elif hq <= 0.18 and rq <= 0.18:
+        elif hq <= 0.14 and rq <= 0.14:
             confirmed[a] = -1
-
-    try:
-        for a, net_s in con.execute(
-            "SELECT asset, SUM(side) FROM ta_signal_log WHERE date = ? AND horizon IN (1, 5) GROUP BY asset",
-            (day,),
-        ):
-            if a and net_s and str(a) not in confirmed:
-                confirmed[str(a)] = 1 if int(net_s) > 0 else -1
-    except sqlite3.Error:
-        pass
-    return confirmed
+    return confirmed, strong_assets, rule_assets
 
 
 def _core_liquid_set():
@@ -157,6 +241,7 @@ def step(today, db_path=None, log=print):
         return 0
     day_rows = today[today.target == "day"]
     ov_map = _overnight_map(today)
+    in_map = _intraday_map(today)
     core_set = _core_liquid_set()
     stamp = dt.datetime.now().isoformat(timespec="seconds")
     out = []
@@ -178,7 +263,9 @@ def step(today, db_path=None, log=print):
                                     json.dumps(dict(tp.FRESH_STATE)), stamp))
                 continue
             mkt_all = today[today.market == market]
-            conf_sides = _confirmed_sides_for_day(con, mkt_all, day)
+            conf_sides, strong_assets, rule_assets = _confirmed_sides_for_day(
+                con, mkt_all, day, ov_map=ov_map, in_map=in_map
+            )
             fr = ss.frames(db_path or ss.DB_PATH, market, pd.Timestamp(day) - pd.Timedelta(days=ss.HISTORY_DAYS))
             C = fr["C"]
             H = fr.get("H")
@@ -208,7 +295,9 @@ def step(today, db_path=None, log=print):
             mkt_a200_now = (bool(mkt_a200_s.loc[day])
                             if day in mkt_a200_s.index and pd.notna(mkt_a200_s.loc[day]) else True)
             use_q = getattr(pol, "input", "prob") == "q"
-            has_v3_ov = any(k in pol.params for k in ("ov_weight", "ov_min_z", "take_profit_atr", "ibs_max", "rsi2_max"))
+            ov_w_cfg = float(pol.params.get("ov_weight") or 0.0)
+            ov_mz_cfg = pol.params.get("ov_min_z")
+            has_v3_ov = (ov_w_cfg > 1e-6) or (ov_mz_cfg is not None and float(ov_mz_cfg) > -0.5)
             q_map = (dict(zip(part.asset, part.q))
                      if (use_q and "q" in part.columns)
                      else dict(zip(part.asset, part.prob.rank(pct=True))))
@@ -270,15 +359,47 @@ def step(today, db_path=None, log=print):
                             sig_in = float(0.5 + 0.5 * day_dir)
                             z_edge = float(z_edge * 0.5)
 
-                c_side = conf_sides.get(str(r.asset), 0)
-                min_q_conf = 0.82 if market in ("US", "EU", "ETFS", "INDICES") else 0.62
+                in_t = in_map.get((str(market), str(r.asset), day))
+                if in_t is not None and not has_v3_ov:
+                    q_in, _, z_in_val = in_t
+                    if sig_in > 0.52 and q_in >= 0.68:
+                        sig_in = float(min(0.99, sig_in + 0.04))
+                        z_edge = float(max(z_edge, 0.5 * z_edge + 0.5 * float(z_in_val)))
+                    elif sig_in < 0.48 and q_in <= 0.32:
+                        sig_in = float(max(0.01, sig_in - 0.04))
+                        z_edge = float(min(z_edge, 0.5 * z_edge + 0.5 * float(z_in_val)))
+
+                a_str = str(r.asset)
+                c_side = conf_sides.get(a_str, 0)
+                is_strong_any = a_str in strong_assets
+                is_rule_any = a_str in rule_assets
                 is_confirmed = bool(
-                    (c_side == 1 and q_now >= min_q_conf)
-                    or (c_side == -1 and q_now <= (1.0 - min_q_conf))
+                    (
+                        c_side == 1
+                        and (
+                            is_strong_any
+                            or (is_rule_any and q_now >= 0.45)
+                            or q_now >= 0.76
+                            or (ov is not None and ov[0] >= 0.88 and q_now >= 0.64)
+                        )
+                    )
+                    or (
+                        c_side == -1
+                        and (
+                            is_strong_any
+                            or (is_rule_any and q_now <= 0.55)
+                            or q_now <= 0.24
+                            or (in_t is not None and in_t[0] <= 0.15 and q_now <= 0.28)
+                        )
+                    )
                 )
                 if is_confirmed:
-                    sig_in = float(np.clip(sig_in + 0.13 * c_side, 0.01, 0.99))
-                    z_edge = float(z_edge + 0.40 * c_side)
+                    if c_side == 1:
+                        sig_in = float(max(min(0.99, sig_in + 0.13), 0.58) if sig_in >= 0.48 else min(0.99, sig_in + 0.13))
+                        z_edge = float(max(z_edge + 0.40, 0.65) if z_edge >= 0.0 else z_edge + 0.40)
+                    else:
+                        sig_in = float(min(max(0.01, sig_in - 0.13), 0.42) if sig_in <= 0.52 else max(0.01, sig_in - 0.13))
+                        z_edge = float(min(z_edge - 0.40, -0.65) if z_edge <= 0.0 else z_edge - 0.40)
 
                 min_q_brk = 0.84 if market in ("US", "EU", "ETFS", "INDICES") else 0.68
                 breakout_ok = bool(
@@ -359,6 +480,26 @@ def rebuild_log(db_path=None, log=print):
             total += step(df_day, db_path=path, log=None)
     with closing(sqlite3.connect(path)) as con:
         res = pd.read_sql(f"SELECT * FROM {TABLE} ORDER BY date, market, asset", con)
+        try:
+            pl_cols = {r[1] for r in con.execute("PRAGMA table_info(prediction_log)").fetchall()}
+            if {"model_version", "timing_action", "timing_reason"} <= pl_cols and not res.empty:
+                sync_rows = [
+                    (
+                        r.action or None,
+                        tp.display_label(r.action, r.reason)[0],
+                        r.date,
+                        r.asset,
+                    )
+                    for r in res.itertuples()
+                ]
+                con.executemany(
+                    "UPDATE prediction_log SET timing_action = ?, timing_reason = ? "
+                    "WHERE date = ? AND asset = ? AND model_version = 'session_v4'",
+                    sync_rows,
+                )
+                con.commit()
+        except sqlite3.Error:
+            pass
     if log:
         log("  session timing: rebuilt %d decisions across %d days" % (total, int(all_rows["date"].nunique())))
     try:

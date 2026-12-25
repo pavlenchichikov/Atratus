@@ -74,6 +74,12 @@ namespace Atratus.Launcher
                     "Интерактивный радар в браузере (порт 8000): карточки 840+ активов, графики, уровни цен и живой статус",
                     "-m uvicorn webapp:app --port 8000", "WEB", true, "base"),
 
+                new CommandItem("daily", "Daily Operations", "Главные операции", "DT",
+                    "Desktop Window (Low RAM)", "Десктоп-окно (минимум ОЗУ)",
+                    "Native lightweight desktop window (WebView2) for Atratus WebUI without browser tabs or extensions",
+                    "Лёгкое нативное окно Atratus (WebView2) без лишней нагрузки браузера, вкладок и расширений",
+                    "desktop_app.py", "APP", true, "base"),
+
                 new CommandItem("daily", "Daily Operations", "Главные операции", "2",
                     "Update Data & Predict (One-Click)", "Обновить данные и прогноз (1 клик)",
                     "Refresh all market bars via Data Engine and immediately run Sessions & Timing Radar predictions",

@@ -83,6 +83,60 @@ def iql_stage_on():
     return (os.getenv("GTRADE_TIMING_STAGE") or "").strip().lower() == "iql"
 
 
+def _iql_is_locked_out(feat, i, st, anc_label, anc_reason, raw):
+    """Shared hard-lock predicate for `IqlPolicy.act` and `IqlPolicy.apply_many`.
+
+    Unlocks flat-bar DoubleIQL entries on `entry_margin`, `regime`, `ov_confirm`,
+    and `volatility` when directional edge `raw * z_edge >= 0.70` and not in
+    tail storm (`taleb_hi`), while keeping protective exit locks and cooldown /
+    pullback / stock-trend guards intact.
+    """
+    if st["pos"] != 0 and anc_label == "EXIT" and anc_reason in (
+        "take_profit", "trail_stop", "max_hold", "flip", "hysteresis",
+    ):
+        return True
+    if st["pos"] == 0 and anc_label == "STAY_OUT":
+        if anc_reason in ("cooldown", "pullback", "trend"):
+            return True
+        if bool(feat["taleb_hi"][i]) or raw == 0:
+            return True
+        ze_i = _opt_float(feat.get("z_edge"), i)
+        if ze_i is not None and (raw * ze_i) < 1.15:
+            return True
+    return False
+
+
+def iql_exog_matrix(feat):
+    """Vectorized exogenous per-bar array `(n, 23)` matching `iql_state_only_row` exactly."""
+    n = feat["n"]
+    mat = np.zeros((n, len(IQL_STATE_NAMES)), dtype=np.float32)
+    mat[:, 0] = np.asarray(feat["prob"], dtype=np.float32)
+    mat[:, 1] = np.asarray(feat["prob_d1"], dtype=np.float32)
+    mat[:, 2] = np.asarray(feat["margin"], dtype=np.float32)
+    mat[:, 3] = np.asarray(feat["cs_rank"], dtype=np.float32)
+    mat[:, 4] = np.asarray(feat["taleb_hi"], dtype=np.float32)
+    mat[:, 5] = np.asarray(feat["trend_up"], dtype=np.float32)
+    mat[:, 6] = np.asarray(feat["atr_pct"], dtype=np.float32)
+    mat[:, 7] = float(feat["risky"])
+    mat[:, 8] = float(feat["is_forex"])
+    # cols 9..15 filled per-step (pos, days_held, pnl_atr, dd_atr, cool_left, streak, anchor_act)
+    ibs_a = feat.get("ibs")
+    mat[:, 16] = 0.5 if ibs_a is None else np.where(np.isnan(ibs_a), 0.5, ibs_a).astype(np.float32)
+    rsi_a = feat.get("rsi2")
+    mat[:, 17] = 0.5 if rsi_a is None else np.where(np.isnan(rsi_a), 0.5, rsi_a / 100.0).astype(np.float32)
+    z_a = feat.get("z_edge")
+    mat[:, 18] = 0.0 if z_a is None else np.where(np.isnan(z_a), 0.0, np.clip(z_a / 3.0, -1.0, 1.0)).astype(np.float32)
+    ms_a = feat.get("macro_stress_c")
+    mat[:, 19] = 0.0 if ms_a is None else np.where(np.isnan(ms_a), 0.0, np.clip(ms_a, -1.0, 1.0)).astype(np.float32)
+    lq_a = feat.get("liq_credit_c")
+    mat[:, 20] = 0.0 if lq_a is None else np.where(np.isnan(lq_a), 0.0, np.clip(lq_a, -1.0, 1.0)).astype(np.float32)
+    fl_a = feat.get("flow_crowd_c")
+    mat[:, 21] = 0.0 if fl_a is None else np.where(np.isnan(fl_a), 0.0, np.clip(fl_a, -1.0, 1.0)).astype(np.float32)
+    ev_a = feat.get("event_risk_f")
+    mat[:, 22] = 0.0 if ev_a is None else np.where(np.isnan(ev_a), 0.0, np.clip(ev_a, 0.0, 1.0)).astype(np.float32)
+    return mat
+
+
 def iql_series_features(series):
     """Causal per-bar feature dict extending timing_fqi.series_features with cs_rank, market, and optional Stage-A series."""
     feat = fq.series_features(series)
@@ -99,6 +153,7 @@ def iql_series_features(series):
     ):
         val = series.get(k)
         feat[k] = np.asarray(val) if val is not None else None
+    feat["_exog"] = iql_exog_matrix(feat)
     return feat
 
 
@@ -331,9 +386,9 @@ def advance_iql(state, feat, i, action, cooldown_days=0, rules_pol=None):
     return st, "EXIT", ("flip" if raw == -state["pos"] else reason)
 
 
-def rollout_iql(series, anchor, rng, epsilon=0.20, costs=(0.0, 0.0)):
+def rollout_iql(series, anchor, rng, epsilon=0.20, costs=(0.0, 0.0), pre_feat=None):
     """Collect `(s, a, r, s', terminal, free_choice)` transitions around `anchor`."""
-    feat = iql_series_features(series)
+    feat = pre_feat if pre_feat is not None else iql_series_features(series)
     rules_pol = resolve_anchor_rules(anchor, feat.get("market"))
     cool_days = int(rules_pol.params.get("cooldown_days", 0))
 
@@ -352,9 +407,12 @@ def rollout_iql(series, anchor, rng, epsilon=0.20, costs=(0.0, 0.0)):
     free_mask = np.zeros(n, dtype=bool)
 
     st = dict(tp.FRESH_STATE)
+    exog = feat.get("_exog")
+    if exog is None:
+        exog = iql_exog_matrix(feat)
+    atr_arr = feat["atr"]
     for i in range(n):
         a_anc = anchor_binary_action(rules_pol, feat, i, st)
-        # Check if bar is unforced after cooldown decrement
         raw = fq._raw_side(feat, i)
         cool_after = max(0, st.get("cooldown_left", 0) - 1)
         forced = forced_action_for_rules(rules_pol, raw, st["pos"], cool_after)
@@ -367,9 +425,19 @@ def rollout_iql(series, anchor, rng, epsilon=0.20, costs=(0.0, 0.0)):
         elif not is_free:
             act = forced
 
-        s_vec = iql_state_only_row(feat, i, st, a_anc)
-        s_rows[i] = s_vec
-        sa_rows[i] = s_vec + [float(act)]
+        atr_i = float(atr_arr[i])
+        inv_atr = (1.0 / atr_i) if atr_i > 1e-12 else 0.0
+        row_s = exog[i].copy()
+        row_s[9] = float(st["pos"])
+        row_s[10] = float(st["days_held"])
+        row_s[11] = st["seg_ret"] * inv_atr
+        row_s[12] = (st["seg_peak"] - st["seg_ret"]) * inv_atr
+        row_s[13] = float(st.get("cooldown_left", 0))
+        row_s[14] = float(st.get("streak", 0))
+        row_s[15] = float(a_anc)
+        s_rows[i] = row_s
+        sa_rows[i, :-1] = row_s
+        sa_rows[i, -1] = float(act)
 
         pos_before = st["pos"]
         st, _label, _reason = advance_iql(st, feat, i, act, cooldown_days=cool_days, rules_pol=rules_pol)
@@ -384,7 +452,17 @@ def rollout_iql(series, anchor, rng, epsilon=0.20, costs=(0.0, 0.0)):
 
         j = min(i + 1, n - 1)
         a_anc_next = anchor_binary_action(rules_pol, feat, j, st)
-        next_s_rows[i] = iql_state_only_row(feat, j, st, a_anc_next)
+        atr_j = float(atr_arr[j])
+        inv_atr_j = (1.0 / atr_j) if atr_j > 1e-12 else 0.0
+        row_n = exog[j].copy()
+        row_n[9] = float(st["pos"])
+        row_n[10] = float(st["days_held"])
+        row_n[11] = st["seg_ret"] * inv_atr_j
+        row_n[12] = (st["seg_peak"] - st["seg_ret"]) * inv_atr_j
+        row_n[13] = float(st.get("cooldown_left", 0))
+        row_n[14] = float(st.get("streak", 0))
+        row_n[15] = float(a_anc_next)
+        next_s_rows[i] = row_n
         terminal[i] = (i == n - 1)
 
     return {
@@ -536,12 +614,7 @@ class IqlPolicy:
 
         anc_label, anc_reason = anchor_step_info(rules_pol, feat, i, st)
         a_anc = ACT_YES if anc_label in ("ENTER", "HOLD") else ACT_NO
-        # Respect protective exits and macro/volatility/margin gates
-        if st["pos"] != 0 and anc_label == "EXIT" and anc_reason in ("take_profit", "trail_stop", "max_hold", "flip", "hysteresis"):
-            return ACT_NO, "anchor"
-        if st["pos"] == 0 and anc_label == "STAY_OUT" and anc_reason in (
-            "volatility", "regime", "trend", "entry_margin", "ov_confirm", "pullback", "cooldown",
-        ):
+        if _iql_is_locked_out(feat, i, st, anc_label, anc_reason, raw):
             return ACT_NO, "anchor"
 
         s_vec = iql_state_only_row(feat, i, st, a_anc)
@@ -632,25 +705,41 @@ class IqlPolicy:
                 else:
                     anc_label, anc_reason = anchor_step_info(rules[idx], f, i, st)
                     a_anc = ACT_YES if anc_label in ("ENTER", "HOLD") else ACT_NO
-                    locked_out = (
-                        (st["pos"] != 0 and anc_label == "EXIT"
-                         and anc_reason in ("take_profit", "trail_stop", "max_hold", "flip", "hysteresis"))
-                        or (st["pos"] == 0 and anc_label == "STAY_OUT"
-                            and anc_reason in ("volatility", "regime", "trend", "entry_margin", "ov_confirm", "pullback", "cooldown"))
-                    )
+                    locked_out = _iql_is_locked_out(f, i, st, anc_label, anc_reason, raw)
                     if locked_out:
                         chosen_acts[idx] = ACT_NO
                         chosen_srcs[idx] = "anchor"
                         if i == lengths[idx] - 1:
                             last_q[idx] = {"q0": 0.0, "q1": 0.0, "a_anc": ACT_NO}
                     else:
-                        s_vec = iql_state_only_row(f, i, st, a_anc)
-                        n_state = _expected_iql_state_dim(self.model, len(s_vec))
-                        s_in = s_vec[:n_state]
+                        exog = f.get("_exog")
+                        if exog is not None:
+                            atr_i = float(f["atr"][i])
+                            inv_atr = (1.0 / atr_i) if atr_i > 1e-12 else 0.0
+                            s_arr = exog[i].copy()
+                            s_arr[9] = float(st["pos"])
+                            s_arr[10] = float(st["days_held"])
+                            s_arr[11] = st["seg_ret"] * inv_atr
+                            s_arr[12] = (st["seg_peak"] - st["seg_ret"]) * inv_atr
+                            s_arr[13] = float(st.get("cooldown_left", 0))
+                            s_arr[14] = float(st.get("streak", 0))
+                            s_arr[15] = float(a_anc)
+                            n_state = _expected_iql_state_dim(self.model, len(s_arr))
+                            r0 = np.empty(n_state + 1, dtype=np.float32)
+                            r0[:-1] = s_arr[:n_state]
+                            r0[-1] = 0.0
+                            r1 = r0.copy()
+                            r1[-1] = 1.0
+                            pair_rows.append(r0)
+                            pair_rows.append(r1)
+                        else:
+                            s_vec = iql_state_only_row(f, i, st, a_anc)
+                            n_state = _expected_iql_state_dim(self.model, len(s_vec))
+                            s_in = s_vec[:n_state]
+                            pair_rows.append(s_in + [0.0])
+                            pair_rows.append(s_in + [1.0])
                         free_indices.append(idx)
                         free_anc.append(a_anc)
-                        pair_rows.append(s_in + [0.0])
-                        pair_rows.append(s_in + [1.0])
 
             if free_indices:
                 q_flat = self.model.predict(np.asarray(pair_rows, dtype=float)).reshape(len(free_indices), 2)

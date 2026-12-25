@@ -4,7 +4,7 @@
 {% block topright %}{{ now }}{% endblock %}
 {% block content %}
 <style>
-/* Radar: force white asset names and no underline on hover */
+/* Radar: force crisp asset names and no underline on hover */
 .page-radar .asset-link,
 .radar-page .asset-link,
 .radar-page table.grid td a,
@@ -12,7 +12,7 @@
 .radar-page .topcard-head b,
 body.page-radar table.grid td a,
 body.page-radar .asset-link {
-  color: #ffffff !important;
+  color: var(--fg, #ffffff) !important;
   text-decoration: none !important;
 }
 
@@ -24,9 +24,20 @@ body.page-radar .asset-link {
 .radar-page .topcard:hover .topcard-head b,
 body.page-radar table.grid td a:hover,
 body.page-radar .asset-link:hover {
-  color: #ffffff !important;
+  color: var(--fg, #ffffff) !important;
   text-decoration: none !important;
   text-shadow: 0 0 6px rgba(255, 255, 255, 0.45);
+}
+
+html[data-theme="light"] .page-radar .asset-link:hover,
+html[data-theme="light"] .radar-page .asset-link:hover,
+html[data-theme="light"] .radar-page table.grid td a:hover,
+html[data-theme="light"] .radar-page .cc-leaders a:hover,
+html[data-theme="light"] .radar-page .topcard:hover .topcard-head b,
+html[data-theme="light"] body.page-radar table.grid td a:hover,
+html[data-theme="light"] body.page-radar .asset-link:hover {
+  color: #1d4ed8 !important;
+  text-shadow: none !important;
 }
 
 .radar-page .chip-subtle {

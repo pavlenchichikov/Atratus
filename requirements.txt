@@ -26,6 +26,7 @@ lxml>=5.3,<7  # parser backend for pd.read_html() (guru_report.py smart-lab scra
 fastapi>=0.115,<1
 uvicorn>=0.30,<1
 jinja2>=3.1,<4
+pywebview>=5.3,<7  # lightweight native desktop window shell (desktop_app.py)
 httpx>=0.27,<1  # TestClient used in webapp tests
 matplotlib>=3.10,<4  # equity_curve.py chart export
 pillow>=12.0,<13  # launcher/generate_icon.py icon generation

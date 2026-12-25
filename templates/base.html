@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Martian+Mono:wght@400;600;700&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <noscript><link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Martian+Mono:wght@400;600;700&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="/static/style.css?v=20261222">
+  <link rel="stylesheet" href="/static/style.css?v=20261225">
   <script>(function(){try{var l=localStorage.getItem("atratus_lang");if(l!=="ru"&&l!=="en"){var m=document.cookie.match(/atratus_lang=(ru|en)/);l=m?m[1]:"en";}document.documentElement.lang=l;}catch(e){}})();</script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
@@ -116,12 +116,12 @@
           </div>
           <div class="view-pop-meta" id="tz-info">Local time</div>
         </div>
-        <button id="lang-btn" class="lang-switch-btn" title="Toggle Language / Сменить язык (EN / RU)" type="button" aria-label="Switch language">
+        <button id="lang-btn" class="lang-switch-btn" title="Switch language" type="button" aria-label="Switch language">
           <span class="lang-opt" data-lang-opt="en">EN</span>
           <span class="lang-sep" aria-hidden="true">/</span>
           <span class="lang-opt" data-lang-opt="ru">RU</span>
         </button>
-        <button id="webui-exit-btn" type="button" class="tb-icon-btn" title="Shut down Atratus WebUI server / Выйти и остановить сервер" aria-label="Exit WebUI" style="color:#f87171; border-color:rgba(248,113,113,0.4); font-size:0.82em; padding:4px 9px; width:auto; gap:4px;">⏻ Exit</button>
+        <button id="webui-exit-btn" type="button" class="tb-icon-btn" title="Shut down Atratus WebUI server" aria-label="Exit WebUI" style="color:#f87171; border-color:rgba(248,113,113,0.4); font-size:0.82em; padding:4px 9px; width:auto; gap:4px;">⏻ Exit</button>
       </div>
     </div>
   </header>
@@ -163,9 +163,9 @@
     </div>
   </div>
   <div id="ux-toast" class="ux-toast" role="status" aria-live="polite" hidden></div>
-  <script defer src="/static/js/fx.js?v=20261222"></script>
-  <script defer src="/static/js/ui_ux.js?v=20261222"></script>
-  <script defer src="/static/js/i18n.js?v=20261222"></script>
+  <script defer src="/static/js/fx.js?v=20261225"></script>
+  <script defer src="/static/js/ui_ux.js?v=20261225"></script>
+  <script defer src="/static/js/i18n.js?v=20261225"></script>
   <script>document.addEventListener("click", function (e) {
     document.querySelectorAll(".nav-more[open]").forEach(function (d) { if (!d.contains(e.target)) d.open = false; });
   });

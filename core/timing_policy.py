@@ -128,19 +128,19 @@ _SWING_LS = {
 
 SESSION_ANCHORS_BY_MARKET = {
     "RUS": (
-        {**_SWING, "entry_margin_short": 0.22, "short_breadth_max": 0.52, "min_z_edge": 1.10, "min_atr": 0.007, "mkt_trend_ma": 1, "take_profit_atr": 0.55, "trail_atr": 3.8, "max_hold_days": 15},
+        {**_SWING, "entry_margin_short": 0.15, "short_breadth_max": 0.56, "min_z_edge": 0.65, "min_atr": 0.0048, "mkt_trend_ma": 1, "take_profit_atr": 0.55, "trail_atr": 3.8, "max_hold_days": 15},
     ),
     "US": (
-        {**_SWING, "entry_margin_short": 0.38, "short_breadth_max": 0.42, "min_atr": 0.013, "min_z_edge": 1.35, "ov_min_z": -1.0, "ibs_max": 0.35, "rsi2_max": 25.0, "trend_ma200": 1, "mkt_trend_ma": 2, "take_profit_atr": 0.62, "trail_atr": 3.8, "max_hold_days": 15},
+        {**_SWING, "entry_margin": 0.24, "entry_margin_short": 0.42, "short_breadth_max": 0.42, "min_atr": 0.0085, "min_z_edge": 1.15, "ov_min_z": -1.0, "ibs_max": 0.52, "rsi2_max": 42.0, "trend_ma200": 1, "mkt_trend_ma": 2, "take_profit_atr": 0.62, "trail_atr": 3.8, "max_hold_days": 15},
     ),
     "EU": (
-        {**_SWING, "min_atr": 0.014, "ov_min_z": 1.75, "trend_ma200": 1, "min_z_edge": 1.32, "take_profit_atr": 0.78, "trail_atr": 3.5, "max_hold_days": 14},
+        {**_SWING, "min_atr": 0.011, "ov_min_z": -1.0, "trend_ma200": 1, "min_z_edge": 1.15, "take_profit_atr": 0.78, "trail_atr": 3.5, "max_hold_days": 14},
     ),
     "COMMOD": (
-        {**_SWING_LS, "entry_margin_short": 0.38, "min_atr": 0.013, "min_z_edge": 1.45, "ov_min_z": 1.35, "rsi2_max": 12.0, "long_mkt_min": -0.02, "mkt_trend_ma": 1, "take_profit_atr": 0.80, "trail_atr": 3.8, "max_hold_days": 15},
+        {**_SWING_LS, "entry_margin_short": 0.38, "min_atr": 0.011, "min_z_edge": 1.35, "ov_min_z": 0.5, "rsi2_max": 72.0, "long_mkt_min": -0.02, "mkt_trend_ma": 1, "take_profit_atr": 0.80, "trail_atr": 3.8, "max_hold_days": 15},
     ),
     "FOREX": (
-        {**_SWING, "entry_margin_short": 0.38, "min_z_edge": 1.25, "min_atr": 0.0048, "trend_ma200": 1, "long_mkt_min": -0.03, "take_profit_atr": 0.55, "trail_atr": 3.6, "max_hold_days": 14},
+        {**_SWING, "entry_margin_short": 0.38, "min_z_edge": 1.15, "min_atr": 0.0026, "trend_ma200": 1, "long_mkt_min": -0.03, "take_profit_atr": 0.55, "trail_atr": 3.6, "max_hold_days": 14},
     ),
     "CRYPTO": (
         {**_SWING, "entry_margin_short": 0.22, "min_z_edge": 1.20, "ibs_max": 0.45, "mkt_trend_ma": 1, "short_breadth_max": 0.50, "take_profit_atr": 0.65, "trail_atr": 3.8, "max_hold_days": 14},
@@ -381,9 +381,13 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
             return "STAY_OUT", "ok", st
         if st["cooldown_left"] > 0:
             return "STAY_OUT", "cooldown", st
+        conf_ok = bool(confirmed_signal) and not taleb_hi_now
         m = (p["entry_margin"]
              if (raw == 1 or p.get("entry_margin_short") is None)
              else p["entry_margin_short"])
+        side_disabled = float(m) >= 0.49
+        if conf_ok and not side_disabled:
+            m = max(0.0, float(m) - 0.16)
         if taleb_hi_now:
             m += p["entry_margin_hi_taleb"]
         if risky:
@@ -392,21 +396,29 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
         if not strong:
             return "STAY_OUT", "entry_margin", st
         min_z = p.get("min_z_edge")
-        if min_z is not None and float(min_z) > 0.0 and z_eff is not None and raw * z_eff < float(min_z):
+        eff_min_z = (float(min_z) * 0.75 if (conf_ok and not side_disabled and min_z is not None and float(min_z) > 0.0)
+                     else (float(min_z) if min_z is not None else None))
+        if eff_min_z is not None and eff_min_z > 0.0 and z_eff is not None and raw * z_eff < eff_min_z:
             return "STAY_OUT", "entry_margin", st
         ov_min = p.get("ov_min_z")
-        if (ov_min is not None and float(ov_min) > -0.5
-                and z_ov is not None and not math.isnan(float(z_ov))
-                and raw * float(z_ov) < float(ov_min)):
-            return "STAY_OUT", "ov_confirm", st
+        if z_ov is not None and not math.isnan(float(z_ov)):
+            if (not conf_ok or side_disabled):
+                if ov_min is not None and float(ov_min) > -0.5 and raw * float(z_ov) < float(ov_min):
+                    return "STAY_OUT", "ov_confirm", st
+            else:
+                eff_ov_min = min(0.35, float(ov_min) * 0.30) if (ov_min is not None and float(ov_min) > 0.0) else -0.15
+                if raw * float(z_ov) < eff_ov_min:
+                    return "STAY_OUT", "ov_confirm", st
         min_atr_v = p.get("min_atr")
-        if min_atr_v is not None and float(min_atr_v) > 0.0 and float(atr_now) < float(min_atr_v):
+        eff_min_atr = (float(min_atr_v) * 0.50 if (conf_ok and min_atr_v is not None and float(min_atr_v) > 0.0)
+                       else (float(min_atr_v) if min_atr_v is not None else None))
+        if eff_min_atr is not None and eff_min_atr > 0.0 and float(atr_now) < eff_min_atr:
             return "STAY_OUT", "volatility", st
         if mkt_r21 is not None and not math.isnan(float(mkt_r21)):
             mr = float(mkt_r21)
-            if raw == 1 and p.get("long_mkt_min") is not None and mr < float(p["long_mkt_min"]):
+            if raw == 1 and p.get("long_mkt_min") is not None and not conf_ok and mr < float(p["long_mkt_min"]):
                 return "STAY_OUT", "regime", st
-            if raw == -1 and p.get("short_mkt_max") is not None and mr > float(p["short_mkt_max"]):
+            if raw == -1 and p.get("short_mkt_max") is not None and not conf_ok and mr > float(p["short_mkt_max"]):
                 return "STAY_OUT", "regime", st
         if mkt_breadth is not None and not math.isnan(float(mkt_breadth)):
             br = float(mkt_breadth)
@@ -424,18 +436,25 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
             return "STAY_OUT", "trend", st
         # Individual leader / breakdown override: do not impose a blanket market-index MA ban when the
         # asset's own trend (MA50 & MA200) is aligned with the trade AND confirmed by breakout, multi-engine
-        # consensus, or extra cross-sectional z-score conviction.
+        # consensus, or extra cross-sectional z-score conviction, or when a verified non-chasing signal fires.
         own_trend_ok = (
             (raw == 1 and bool(above_ma50) and (above_ma200 is None or bool(above_ma200)))
             or (raw == -1 and above_ma50 is not None and not bool(above_ma50)
                 and (above_ma200 is None or not bool(above_ma200)))
         )
-        req_z = float(min_z) if (min_z is not None and float(min_z) > 0.0) else 1.15
-        leader_override = own_trend_ok and (
-            bool(breakout_ok)
-            or bool(confirmed_signal)
-            or (z_eff is not None and not math.isnan(float(z_eff)) and raw * float(z_eff) >= req_z + 0.30)
+        non_chasing_confirmed = (
+            ibs is None
+            or (raw == 1 and float(ibs) <= 0.80)
+            or (raw == -1 and float(ibs) >= 0.20)
         )
+        req_z = float(min_z) if (min_z is not None and float(min_z) > 0.0) else 1.15
+        leader_override = (
+            own_trend_ok and (
+                bool(breakout_ok)
+                or bool(confirmed_signal)
+                or (z_eff is not None and not math.isnan(float(z_eff)) and raw * float(z_eff) >= req_z + 0.30)
+            )
+        ) or (conf_ok and non_chasing_confirmed)
         mtm = int(p.get("mkt_trend_ma") or 0)
         if (mtm == 1 and mkt_above_ma50 is not None and not leader_override
                 and ((raw == 1 and not bool(mkt_above_ma50)) or (raw == -1 and bool(mkt_above_ma50)))):
@@ -459,15 +478,23 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
             )
         )
         ibs_m = p.get("ibs_max")
-        if (not bypass_pullback and ibs_m is not None and float(ibs_m) < 0.99
-                and ibs is not None and not math.isnan(float(ibs))
-                and ((raw == 1 and float(ibs) > float(ibs_m)) or (raw == -1 and float(ibs) < 1.0 - float(ibs_m)))):
-            return "STAY_OUT", "pullback", st
+        if ibs_m is not None and float(ibs_m) < 0.99:
+            if conf_ok:
+                eff_ibs_m = min(0.46, float(ibs_m) + 0.10) if strict_mr_pol else max(float(ibs_m), 0.58)
+            else:
+                eff_ibs_m = float(ibs_m)
+            if (not bypass_pullback and ibs is not None and not math.isnan(float(ibs))
+                    and ((raw == 1 and float(ibs) > eff_ibs_m) or (raw == -1 and float(ibs) < 1.0 - eff_ibs_m))):
+                return "STAY_OUT", "pullback", st
         rsi_m = p.get("rsi2_max")
-        if (not bypass_pullback and rsi_m is not None and float(rsi_m) < 99.0
-                and rsi2 is not None and not math.isnan(float(rsi2))
-                and ((raw == 1 and float(rsi2) > float(rsi_m)) or (raw == -1 and float(rsi2) < 100.0 - float(rsi_m)))):
-            return "STAY_OUT", "pullback", st
+        if rsi_m is not None and float(rsi_m) < 99.0:
+            if conf_ok:
+                eff_rsi_m = min(34.0, float(rsi_m) + 10.0) if strict_mr_pol else max(float(rsi_m), 55.0)
+            else:
+                eff_rsi_m = float(rsi_m)
+            if (not bypass_pullback and rsi2 is not None and not math.isnan(float(rsi2))
+                    and ((raw == 1 and float(rsi2) > eff_rsi_m) or (raw == -1 and float(rsi2) < 100.0 - eff_rsi_m))):
+                return "STAY_OUT", "pullback", st
         if st["streak"] < int(p["confirm_days"]):
             return "STAY_OUT", "confirm", st
         st.update(pos=raw, days_held=0, seg_peak=0.0, seg_ret=0.0)

@@ -97,6 +97,20 @@
               <option value="45">45 assets</option>
               <option value="60">60 assets</option>
               <option value="80">80 assets</option>
+              <option value="120">120 assets</option>
+              <option value="160">160 assets</option>
+              <option value="200">200 assets</option>
+              <option value="300">300 assets</option>
+            </select>
+          </label>
+          <label class="live-set-item">
+            <span>Feed Threads (Workers)</span>
+            <select id="set-workers" class="fbtn mono">
+              <option value="8">8 threads</option>
+              <option value="12">12 threads</option>
+              <option value="16">16 threads</option>
+              <option value="24">24 threads</option>
+              <option value="32">32 threads</option>
             </select>
           </label>
           <label class="live-set-item">
@@ -262,7 +276,7 @@
         <tr class="live-row" data-asset="{{ r.asset }}" data-market="{{ r.market }}" data-verdict="{{ r.live_verdict }}" data-pinned="{{ '1' if r.pinned else '0' }}" style="cursor:pointer;">
           <td>
             <button type="button" class="pin-star-btn" data-pin="{{ r.asset }}" title="Pin / Unpin" style="background:none; border:none; cursor:pointer; padding:0 4px 0 0; color:{{ '#eab308' if r.pinned else '#64748b' }}; font-size:1.05em;">{{ '★' if r.pinned else '☆' }}</button>
-            <b style="color:var(--fg,#fff);">{{ r.asset }}</b>
+            <b style="color:var(--fg,var(--text));">{{ r.asset }}</b>
           </td>
           <td class="dim">{{ r.market }}</td>
           <td>
@@ -519,8 +533,8 @@
   tr.flash-dn td { animation: flashDn 0.9s ease-out; }
   tr.live-selected td { background: rgba(56, 189, 248, 0.11) !important; }
   .live-drawer {
-    background: rgba(255,255,255,0.025);
-    border: 1px solid rgba(148,163,184,0.18);
+    background: var(--panel-2, rgba(255,255,255,0.025));
+    border: 1px solid var(--line, rgba(148,163,184,0.18));
     border-radius: 6px;
     padding: 8px 12px;
   }
@@ -561,7 +575,7 @@
     border-radius: 12px;
     border: 1px solid rgba(234,179,8,0.55);
     background: rgba(234,179,8,0.10);
-    color: var(--fg, #fff);
+    color: var(--fg, var(--text));
     cursor: pointer;
   }
   .live-pin-chip .pin-x {
@@ -585,6 +599,7 @@
     tf: '1m',
     bars: 180,
     limit: 45,
+    workers: 16,
     maxSpreadBp: 45,
     onlineRl: true,
     targetPrecision: 90,
@@ -700,6 +715,8 @@
     if (setBars) setBars.value = String(settings.bars);
     const setLimit = document.getElementById('set-limit');
     if (setLimit) setLimit.value = String(settings.limit);
+    const setWorkers = document.getElementById('set-workers');
+    if (setWorkers) setWorkers.value = String(settings.workers || 16);
     const setSpread = document.getElementById('set-spread');
     if (setSpread) setSpread.value = String(settings.maxSpreadBp);
     const setOrl = document.getElementById('set-online-rl');
@@ -906,6 +923,14 @@
         return best;
       }
 
+      const isLightTheme = document.documentElement.dataset.theme === 'light';
+      const chartLabelColor = isLightTheme ? '#334155' : '#94a3b8';
+      const chartMarkLabelColor = isLightTheme ? '#0f172a' : '#e2e8f0';
+      const chartSplitColor = isLightTheme ? 'rgba(15,23,42,0.10)' : 'rgba(148,163,184,0.12)';
+      const chartTipBg = isLightTheme ? '#ffffff' : '#0f172a';
+      const chartTipBorder = isLightTheme ? '#cbd5e1' : '#334155';
+      const chartTipText = isLightTheme ? '#0f172a' : '#e2e8f0';
+
       const series = [
         {
           name: d.timeframe,
@@ -914,7 +939,7 @@
           yAxisIndex: 0,
           data: ohlc,
           itemStyle: { color: '#22c55e', color0: '#ef4444', borderColor: '#22c55e', borderColor0: '#ef4444' },
-          markLine: markLines.length ? { symbol: 'none', data: markLines, label: { color: '#e2e8f0', fontSize: 10 } } : undefined
+          markLine: markLines.length ? { symbol: 'none', data: markLines, label: { color: chartMarkLabelColor, fontSize: 10 } } : undefined
         },
         {
           name: 'Volume',
@@ -1053,7 +1078,13 @@
       chart.setOption({
         animation: false,
         backgroundColor: 'transparent',
-        tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'cross' },
+          backgroundColor: chartTipBg,
+          borderColor: chartTipBorder,
+          textStyle: { color: chartTipText }
+        },
         axisPointer: { link: [{ xAxisIndex: 'all' }] },
         grid: [
           { left: 58, right: 56, top: 18, height: '66%' },
@@ -1061,10 +1092,10 @@
         ],
         xAxis: [
           { type: 'category', gridIndex: 0, data: xData, axisLabel: { show: false } },
-          { type: 'category', gridIndex: 1, data: xData, axisLabel: { color: '#94a3b8', fontSize: 10 } }
+          { type: 'category', gridIndex: 1, data: xData, axisLabel: { color: chartLabelColor, fontSize: 10 } }
         ],
         yAxis: [
-          { scale: true, gridIndex: 0, splitLine: { lineStyle: { color: 'rgba(148,163,184,0.12)' } }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
+          { scale: true, gridIndex: 0, splitLine: { lineStyle: { color: chartSplitColor } }, axisLabel: { color: chartLabelColor, fontSize: 11 } },
           { scale: true, gridIndex: 1, splitNumber: 2, splitLine: { show: false }, axisLabel: { show: false } }
         ],
         series: series
@@ -1082,7 +1113,8 @@
       const qs = new URLSearchParams({
         market: mkt,
         refresh: '1',
-        limit: String(settings.limit || 28),
+        limit: String(settings.limit || 45),
+        workers: String(settings.workers || 16),
         max_spread_bp: String(settings.maxSpreadBp || 45),
         online_rl: settings.onlineRl ? '1' : '0',
         target_precision: String(settings.targetPrecision || 90)
@@ -1124,7 +1156,7 @@
         return `<tr class="live-row ${flashCls}" data-asset="${r.asset}" data-market="${r.market}" data-verdict="${r.live_verdict}" data-pinned="${isPin ? '1' : '0'}" style="cursor:pointer;">
           <td>
             <button type="button" class="pin-star-btn" data-pin="${r.asset}" title="Pin / Unpin" style="background:none; border:none; cursor:pointer; padding:0 4px 0 0; color:${isPin ? '#eab308' : '#64748b'}; font-size:1.05em;">${isPin ? '&#9733;' : '&#9734;'}</button>
-            <b style="color:var(--fg,#fff);">${r.asset}</b>
+            <b style="color:var(--fg,var(--text));">${r.asset}</b>
           </td>
           <td class="dim">${r.market}</td>
           <td>${sideHtml}</td>
@@ -1390,10 +1422,18 @@
     if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
   });
   document.getElementById('set-limit').addEventListener('change', function() {
-    settings.limit = parseInt(this.value, 10) || 28;
+    settings.limit = parseInt(this.value, 10) || 45;
     saveSettings();
     refreshBoard();
   });
+  const setWorkersEl = document.getElementById('set-workers');
+  if (setWorkersEl) {
+    setWorkersEl.addEventListener('change', function() {
+      settings.workers = Math.max(2, Math.min(32, parseInt(this.value, 10) || 16));
+      saveSettings();
+      refreshBoard();
+    });
+  }
   document.getElementById('set-spread').addEventListener('change', function() {
     const v = Math.max(5, Math.min(200, parseFloat(this.value) || 45));
     settings.maxSpreadBp = v;
@@ -1470,10 +1510,11 @@
   renderPinnedBar();
   bindRowClicks();
   applyRowFilters();
-  if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, true);
-  if (pinnedAssets.length || settings.limit !== 28 || settings.maxSpreadBp !== 45 || !settings.onlineRl) {
-    refreshBoard();
-  }
+  if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
+  setTimeout(refreshBoard, 60);
+  document.addEventListener('atratus:theme', function() {
+    if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
+  });
   scheduleStream();
 })();
 </script>

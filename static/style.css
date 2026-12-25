@@ -4,6 +4,7 @@
   --panel-2: #11151f;
   --line: #1c2230;
   --line-soft: #161c28;
+  --fg: #ffffff;
   --text: #cdd7e4;
   --dim: #7a8aa0;
   --amber: #e3a23a;
@@ -585,7 +586,7 @@ th.num, td.num { text-align: right; }
 
 .asset-link,
 table.grid td a:not(.chip):not(.fbtn) {
-  color: #ffffff !important;
+  color: var(--fg, #ffffff) !important;
   font-family: var(--mono);
   font-weight: 600;
   font-size: 13px;
@@ -596,7 +597,7 @@ table.grid td a:not(.chip):not(.fbtn) {
 
 .asset-link:hover,
 table.grid td a:not(.chip):not(.fbtn):hover {
-  color: #ffffff !important;
+  color: var(--fg, #ffffff) !important;
   text-decoration: none !important;
   text-shadow: 0 0 6px rgba(255, 255, 255, 0.45);
 }
@@ -604,16 +605,16 @@ table.grid td a:not(.chip):not(.fbtn):hover {
 .asset-link.t-buy, table.grid td a.t-buy { color: var(--green) !important; }
 .asset-link.t-sell, table.grid td a.t-sell { color: var(--red) !important; }
 
-/* ---- Radar and leaders white display without underline ---- */
+/* ---- Radar and leaders display without underline ---- */
 .cc-leaders a,
 .topcard-head b {
-  color: #ffffff !important;
+  color: var(--fg, #ffffff) !important;
   text-decoration: none !important;
 }
 
 .cc-leaders a:hover,
 .topcard:hover .topcard-head b {
-  color: #ffffff !important;
+  color: var(--fg, #ffffff) !important;
   text-decoration: none !important;
   text-shadow: 0 0 6px rgba(255, 255, 255, 0.45);
 }
@@ -1667,13 +1668,14 @@ html[data-theme="light"] {
   --panel-2: #edf1f6;
   --line: #d4dce6;
   --line-soft: #e4eaf1;
+  --fg: #0f172a;
   --text: #111827;
-  --dim: #516072;
+  --dim: #475569;
   --amber: #b45309;
-  --green: #059669;
+  --green: #047857;
   --red: #dc2626;
-  --blue: #2563eb;
-  --cyan: #0284c7;
+  --blue: #1d4ed8;
+  --cyan: #0369a1;
   --gold: #a16207;
   scrollbar-color: #b7c2d0 var(--bg);
 }
@@ -1718,6 +1720,85 @@ html[data-theme="light"] #found-table a,
 html[data-theme="light"] #found-table a:hover {
   color: #0f172a;
   text-shadow: none;
+}
+html[data-theme="light"] .asset-link,
+html[data-theme="light"] table.grid td a:not(.chip):not(.fbtn),
+html[data-theme="light"] .cc-leaders a,
+html[data-theme="light"] .topcard-head b {
+  color: #0f172a !important;
+  text-shadow: none !important;
+}
+html[data-theme="light"] .asset-link:hover,
+html[data-theme="light"] table.grid td a:not(.chip):not(.fbtn):hover,
+html[data-theme="light"] .cc-leaders a:hover,
+html[data-theme="light"] .topcard:hover .topcard-head b {
+  color: #1d4ed8 !important;
+  text-shadow: none !important;
+}
+html[data-theme="light"] .asset-link.t-buy,
+html[data-theme="light"] table.grid td a.t-buy {
+  color: var(--green) !important;
+}
+html[data-theme="light"] .asset-link.t-sell,
+html[data-theme="light"] table.grid td a.t-sell {
+  color: var(--red) !important;
+}
+html[data-theme="light"] .chip-BUY {
+  color: #047857;
+  border-color: rgba(4, 120, 87, 0.35);
+  background: rgba(16, 185, 129, 0.12);
+}
+html[data-theme="light"] .chip-SELL {
+  color: #b91c1c;
+  border-color: rgba(185, 28, 28, 0.35);
+  background: rgba(239, 68, 68, 0.10);
+}
+html[data-theme="light"] .chip-WAIT {
+  color: #475569;
+  border-color: #cbd5e1;
+  background: #f8fafc;
+}
+html[data-theme="light"] .fbtn,
+html[data-theme="light"] select.fbtn,
+html[data-theme="light"] input.fbtn,
+html[data-theme="light"] .tb-icon-btn,
+html[data-theme="light"] .lang-switch-btn,
+html[data-theme="light"] .mode-toggle {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: #cbd5e1;
+}
+html[data-theme="light"] .fbtn:hover,
+html[data-theme="light"] .tb-icon-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+  border-color: #94a3b8;
+}
+html[data-theme="light"] .fbtn.active {
+  background: rgba(180, 83, 9, 0.12);
+  color: #92400e;
+  border-color: rgba(180, 83, 9, 0.45);
+}
+html[data-theme="light"] .grid tbody tr:hover {
+  background: rgba(29, 78, 216, 0.045);
+}
+html[data-theme="light"] .scrollbox {
+  scrollbar-color: #94a3b8 #f8fafc;
+}
+html[data-theme="light"] .live-pin-chip {
+  background: rgba(217, 119, 6, 0.10);
+  border-color: rgba(217, 119, 6, 0.45);
+  color: #0f172a;
+}
+html[data-theme="light"] .ta-found {
+  background: #f8fafc;
+  color: #0f172a;
+  border-color: #cbd5e1;
+}
+html[data-theme="light"] .quick-guide {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  color: #1e293b;
 }
 html[data-theme="light"] .panel,
 html[data-theme="light"] .card,

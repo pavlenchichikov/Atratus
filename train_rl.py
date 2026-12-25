@@ -313,12 +313,12 @@ def train_step_dpg(train_set, val_set):
         long_only=False,
         init_band=0.38,
         turn_penalty=0.25,
-        epochs=32,
+        epochs=18,
         batch_size=1536,
         lr=2.5e-3,
         seq_len=90,
-        stride=40,
-        patience=8,
+        stride=56,
+        patience=5,
         device=dev,
         pre_train_features=pre_tr,
         pre_val_features=pre_va,
@@ -347,21 +347,27 @@ def train_step_dpg(train_set, val_set):
         X_pad[i, :v_lens[i]] = x
     pos_pad, _, centers_pad = np_pol.forward_panel(X_pad, lengths=v_lens, return_matrices=True)
 
-    best_cfg = {"entry_center": 0.45, "tp_atr_mult": 0.55, "max_hold": 15}
+    # Precompute Stage-A anchor walks once across val_set for fast grid search
+    pre_anchors = dpg.precompute_dpg_anchor_panel(val_set, v_keys, anchor_pol, max_hold=22)
+
+    best_cfg = {"entry_center": 0.40, "tp_atr_mult": 0.55, "max_hold": 15}
     best_score = -1e18
     metrics = None
     best_sides = None
-    for ec in (0.40, 0.45, 0.55):
-        for tp_m in (0.0, 0.55, 0.65):
+    for ec in (0.36, 0.44):
+        for tp_m in (0.50, 0.62):
             for max_h in (15, 22):
                 cand_sides = dpg.apply_dpg_swing_panel(
                     val_set, pos_pad, centers_pad, v_keys, v_lens,
                     anchor_pol=anchor_pol, entry_center=ec, tp_atr_mult=tp_m, max_hold=max_h,
+                    precomputed_anchors=pre_anchors,
                 )
                 m = _eval_daily_holdout(cand_sides, val_set)
                 wr = float(m.get("trade_win_rate") or 0.0)
                 tr_n = int(m.get("closed_trades") or 0)
-                score = (1000.0 if wr >= 0.80 else 0.0) + wr * 100.0 + 0.005 * min(tr_n, 25000) + 0.1 * m["net_bp_per_bar"]
+                net_bp = float(m.get("net_bp_per_bar") or 0.0)
+                vol_bonus = 0.002 * min(tr_n, 12000) if tr_n >= 1500 else -100.0
+                score = (1000.0 if wr >= 0.80 else 0.0) + wr * 300.0 + net_bp * 1.5 + vol_bonus
                 if score > best_score:
                     best_score = score
                     best_cfg = {"entry_center": ec, "tp_atr_mult": tp_m, "max_hold": max_h}
@@ -400,13 +406,15 @@ def train_step_iql(train_set, val_set):
     )
 
     rng = np.random.default_rng(42)
+    pre_tr = {a: iql.iql_series_features(s) for a, s in train_set.items()}
     batches = []
-    for idx, s in enumerate(train_set.values()):
+    for idx, (a, s) in enumerate(train_set.items()):
         costs = (FOREX_COMMISSION, FOREX_SLIPPAGE) if s.get("is_forex") else (COMMISSION, SLIPPAGE)
-        b_anc = iql.rollout_iql(s, anchor_pol, rng, epsilon=0.0, costs=costs)
+        pf = pre_tr[a]
+        b_anc = iql.rollout_iql(s, anchor_pol, rng, epsilon=0.0, costs=costs, pre_feat=pf)
         b_anc["half"] = idx % 2
         batches.append(b_anc)
-        b_exp = iql.rollout_iql(s, anchor_pol, rng, epsilon=0.25, costs=costs)
+        b_exp = iql.rollout_iql(s, anchor_pol, rng, epsilon=0.25, costs=costs, pre_feat=pf)
         b_exp["half"] = idx % 2
         batches.append(b_exp)
 
@@ -433,18 +441,20 @@ def train_step_iql(train_set, val_set):
 
     q_model = ladder[-1]
     pre_va = {a: iql.iql_series_features(s) for a, s in val_set.items()}
-    best_delta = 0.0020
+    best_delta = 0.0080
     best_score = -1e18
     best_metrics = None
     best_sides = None
-    for delta in (0.0050, 0.0075, 0.0100, 0.0150, 0.0250):
+    for delta in (0.0055, 0.0080, 0.0110):
         pol = iql.IqlPolicy(q_model, anchor=anchor_pol, margin_delta=delta)
         res = pol.apply_many(val_set, pre_feats=pre_va)
         sides_map = {a: res[a][0] for a in val_set}
         m = _eval_daily_holdout(sides_map, val_set)
         wr = float(m.get("trade_win_rate") or 0.0)
         tr_n = int(m.get("closed_trades") or 0)
-        score = (1000.0 if wr >= 0.80 else 0.0) + wr * 100.0 + 0.005 * min(tr_n, 25000) + 0.1 * m["net_bp_per_bar"]
+        net_bp = float(m.get("net_bp_per_bar") or 0.0)
+        vol_bonus = 0.0015 * min(tr_n, 8000) if tr_n >= 900 else -500.0
+        score = (1000.0 if wr >= 0.80 else 0.0) + wr * 300.0 + net_bp * 1.5 + vol_bonus
         if score > best_score:
             best_score = score
             best_delta = delta
@@ -483,44 +493,101 @@ def train_step_intraday(combined_daily):
 
     with closing(_connect_ro(INTRADAY_DB)) as con:
         tz_map = dict(con.execute("SELECT asset, tz FROM asset_tz").fetchall())
-        max_ts_row = con.execute("SELECT MAX(ts) FROM bars_1h").fetchone()
+        max_ts_row = con.execute("SELECT MAX(ts), MAX(rowid) FROM bars_1h").fetchone()
         intraday_max_ts = max_ts_row[0] if max_ts_row else None
+        intraday_max_rowid = int(max_ts_row[1] or 0) if max_ts_row else 0
+
+    import pickle
+    import threading
 
     target_assets = [a for a in combined_daily if a in tz_map]
+    cache_key = ("1h_v2", intraday_max_ts, intraday_max_rowid, len(target_assets))
+    ep_cache_path = os.path.join(RL_MODEL_DIR, "_intraday_episodes_cache.pkl")
+    all_episodes = None
+    if os.path.exists(ep_cache_path):
+        try:
+            with open(ep_cache_path, "rb") as fh:
+                blob = pickle.load(fh)
+            if isinstance(blob, dict) and isinstance(blob.get("episodes"), list):
+                bkey = blob.get("key")
+                if bkey == cache_key or (
+                    isinstance(bkey, tuple)
+                    and len(bkey) == 3
+                    and bkey[1] == intraday_max_ts
+                    and bkey[2] == len(target_assets)
+                ):
+                    all_episodes = blob["episodes"]
+                    print(f"[train_rl]   Loaded {len(all_episodes)} cached 1H episodes.", flush=True)
+                    if bkey != cache_key:
+                        try:
+                            with open(ep_cache_path + ".tmp", "wb") as fhw:
+                                pickle.dump({"key": cache_key, "episodes": all_episodes}, fhw, protocol=pickle.HIGHEST_PROTOCOL)
+                            os.replace(ep_cache_path + ".tmp", ep_cache_path)
+                        except Exception:
+                            pass
+        except Exception:
+            all_episodes = None
 
-    def _extract_one(asset):
-        s = combined_daily[asset]
-        with closing(_connect_ro(INTRADAY_DB)) as con_w:
-            # Recent ~2.5 years of hourly bars (~4,500 bars max) gives fast & fresh regime coverage across all assets
-            rows = con_w.execute(
+    if all_episodes is None:
+        tls = threading.local()
+        open_cons = []
+        lock_cons = threading.Lock()
+
+        def _thread_con():
+            con_w = getattr(tls, "con", None)
+            if con_w is None:
+                con_w = _connect_ro(INTRADAY_DB)
+                tls.con = con_w
+                with lock_cons:
+                    open_cons.append(con_w)
+            return con_w
+
+        def _extract_one(asset):
+            s = combined_daily[asset]
+            rows = _thread_con().execute(
                 "SELECT ts, open, high, low, close, volume FROM bars_1h "
                 "WHERE asset = ? AND ts >= '2024-01-01' ORDER BY ts",
                 (asset,),
             ).fetchall()
-        if len(rows) < 80:
-            return []
-        bars = [
-            {"ts": r[0], "open": r[1], "high": r[2], "low": r[3], "close": r[4], "volume": r[5]}
-            for r in rows
-            if r[4] is not None
-        ]
-        return ier.extract_execution_episodes(
-            asset,
-            bars,
-            tz_map[asset],
-            s["dates"],
-            s["probs"],
-            market=s.get("market", ""),
-            entry_margin=0.03,
-        )
+            if len(rows) < 80:
+                return []
+            bars = [
+                {"ts": r[0], "open": r[1], "high": r[2], "low": r[3], "close": r[4], "volume": r[5]}
+                for r in rows
+                if r[4] is not None
+            ]
+            return ier.extract_execution_episodes(
+                asset,
+                bars,
+                tz_map[asset],
+                s["dates"],
+                s["probs"],
+                market=s.get("market", ""),
+                entry_margin=0.03,
+            )
 
-    all_episodes = []
-    with ThreadPoolExecutor(max_workers=12) as pool:
-        for eps in pool.map(_extract_one, target_assets):
-            if eps:
-                all_episodes.extend(eps)
+        all_episodes = []
+        try:
+            with ThreadPoolExecutor(max_workers=12) as pool:
+                for eps in pool.map(_extract_one, target_assets):
+                    if eps:
+                        all_episodes.extend(eps)
+        finally:
+            for c_obj in open_cons:
+                try:
+                    c_obj.close()
+                except Exception:
+                    pass
 
-    all_episodes.sort(key=lambda e: e["session"])
+        all_episodes.sort(key=lambda e: e["session"])
+        try:
+            os.makedirs(RL_MODEL_DIR, exist_ok=True)
+            with open(ep_cache_path + ".tmp", "wb") as fh:
+                pickle.dump({"key": cache_key, "episodes": all_episodes}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(ep_cache_path + ".tmp", ep_cache_path)
+        except Exception:
+            pass
+
     n_ep = len(all_episodes)
     if n_ep < 100:
         raise RuntimeError(f"Insufficient intraday episodes extracted ({n_ep})")
@@ -529,12 +596,13 @@ def train_step_intraday(combined_daily):
     tr_eps = all_episodes[:cut]
     va_eps = all_episodes[cut:]
 
-    used_dev = "cuda"
+    # Run small per-hour backward stage trees on multi-core CPU (avoids CUDA init overhead x46)
+    # and run the single large pooled final regressor on GPU.
+    used_dev = "cpu+cuda"
     try:
-        gpu_st = dict(ier.CB_STAGE_PARAMS, task_type="GPU", gpu_ram_part=0.5)
         gpu_fn = dict(ier.CB_FINAL_PARAMS, task_type="GPU", gpu_ram_part=0.5)
         fqi_model = ier.fit_backward_stopping_fqi(
-            tr_eps, stage_params=gpu_st, final_params=gpu_fn, log=None
+            tr_eps, stage_params=None, final_params=gpu_fn, log=None
         )
     except Exception:
         used_dev = "cpu-12t"

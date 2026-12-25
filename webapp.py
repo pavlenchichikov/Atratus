@@ -115,7 +115,6 @@ def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
     ]
     for fn in tier1:
         safe_call(fn)
-        time.sleep(0.015)
 
     if tier1_ready is not None:
         tier1_ready.set()
@@ -123,8 +122,13 @@ def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
     # Independent background thread for RSS news (does not hold per-key locks)
     threading.Thread(target=lambda: safe_call(dashboard.news_digest), name="warm-news", daemon=True).start()
 
+    def _warm_live_board():
+        from core import live_trading as _lt
+        _lt.build_live_board(limit=45, refresh_feeds=False, db_path=track_record.DB_PATH)
+
     # Tier 2: Pre-warm remaining tabs while yielding whenever the user is clicking around
     tier2 = [
+        _warm_live_board,
         dashboard.top_movers,
         lambda: dashboard.recommendations(track_record.DB_PATH),
         _warm_ta_today,
@@ -197,7 +201,7 @@ async def _warm_html_on_loop(tier1_flag: threading.Event, all_done_flag: threadi
 
     while not tier1_flag.is_set():
         await asyncio.sleep(0.15)
-    for path in ("/", "/today", "/sessions", "/rl", "/intraday"):
+    for path in ("/", "/live", "/today", "/sessions", "/rl", "/intraday"):
         if path != "/":
             await _wait_http_idle_async()
         await _render_path(path)
@@ -1758,12 +1762,13 @@ def intraday_page(request: Request):
 @app.get("/live", response_class=HTMLResponse)
 def live_monitor_page(request: Request, market: str = "ALL", asset: str = ""):
     from core import live_trading
-    in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
     pinned = [asset.strip().upper()] if (asset and asset.strip().upper() in FULL_ASSET_MAP) else []
+    # Never block initial HTML render on external network HTTP calls; the page streams
+    # fresh live quotes asynchronously right after first paint via /api/live/board.
     board = live_trading.build_live_board(
         market=None if market.upper() == "ALL" else market.upper(),
         limit=45,
-        refresh_feeds=not in_pytest,
+        refresh_feeds=False,
         db_path=track_record.DB_PATH,
         pinned_assets=pinned,
     )
@@ -1782,6 +1787,7 @@ def api_live_board(
     max_spread_bp: float = 45.0,
     online_rl: int = 1,
     target_precision: float = 90.0,
+    workers: int = 16,
 ):
     from core import live_trading
     in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
@@ -1792,13 +1798,14 @@ def api_live_board(
     ][:15]
     return live_trading.build_live_board(
         market=None if market.upper() == "ALL" else market.upper(),
-        limit=max(1, min(80, int(limit))),
+        limit=max(1, min(300, int(limit))),
         refresh_feeds=(bool(refresh) and not in_pytest),
         db_path=track_record.DB_PATH,
         pinned_assets=pinned,
         max_spread_bp=max(5.0, min(500.0, float(max_spread_bp))),
         use_online_rl=bool(online_rl),
         target_precision=max(65.0, min(98.0, float(target_precision))),
+        workers=max(2, min(32, int(workers))),
     )
 
 
