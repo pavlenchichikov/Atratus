@@ -1686,6 +1686,8 @@
     "Show Stop-Loss": "Показать стоп-лосс",
     "Show Take-Profit": "Показать тейк-профит",
     "Audio Alert on Enter": "Звук при сигнале входа",
+    "Telegram Alerts on Enter": "Отправлять сигналы в Telegram",
+    "Send to Telegram": "Отправить в Telegram",
     "Clear Watchlist": "Очистить избранное",
     "Reset Defaults": "Сбросить настройки",
     "+ Pin & Chart": "+ Закрепить и график",

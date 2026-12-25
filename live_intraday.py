@@ -922,6 +922,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--market", default="ALL", help="Filter by market (ALL, CRYPTO, RUS, US, EU, FOREX, COMMOD)")
     parser.add_argument("--interval", type=float, default=5.0, help="Refresh interval in seconds for --monitor / --autolearn")
     parser.add_argument("--limit", type=int, default=30, help="Max active assets to stream simultaneously")
+    parser.add_argument("--telegram", action="store_true", help="Send fresh actionable Live RL signals to Telegram")
     args = parser.parse_args(argv)
 
     from core import live_rl_online as lro
@@ -992,6 +993,16 @@ def main(argv: list[str] | None = None) -> int:
                 ]
                 if active_now:
                     print("  Active: " + ", ".join(active_now[:10]), flush=True)
+                if args.telegram:
+                    tg_res = lt.send_live_signals_telegram(
+                        snap.get("rows") or [],
+                        market=args.market,
+                        updated_at=snap.get("updated_at"),
+                    )
+                    if tg_res.get("sent"):
+                        print(f"  [Telegram] Sent {tg_res['sent']} live signal(s): {', '.join(tg_res['assets'])}", flush=True)
+                    elif tg_res.get("error"):
+                        print(f"  [Telegram] {tg_res['error']}", flush=True)
                 time.sleep(max(5.0, step_sec - (time.time() - t0)))
         except KeyboardInterrupt:
             print("\nAutonomous RL self-learner stopped.")
@@ -1005,6 +1016,16 @@ def main(argv: list[str] | None = None) -> int:
             target_precision=tp,
         )
         lt.reconcile_live_signals(target_hit_pct=tp)
+        if args.telegram:
+            tg_res = lt.send_live_signals_telegram(
+                snap.get("rows") or [],
+                market=args.market,
+                updated_at=snap.get("updated_at"),
+            )
+            if tg_res.get("sent"):
+                print(f"[Telegram] Sent {tg_res['sent']} live signal(s): {', '.join(tg_res['assets'])}", flush=True)
+            elif tg_res.get("error"):
+                print(f"[Telegram] {tg_res['error']}", flush=True)
         return snap
 
     if args.top_up or args.once or not args.monitor:

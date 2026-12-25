@@ -1569,6 +1569,159 @@ def build_live_board(
     return board
 
 
+LIVE_TG_VERDICTS = frozenset({"EXECUTE NOW", "PULLBACK HIT", "TAKE PROFIT NEAR", "STOP BREACHED"})
+_LIVE_TG_SENT_TS: dict[tuple[str, int, str], float] = {}
+_LIVE_TG_LOCK = threading.Lock()
+
+
+def _fmt_px_tg(val: float | None) -> str:
+    if val is None or val <= 0:
+        return "-"
+    a = abs(float(val))
+    if a >= 1000:
+        return f"{val:.1f}"
+    if a >= 10:
+        return f"{val:.2f}"
+    if a >= 1:
+        return f"{val:.3f}"
+    return f"{val:.5f}"
+
+
+def format_live_signals_telegram(
+    rows: list[dict],
+    market: str = "ALL",
+    updated_at: str | None = None,
+    max_items: int = 15,
+) -> str:
+    """Format actionable Live RL signals into a clean Telegram plain-text alert."""
+    actionable = [r for r in (rows or []) if r.get("live_verdict") in LIVE_TG_VERDICTS]
+    ts = updated_at or datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+    mkt = (market or "ALL").upper()
+    if not actionable:
+        return f"ATRATUS LIVE ({mkt}) | {ts} UTC\nNo active EXECUTE NOW / PULLBACK HIT / TP-SL signals right now."
+
+    v_tag = {
+        "EXECUTE NOW": "[EXEC]",
+        "PULLBACK HIT": "[PULLBACK]",
+        "TAKE PROFIT NEAR": "[TP NEAR]",
+        "STOP BREACHED": "[STOP]",
+    }
+    lines = [f"ATRATUS LIVE SIGNALS ({mkt}) | {ts} UTC", ""]
+    for r in actionable[:max_items]:
+        verdict = str(r.get("live_verdict") or "")
+        tag = v_tag.get(verdict, "[LIVE]")
+        score = round(float(r.get("exec_score") or 0.0))
+        px = _fmt_px_tg(r.get("price"))
+        elo = _fmt_px_tg(r.get("entry_low"))
+        ehi = _fmt_px_tg(r.get("entry_high"))
+        sl = _fmt_px_tg(r.get("stop"))
+        tp = _fmt_px_tg(r.get("target"))
+        rr = f" ({float(r['rr']):.1f}R)" if r.get("rr") else ""
+        ofi = float(r.get("ofi") or 0.0)
+        bandit = str(r.get("bandit_action") or r.get("bandit_arm") or "-")
+        lines.append(
+            f"{tag} {r.get('asset')} [{r.get('market')}] {r.get('side_label')} - {verdict} (Score {score})"
+        )
+        lines.append(
+            f"   Px: {px} | Entry: {elo}-{ehi} | SL: {sl} | TP: {tp}{rr}"
+        )
+        lines.append(
+            f"   OFI: {ofi:+.2f} | Bandit: {bandit} | {r.get('reason') or ''}"
+        )
+    if len(actionable) > max_items:
+        lines.append(f"... +{len(actionable) - max_items} more active signals")
+    return "\n".join(lines)
+
+
+def send_live_signals_telegram(
+    rows: list[dict],
+    market: str = "ALL",
+    updated_at: str | None = None,
+    min_score: float = 60.0,
+    cooldown_s: float = 1800.0,
+    force: bool = False,
+    use_proxy: bool | None = None,
+) -> dict:
+    """Send actionable Live RL signals to Telegram with per-(asset, side, verdict) cooldown."""
+    from config import SOCKS5_PROXY, TELEGRAM_TOKEN, TELEGRAM_USER_ID
+
+    token = os.getenv("TELEGRAM_TOKEN") or TELEGRAM_TOKEN
+    chat_id = os.getenv("TELEGRAM_USER_ID") or TELEGRAM_USER_ID
+    if not token or not chat_id:
+        return {
+            "ok": False,
+            "sent": 0,
+            "skipped": 0,
+            "assets": [],
+            "error": "TELEGRAM_TOKEN / TELEGRAM_USER_ID not configured in .env",
+        }
+
+    now_t = time.time()
+    to_send: list[dict] = []
+    skipped = 0
+    with _LIVE_TG_LOCK:
+        for r in (rows or []):
+            verdict = str(r.get("live_verdict") or "")
+            if verdict not in LIVE_TG_VERDICTS:
+                continue
+            score = float(r.get("exec_score") or 0.0)
+            if verdict in ("EXECUTE NOW", "PULLBACK HIT") and score < float(min_score):
+                skipped += 1
+                continue
+            key = (str(r.get("asset") or ""), int(r.get("side") or 0), verdict)
+            last_t = _LIVE_TG_SENT_TS.get(key, 0.0)
+            if not force and (now_t - last_t) < float(cooldown_s):
+                skipped += 1
+                continue
+            to_send.append(r)
+
+    if not to_send:
+        return {
+            "ok": True,
+            "sent": 0,
+            "skipped": skipped,
+            "assets": [],
+            "error": None,
+        }
+
+    text = format_live_signals_telegram(to_send, market=market, updated_at=updated_at)
+    try:
+        from telebot import TeleBot, apihelper
+
+        if use_proxy is None:
+            try:
+                import alert_bot as _ab
+
+                use_proxy = _ab.detect_telegram_proxy()
+            except Exception:
+                use_proxy = False
+        apihelper.proxy = {"https": SOCKS5_PROXY} if use_proxy else None
+        bot = TeleBot(token)
+        for chunk in [text[i:i + 4000] for i in range(0, len(text), 4000)]:
+            bot.send_message(chat_id, chunk)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "sent": 0,
+            "skipped": skipped,
+            "assets": [],
+            "error": str(exc),
+        }
+
+    with _LIVE_TG_LOCK:
+        for r in to_send:
+            key = (str(r.get("asset") or ""), int(r.get("side") or 0), str(r.get("live_verdict") or ""))
+            _LIVE_TG_SENT_TS[key] = now_t
+
+    return {
+        "ok": True,
+        "sent": len(to_send),
+        "skipped": skipped,
+        "assets": [str(r.get("asset")) for r in to_send],
+        "error": None,
+    }
+
+
 def asset_live_chart_payload(
     asset: str,
     timeframe: str = "1m",

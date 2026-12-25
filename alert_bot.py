@@ -473,12 +473,90 @@ def start_command_listener(use_proxy):
             return
         bot.reply_to(message, _compose_digest())
 
+    @bot.message_handler(commands=["live"])
+    def _live(message):
+        if not _own(message):
+            return
+        parts = message.text.split()
+        mkt = parts[1].upper() if len(parts) >= 2 else "ALL"
+        try:
+            from core import live_trading as lt
+
+            board = lt.build_live_board(
+                market=None if mkt == "ALL" else mkt,
+                limit=45,
+                refresh_feeds=False,
+                db_path=track_record.DB_PATH,
+            )
+            msg = lt.format_live_signals_telegram(
+                board.get("rows") or [],
+                market=mkt,
+                updated_at=board.get("updated_at"),
+            )
+        except Exception as exc:
+            msg = f"Live RL error: {exc}"
+        for chunk in [msg[i:i + 4000] for i in range(0, len(msg), 4000)]:
+            bot.reply_to(message, chunk)
+
+    @bot.message_handler(commands=["livealert"])
+    def _livealert(message):
+        if not _own(message):
+            return
+        parts = message.text.split()
+        st = _load_alert_state()
+        if len(parts) < 2:
+            cur = "ON" if st.get("live_alerts_enabled") else "OFF"
+            bot.reply_to(message, f"Live RL auto-alerts: {cur}\nUse /livealert on or /livealert off")
+            return
+        arg = parts[1].strip().lower()
+        enabled = arg in ("on", "1", "true", "yes", "вкл")
+        st["live_alerts_enabled"] = enabled
+        _save_alert_state(st)
+        bot.reply_to(message, f"Live RL auto-alerts set to: {'ON' if enabled else 'OFF'}")
+
     @bot.message_handler(commands=["start", "help"])
     def _help(message):
         if not _own(message):
             return
-        bot.reply_to(message, "Commands:\n/top - best signals\n/signal BTC - asset history\n"
-                              "/risk - risk status\n/digest - digest now")
+        bot.reply_to(
+            message,
+            "Commands:\n"
+            "/top - best daily signals\n"
+            "/live [ALL|RUS|US|EU|CRYPTO|FOREX] - active Live RL signals\n"
+            "/livealert [on|off] - toggle automatic Live RL push alerts\n"
+            "/signal BTC - asset history\n"
+            "/risk - risk status\n"
+            "/digest - digest now",
+        )
+
+    def _live_alert_loop():
+        while True:
+            time.sleep(60)
+            try:
+                st = _load_alert_state()
+                env_on = os.getenv("GTRADE_LIVE_TG_ALERTS", "").strip().lower() in ("1", "true", "yes", "on")
+                if not (st.get("live_alerts_enabled") or env_on):
+                    continue
+                from core import live_trading as lt
+
+                board = lt.build_live_board(
+                    market=None,
+                    limit=60,
+                    refresh_feeds=True,
+                    db_path=track_record.DB_PATH,
+                )
+                res = lt.send_live_signals_telegram(
+                    board.get("rows") or [],
+                    market="ALL",
+                    updated_at=board.get("updated_at"),
+                    use_proxy=use_proxy,
+                )
+                if res.get("sent"):
+                    logger.info("Live RL Telegram push: sent %d signals (%s)", res["sent"], ", ".join(res["assets"]))
+            except Exception as exc:
+                logger.error("Live RL alert loop error: %s", exc)
+
+    threading.Thread(target=_live_alert_loop, daemon=True, name="tg-live-alerts").start()
 
     def _poll():
         while True:

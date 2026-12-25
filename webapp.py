@@ -1809,6 +1809,43 @@ def api_live_board(
     )
 
 
+@app.post("/api/live/telegram/send")
+def api_live_telegram_send(
+    market: str = "ALL",
+    limit: int = 60,
+    assets: str = "",
+    max_spread_bp: float = 45.0,
+    online_rl: int = 1,
+    target_precision: float = 90.0,
+    min_score: float = 60.0,
+    force: int = 0,
+):
+    from core import live_trading
+
+    pinned = [
+        a.strip().upper()
+        for a in (assets or "").split(",")
+        if a.strip() and a.strip().upper() in FULL_ASSET_MAP
+    ][:15]
+    board = live_trading.build_live_board(
+        market=None if market.upper() == "ALL" else market.upper(),
+        limit=max(1, min(300, int(limit))),
+        refresh_feeds=False,
+        db_path=track_record.DB_PATH,
+        pinned_assets=pinned,
+        max_spread_bp=max(5.0, min(500.0, float(max_spread_bp))),
+        use_online_rl=bool(online_rl),
+        target_precision=max(65.0, min(98.0, float(target_precision))),
+    )
+    return live_trading.send_live_signals_telegram(
+        board.get("rows") or [],
+        market=market.upper(),
+        updated_at=board.get("updated_at"),
+        min_score=float(min_score),
+        force=bool(force),
+    )
+
+
 @app.get("/api/live/chart/{asset}")
 def api_live_chart(asset: str, tf: str = "1m", refresh: int = 1, bars: int = 180):
     asset = asset.upper()

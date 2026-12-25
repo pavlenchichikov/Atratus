@@ -144,8 +144,10 @@
             <label style="cursor:pointer;"><input type="checkbox" id="set-show-stop" checked> Show Stop-Loss</label>
             <label style="cursor:pointer;"><input type="checkbox" id="set-show-target" checked> Show Take-Profit</label>
             <label style="cursor:pointer;"><input type="checkbox" id="set-sound-alert"> Audio Alert on Enter</label>
+            <label style="cursor:pointer;"><input type="checkbox" id="set-tg-alert"> Telegram Alerts on Enter</label>
           </div>
           <div style="display:flex; align-items:center; gap:8px;">
+            <button type="button" class="fbtn" id="set-send-tg">Send to Telegram</button>
             <button type="button" class="fbtn" id="set-clear-pins">Clear Watchlist</button>
             <button type="button" class="fbtn" id="set-reset-btn">Reset Settings</button>
           </div>
@@ -610,7 +612,8 @@
     showEntry: true,
     showStop: true,
     showTarget: true,
-    soundAlert: false
+    soundAlert: false,
+    tgAlert: false
   };
 
   function loadSettings() {
@@ -731,6 +734,7 @@
     const ss = document.getElementById('set-show-stop'); if (ss) ss.checked = !!settings.showStop;
     const st = document.getElementById('set-show-target'); if (st) st.checked = !!settings.showTarget;
     const sa = document.getElementById('set-sound-alert'); if (sa) sa.checked = !!settings.soundAlert;
+    const stg = document.getElementById('set-tg-alert'); if (stg) stg.checked = !!settings.tgAlert;
     document.querySelectorAll('#live-tf-btns button').forEach(b => {
       b.classList.toggle('active', b.getAttribute('data-tf') === selectedTf);
     });
@@ -1177,6 +1181,9 @@
       tbody.innerHTML = html;
       hasInitialBoard = true;
       if (newExecAlert && settings.soundAlert) playAlertTone();
+      if (newExecAlert && settings.tgAlert) {
+        sendLiveToTelegram(false);
+      }
       bindRowClicks();
       applyRowFilters();
       renderJournalAndPolicies(b);
@@ -1454,7 +1461,34 @@
       refreshBoard();
     });
   }
-  ['set-show-vwap', 'set-show-ema', 'set-show-bandit', 'set-show-signals', 'set-show-entry', 'set-show-stop', 'set-show-target', 'set-sound-alert'].forEach(id => {
+  async function sendLiveToTelegram(force) {
+    try {
+      const mkt = document.getElementById('live-market-select').value || 'ALL';
+      const qs = new URLSearchParams({
+        market: mkt,
+        limit: String(settings.limit || 45),
+        max_spread_bp: String(settings.maxSpreadBp || 45),
+        online_rl: settings.onlineRl ? '1' : '0',
+        target_precision: String(settings.targetPrecision || 90),
+        force: force ? '1' : '0'
+      });
+      if (pinnedAssets.length) qs.set('assets', pinnedAssets.join(','));
+      const r = await fetch('/api/live/telegram/send?' + qs.toString(), { method: 'POST' });
+      const d = await r.json();
+      if (force && typeof window.atratusToast === 'function') {
+        const isRu = (document.documentElement.lang || 'en') === 'ru';
+        if (!d.ok) {
+          window.atratusToast((isRu ? 'Ошибка Telegram: ' : 'Telegram error: ') + (d.error || 'failed'));
+        } else if (d.sent > 0) {
+          window.atratusToast(isRu ? ('Отправлено в Telegram: ' + d.sent + ' сигн.') : ('Sent to Telegram: ' + d.sent + ' signal(s)'));
+        } else {
+          window.atratusToast(isRu ? 'Нет активных Live-сигналов для отправки' : 'No active Live signals to send');
+        }
+      }
+    } catch (e) {}
+  }
+
+  ['set-show-vwap', 'set-show-ema', 'set-show-bandit', 'set-show-signals', 'set-show-entry', 'set-show-stop', 'set-show-target', 'set-sound-alert', 'set-tg-alert'].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
     el.addEventListener('change', function() {
@@ -1466,10 +1500,16 @@
       settings.showStop = !!document.getElementById('set-show-stop').checked;
       settings.showTarget = !!document.getElementById('set-show-target').checked;
       settings.soundAlert = !!document.getElementById('set-sound-alert').checked;
+      const tgEl = document.getElementById('set-tg-alert');
+      settings.tgAlert = !!(tgEl && tgEl.checked);
       saveSettings();
-      if (id !== 'set-sound-alert' && selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
+      if (id !== 'set-sound-alert' && id !== 'set-tg-alert' && selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
     });
   });
+  const sendTgBtn = document.getElementById('set-send-tg');
+  if (sendTgBtn) {
+    sendTgBtn.addEventListener('click', function() { sendLiveToTelegram(true); });
+  }
   document.getElementById('set-reset-btn').addEventListener('click', function() {
     settings = { ...DEFAULT_SETTINGS };
     selectedTf = settings.tf;
