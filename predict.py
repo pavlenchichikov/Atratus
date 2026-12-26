@@ -756,7 +756,7 @@ def run_sessions_radar(names=None):
         atr20 = float(ac.get("atr20", 0.012))
         ibs_val = float(ac.get("ibs", 0.5))
         r1_val = float(ac.get("r1", 0.0))
-        no_storm = float(ac.get("storm_p", 0.3)) < 0.72
+        no_storm = float(ac.get("storm_p", 0.3)) < 0.74
         hyb_q_val = ac.get("hyb_q")
         rm5_q_val = ac.get("rm5_q")
         ta_net = int(ac.get("ta_side", 0))
@@ -780,7 +780,7 @@ def run_sessions_radar(names=None):
         elif act.startswith("ENTER:-1") and real_hl:
             sig = "SELL"
             display_sig = "ENTER SHORT"
-        elif act == "HOLD":
+        elif act == "HOLD" and pos != 0:
             stale_long = pos > 0 and day_q_val < 0.38 and not c_gt_sma20
             stale_short = pos < 0 and day_q_val > 0.62 and c_gt_sma20
             if stale_long or stale_short:
@@ -792,7 +792,7 @@ def run_sessions_radar(names=None):
         else:
             sig = "WAIT"
             if row and real_hl:
-                # Dual-half verified high-precision multi-engine channels across all 8 markets:
+                # Calibrated multi-engine clean-move channels across all 8 markets:
                 # A. BUY channels (storm-protected)
                 if no_storm:
                     if mkt_name == "RUS" and atr20 >= 0.006 and (
@@ -803,43 +803,58 @@ def run_sessions_radar(names=None):
                         sig = "BUY"
                         if day_q_val < 0.68 and on_r is not None:
                             used_row = on_r
-                    elif mkt_name == "COMMOD" and atr20 >= 0.009 and (
-                        (ibs_val <= 0.55 and (day_q_val >= 0.84 or (on_q_val is not None and on_q_val >= 0.85)))
-                        or (day_q_val >= 0.85 and c_gt_sma20)
+                    elif mkt_name == "COMMOD" and atr20 >= 0.0055 and (
+                        (day_q_val >= 0.75 and (c_gt_sma20 or ibs_val <= 0.55 or (hyb_q_val is not None and hyb_q_val >= 0.70)))
+                        or (day_q_val >= 0.68 and hyb_q_val is not None and hyb_q_val >= 0.74 and c_gt_sma20)
+                        or (on_q_val is not None and on_q_val >= 0.84 and day_q_val >= 0.58)
+                        or (ac.get("brk_hi20") and day_q_val >= 0.70)
                     ):
                         sig = "BUY"
-                        if day_q_val < 0.84 and on_r is not None:
+                        if day_q_val < 0.75 and on_q_val is not None and on_q_val >= 0.84 and on_r is not None:
                             used_row = on_r
                     elif any((
-                        mkt_name == "EU" and atr20 >= 0.006 and (
-                            day_q_val >= 0.80
-                            or (day_q_val >= 0.70 and hyb_q_val is not None and hyb_q_val >= 0.74)
+                        mkt_name == "EU" and atr20 >= 0.005 and (
+                            day_q_val >= 0.72
+                            or (day_q_val >= 0.64 and hyb_q_val is not None and hyb_q_val >= 0.70)
+                            or (day_q_val >= 0.64 and on_q_val is not None and on_q_val >= 0.68 and c_gt_sma20)
+                            or (ac.get("brk_hi20") and day_q_val >= 0.68)
+                        ),
+                        mkt_name == "ETFS" and atr20 >= 0.004 and (
+                            (day_q_val >= 0.70 and (c_gt_sma20 or ibs_val <= 0.50))
+                            or (day_q_val >= 0.64 and on_q_val is not None and on_q_val >= 0.70)
+                            or (day_q_val >= 0.62 and hyb_q_val is not None and hyb_q_val >= 0.72)
+                            or (ac.get("brk_hi20") and day_q_val >= 0.66)
+                        ),
+                        mkt_name == "US" and atr20 >= 0.006 and (
+                            (day_q_val >= 0.76 and (c_gt_sma20 or ibs_val <= 0.52 or r1_val < 0.0))
                             or (day_q_val >= 0.68 and on_q_val is not None and on_q_val >= 0.70 and c_gt_sma20)
-                        ),
-                        mkt_name == "ETFS" and atr20 >= 0.005 and (
-                            (day_q_val >= 0.80 and c_gt_sma20)
-                            or (day_q_val >= 0.72 and on_q_val is not None and on_q_val >= 0.72)
-                            or (day_q_val >= 0.70 and hyb_q_val is not None and hyb_q_val >= 0.76)
-                        ),
-                        mkt_name == "US" and atr20 >= 0.007 and (
-                            (day_q_val >= 0.84 and (c_gt_sma20 or ibs_val <= 0.52 or r1_val < 0.0))
-                            or (day_q_val >= 0.76 and on_q_val is not None and on_q_val >= 0.74 and c_gt_sma20)
-                            or (on_q_val is not None and on_q_val >= 0.88 and day_q_val >= 0.58 and c_gt_sma20)
+                            or (on_q_val is not None and on_q_val >= 0.85 and day_q_val >= 0.56 and c_gt_sma20)
                             or (
-                                day_q_val >= 0.74
+                                day_q_val >= 0.68
                                 and hyb_q_val is not None
-                                and hyb_q_val >= 0.78
-                                and (rm5_q_val is None or rm5_q_val >= 0.72)
+                                and hyb_q_val >= 0.74
+                                and (rm5_q_val is None or rm5_q_val >= 0.68)
                                 and c_gt_sma20
                             )
-                            or (ac.get("brk_hi20") and day_q_val >= 0.75 and mkt_r5 >= -0.005)
+                            or (ac.get("brk_hi20") and day_q_val >= 0.70 and mkt_r5 >= -0.005)
                         ),
-                        mkt_name == "CRYPTO" and day_q_val >= 0.80 and atr20 >= 0.012 and (c_gt_sma20 or day_q_val >= 0.90),
-                        mkt_name == "FOREX" and day_q_val >= 0.82 and (r1_val < 0.0 or c_gt_sma20 or day_q_val >= 0.88),
-                        mkt_name == "INDICES" and day_q_val >= 0.80 and c_gt_sma20,
-                        ta_net > 0 and day_q_val >= 0.62 and atr20 >= 0.007,
-                        rl_cons == "STRONG LONG" and day_q_val >= 0.58 and atr20 >= 0.006 and c_gt_sma20,
-                        rl_cons == "LONG" and day_q_val >= 0.70 and atr20 >= 0.007 and c_gt_sma20,
+                        mkt_name == "CRYPTO" and atr20 >= 0.011 and (
+                            (day_q_val >= 0.80 and c_gt_sma20 and (hyb_q_val is None or hyb_q_val >= 0.72))
+                            or day_q_val >= 0.88
+                        ),
+                        mkt_name == "FOREX" and atr20 >= 0.002 and (
+                            (day_q_val >= 0.75 and (r1_val < 0.0 or c_gt_sma20 or day_q_val >= 0.82))
+                            or (day_q_val >= 0.68 and hyb_q_val is not None and hyb_q_val >= 0.76 and c_gt_sma20)
+                            or (ac.get("brk_hi20") and day_q_val >= 0.72)
+                        ),
+                        mkt_name == "INDICES" and atr20 >= 0.0045 and (
+                            (day_q_val >= 0.74 and c_gt_sma20)
+                            or (day_q_val >= 0.66 and hyb_q_val is not None and hyb_q_val >= 0.76 and c_gt_sma20)
+                            or (ac.get("brk_hi20") and day_q_val >= 0.70 and c_gt_sma20)
+                        ),
+                        ta_net > 0 and day_q_val >= 0.60 and atr20 >= 0.0055,
+                        rl_cons == "STRONG LONG" and day_q_val >= 0.54 and atr20 >= 0.0055 and (c_gt_sma20 or day_q_val >= 0.66),
+                        rl_cons == "LONG" and day_q_val >= 0.66 and atr20 >= 0.0065 and c_gt_sma20,
                     )):
                         sig = "BUY"
 
@@ -854,37 +869,47 @@ def run_sessions_radar(names=None):
                         sig = "SELL"
                         if day_q_val > 0.32 and in_r is not None:
                             used_row = in_r
-                    elif mkt_name == "COMMOD" and atr20 >= 0.009 and (
-                        (not c_gt_sma50 and (day_q_val <= 0.18 or (on_q_val is not None and on_q_val <= 0.16)))
-                        or (day_q_val <= 0.28 and hyb_q_val is not None and hyb_q_val <= 0.24)
+                    elif mkt_name == "COMMOD" and atr20 >= 0.0055 and (
+                        day_q_val <= 0.28
+                        or (on_q_val is not None and on_q_val <= 0.14 and day_q_val <= 0.50)
+                        or (day_q_val <= 0.34 and hyb_q_val is not None and hyb_q_val <= 0.26)
+                        or (not c_gt_sma50 and day_q_val <= 0.32)
+                        or (ac.get("brk_lo20") and day_q_val <= 0.34)
                     ):
                         sig = "SELL"
-                        if day_q_val > 0.18 and on_r is not None:
+                        if day_q_val > 0.28 and on_q_val is not None and on_q_val <= 0.14 and on_r is not None:
                             used_row = on_r
                     elif any((
-                        mkt_name == "CRYPTO" and day_q_val <= 0.30 and atr20 >= 0.012,
-                        mkt_name == "EU" and atr20 >= 0.007 and not c_gt_sma20 and (
-                            day_q_val <= 0.18
-                            or (day_q_val <= 0.28 and rm5_q_val is not None and rm5_q_val <= 0.24)
+                        mkt_name == "CRYPTO" and atr20 >= 0.011 and (
+                            day_q_val <= 0.32
+                            or (day_q_val <= 0.38 and hyb_q_val is not None and hyb_q_val <= 0.26)
+                            or (ac.get("brk_lo20") and day_q_val <= 0.36)
                         ),
-                        mkt_name == "ETFS" and atr20 >= 0.006 and not c_gt_sma20 and day_q_val <= 0.18 and (hyb_q_val is None or hyb_q_val <= 0.30),
-                        mkt_name == "US" and atr20 >= 0.009 and (
-                            (day_q_val <= 0.15 and (not c_gt_sma20 or (on_q_val is not None and on_q_val <= 0.26)))
+                        mkt_name == "EU" and atr20 >= 0.0055 and not c_gt_sma20 and (
+                            day_q_val <= 0.20
+                            or (day_q_val <= 0.26 and ((hyb_q_val is not None and hyb_q_val <= 0.24) or (rm5_q_val is not None and rm5_q_val <= 0.24)))
+                        ),
+                        mkt_name == "ETFS" and atr20 >= 0.005 and not c_gt_sma20 and not c_gt_sma50 and day_q_val <= 0.18 and (hyb_q_val is None or hyb_q_val <= 0.26),
+                        mkt_name == "US" and atr20 >= 0.0075 and (
+                            (day_q_val <= 0.22 and (not c_gt_sma20 or (on_q_val is not None and on_q_val <= 0.28)))
+                            or day_q_val <= 0.18
                             or (
-                                day_q_val <= 0.22
+                                day_q_val <= 0.28
                                 and hyb_q_val is not None
-                                and rm5_q_val is not None
                                 and hyb_q_val <= 0.24
-                                and rm5_q_val <= 0.26
-                                and not c_gt_sma50
+                                and (rm5_q_val is None or rm5_q_val <= 0.28)
+                                and not c_gt_sma20
                             )
-                            or (ac.get("brk_lo20") and day_q_val <= 0.25 and mkt_r5 <= 0.005)
+                            or (ac.get("brk_lo20") and day_q_val <= 0.28 and mkt_r5 <= 0.005)
                         ),
-                        mkt_name == "FOREX" and day_q_val <= 0.14 and (ibs_val >= 0.48 or not c_gt_sma20),
-                        mkt_name == "INDICES" and day_q_val <= 0.18 and not c_gt_sma20,
-                        ta_net < 0 and day_q_val <= 0.38 and atr20 >= 0.007,
-                        rl_cons == "STRONG SHORT" and day_q_val <= 0.42 and atr20 >= 0.006 and not c_gt_sma20,
-                        rl_cons == "SHORT" and day_q_val <= 0.30 and atr20 >= 0.007 and not c_gt_sma20,
+                        mkt_name == "FOREX" and atr20 >= 0.002 and (
+                            (day_q_val <= 0.18 and (ibs_val >= 0.48 or not c_gt_sma20))
+                            or (day_q_val <= 0.24 and hyb_q_val is not None and hyb_q_val <= 0.22 and not c_gt_sma20)
+                        ),
+                        mkt_name == "INDICES" and atr20 >= 0.0055 and not c_gt_sma20 and not c_gt_sma50 and day_q_val <= 0.15,
+                        ta_net < 0 and day_q_val <= 0.40 and atr20 >= 0.0055,
+                        rl_cons == "STRONG SHORT" and day_q_val <= 0.46 and atr20 >= 0.0055 and (not c_gt_sma20 or day_q_val <= 0.34),
+                        rl_cons == "SHORT" and day_q_val <= 0.32 and atr20 >= 0.0065 and not c_gt_sma20,
                     )):
                         sig = "SELL"
 

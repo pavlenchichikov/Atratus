@@ -67,6 +67,10 @@ def is_liquid_session_utc(market: str, now_utc: datetime | None = None) -> bool:
     wd = now.weekday()  # 0=Mon .. 6=Sun
     hhmm = now.hour * 60 + now.minute
     if wd >= 5:
+        # MOEX weekend trading session: 10:00..18:50 MSK (07:00..15:50 UTC);
+        # non-trading holiday weekends are still gated by the 35m feed freshness check.
+        if m == "RUS":
+            return 7 * 60 <= hhmm <= 15 * 60 + 50
         return False
     if m == "RUS":
         # MOEX main + active evening session: 07:00..20:45 UTC (10:00..23:45 MSK)
@@ -89,6 +93,9 @@ def is_market_open_utc(market: str, now_utc: datetime | None = None) -> bool:
     wd = now.weekday()  # 0=Mon .. 6=Sun
     hhmm = now.hour * 60 + now.minute
     if wd >= 5:
+        # MOEX weekend trading session: 09:45..19:00 MSK (06:45..16:00 UTC)
+        if m == "RUS" and 6 * 60 + 45 <= hhmm <= 16 * 60:
+            return True
         # Sunday evening futures/FX reopen after 21:00 UTC
         return bool(wd == 6 and m in ("FOREX", "COMMOD") and hhmm >= 21 * 60)
     if m in ("FOREX", "COMMOD"):

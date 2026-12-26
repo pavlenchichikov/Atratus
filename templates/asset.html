@@ -1073,10 +1073,13 @@ fetch("/api/ohlc/{{ asset }}?days=120")
           {% if t.noise_band %}<span class="dim mono">band &plusmn;{{ "%.2f"|format(t.noise_band * 100) }}%</span>{% endif %}
         </td>
         <td>
+          {% set hold_win = (shown == 'BUY' and t.actual_next_ret is not none and t.actual_next_ret > 0) or (shown == 'SELL' and t.actual_next_ret is not none and t.actual_next_ret < 0) %}
           {% if t.actual_next_ret is none %}<span class="dim">awaiting check</span>
-          {% elif t.correct is none %}<span class="dim" title="WAIT / flat call — no directional prediction made">stood aside</span>
-          {% elif t.correct %}<span class="acc good">correct</span>
-          {% else %}<span class="acc bad">missed</span>{% endif %}
+          {% elif t.correct is not none and t.correct %}<span class="acc good">correct</span>
+          {% elif t.correct is not none %}<span class="acc bad">missed</span>
+          {% elif shown in ('BUY', 'SELL') and hold_win %}<span class="acc good" title="Active held position moved in signal direction">held (+)</span>
+          {% elif shown in ('BUY', 'SELL') %}<span class="acc bad" title="Active held position moved against signal direction">held (-)</span>
+          {% else %}<span class="dim" title="WAIT / flat call — no directional prediction made">stood aside</span>{% endif %}
         </td>
       </tr>
       {% endfor %}

@@ -231,7 +231,7 @@ def _core_liquid_set():
         return set()
 
 
-def step(today, db_path=None, log=print):
+def step(today, db_path=None, log=print, frames_by_market=None):
     """One decision per name with today's day probability (a session_split score_today frame). Returns the
     number of rows written; nothing when no session policy is fitted."""
     from core import session_split as ss
@@ -266,15 +266,21 @@ def step(today, db_path=None, log=print):
             conf_sides, strong_assets, rule_assets = _confirmed_sides_for_day(
                 con, mkt_all, day, ov_map=ov_map, in_map=in_map
             )
-            fr = ss.frames(db_path or ss.DB_PATH, market, pd.Timestamp(day) - pd.Timedelta(days=ss.HISTORY_DAYS))
-            C = fr["C"]
-            H = fr.get("H")
-            L = fr.get("L")
-            C.index = C.index.strftime("%Y-%m-%d")
-            if H is not None:
-                H.index = H.index.strftime("%Y-%m-%d")
-            if L is not None:
-                L.index = L.index.strftime("%Y-%m-%d")
+            if frames_by_market is not None and market in frames_by_market:
+                fr = frames_by_market[market]
+                C = fr["C"]
+                H = fr.get("H")
+                L = fr.get("L")
+            else:
+                fr = ss.frames(db_path or ss.DB_PATH, market, pd.Timestamp(day) - pd.Timedelta(days=ss.HISTORY_DAYS))
+                C = fr["C"].copy()
+                H = fr["H"].copy() if fr.get("H") is not None else None
+                L = fr["L"].copy() if fr.get("L") is not None else None
+                C.index = C.index.strftime("%Y-%m-%d")
+                if H is not None:
+                    H.index = H.index.strftime("%Y-%m-%d")
+                if L is not None:
+                    L.index = L.index.strftime("%Y-%m-%d")
             mkt_r21_s = tp.session_mkt_r21(C)
             mkt_now = (float(mkt_r21_s.loc[day])
                        if day in mkt_r21_s.index and pd.notna(mkt_r21_s.loc[day]) else 0.0)
@@ -475,28 +481,48 @@ def rebuild_log(db_path=None, log=print):
         con.execute(f"DELETE FROM {TABLE}")
         con.commit()
     total = 0
+    earliest = pd.Timestamp(all_rows["date"].min()) - pd.Timedelta(days=ss.HISTORY_DAYS + 5)
+    frames_by_market = {}
     with hr.bars_memo():
+        for mkt in sorted(all_rows["market"].dropna().unique()):
+            fr = ss.frames(path, mkt, earliest)
+            if fr is not None:
+                c_df = fr["C"].copy()
+                h_df = fr["H"].copy() if fr.get("H") is not None else None
+                l_df = fr["L"].copy() if fr.get("L") is not None else None
+                c_df.index = c_df.index.strftime("%Y-%m-%d")
+                if h_df is not None:
+                    h_df.index = h_df.index.strftime("%Y-%m-%d")
+                if l_df is not None:
+                    l_df.index = l_df.index.strftime("%Y-%m-%d")
+                frames_by_market[mkt] = {"C": c_df, "H": h_df, "L": l_df}
         for _day, df_day in all_rows.groupby("date", sort=True):
-            total += step(df_day, db_path=path, log=None)
+            total += step(df_day, db_path=path, log=None, frames_by_market=frames_by_market)
     with closing(sqlite3.connect(path)) as con:
         res = pd.read_sql(f"SELECT * FROM {TABLE} ORDER BY date, market, asset", con)
         try:
             pl_cols = {r[1] for r in con.execute("PRAGMA table_info(prediction_log)").fetchall()}
             if {"model_version", "timing_action", "timing_reason"} <= pl_cols and not res.empty:
-                sync_rows = [
-                    (
-                        r.action or None,
-                        tp.display_label(r.action, r.reason)[0],
-                        r.date,
-                        r.asset,
-                    )
-                    for r in res.itertuples()
-                ]
+                sync_rows = []
+                sig_upgrade_rows = []
+                for r in res.itertuples():
+                    lbl, _ = tp.display_label(r.action, r.reason)
+                    sync_rows.append((r.action or None, lbl, r.date, r.asset))
+                    pos_i = int(getattr(r, "pos", 0) or 0)
+                    if pos_i != 0 and (str(r.action or "").startswith("ENTER") or r.action == "HOLD"):
+                        dir_sig = "BUY" if pos_i > 0 else "SELL"
+                        sig_upgrade_rows.append((dir_sig, dir_sig, r.date, r.asset))
                 con.executemany(
                     "UPDATE prediction_log SET timing_action = ?, timing_reason = ? "
                     "WHERE date = ? AND asset = ? AND model_version = 'session_v4'",
                     sync_rows,
                 )
+                if sig_upgrade_rows and {"signal", "sig_shown"} <= pl_cols:
+                    con.executemany(
+                        "UPDATE prediction_log SET signal = ?, sig_shown = ? "
+                        "WHERE date = ? AND asset = ? AND model_version = 'session_v4' AND signal = 'WAIT'",
+                        sig_upgrade_rows,
+                    )
                 con.commit()
         except sqlite3.Error:
             pass
