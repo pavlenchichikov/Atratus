@@ -6,6 +6,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![Lint: Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-lightgrey.svg)](LICENSE)
+![МГТУ им. Баумана: Защита на отлично](https://img.shields.io/badge/%D0%9C%D0%93%D0%A2%D0%A3%20%D0%B8%D0%BC.%20%D0%91%D0%B0%D1%83%D0%BC%D0%B0%D0%BD%D0%B0-%D0%97%D0%B0%D1%89%D0%B8%D1%82%D0%B0%20%D0%BD%D0%B0%20%D0%BE%D1%82%D0%BB%D0%B8%D1%87%D0%BD%D0%BE-004B87.svg)
 
 [English](README.md) | [**Русский**](README.ru.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
@@ -299,6 +300,12 @@ tests/                  Набор модульных и интеграцион�
 ruff check .
 pytest -q
 ```
+
+---
+
+## Академический контекст
+
+Разработан и защищён на оценку **«отлично»** в **МГТУ им. Н.Э. Баумана** как прикладной научно-исследовательский и инженерный проект в области количественного анализа финансовых рынков.
 
 ---
 

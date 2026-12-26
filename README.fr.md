@@ -6,6 +6,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![Lint: Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-lightgrey.svg)](LICENSE)
+![BMSTU : Soutenu avec mention](https://img.shields.io/badge/BMSTU-Soutenu%20avec%20mention-004B87.svg)
 
 [English](README.md) | [Русский](README.ru.md) | [**Français**](README.fr.md) | [Deutsch](README.de.md)
 
@@ -299,6 +300,12 @@ tests/                  Suite de tests unitaires et d'intégration pytest
 ruff check .
 pytest -q
 ```
+
+---
+
+## Contexte académique
+
+Développé et soutenu avec mention (*Excellent*) à l'**Université technique d'État de Moscou-Bauman (BMSTU)** en tant que projet appliqué de recherche quantitative et d'ingénierie logicielle.
 
 ---
 
