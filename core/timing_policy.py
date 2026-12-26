@@ -102,6 +102,7 @@ SESSION_DEFAULT_PARAMS = {
     "min_atr": 0.0,
     "long_br50_min": 0.0,
     "max_open_per_side": 0,
+    "min_tp_ret": 0.0,
 }
 
 _SWING = {
@@ -159,7 +160,7 @@ EXTRA_PARAM_KEYS = (
     "entry_margin_short", "flip_margin", "short_mkt_max", "long_mkt_min", "min_z_edge",
     "ov_weight", "ov_min_z", "long_breadth_min", "short_breadth_max", "trend_align", "exit_z_floor",
     "take_profit_atr", "ibs_max", "rsi2_max", "trend_ma200", "mkt_trend_ma", "min_atr", "long_br50_min",
-    "max_open_per_side",
+    "max_open_per_side", "min_tp_ret",
 )
 
 FRESH_STATE = {"pos": 0, "days_held": 0, "seg_peak": 0.0, "seg_ret": 0.0,
@@ -436,25 +437,18 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
             return "STAY_OUT", "trend", st
         # Individual leader / breakdown override: do not impose a blanket market-index MA ban when the
         # asset's own trend (MA50 & MA200) is aligned with the trade AND confirmed by breakout, multi-engine
-        # consensus, or extra cross-sectional z-score conviction, or when a verified non-chasing signal fires.
+        # consensus, or extra cross-sectional z-score conviction.
         own_trend_ok = (
             (raw == 1 and bool(above_ma50) and (above_ma200 is None or bool(above_ma200)))
             or (raw == -1 and above_ma50 is not None and not bool(above_ma50)
                 and (above_ma200 is None or not bool(above_ma200)))
         )
-        non_chasing_confirmed = (
-            ibs is None
-            or (raw == 1 and float(ibs) <= 0.80)
-            or (raw == -1 and float(ibs) >= 0.20)
-        )
         req_z = float(min_z) if (min_z is not None and float(min_z) > 0.0) else 1.15
-        leader_override = (
-            own_trend_ok and (
-                bool(breakout_ok)
-                or bool(confirmed_signal)
-                or (z_eff is not None and not math.isnan(float(z_eff)) and raw * float(z_eff) >= req_z + 0.30)
-            )
-        ) or (conf_ok and non_chasing_confirmed)
+        leader_override = own_trend_ok and (
+            bool(breakout_ok)
+            or bool(confirmed_signal)
+            or (z_eff is not None and not math.isnan(float(z_eff)) and raw * float(z_eff) >= req_z + 0.30)
+        )
         mtm = int(p.get("mkt_trend_ma") or 0)
         if (mtm == 1 and mkt_above_ma50 is not None and not leader_override
                 and ((raw == 1 and not bool(mkt_above_ma50)) or (raw == -1 and bool(mkt_above_ma50)))):
@@ -512,6 +506,7 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
         is_flip = raw == -st["pos"]
 
     tp_atr = float(p.get("take_profit_atr") or 0.0)
+    min_tp_ret = float(p.get("min_tp_ret") or 0.0)
     is_pullback_pol = (
         (p.get("ibs_max") is not None and float(p["ibs_max"]) < 0.99)
         or (p.get("rsi2_max") is not None and float(p["rsi2_max"]) < 99.0)
@@ -525,9 +520,17 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
         and st["days_held"] < int(p["max_hold_days"])
         and (st["seg_peak"] - st["seg_ret"]) <= 0.45 * float(p["trail_atr"]) * float(atr_now)
     )
+    tp_req = max(tp_atr * float(atr_now), min_tp_ret) if (tp_atr > 0.0 and float(atr_now) > 0.0) else 0.0
+    profit_locked_exit = (
+        min_tp_ret > 0.0
+        and tp_req > 0.0
+        and st["seg_peak"] >= tp_req
+        and st["seg_ret"] >= min_tp_ret
+        and st["seg_ret"] <= 0.70 * st["seg_peak"]
+    )
     if is_flip:
         exit_reason = "flip"
-    elif tp_atr > 0.0 and float(atr_now) > 0.0 and st["seg_ret"] >= tp_atr * float(atr_now) and not strong_trend_ride:
+    elif tp_req > 0.0 and ((st["seg_ret"] >= tp_req and not strong_trend_ride) or profit_locked_exit):
         exit_reason = "take_profit"
     elif (st["pos"] == 1 and prob < buy_thr - p["exit_hysteresis"]
           or st["pos"] == -1 and prob > sell_thr + p["exit_hysteresis"]):
@@ -755,6 +758,7 @@ class RulesPolicy:
         nr_l = None if next_ret is None else np.asarray(next_ret, dtype=float).tolist()
         raw_l = raw.tolist()
         tp_atr = float(p.get("take_profit_atr") or 0.0)
+        min_tp_ret = float(p.get("min_tp_ret") or 0.0)
         max_hold = int(p["max_hold_days"])
         min_hold = int(p["min_hold_days"])
         trail_atr = float(p["trail_atr"])
@@ -787,11 +791,20 @@ class RulesPolicy:
                         seg_ret += pos * r_prev
                         seg_peak = max(seg_peak, seg_ret)
                 atr_j = atr_l[j]
-                tp_hit = (
-                    tp_atr > 0.0
-                    and atr_j > 0.0
-                    and seg_ret >= tp_atr * atr_j
-                    and not (ride_cur[j] and days_held < max_hold and (seg_peak - seg_ret) <= 0.45 * trail_atr * atr_j)
+                tp_req = max(tp_atr * atr_j, min_tp_ret) if (tp_atr > 0.0 and atr_j > 0.0) else 0.0
+                profit_locked = (
+                    min_tp_ret > 0.0
+                    and tp_req > 0.0
+                    and seg_peak >= tp_req
+                    and seg_ret >= min_tp_ret
+                    and seg_ret <= 0.70 * seg_peak
+                )
+                tp_hit = tp_req > 0.0 and (
+                    (
+                        seg_ret >= tp_req
+                        and not (ride_cur[j] and days_held < max_hold and (seg_peak - seg_ret) <= 0.45 * trail_atr * atr_j)
+                    )
+                    or profit_locked
                 )
                 if flip_cur[j] or tp_hit:
                     exit_now = True

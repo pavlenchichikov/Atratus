@@ -520,6 +520,12 @@ def decide_live_execution(
     score += float(np.clip(-live_wait_bp * 0.45, -18.0, 16.0))
     score += float(np.clip(vwap_z * 7.0 * w_vwap, -16.0, 14.0))
     score += float(np.clip(ofi_signed * 24.0 * w_ofi, -18.0, 20.0))
+    obi_val = micro.get("obi")
+    if obi_val is not None:
+        obi_signed = q * float(obi_val)
+        score += float(np.clip(obi_signed * 6.0, -6.0, 6.0))
+        if obi_signed < -0.55:
+            score -= 8.0
     score += float(np.clip(ret_5m_signed * 0.22, -8.0, 8.0))
     score += float(np.clip(ret_15m_signed * 0.14, -8.0, 8.0))
     if rl_adopted:
@@ -780,14 +786,10 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
         if base_px <= 0:
             continue
 
-        # Fallback targets if asset lacks a Sniper80 row
-        if not stop_px:
-            stop_px = round(base_px * (1.0 - side * 0.015), 6)
-        if not target_px:
-            target_px = round(base_px * (1.0 + side * 0.025), 6)
-        if not entry_lo or not entry_hi:
-            entry_lo = round(base_px * 0.997, 6)
-            entry_hi = round(base_px * 1.003, 6)
+        # Validate and clamp intraday 60m barriers (prevent micro-price rounding inversions and 15-40% daily stops)
+        entry_lo, entry_hi, stop_px, target_px = _sanitize_intraday_barriers(
+            base_px, side, entry_lo, entry_hi, stop_px, target_px
+        )
 
         wait_bp = float(intra.get("wait_adv_bp") or 0.0)
         if dec_1h == "EXECUTE NOW":
@@ -977,6 +979,16 @@ def reconcile_live_signals(
                 # Barrier-first check inside [t0 .. t0+60m]: if TARGET or STOP is hit first, grade that real outcome!
                 tp_v = float(target_px) if target_px and float(target_px) > 0 else None
                 sl_v = float(stop_px) if stop_px and float(stop_px) > 0 else None
+                if int(side) > 0:
+                    if tp_v is not None and tp_v <= float(entry_px) * 1.0005:
+                        tp_v = None
+                    if sl_v is not None and sl_v >= float(entry_px) * 0.9995:
+                        sl_v = None
+                else:
+                    if tp_v is not None and tp_v >= float(entry_px) * 0.9995:
+                        tp_v = None
+                    if sl_v is not None and sl_v <= float(entry_px) * 1.0005:
+                        sl_v = None
                 if tp_v is not None or sl_v is not None:
                     path_bars = con.execute(
                         "SELECT high, low FROM bars_1m WHERE asset = ? AND ts > ? AND ts <= ? ORDER BY ts ASC",
@@ -1097,6 +1109,73 @@ def live_performance_summary(intraday_db: str | None = None) -> dict:
             return zero
 
 
+def _round_live_px(val: float) -> float:
+    """Scale-aware rounding that preserves precision on micro-priced assets (e.g. SHIB, PEPE)."""
+    v = float(val or 0.0)
+    if v <= 0.0:
+        return 0.0
+    av = abs(v)
+    if av < 1e-4:
+        return round(v, 10)
+    if av < 0.01:
+        return round(v, 8)
+    if av < 1.0:
+        return round(v, 6)
+    return round(v, 4)
+
+
+def _sanitize_intraday_barriers(
+    price: float,
+    side: int,
+    entry_lo,
+    entry_hi,
+    stop_px,
+    target_px,
+    swing: float | None = None,
+) -> tuple[float, float, float, float]:
+    """Validate direction and clamp intraday 60m entry/stop/target barriers around `price`."""
+    px = float(price or 0.0)
+    if px <= 0.0:
+        return 0.0, 0.0, 0.0, 0.0
+    s_dir = 1 if int(side) >= 0 else -1
+    def_stop_d = (1.50 * swing / px) if (swing and swing > 0) else 0.014
+    def_targ_d = (2.40 * swing / px) if (swing and swing > 0) else 0.022
+    def_stop_d = float(np.clip(def_stop_d, 0.0025, 0.035))
+    def_targ_d = float(np.clip(def_targ_d, 0.0030, 0.050))
+
+    sl = float(stop_px) if stop_px else 0.0
+    sl_ok = (
+        sl > 0.0
+        and ((s_dir > 0 and sl < px) or (s_dir < 0 and sl > px))
+        and 0.0025 <= abs(px - sl) / px <= 0.035
+    )
+    if not sl_ok:
+        sl = px * (1.0 - s_dir * def_stop_d)
+
+    tp = float(target_px) if target_px else 0.0
+    tp_ok = (
+        tp > 0.0
+        and ((s_dir > 0 and tp > px) or (s_dir < 0 and tp < px))
+        and 0.0030 <= abs(tp - px) / px <= 0.050
+    )
+    if not tp_ok:
+        tp = px * (1.0 + s_dir * def_targ_d)
+
+    elo = float(entry_lo) if entry_lo else 0.0
+    ehi = float(entry_hi) if entry_hi else 0.0
+    e_ok = (
+        elo > 0.0
+        and ehi >= elo
+        and abs(elo - px) / px <= 0.035
+        and abs(ehi - px) / px <= 0.035
+    )
+    if not e_ok:
+        elo = px * 0.997
+        ehi = px * 1.003
+
+    return _round_live_px(elo), _round_live_px(ehi), _round_live_px(sl), _round_live_px(tp)
+
+
 def _synthesize_intraday_levels(bars_1m: list[dict], price: float, side: int) -> dict:
     """Compute causal intraday ATR-based Entry Zone, Stop, and Target when daily levels are absent."""
     if price <= 0 or len(bars_1m) < 5:
@@ -1111,15 +1190,16 @@ def _synthesize_intraday_levels(bars_1m: list[dict], price: float, side: int) ->
     # Scale 1m ATR to ~15m intraday swing unit (sqrt(15) ~= 3.87), floor at 15 bp
     swing = max(atr_1m * 3.87, price * 0.0015)
     if side >= 0:
-        e_lo = round(price - 0.35 * swing, 6)
-        e_hi = round(price + 0.25 * swing, 6)
-        stop = round(price - 1.50 * swing, 6)
-        target = round(price + 2.40 * swing, 6)
+        e_lo = price - 0.35 * swing
+        e_hi = price + 0.25 * swing
+        stop = price - 1.50 * swing
+        target = price + 2.40 * swing
     else:
-        e_lo = round(price - 0.25 * swing, 6)
-        e_hi = round(price + 0.35 * swing, 6)
-        stop = round(price + 1.50 * swing, 6)
-        target = round(price - 2.40 * swing, 6)
+        e_lo = price - 0.25 * swing
+        e_hi = price + 0.35 * swing
+        stop = price + 1.50 * swing
+        target = price - 2.40 * swing
+    e_lo, e_hi, stop, target = _sanitize_intraday_barriers(price, side, e_lo, e_hi, stop, target, swing=swing)
     return {"entry_low": e_lo, "entry_high": e_hi, "stop": stop, "target": target}
 
 
@@ -1217,12 +1297,14 @@ def _synthesize_pinned_signal(
     e_hi = lv.get("entry_high")
     stop = lv.get("stop")
     target = lv.get("target")
-    if side != 0 and (not e_lo or not stop or not target) and px > 0:
-        synth = _synthesize_intraday_levels(b1m, px, side)
-        e_lo = e_lo or synth["entry_low"]
-        e_hi = e_hi or synth["entry_high"]
-        stop = stop or synth["stop"]
-        target = target or synth["target"]
+    if side != 0 and px > 0:
+        if not e_lo or not stop or not target:
+            synth = _synthesize_intraday_levels(b1m, px, side)
+            e_lo = e_lo or synth["entry_low"]
+            e_hi = e_hi or synth["entry_high"]
+            stop = stop or synth["stop"]
+            target = target or synth["target"]
+        e_lo, e_hi, stop, target = _sanitize_intraday_barriers(px, side, e_lo, e_hi, stop, target)
 
     return {
         "side": side,

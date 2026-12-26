@@ -257,12 +257,6 @@ def _eval_daily_holdout(sides_by_asset, val_set):
                 seg_r = (cur_s * float(rets_c[i])) if cur_s != 0 else 0.0
             elif cur_s != 0:
                 seg_r += cur_s * float(rets_c[i])
-        if cur_s != 0:
-            tr_tot += 1
-            net_tr = seg_r - (c + sl)
-            tr_bp_sum += net_tr * 10000.0
-            if net_tr > 0:
-                tr_wins += 1
 
     daily_book = np.array([np.mean(by_date[d]) for d in sorted(by_date)], dtype=float) if by_date else np.zeros(1)
     p_cat = np.concatenate(all_pos) if all_pos else np.zeros(1)

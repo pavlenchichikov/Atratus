@@ -592,3 +592,49 @@ class TestSessionQExtensions:
         assert actions[0] == "ENTER"
         assert (actions[1], reasons[1]) == ("EXIT", "take_profit")
         assert np.array_equal(sides, fast_sides)
+
+    def test_min_tp_ret_blocks_sub_friction_exit_and_locks_peak_profit(self):
+        cfg = {
+            **tp.SESSION_DEFAULT_PARAMS,
+            "entry_margin": 0.0,
+            "entry_margin_short": 0.52,
+            "min_z_edge": 0.5,
+            "take_profit_atr": 0.50,
+            "min_tp_ret": 0.0056,
+            "max_hold_days": 10,
+            "min_hold_days": 1,
+            "exit_hysteresis": 0.52,
+            "flip_margin": 0.52,
+            "exit_z_floor": -1.0,
+            "trail_atr": 3.8,
+        }
+        pol = tp.RulesPolicy(cfg)
+        # 1. Sub-friction move (+0.0035 >= 0.50 * 0.006 = 0.0030, but < 0.0056) must NOT exit take_profit.
+        kw_sub = {
+            "buy_thr": 0.5, "sell_thr": 0.5,
+            "atr": _arr(0.006, 0.006, 0.006, 0.006),
+            "taleb_hi": np.zeros(4, dtype=bool),
+            "risky": False,
+            "next_ret": _arr(0.0035, 0.0030, 0.0, 0.0),
+            "z_edge": _arr(0.8, 0.8, 0.8, 0.8),
+        }
+        s1, a1, r1 = pol.apply(_arr(0.80, 0.70, 0.70, 0.50), **kw_sub)
+        assert list(s1) == [1, 1, 0, 0]
+        assert (a1[1], r1[1]) == ("HOLD", "ok")
+        assert (a1[2], r1[2]) == ("EXIT", "take_profit")
+        assert np.array_equal(s1, pol.apply_sides(_arr(0.80, 0.70, 0.70, 0.50), **kw_sub))
+
+        # 2. Strong trend ride lets +0.020 run past tp_req, then pulling back to +0.012 (<= 0.70 * 0.020) locks profit.
+        kw_lock = {
+            "buy_thr": 0.5, "sell_thr": 0.5,
+            "atr": _arr(0.02, 0.02, 0.02, 0.02),
+            "taleb_hi": np.zeros(4, dtype=bool),
+            "risky": False,
+            "next_ret": _arr(0.020, -0.008, 0.0, 0.0),
+            "z_edge": _arr(1.6, 1.6, 1.6, 1.6),
+        }
+        s2, a2, r2 = pol.apply(_arr(0.85, 0.85, 0.85, 0.50), **kw_lock)
+        assert list(s2) == [1, 1, 0, 0]
+        assert (a2[1], r2[1]) == ("HOLD", "ok")
+        assert (a2[2], r2[2]) == ("EXIT", "take_profit")
+        assert np.array_equal(s2, pol.apply_sides(_arr(0.85, 0.85, 0.85, 0.50), **kw_lock))

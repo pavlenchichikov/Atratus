@@ -340,12 +340,17 @@ def _derive_bounded_params(
     if n == 0:
         return row
 
-    row["hit_rate_pct"] = round(float(np.mean(hits) * 100.0), 1)
-    row["mean_net_bp"] = round(float(np.mean(y_net_bp)), 2)
-    row["n_mistakes"] = int(np.sum(hits < 0.5))
-
     sc_arr = scores if scores is not None else np.full(n, 75.0, dtype=float)
     of_arr = ofi_signed if ofi_signed is not None else np.clip(X[:, 3], -1.0, 1.0)
+    cand_all = sc_arr >= 60.0
+    if int(np.sum(cand_all)) >= 4:
+        row["hit_rate_pct"] = round(float(np.mean(hits[cand_all]) * 100.0), 1)
+        row["mean_net_bp"] = round(float(np.mean(y_net_bp[cand_all])), 2)
+        row["n_mistakes"] = int(np.sum(hits[cand_all] < 0.5))
+    else:
+        row["hit_rate_pct"] = round(float(np.mean(hits) * 100.0), 1)
+        row["mean_net_bp"] = round(float(np.mean(y_net_bp)), 2)
+        row["n_mistakes"] = int(np.sum(hits < 0.5))
     min_s, min_o, cal_hit = _calibrate_target_thresholds(
         sc_arr, of_arr, hits, target_hit_pct=target_hit_pct, market=market
     )
@@ -379,7 +384,8 @@ def _derive_bounded_params(
     theta_tr = _fit_ridge_trust_region(X_tr, y_tr, cluster_weights=cw_tr)
     pred_va = np.clip(X_va @ theta_tr, -TRUST_MAX_DELTA_Q_BP, TRUST_MAX_DELTA_Q_BP)
 
-    base_mean = float(np.mean(y_va))
+    cand_va = sc_va >= 60.0
+    base_mean = float(np.mean(y_va[cand_va])) if int(np.sum(cand_va)) >= 2 else float(np.mean(y_va))
     keep_mask = (pred_va >= -1.5) & (sc_va >= min_s) & (of_va >= min_o)
     if int(np.sum(keep_mask)) < 2:
         keep_mask = pred_va >= -1.5
@@ -618,7 +624,7 @@ def _compute_mistake_guards(
 
 
 def _load_ml_bias_map(intraday_db: str) -> dict[tuple[str, str], int]:
-    """Load causal `(asset, YYYY-MM-DD) -> +1|-1` ML bias from sibling `market.db` when present."""
+    """Load causal `(asset, YYYY-MM-DD) -> +1|-1` primary bias from sibling `market.db` when present."""
     bias: dict[tuple[str, str], int] = {}
     mkt_db = os.path.join(os.path.dirname(os.path.abspath(intraday_db)), "market.db")
     if not os.path.exists(mkt_db):
@@ -629,22 +635,23 @@ def _load_ml_bias_map(intraday_db: str) -> dict[tuple[str, str], int]:
         uri = Path(mkt_db).resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as con:
             tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "session_timing_log" in tbls:
+                for dt, a, pos in con.execute(
+                    "SELECT date, asset, pos FROM session_timing_log "
+                    "WHERE pos != 0 AND (action LIKE 'ENTER%' OR action = 'HOLD')"
+                ):
+                    bias[(str(a).upper(), str(dt)[:10])] = 1 if int(pos) > 0 else -1
             if "session_split_all" in tbls:
-                for dt, a, sd, q in con.execute(
-                    "SELECT date, asset, side, q FROM session_split_all WHERE target IN ('day', 'overnight', 'intraday')"
+                cols = {r[1] for r in con.execute("PRAGMA table_info(session_split_all)").fetchall()}
+                strong_col = "strong" if "strong" in cols else "0"
+                for dt, a, sd, is_strong in con.execute(
+                    f"SELECT date, asset, side, {strong_col} FROM session_split_all "
+                    "WHERE target = 'day' AND side IN ('BUY', 'SELL') "
+                    f"ORDER BY {strong_col} DESC"
                 ):
                     key = (str(a).upper(), str(dt)[:10])
-                    sd_u = str(sd or "").upper()
-                    if sd_u == "BUY":
-                        bias[key] = 1
-                    elif sd_u == "SELL":
-                        bias[key] = -1
-                    elif key not in bias and q is not None:
-                        qf = float(q)
-                        if qf >= 0.68:
-                            bias[key] = 1
-                        elif qf <= 0.32:
-                            bias[key] = -1
+                    if key not in bias or int(is_strong or 0) == 1:
+                        bias[key] = 1 if str(sd).upper() == "BUY" else -1
             if "prediction_log" in tbls:
                 cols = {r[1] for r in con.execute("PRAGMA table_info(prediction_log)").fetchall()}
                 sc = "sig_shown" if "sig_shown" in cols else "signal"
@@ -684,6 +691,8 @@ def bootstrap_replay_from_bars(
 
     if not all_rows:
         return {"generated": 0, "assets": 0}
+
+    from core.live_trading import _round_live_px, is_liquid_session_utc
 
     ml_bias = _load_ml_bias_map(target)
     by_asset_rows: dict[str, list[tuple]] = {}
@@ -733,6 +742,13 @@ def bootstrap_replay_from_bars(
         mistake_quota = 0
         start_i = max(25, n_b - step_n * max_per_asset - 65)
         for i in range(start_i, n_b - 61, step_n):
+            if mkt != "CRYPTO":
+                try:
+                    dt_bar = datetime.fromisoformat(ts_arr[i])
+                    if not is_liquid_session_utc(mkt, now_utc=dt_bar):
+                        continue
+                except ValueError:
+                    continue
             px = cl[i]
             vw = vwap_arr[i]
             if px <= 0.0 or vw <= 0.0:
@@ -748,7 +764,7 @@ def bootstrap_replay_from_bars(
             if d_bias != 0:
                 q_cand = float(d_bias)
                 v_disc_cand = q_cand * (vw - px) / vw * 10000.0
-                if v_disc_cand >= -6.0 and q_cand * ofi_5 >= 0.03:
+                if v_disc_cand >= -3.0 and q_cand * ofi_5 >= 0.05:
                     side = d_bias
             if side == 0:
                 # Favorable VWAP discount + supportive flow turn
@@ -817,8 +833,8 @@ def bootstrap_replay_from_bars(
                 mkt,
                 side,
                 round(escore, 1),
-                round(px, 6),
-                round(vw, 6),
+                _round_live_px(px),
+                _round_live_px(vw),
                 round(ofi_5, 4),
                 round(wait_bp, 1),
                 r15_out,

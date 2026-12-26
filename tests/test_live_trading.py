@@ -660,3 +660,47 @@ def test_finam_alor_bcs_parsers_and_provider_order(monkeypatch):
     monkeypatch.setenv("MOEX_LIVE_PROVIDER", "moex_iss")
     assert li._moex_provider_order() == []
     assert li._moex_apim_url(li.MOEX_SNAPSHOT_URL).startswith("https://apim.moex.com/iss/")
+
+
+def test_micro_price_barrier_sanitization_and_reconcile(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    px = 3.16e-6
+    elo, ehi, sl, tp_px = lt._sanitize_intraday_barriers(px, side=1, entry_lo=None, entry_hi=None, stop_px=1.98e-6, target_px=3.0e-6)
+    assert elo <= ehi
+    assert sl < px < tp_px
+    assert 0.0025 <= (px - sl) / px <= 0.035
+    assert 0.0030 <= (tp_px - px) / px <= 0.050
+
+    # Verify reconcile_live_signals ignores an inverted target_price <= entry_price on LONG
+    db = str(tmp_path / "micro_reconcile.db")
+    li.ensure_live_schema(db)
+    t0 = datetime.now(UTC) - timedelta(minutes=75)
+    t0_s = t0.strftime("%Y-%m-%dT%H:%M:%SZ")
+    t15_s = (t0 + timedelta(minutes=16)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t60_s = (t0 + timedelta(minutes=61)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    li.store_live_batch(
+        bars_1m_by_asset={
+            "SHIB": [
+                {"ts": t15_s, "open": 3.17e-6, "high": 3.18e-6, "low": 3.15e-6, "close": 3.17e-6, "volume": 1e6, "buy_volume": 6e5, "trades": 5},
+                {"ts": t60_s, "open": 3.17e-6, "high": 3.18e-6, "low": 3.15e-6, "close": 3.14e-6, "volume": 1e6, "buy_volume": 4e5, "trades": 5},
+            ]
+        },
+        db_path=db,
+    )
+    with li.connect_intraday(db, ro=False) as con:
+        con.execute(
+            "INSERT INTO live_signals_log "
+            "(bucket_ts, recorded_at, asset, market, side, verdict, exec_score, "
+            "entry_price, vwap, ofi, wait_adv_bp, stop_price, target_price, engine_ver) "
+            "VALUES (?, ?, 'SHIB', 'CRYPTO', 1, 'EXECUTE NOW', 80.0, 3.16e-6, 3.15e-6, 0.3, 0.0, 2.95e-6, 3.00e-6, 5)",
+            (t0_s, t0_s),
+        )
+        con.commit()
+
+    assert lt.reconcile_live_signals(intraday_db=db) == 1
+    with li.connect_intraday(db, ro=True) as con:
+        r60, h60 = con.execute("SELECT ret_60m_bp, hit_60m FROM live_signals_log WHERE asset='SHIB'").fetchone()
+    # Must fall back to +60m close (3.14e-6 vs 3.16e-6 -> negative return, hit=0), NOT inverted target hit=1
+    assert r60 < 0.0
+    assert h60 == 0

@@ -855,21 +855,6 @@ def _eval_sides_over_series(sides_by_asset, series_by_asset):
                 seg_r = (cur_s * float(rt_c[i])) if cur_s != 0 else 0.0
             elif cur_s != 0:
                 seg_r += cur_s * float(rt_c[i])
-        if cur_s != 0:
-            tr_tot += 1
-            a_ttot += 1
-            net_tr = seg_r - (c + sl)
-            tr_bp_sum += net_tr * 10000.0
-            win = net_tr > 0
-            if win:
-                tr_wins += 1
-                a_twins += 1
-            if cur_s > 0:
-                long_tot += 1
-                long_wins += int(win)
-            else:
-                short_tot += 1
-                short_wins += int(win)
 
         if a_ttot or a_tot:
             per_asset[asset] = {

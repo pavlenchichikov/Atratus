@@ -784,14 +784,17 @@ def apply_dpg_swing(
     ma200 = np.asarray(series["above_ma200"], dtype=float) if series.get("above_ma200") is not None else None
     z_edge = np.asarray(series["z_edge"], dtype=float) if series.get("z_edge") is not None else None
     ma50 = np.asarray(series["above_ma50"], dtype=float) if series.get("above_ma50") is not None else None
+    mkt_ma50 = np.asarray(series["mkt_above_ma50"], dtype=float) if series.get("mkt_above_ma50") is not None else None
 
     mkt = series.get("market")
+    min_tp_ret = 0.0012 if series.get("is_forex") else 0.0056
     base_pol = iql.resolve_anchor_rules(anchor_pol, mkt) if anchor_pol is not None else None
     if base_pol is not None:
         ov_p = dict(base_pol.params)
         ov_p["max_hold_days"] = max(int(ov_p.get("max_hold_days", 14)), int(max_hold))
         if tp_atr_mult and tp_atr_mult > 0.0:
             ov_p["take_profit_atr"] = float(tp_atr_mult)
+        ov_p["min_tp_ret"] = max(float(ov_p.get("min_tp_ret") or 0.0), min_tp_ret)
         rules_pol = tp.RulesPolicy(ov_p)
         rules_pol.signal = getattr(base_pol, "signal", "model")
         rules_pol.input = getattr(base_pol, "input", "prob")
@@ -823,6 +826,7 @@ def apply_dpg_swing(
         rsi_i = float(rsi2[i]) if rsi2 is not None and not np.isnan(rsi2[i]) else None
         ma200_i = bool(ma200[i] > 0.5) if ma200 is not None and not np.isnan(ma200[i]) else True
         ab50_i = bool(ma50[i] > 0.5) if ma50 is not None and not np.isnan(ma50[i]) else True
+        mab50_i = bool(mkt_ma50[i] > 0.5) if mkt_ma50 is not None and not np.isnan(mkt_ma50[i]) else True
         ze_i = float(z_edge[i]) if z_edge is not None and not np.isnan(z_edge[i]) else None
 
         anc_act = anc_acts[i] if anc_acts is not None else "STAY_OUT"
@@ -846,7 +850,11 @@ def apply_dpg_swing(
                     if d * ze_i >= 1.25:
                         if d == 1 and mkt != "CRYPTO":
                             non_chase = (ibs_i is None or ibs_i <= 0.72) and (rsi_i is None or rsi_i <= 72.0)
-                            struct_ok = ma200_i or ab50_i or (rsi_i is not None and rsi_i <= 25.0)
+                            struct_ok = (
+                                (mab50_i and (ma200_i or ab50_i))
+                                or (ma200_i and ab50_i and ze_i >= 1.35)
+                                or (rsi_i is not None and rsi_i <= 18.0)
+                            )
                             if non_chase and struct_ok:
                                 cur_pos = 1
                                 days_held = 0
@@ -854,7 +862,7 @@ def apply_dpg_swing(
                                 seg_peak = 0.0
                         elif d == -1:
                             non_chase = (ibs_i is None or ibs_i >= 0.28) and (rsi_i is None or rsi_i >= 28.0)
-                            struct_ok = (not ab50_i) or (not ma200_i) or (rsi_i is not None and rsi_i >= 75.0)
+                            struct_ok = (not mab50_i) or (not ab50_i) or (not ma200_i) or (rsi_i is not None and rsi_i >= 75.0)
                             if non_chase and struct_ok:
                                 cur_pos = -1
                                 days_held = 0
@@ -862,7 +870,11 @@ def apply_dpg_swing(
                                 seg_peak = 0.0
         else:
             days_held += 1
-            tp_hit = atr_i > 0.0 and tp_mult_eff > 0.0 and seg_ret >= tp_mult_eff * atr_i
+            tp_req = max(tp_mult_eff * atr_i, min_tp_ret) if (atr_i > 0.0 and tp_mult_eff > 0.0) else 0.0
+            tp_hit = tp_req > 0.0 and (
+                seg_ret >= tp_req
+                or (seg_peak >= tp_req and seg_ret >= min_tp_ret and seg_ret <= 0.70 * seg_peak)
+            )
             trail_hit = atr_i > 0.0 and (seg_peak - seg_ret) > trail_eff * atr_i
             anc_exit = anc_acts is not None and anc_act == "EXIT" and anc_reason in ("take_profit", "trail_stop", "max_hold", "flip", "hysteresis")
             if tp_hit or trail_hit or days_held >= max_hold or anc_exit:
