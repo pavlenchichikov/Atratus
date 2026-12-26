@@ -455,6 +455,12 @@ class AtratusMacHub(tk.Tk):
         self.anim_after_id: str | None = None
         self.log_queue: queue.Queue[str] = queue.Queue()
         self.web_check_busy = False
+        self.update_available = False
+        self.update_check_busy = False
+        self.latest_release_tag = ""
+        self.latest_release_notes = ""
+        self.current_local_version = ""
+        self._active_action_code = ""
         self._cat_buttons: dict[str, tk.Canvas] = {}
         self._bar_segments: list[int] = []
 
@@ -467,6 +473,7 @@ class AtratusMacHub(tk.Tk):
         self._render_cards()
         self._drain_logs()
         self._poll_webui()
+        self.after(600, lambda: self._check_updates_async(False))
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _load_lang(self) -> str:
@@ -526,6 +533,22 @@ class AtratusMacHub(tk.Tk):
         self.web_pill = tk.Canvas(right_box, width=136, height=30, bg=BG_SIDEBAR, highlightthickness=0, bd=0)
         self.web_pill.pack(side=tk.LEFT, padx=(0, 8))
         self._draw_web_pill()
+
+        self.btn_update = RoundedButton(
+            right_box,
+            self._update_btn_label(),
+            108,
+            30,
+            BG_SIDEBAR,
+            BG_CARD,
+            BG_CARD_HOVER,
+            BORDER_COL,
+            TEXT_SECONDARY,
+            lambda: self._check_updates_async(True),
+            radius=8,
+            font=("Helvetica", 10, "bold"),
+        )
+        self.btn_update.pack(side=tk.LEFT, padx=(0, 8))
 
         self.btn_console = RoundedButton(
             right_box,
@@ -1460,6 +1483,7 @@ class AtratusMacHub(tk.Tk):
             )
         )
         self.btn_lang.configure_style(text="RU / EN" if self.lang == "ru" else "EN / RU")
+        self._style_update_btn()
         self.btn_console.configure_style(
             text=self._t("Console ▾" if self.console_open else "Console ▸", "Лог ▾" if self.console_open else "Лог ▸")
         )
@@ -1697,6 +1721,136 @@ class AtratusMacHub(tk.Tk):
         self.lbl_hero_status.configure(text=done_txt, fg=col)
         self.lbl_proc.configure(text=self._t("Ready", "Готово"), fg=TEXT_SECONDARY)
         self.log_queue.put(f"--- {done_txt} ---\n")
+        done_code = self._active_action_code
+        self._active_action_code = ""
+        if done_code == "SELF_UPDATE" and rc == 0:
+            self._handle_self_update_completed()
+
+    def _update_btn_label(self) -> str:
+        if self.update_available and self.latest_release_tag:
+            return self._t(f"Update {self.latest_release_tag}", f"Обн. {self.latest_release_tag}")
+        return self._t("Updates", "Обновление")
+
+    def _style_update_btn(self) -> None:
+        if self.update_available:
+            self.btn_update.configure_style(
+                text=self._update_btn_label(),
+                bg="#103E2E",
+                bg_hover="#14523C",
+                border=ACCENT_EMERALD,
+                fg=ACCENT_EMERALD,
+            )
+        else:
+            self.btn_update.configure_style(
+                text=self._update_btn_label(),
+                bg=BG_CARD,
+                bg_hover=BG_CARD_HOVER,
+                border=BORDER_COL,
+                fg=TEXT_SECONDARY,
+            )
+
+    def _check_updates_async(self, interactive: bool) -> None:
+        if self.update_check_busy:
+            return
+        self.update_check_busy = True
+        if interactive:
+            self.btn_update.configure_style(text=self._t("Checking...", "Проверка..."))
+
+        def _worker() -> None:
+            info: dict = {}
+            err = ""
+            try:
+                py = self._python_exe()
+                res = subprocess.run(
+                    [py, "-m", "core.updater", "--check"],
+                    cwd=str(self.app_dir),
+                    capture_output=True,
+                    text=True,
+                    timeout=12,
+                    check=False,
+                )
+                out = (res.stdout or "").strip()
+                if out:
+                    info = json.loads(out)
+                    err = str(info.get("error") or "")
+                elif res.stderr:
+                    err = res.stderr.strip()
+            except Exception as exc:
+                err = str(exc)
+
+            def _apply() -> None:
+                self.update_check_busy = False
+                if info:
+                    self.current_local_version = str(info.get("current_version") or self.current_local_version)
+                    self.latest_release_tag = str(info.get("tag") or self.latest_release_tag)
+                    self.latest_release_notes = str(info.get("notes") or "")
+                    self.update_available = bool(info.get("update_available"))
+                self._style_update_btn()
+                if not interactive:
+                    return
+                if err:
+                    messagebox.showwarning(
+                        self._t("Atratus Updates", "Обновление Atratus"),
+                        self._t(f"Failed to check for updates:\n{err}", f"Не удалось проверить обновления:\n{err}"),
+                    )
+                    return
+                preview = self.latest_release_notes[:450] + ("..." if len(self.latest_release_notes) > 450 else "")
+                cur_v = self.current_local_version or "1.8.0"
+                tag = self.latest_release_tag or f"v{cur_v}"
+                if self.update_available:
+                    msg = self._t(
+                        f"A new Atratus release is available: {tag} (installed: v{cur_v}).\n\n{preview}\n\n"
+                        "Download and install now? (Your .env, databases, and models will be preserved.)",
+                        f"Доступна новая версия Atratus: {tag} (установлена v{cur_v}).\n\n{preview}\n\n"
+                        "Скачать и установить обновление сейчас? (Ваши .env, базы данных и модели сохранятся.)",
+                    )
+                else:
+                    msg = self._t(
+                        f"You are on the latest release v{cur_v} (latest tag: {tag}).\n\nSync latest files from main anyway?",
+                        f"Установлена актуальная версия v{cur_v} (последний релиз: {tag}).\n\nВсё равно синхронизировать файлы с main?",
+                    )
+                if messagebox.askyesno(self._t("Atratus Updates", "Обновление Atratus"), msg):
+                    self._start_self_update()
+
+            self.after(0, _apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _start_self_update(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            messagebox.showinfo(
+                self._t("Atratus Updates", "Обновление Atratus"),
+                self._t("Please stop the currently running task first.", "Сначала остановите текущую задачу."),
+            )
+            return
+        self._active_action_code = "SELF_UPDATE"
+        if not self.console_open:
+            self._toggle_console()
+        upd = ActionItem(
+            "advanced",
+            "SELF_UPDATE",
+            "Atratus Self-Update",
+            "Обновление Atratus",
+            "Download and apply the latest Atratus release.",
+            "Загрузка и установка обновления Atratus.",
+            ("-m", "core.updater", "--apply"),
+            "UPD",
+        )
+        self._launch_action(upd)
+
+    def _handle_self_update_completed(self) -> None:
+        self.update_available = False
+        self._style_update_btn()
+        ok = messagebox.askyesno(
+            self._t("Update Complete", "Обновление завершено"),
+            self._t(
+                "Atratus has been updated! Restart the macOS launcher now to load the new version?",
+                "Atratus успешно обновлён! Перезапустить macOS-лаунчер сейчас для загрузки новой версии?",
+            ),
+        )
+        if ok:
+            self.destroy()
+            os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())])
 
     def _stop_proc(self) -> None:
         if self.proc and self.proc.poll() is None:

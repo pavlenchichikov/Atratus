@@ -75,6 +75,7 @@ namespace Atratus.Launcher
         private Button btnHeroWebUi;
         private Button btnHeroDaily;
         private Button btnHeroStop;
+        private Button btnUpdate;
         private Button btnLang;
         private Button btnToggleConsole;
         private Button btnStop;
@@ -94,6 +95,11 @@ namespace Atratus.Launcher
         private bool isProcRunning = false;
         private bool isWebUp = false;
         private bool consoleOpen = false;
+        private bool updateAvailable = false;
+        private bool updateCheckInFlight = false;
+        private string latestReleaseTag = "";
+        private string latestReleaseNotes = "";
+        private string currentLocalVersion = "";
         private double progressPercent = -1.0;
         private string activeTaskName = "";
         private long lastMetaTickMs = 0;
@@ -120,6 +126,7 @@ namespace Atratus.Launcher
 
             InitializeComponents();
             SetupTimers();
+            CheckForUpdatesAsync(false);
         }
 
         private static GraphicsPath CreateRoundedRect(Rectangle r, int radius)
@@ -290,7 +297,7 @@ namespace Atratus.Launcher
             topRightPanel = new Panel
             {
                 Dock = DockStyle.Right,
-                Width = 370,
+                Width = 488,
                 BackColor = BgSidebar
             };
 
@@ -299,7 +306,7 @@ namespace Atratus.Launcher
                 Text = Loc.WebUiChecking,
                 Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
                 ForeColor = AccentAmber,
-                Size = new Size(140, 30),
+                Size = new Size(136, 30),
                 Location = new Point(10, 16),
                 TextAlign = ContentAlignment.MiddleCenter,
                 BackColor = BgSidebar
@@ -322,6 +329,16 @@ namespace Atratus.Launcher
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             };
 
+            btnUpdate = CreatePillButton(
+                GetUpdateButtonLabel(), 116, 30, BgSidebar,
+                () => updateAvailable ? Color.FromArgb(16, 62, 46) : BgCard,
+                () => updateAvailable ? Color.FromArgb(20, 82, 60) : BgCardHover,
+                () => updateAvailable ? AccentEmerald : BorderCol,
+                () => updateAvailable ? AccentEmerald : TextSecondary,
+                8, new Font("Segoe UI", 8.25f, FontStyle.Bold));
+            btnUpdate.Location = new Point(154, 16);
+            btnUpdate.Click += delegate { CheckForUpdatesAsync(true); };
+
             btnToggleConsole = CreatePillButton(
                 Loc.ConsoleToggleBtn(consoleOpen), 104, 30, BgSidebar,
                 () => consoleOpen ? Color.FromArgb(30, 41, 59) : BgCard,
@@ -329,14 +346,14 @@ namespace Atratus.Launcher
                 () => consoleOpen ? AccentIndigo : BorderCol,
                 () => consoleOpen ? TextPrimary : TextSecondary,
                 8, new Font("Segoe UI", 8.5f, FontStyle.Bold));
-            btnToggleConsole.Location = new Point(160, 16);
+            btnToggleConsole.Location = new Point(278, 16);
             btnToggleConsole.Click += delegate { ToggleConsoleDrawer(); };
 
             btnLang = CreatePillButton(
                 Loc.LangToggleBtn, 82, 30, BgSidebar,
                 () => BgCard, () => BgCardHover, () => BorderCol, () => TextSecondary,
                 8, new Font("Segoe UI", 8.25f, FontStyle.Bold));
-            btnLang.Location = new Point(272, 16);
+            btnLang.Location = new Point(390, 16);
             btnLang.Click += delegate
             {
                 Loc.ToggleLanguage();
@@ -344,6 +361,7 @@ namespace Atratus.Launcher
             };
 
             topRightPanel.Controls.Add(lblWebPill);
+            topRightPanel.Controls.Add(btnUpdate);
             topRightPanel.Controls.Add(btnToggleConsole);
             topRightPanel.Controls.Add(btnLang);
 
@@ -880,6 +898,11 @@ namespace Atratus.Launcher
             lblSubtitle.Text = Loc.AppSubtitle;
             lblCatHeader.Text = Loc.SectionHeader;
             btnLang.Text = Loc.LangToggleBtn;
+            if (btnUpdate != null)
+            {
+                btnUpdate.Text = GetUpdateButtonLabel();
+                btnUpdate.Invalidate();
+            }
             btnToggleConsole.Text = Loc.ConsoleToggleBtn(consoleOpen);
             btnHeroDaily.Text = Loc.DailyUpdateBtn;
             btnHeroStop.Text = Loc.BtnStop;
@@ -1241,6 +1264,10 @@ namespace Atratus.Launcher
                                 : (Loc.CurrentLanguage == AppLanguage.RU ? "Ошибка (код " + code + ")" : "Exited with code " + code),
                                 code == 0 ? AccentEmerald : AccentAmber,
                                 finalPct);
+                            if (item.Id == "SELF_UPDATE" && code == 0)
+                            {
+                                HandleSelfUpdateCompleted();
+                            }
                         }));
                     }
                 };
@@ -1609,6 +1636,262 @@ namespace Atratus.Launcher
                     Interlocked.Exchange(ref webCheckInFlight, 0);
                 }
             });
+        }
+
+        private string GetUpdateButtonLabel()
+        {
+            bool ru = (Loc.CurrentLanguage == AppLanguage.RU);
+            if (updateAvailable && !string.IsNullOrEmpty(latestReleaseTag))
+            {
+                return ru ? ("Обн. " + latestReleaseTag) : ("Update " + latestReleaseTag);
+            }
+            return ru ? "Обновление" : "Updates";
+        }
+
+        private void CheckForUpdatesAsync(bool interactive)
+        {
+            if (updateCheckInFlight) return;
+            updateCheckInFlight = true;
+
+            if (interactive && btnUpdate != null)
+            {
+                btnUpdate.Text = Loc.CurrentLanguage == AppLanguage.RU ? "Проверка..." : "Checking...";
+                btnUpdate.Invalidate();
+            }
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string currentVer = "";
+                string latestVer = "";
+                string tag = "";
+                string notes = "";
+                string err = "";
+                bool avail = false;
+                try
+                {
+                    string py = CommandRegistry.ResolvePython("base");
+                    ProcessStartInfo psi = new ProcessStartInfo
+                    {
+                        FileName = py,
+                        Arguments = "-m core.updater --check",
+                        WorkingDirectory = this.rootDir,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        StandardOutputEncoding = Encoding.UTF8,
+                        StandardErrorEncoding = Encoding.UTF8
+                    };
+                    using (Process p = Process.Start(psi))
+                    {
+                        string stdout = p.StandardOutput.ReadToEnd().Trim();
+                        string stderr = p.StandardError.ReadToEnd().Trim();
+                        p.WaitForExit(12000);
+                        if (!string.IsNullOrEmpty(stdout))
+                        {
+                            var ser = new System.Web.Script.Serialization.JavaScriptSerializer();
+                            var obj = ser.DeserializeObject(stdout) as Dictionary<string, object>;
+                            if (obj != null)
+                            {
+                                if (obj.ContainsKey("current_version") && obj["current_version"] != null)
+                                    currentVer = obj["current_version"].ToString();
+                                if (obj.ContainsKey("latest_version") && obj["latest_version"] != null)
+                                    latestVer = obj["latest_version"].ToString();
+                                if (obj.ContainsKey("tag") && obj["tag"] != null)
+                                    tag = obj["tag"].ToString();
+                                if (obj.ContainsKey("notes") && obj["notes"] != null)
+                                    notes = obj["notes"].ToString();
+                                if (obj.ContainsKey("error") && obj["error"] != null)
+                                    err = obj["error"].ToString();
+                                if (obj.ContainsKey("update_available") && obj["update_available"] is bool)
+                                    avail = (bool)obj["update_available"];
+                            }
+                        }
+                        else if (!string.IsNullOrEmpty(stderr))
+                        {
+                            err = stderr;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    err = ex.Message;
+                }
+
+                if (!this.IsDisposed && this.IsHandleCreated)
+                {
+                    this.BeginInvoke(new Action(delegate
+                    {
+                        updateCheckInFlight = false;
+                        if (!string.IsNullOrEmpty(currentVer)) currentLocalVersion = currentVer;
+                        if (!string.IsNullOrEmpty(tag)) latestReleaseTag = tag;
+                        latestReleaseNotes = notes ?? "";
+                        updateAvailable = avail;
+
+                        if (btnUpdate != null)
+                        {
+                            btnUpdate.Text = GetUpdateButtonLabel();
+                            btnUpdate.Invalidate();
+                        }
+
+                        if (!interactive) return;
+
+                        bool ru = (Loc.CurrentLanguage == AppLanguage.RU);
+                        if (!string.IsNullOrEmpty(err))
+                        {
+                            MessageBox.Show(
+                                this,
+                                (ru ? "Не удалось проверить обновления:\n" : "Failed to check for updates:\n") + err,
+                                ru ? "Обновление Atratus" : "Atratus Updates",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
+                            return;
+                        }
+
+                        string preview = latestReleaseNotes;
+                        if (preview.Length > 450) preview = preview.Substring(0, 450) + "...";
+
+                        string prompt;
+                        if (avail)
+                        {
+                            prompt = ru
+                                ? string.Format("Доступна новая версия Atratus: {0} (установлена v{1}).\n\n{2}\n\nСкачать и установить обновление сейчас? (Ваши .env, базы данных и модели сохранятся.)",
+                                    tag, currentVer, preview)
+                                : string.Format("A new Atratus release is available: {0} (installed: v{1}).\n\n{2}\n\nDownload and install now? (Your .env, databases, and models will be preserved.)",
+                                    tag, currentVer, preview);
+                        }
+                        else
+                        {
+                            prompt = ru
+                                ? string.Format("Установлена актуальная версия v{0} (последний релиз: {1}).\n\nВсё равно синхронизировать файлы с main и пересобрать лаунчер?",
+                                    currentVer, tag)
+                                : string.Format("You are on the latest release v{0} (latest tag: {1}).\n\nSync latest files from main and rebuild launcher anyway?",
+                                    currentVer, tag);
+                        }
+
+                        DialogResult dr = MessageBox.Show(
+                            this,
+                            prompt,
+                            ru ? "Обновление Atratus" : "Atratus Updates",
+                            MessageBoxButtons.YesNo,
+                            avail ? MessageBoxIcon.Information : MessageBoxIcon.Question);
+
+                        if (dr == DialogResult.Yes)
+                        {
+                            StartSelfUpdate();
+                        }
+                    }));
+                }
+                else
+                {
+                    updateCheckInFlight = false;
+                }
+            });
+        }
+
+        private void StartSelfUpdate()
+        {
+            if (isProcRunning)
+            {
+                bool ru = (Loc.CurrentLanguage == AppLanguage.RU);
+                MessageBox.Show(
+                    this,
+                    ru ? "Сначала остановите текущую задачу." : "Please stop the currently running task first.",
+                    ru ? "Обновление Atratus" : "Atratus Updates",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+
+            CommandItem updCmd = new CommandItem(
+                "advanced",
+                "Advanced",
+                "Расширенные",
+                "SELF_UPDATE",
+                "Atratus Self-Update",
+                "Обновление Atratus",
+                "Download and apply the latest Atratus release and stage updated launcher binary.",
+                "Загрузка и установка обновления Atratus с обновлением лаунчера.",
+                "-m core.updater --apply --rebuild-exe",
+                "UPD",
+                false,
+                "base");
+
+            ToggleConsoleDrawer(true);
+            LaunchCommand(updCmd);
+        }
+
+        private void HandleSelfUpdateCompleted()
+        {
+            bool ru = (Loc.CurrentLanguage == AppLanguage.RU);
+            updateAvailable = false;
+            if (btnUpdate != null)
+            {
+                btnUpdate.Text = GetUpdateButtonLabel();
+                btnUpdate.Invalidate();
+            }
+
+            string stagedHub = Path.Combine(this.rootDir, "AtratusHub.exe.new");
+            string curHub = Path.Combine(this.rootDir, "AtratusHub.exe");
+            string stagedCli = Path.Combine(this.rootDir, "AtratusCli.exe.new");
+            string curCli = Path.Combine(this.rootDir, "AtratusCli.exe");
+
+            if (File.Exists(stagedHub))
+            {
+                DialogResult dr = MessageBox.Show(
+                    this,
+                    ru
+                        ? "Обновление установлено! Перезапустить AtratusHub.exe сейчас, чтобы применить новый лаунчер?"
+                        : "Update installed! Restart AtratusHub.exe now to switch to the updated launcher?",
+                    ru ? "Обновление завершено" : "Update Complete",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Information);
+
+                if (dr == DialogResult.Yes)
+                {
+                    try
+                    {
+                        string scriptPath = Path.Combine(Path.GetTempPath(), "atratus_swap_hub.bat");
+                        string bat = "@echo off\r\n"
+                            + "timeout /t 2 /nobreak >nul\r\n"
+                            + "move /Y \"" + stagedHub + "\" \"" + curHub + "\" >nul\r\n"
+                            + "if exist \"" + stagedCli + "\" move /Y \"" + stagedCli + "\" \"" + curCli + "\" >nul\r\n"
+                            + "start \"\" \"" + curHub + "\"\r\n"
+                            + "del \"%~f0\" >nul 2>&1\r\n";
+                        File.WriteAllText(scriptPath, bat, Encoding.Default);
+
+                        ProcessStartInfo psi = new ProcessStartInfo
+                        {
+                            FileName = "cmd.exe",
+                            Arguments = "/c \"" + scriptPath + "\"",
+                            WorkingDirectory = this.rootDir,
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                            WindowStyle = ProcessWindowStyle.Hidden
+                        };
+                        Process.Start(psi);
+                        Application.Exit();
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(
+                            this,
+                            (ru ? "Не удалось перезапустить лаунчер автоматически:\n" : "Could not auto-restart launcher:\n") + ex.Message,
+                            "Atratus",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                    }
+                }
+            }
+            else
+            {
+                MessageBox.Show(
+                    this,
+                    ru ? "Обновление Atratus успешно завершено." : "Atratus update completed successfully.",
+                    ru ? "Обновление завершено" : "Update Complete",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
