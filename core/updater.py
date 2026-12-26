@@ -398,6 +398,7 @@ def rebuild_windows_launchers_staged(root: Path) -> tuple[bool, str]:
         str(src / "CommandDefinition.cs"),
         str(src / "CommandOptions.cs"),
         str(src / "OptionsDialog.cs"),
+        str(src / "ResultDialog.cs"),
         str(src / "AdvancedSettingsPanel.cs"),
         str(src / "HubForm.cs"),
         str(src / "HubProgram.cs"),

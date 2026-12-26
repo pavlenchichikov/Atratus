@@ -362,35 +362,11 @@ namespace Atratus.Launcher
                     "Обучение правил фильтрации входов: определяют, когда именно входить по сигналу вместо каждого бара",
                     "train_timing.py", "FIT", false, "base"),
 
-                new CommandItem("policies", "Trading Policies", "Политики торговли", "TB",
-                    "Timing Q-Model (Stage B)", "Политика тайминга: Q-модель (Stage B)",
-                    "Train Fitted-Q RL challenger against adopted timing rules with correlation check",
-                    "Обучение RL-челленджера (Fitted Q) против принятых правил тайминга с проверкой корреляции",
-                    "train_timing.py --stage b", "GPU", false, "torch_gpu"),
-
-                new CommandItem("policies", "Trading Policies", "Политики торговли", "TO",
-                    "Timing Online Tick", "Онлайн-обновление тайминга (Online Tick)",
-                    "Online refit of timing Q on newest bars with trust-region anchor to rules",
-                    "Дообучение Q-модели на самых свежих барах с контролем доверительного коридора вокруг правил",
-                    "train_timing_online.py", "GPU", false, "torch_gpu"),
-
                 new CommandItem("policies", "Trading Policies", "Политики торговли", "TL",
                     "Trade Levels in ATR", "Торговые уровни в ATR (Trade Levels)",
                     "Fit optimal entry zones and dynamic stop-loss multipliers in ATR units",
                     "Подбор оптимальных зон входа и динамических стоп-лоссов в долях ATR по всей истории",
                     "train_levels.py", "FIT", false, "base"),
-
-                new CommandItem("policies", "Trading Policies", "Политики торговли", "SZ",
-                    "Position Sizing Policy", "Политика сайзинга (Position Sizing)",
-                    "Fit position sizing rules with exposure matching across asset universe",
-                    "Обучение оптимального размера позиции с выравниванием совокупной экспозиции",
-                    "train_sizing.py", "FIT", false, "base"),
-
-                new CommandItem("policies", "Trading Policies", "Политики торговли", "DR",
-                    "Direction Rule Policy", "Правило направления (Direction Rule)",
-                    "Evaluate whether to follow ensemble direction based on live outcome track record",
-                    "Оценка доверия к направлению сигнала на базе реальных живых исходов торговли",
-                    "train_direction.py", "FIT", false, "base"),
 
                 new CommandItem("policies", "Trading Policies", "Политики торговли", "RC",
                     "Recalibrate Probabilities", "Рекалибровка вероятностей (Recalibrate)",

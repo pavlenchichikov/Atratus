@@ -16,7 +16,7 @@ import tkinter as tk
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 
 BG_CANVAS = "#0D1117"
 BG_SIDEBAR = "#10151D"
@@ -461,6 +461,11 @@ class AtratusMacHub(tk.Tk):
         self.latest_release_notes = ""
         self.current_local_version = ""
         self._active_action_code = ""
+        self._current_run_lines: list[str] = []
+        self._last_run_output = ""
+        self._last_run_title = ""
+        self._last_run_web_route = ""
+        self._last_run_rc = 0
         self._cat_buttons: dict[str, tk.Canvas] = {}
         self._bar_segments: list[int] = []
 
@@ -799,6 +804,34 @@ class AtratusMacHub(tk.Tk):
             ACCENT_RED,
             "#FFFFFF",
             self._stop_proc,
+            radius=6,
+            font=("Helvetica", 9, "bold"),
+        )
+        self.btn_hero_result = RoundedButton(
+            hero_bot,
+            self._t("View Result", "Результат"),
+            102,
+            24,
+            BG_CARD,
+            "#1E293B",
+            BG_CARD_HOVER,
+            ACCENT_EMERALD,
+            ACCENT_EMERALD,
+            self._show_last_result_dialog,
+            radius=6,
+            font=("Helvetica", 9, "bold"),
+        )
+        self.btn_hero_web_route = RoundedButton(
+            hero_bot,
+            self._t("Open WebUI", "В WebUI"),
+            96,
+            24,
+            BG_CARD,
+            "#262A52",
+            ACCENT_INDIGO,
+            ACCENT_INDIGO,
+            "#FFFFFF",
+            lambda: self._open_web_route(self._last_run_web_route),
             radius=6,
             font=("Helvetica", 9, "bold"),
         )
@@ -1493,6 +1526,8 @@ class AtratusMacHub(tk.Tk):
         )
         self.btn_stop.configure_style(text=self._t("Stop", "Стоп"))
         self.btn_hero_stop.configure_style(text=self._t("Stop", "Стоп"))
+        self.btn_hero_result.configure_style(text=self._t("View Result", "Результат"))
+        self.btn_hero_web_route.configure_style(text=self._t("Open WebUI", "В WebUI"))
         self.btn_copy.configure_style(text=self._t("Copy", "Копир."))
         self.btn_clear.configure_style(text=self._t("Clear", "Очистить"))
         if not self.proc_running:
@@ -1661,6 +1696,10 @@ class AtratusMacHub(tk.Tk):
 
         name = item.name_ru if self.lang == "ru" else item.name_en
         self.active_task_name = name
+        self._active_action_code = item.code
+        self._current_run_lines = []
+        self.btn_hero_result.pack_forget()
+        self.btn_hero_web_route.pack_forget()
         msg = self._t(f"Running: {name}...", f"Выполняется: {name}...")
         self.lbl_hero_status.configure(text=msg, fg=ACCENT_EMERALD)
         self.lbl_proc.configure(text=msg, fg=ACCENT_EMERALD)
@@ -1705,6 +1744,9 @@ class AtratusMacHub(tk.Tk):
         if proc.stdout is not None:
             for line in proc.stdout:
                 self.log_queue.put(line)
+                if len(self._current_run_lines) < 5000:
+                    clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line).replace("\r", "")
+                    self._current_run_lines.append(clean)
         rc = proc.wait()
         self.after(0, lambda: self._finish_proc(rc, name))
 
@@ -1723,8 +1765,169 @@ class AtratusMacHub(tk.Tk):
         self.log_queue.put(f"--- {done_txt} ---\n")
         done_code = self._active_action_code
         self._active_action_code = ""
+
+        self._last_run_output = "".join(self._current_run_lines).strip()
+        self._last_run_title = name
+        self._last_run_rc = rc
+        self._last_run_web_route = self._web_route_for_code(done_code)
+        if self._last_run_web_route:
+            self.btn_hero_web_route.pack(side=tk.RIGHT, padx=(6, 0))
+        if self._last_run_output:
+            self.btn_hero_result.pack(side=tk.RIGHT, padx=(6, 0))
+
         if done_code == "SELF_UPDATE" and rc == 0:
             self._handle_self_update_completed()
+        elif rc != 0:
+            if not self.console_open:
+                self._toggle_console()
+        elif self._is_report_code(done_code) and self._last_run_output:
+            self._show_last_result_dialog()
+
+    @staticmethod
+    def _web_route_for_code(code: str) -> str:
+        routes = {
+            "N": "/news",
+            "H": "/performance",
+            "L": "/levels",
+            "R": "/risk",
+            "C": "/correlations",
+            "P": "/portfolio",
+            "D": "/market",
+            "RL": "/rl",
+            "RLS": "/rl",
+            "AN": "/analyst",
+            "ANB": "/analyst",
+            "ANF": "/analyst",
+            "ANR": "/analyst",
+            "ANA": "/analyst",
+            "SS": "/sessions",
+            "HY": "/hybrid",
+            "HR": "/hybrid",
+            "RM": "/strength",
+            "4H": "/intraday",
+            "HREC": "/intraday",
+            "LIVE": "/live",
+            "AL": "/live",
+            "2": "/",
+            "3": "/",
+        }
+        return routes.get((code or "").upper(), "")
+
+    @staticmethod
+    def _is_report_code(code: str) -> bool:
+        return (code or "").upper() in {
+            "N", "H", "L", "Q", "R", "C", "WL", "D", "CONF",
+            "ANR", "ANA", "HREC", "VR", "MC", "ST", "W5", "PF", "RM", "HY", "HR",
+            "PS", "TR", "OS",
+        }
+
+    def _open_web_route(self, route: str) -> None:
+        r = route if route.startswith("/") else f"/{route or ''}"
+        url = f"http://127.0.0.1:8000{r}"
+        if is_port_listening(8000):
+            webbrowser.open(url)
+            return
+        wu = next((a for a in ACTIONS if a.code == "WU"), None)
+        if wu is not None:
+            self._launch_action(wu)
+
+            def _wait_open() -> None:
+                for _ in range(40):
+                    time.sleep(0.3)
+                    if is_port_listening(8000):
+                        webbrowser.open(url)
+                        return
+
+            threading.Thread(target=_wait_open, daemon=True).start()
+
+    def _show_last_result_dialog(self) -> None:
+        if not self._last_run_output:
+            if not self.console_open:
+                self._toggle_console()
+            return
+        win = tk.Toplevel(self)
+        win.title(self._t(f"Result: {self._last_run_title}", f"Результат: {self._last_run_title}"))
+        win.geometry("860x600")
+        win.minsize(580, 400)
+        win.configure(bg=BG_CANVAS)
+
+        hdr = tk.Frame(win, bg=BG_CARD, padx=16, pady=10)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(hdr, text=self._last_run_title, bg=BG_CARD, fg=TEXT_PRIMARY, font=("Helvetica", 13, "bold")).pack(
+            anchor="w"
+        )
+        st_txt = (
+            self._t("Completed successfully", "Выполнено успешно")
+            if self._last_run_rc == 0
+            else self._t(f"Exited with code {self._last_run_rc}", f"Завершено с кодом {self._last_run_rc}")
+        )
+        tk.Label(
+            hdr,
+            text=st_txt,
+            bg=BG_CARD,
+            fg=ACCENT_EMERALD if self._last_run_rc == 0 else ACCENT_AMBER,
+            font=("Helvetica", 10, "bold"),
+        ).pack(anchor="w")
+
+        ftr = tk.Frame(win, bg=BG_CARD, padx=16, pady=10)
+        ftr.pack(side=tk.BOTTOM, fill=tk.X)
+
+        def _copy() -> None:
+            win.clipboard_clear()
+            win.clipboard_append(self._last_run_output)
+
+        def _save() -> None:
+            path = filedialog.asksaveasfilename(
+                parent=win,
+                defaultextension=".txt",
+                filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+                initialfile=f"{re.sub(r'[^A-Za-z0-9_-]+', '_', self._last_run_title)}.txt",
+            )
+            if path:
+                Path(path).write_text(self._last_run_output, encoding="utf-8")
+
+        RoundedButton(
+            ftr, self._t("Copy", "Копировать"), 106, 30, BG_CARD, "#1E293B", BG_CARD_HOVER, BORDER_COL, TEXT_PRIMARY, _copy, radius=7
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        RoundedButton(
+            ftr, self._t("Save .txt", "Сохранить .txt"), 118, 30, BG_CARD, "#1E293B", BG_CARD_HOVER, BORDER_COL, TEXT_PRIMARY, _save, radius=7
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        if self._last_run_web_route:
+            RoundedButton(
+                ftr,
+                self._t(f"Open in WebUI ({self._last_run_web_route})", f"Открыть в WebUI ({self._last_run_web_route})"),
+                200,
+                30,
+                BG_CARD,
+                ACCENT_INDIGO,
+                ACCENT_INDIGO_HOVER,
+                ACCENT_INDIGO,
+                "#FFFFFF",
+                lambda: self._open_web_route(self._last_run_web_route),
+                radius=7,
+            ).pack(side=tk.LEFT, padx=(0, 8))
+        RoundedButton(
+            ftr, self._t("Close", "Закрыть"), 96, 30, BG_CARD, ACCENT_EMERALD, ACCENT_EMERALD_HOVER, ACCENT_EMERALD, "#06140E", win.destroy, radius=7
+        ).pack(side=tk.RIGHT)
+
+        body = tk.Frame(win, bg=BG_CANVAS, padx=12, pady=12)
+        body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        txt = tk.Text(
+            body,
+            bg="#090C11",
+            fg="#E2E8F0",
+            font=("Menlo", 11),
+            relief=tk.FLAT,
+            wrap=tk.WORD,
+            padx=10,
+            pady=10,
+        )
+        sb = tk.Scrollbar(body, orient=tk.VERTICAL, command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        txt.insert("1.0", self._last_run_output)
+        txt.configure(state=tk.DISABLED)
+        txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
 
     def _update_btn_label(self) -> str:
         if self.update_available and self.latest_release_tag:

@@ -75,6 +75,8 @@ namespace Atratus.Launcher
         private Button btnHeroWebUi;
         private Button btnHeroDaily;
         private Button btnHeroStop;
+        private Button btnHeroResult;
+        private Button btnHeroOpenWeb;
         private Button btnUpdate;
         private Button btnLang;
         private Button btnToggleConsole;
@@ -100,6 +102,11 @@ namespace Atratus.Launcher
         private string latestReleaseTag = "";
         private string latestReleaseNotes = "";
         private string currentLocalVersion = "";
+        private readonly StringBuilder currentRunOutput = new StringBuilder();
+        private string lastRunOutput = "";
+        private string lastRunTitle = "";
+        private string lastRunWebRoute = "";
+        private int lastRunExitCode = 0;
         private double progressPercent = -1.0;
         private string activeTaskName = "";
         private long lastMetaTickMs = 0;
@@ -592,6 +599,22 @@ namespace Atratus.Launcher
             btnHeroStop.Visible = false;
             btnHeroStop.Click += delegate { StopCurrentProcess(); };
 
+            btnHeroResult = CreatePillButton(
+                Loc.CurrentLanguage == AppLanguage.RU ? "Результат" : "View Result", 112, 26, BgCard,
+                () => Color.FromArgb(30, 41, 59), () => BgCardHover,
+                () => AccentEmerald, () => AccentEmerald,
+                7, new Font("Segoe UI", 8f, FontStyle.Bold));
+            btnHeroResult.Visible = false;
+            btnHeroResult.Click += delegate { ShowLastResultDialog(); };
+
+            btnHeroOpenWeb = CreatePillButton(
+                Loc.CurrentLanguage == AppLanguage.RU ? "В WebUI" : "Open WebUI", 104, 26, BgCard,
+                () => Color.FromArgb(38, 42, 82), () => AccentIndigo,
+                () => AccentIndigo, () => Color.White,
+                7, new Font("Segoe UI", 8f, FontStyle.Bold));
+            btnHeroOpenWeb.Visible = false;
+            btnHeroOpenWeb.Click += delegate { OpenWebRoute(lastRunWebRoute); };
+
             lblHeroStatus = new Label
             {
                 Text = Loc.StatusIdle,
@@ -719,6 +742,8 @@ namespace Atratus.Launcher
             heroCard.Controls.Add(btnHeroWebUi);
             heroCard.Controls.Add(btnHeroDaily);
             heroCard.Controls.Add(btnHeroStop);
+            heroCard.Controls.Add(btnHeroResult);
+            heroCard.Controls.Add(btnHeroOpenWeb);
             heroCard.Controls.Add(lblHeroStatus);
             heroCard.Controls.Add(heroProgressTrack);
             heroCard.Controls.Add(lblHeroPct);
@@ -847,6 +872,16 @@ namespace Atratus.Launcher
 
             btnHeroStop.Location = new Point(heroCard.Width - rightPad - btnHeroStop.Width, 74);
             int rightEdge = btnHeroStop.Visible ? (btnHeroStop.Left - 10) : (heroCard.Width - rightPad);
+            if (!btnHeroStop.Visible && btnHeroOpenWeb != null && btnHeroOpenWeb.Visible)
+            {
+                btnHeroOpenWeb.Location = new Point(rightEdge - btnHeroOpenWeb.Width, 74);
+                rightEdge = btnHeroOpenWeb.Left - 8;
+            }
+            if (!btnHeroStop.Visible && btnHeroResult != null && btnHeroResult.Visible)
+            {
+                btnHeroResult.Location = new Point(rightEdge - btnHeroResult.Width, 74);
+                rightEdge = btnHeroResult.Left - 8;
+            }
             int pctW = string.IsNullOrEmpty(lblHeroPct.Text) ? 0 : 96;
             lblHeroPct.Visible = pctW > 0;
             if (pctW > 0)
@@ -906,6 +941,16 @@ namespace Atratus.Launcher
             btnToggleConsole.Text = Loc.ConsoleToggleBtn(consoleOpen);
             btnHeroDaily.Text = Loc.DailyUpdateBtn;
             btnHeroStop.Text = Loc.BtnStop;
+            if (btnHeroResult != null)
+            {
+                btnHeroResult.Text = Loc.CurrentLanguage == AppLanguage.RU ? "Результат" : "View Result";
+                btnHeroResult.Invalidate();
+            }
+            if (btnHeroOpenWeb != null)
+            {
+                btnHeroOpenWeb.Text = Loc.CurrentLanguage == AppLanguage.RU ? "В WebUI" : "Open WebUI";
+                btnHeroOpenWeb.Invalidate();
+            }
             btnStop.Text = Loc.BtnStop;
             btnCopy.Text = Loc.BtnCopy;
             btnClear.Text = Loc.BtnClear;
@@ -1186,6 +1231,9 @@ namespace Atratus.Launcher
             AppendLog(Loc.StatusStart(item.Name, spec.Arguments, pyPath), AccentEmerald);
 
             isProcRunning = true;
+            currentRunOutput.Length = 0;
+            if (btnHeroResult != null) btnHeroResult.Visible = false;
+            if (btnHeroOpenWeb != null) btnHeroOpenWeb.Visible = false;
             progressPercent = -1.0;
             activeTaskName = item.Name;
             lastMetaTickMs = 0;
@@ -1264,9 +1312,25 @@ namespace Atratus.Launcher
                                 : (Loc.CurrentLanguage == AppLanguage.RU ? "Ошибка (код " + code + ")" : "Exited with code " + code),
                                 code == 0 ? AccentEmerald : AccentAmber,
                                 finalPct);
+                            lastRunOutput = currentRunOutput.ToString().Trim();
+                            lastRunTitle = item.Name;
+                            lastRunExitCode = code;
+                            lastRunWebRoute = GetWebRouteForCommand(item.Id);
+                            if (btnHeroResult != null) btnHeroResult.Visible = !string.IsNullOrEmpty(lastRunOutput);
+                            if (btnHeroOpenWeb != null) btnHeroOpenWeb.Visible = !string.IsNullOrEmpty(lastRunWebRoute);
+                            LayoutHeroCard();
+
                             if (item.Id == "SELF_UPDATE" && code == 0)
                             {
                                 HandleSelfUpdateCompleted();
+                            }
+                            else if (code != 0)
+                            {
+                                ToggleConsoleDrawer(true);
+                            }
+                            else if (IsReportCommand(item.Id) && !string.IsNullOrEmpty(lastRunOutput))
+                            {
+                                ShowLastResultDialog();
                             }
                         }));
                     }
@@ -1432,6 +1496,12 @@ namespace Atratus.Launcher
             if (string.IsNullOrEmpty(text) || this.IsDisposed || !this.IsHandleCreated) return;
             text = text.Replace("\a", "").Replace("\x07", "");
             if (text.Length == 0) return;
+
+            if (currentRunOutput.Length < 400000)
+            {
+                string clean = AnsiRegex.Replace(text, "");
+                currentRunOutput.Append(clean.Replace("\r\n", "\n").Replace("\r", "\n"));
+            }
 
             int i = 0;
             while (i < text.Length)
@@ -1636,6 +1706,117 @@ namespace Atratus.Launcher
                     Interlocked.Exchange(ref webCheckInFlight, 0);
                 }
             });
+        }
+
+        private static string GetWebRouteForCommand(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return "";
+            switch (id.ToUpperInvariant())
+            {
+                case "N": return "/news";
+                case "H": return "/performance";
+                case "L": return "/levels";
+                case "R": return "/risk";
+                case "C": return "/correlations";
+                case "P": return "/portfolio";
+                case "D": return "/market";
+                case "RL":
+                case "RLS": return "/rl";
+                case "AN":
+                case "ANB":
+                case "ANF":
+                case "ANR":
+                case "ANA": return "/analyst";
+                case "SS": return "/sessions";
+                case "HY": return "/hybrid";
+                case "RM": return "/strength";
+                case "4H":
+                case "HREC": return "/intraday";
+                case "LIVE":
+                case "AL": return "/live";
+                case "2":
+                case "3": return "/";
+                default: return "";
+            }
+        }
+
+        private static bool IsReportCommand(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return false;
+            switch (id.ToUpperInvariant())
+            {
+                case "N":
+                case "H":
+                case "L":
+                case "Q":
+                case "R":
+                case "C":
+                case "WL":
+                case "D":
+                case "CONF":
+                case "ANR":
+                case "ANA":
+                case "HREC":
+                case "VR":
+                case "MC":
+                case "ST":
+                case "W5":
+                case "PF":
+                case "RM":
+                case "HY":
+                case "PS":
+                case "TR":
+                case "OS":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private void OpenWebRoute(string route)
+        {
+            string r = string.IsNullOrEmpty(route) ? "/" : (route.StartsWith("/") ? route : "/" + route);
+            string url = "http://127.0.0.1:8000" + r;
+            if (IsPortListening(8000))
+            {
+                Loc.OpenBrowser(url);
+                return;
+            }
+            CommandItem wu = CommandRegistry.Find("WU");
+            if (wu != null)
+            {
+                LaunchCommand(wu);
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    for (int i = 0; i < 40; i++)
+                    {
+                        Thread.Sleep(300);
+                        if (IsPortListening(8000))
+                        {
+                            Loc.OpenBrowser(url);
+                            return;
+                        }
+                    }
+                });
+            }
+        }
+
+        private void ShowLastResultDialog()
+        {
+            if (string.IsNullOrEmpty(lastRunOutput))
+            {
+                ToggleConsoleDrawer(true);
+                return;
+            }
+            using (ResultDialog dlg = new ResultDialog(
+                lastRunTitle,
+                lastRunOutput,
+                lastRunExitCode,
+                lastRunWebRoute,
+                delegate { OpenWebRoute(lastRunWebRoute); }))
+            {
+                dlg.ShowDialog(this);
+            }
         }
 
         private string GetUpdateButtonLabel()
