@@ -22,22 +22,39 @@ import os
 
 import numpy as np
 
-if os.environ.get("ATRATUS_NO_TORCH") == "1":
-    torch = None
-    nn = None
-    F = None
-    HAS_TORCH = False
-else:
-    try:
-        import torch
-        import torch.nn.functional as F
-        from torch import nn
-        HAS_TORCH = True
-    except ImportError:
-        torch = None
-        nn = None
-        F = None
-        HAS_TORCH = False
+torch = None
+nn = None
+F = None
+HAS_TORCH = False
+_TORCH_CLASSES_READY = False
+
+
+def _ensure_torch():
+    """Lazily import PyTorch and bind neural policy classes on demand."""
+    global torch, nn, F, HAS_TORCH, _TORCH_CLASSES_READY
+    if _TORCH_CLASSES_READY:
+        return True
+    if torch is None:
+        try:
+            import torch as _torch
+            import torch.nn.functional as _F
+            from torch import nn as _nn
+            torch = _torch
+            nn = _nn
+            F = _F
+            HAS_TORCH = True
+        except ImportError:
+            HAS_TORCH = False
+            return False
+    _define_torch_classes()
+    _TORCH_CLASSES_READY = True
+    return True
+
+
+def __getattr__(name):
+    if name in ("NoTradeBandPolicy", "MemorylessGruPolicy", "_shreve_soner_scan") and _ensure_torch() and name in globals():
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 from core import timing_fqi as fq
 
@@ -125,20 +142,22 @@ def extract_dpg_features(series):
     return X.astype(np.float32)
 
 
-if HAS_TORCH:
+def _define_torch_classes():
+    global _shreve_soner_scan, MemorylessGruPolicy, NoTradeBandPolicy
+
     def _shreve_soner_scan(
-        exog_proj: torch.Tensor,
-        w_state: torch.Tensor,
-        w_out: torch.Tensor,
-        b_out: torch.Tensor,
-        a0: torch.Tensor,
+        exog_proj: "torch.Tensor",
+        w_state: "torch.Tensor",
+        w_out: "torch.Tensor",
+        b_out: "torch.Tensor",
+        a0: "torch.Tensor",
         min_band: float,
         lo_bound: float,
         long_only: bool,
         discrete_ste: bool,
         interior_grad_leak: float,
         is_training: bool,
-    ) -> torch.Tensor:
+    ) -> "torch.Tensor":
         """Recurrent Shreve-Soner no-trade-band scan over `t = 0 .. T-1` on GPU/CPU."""
         B = exog_proj.size(0)
         T = exog_proj.size(1)
@@ -184,7 +203,6 @@ if HAS_TORCH:
 
         return positions
 
-
     class MemorylessGruPolicy(nn.Module):
         """Baseline reproduction of research_local/research/rl/policy_net.py (`a_{t-1} = 0`)."""
 
@@ -199,7 +217,6 @@ if HAS_TORCH:
             z, _ = self.gru(torch.cat([x, zeros_pos], dim=-1))
             raw = self.out(z).squeeze(-1)
             return torch.sigmoid(raw) if self.long_only else torch.tanh(raw)
-
 
     class NoTradeBandPolicy(nn.Module):
         """Stateful Differentiable Policy Gradient with Fused TorchScript No-Trade Band `[l_t, u_t]`."""
@@ -255,8 +272,13 @@ if HAS_TORCH:
             )
 
 
+if os.environ.get("ATRATUS_NO_TORCH") != "1":
+    _ensure_torch()
+
+
 def entmax15_simplex(z, n_iter=15):
     """Differentiable Entmax-1.5 projection onto the probability simplex along last dim."""
+    _ensure_torch()
     z_shift = z - z.max(dim=-1, keepdim=True).values
     lo = z_shift.min(dim=-1, keepdim=True).values - 2.0
     hi = z_shift.max(dim=-1, keepdim=True).values
@@ -372,6 +394,8 @@ def fit_dpg(
     pre_val_features=None,
 ):
     """GPU-saturated training of NoTradeBandPolicy / MemorylessGruPolicy with 1-pass batched VAL scoring."""
+    if not _ensure_torch():
+        raise RuntimeError("fit_dpg requires PyTorch")
     torch.manual_seed(seed)
     np.random.seed(seed)
     rng = np.random.default_rng(seed)
@@ -465,6 +489,8 @@ class DpgTimingPolicy:
     """Adapter exposing single-series and fast 1-pass GPU panel inference."""
 
     def __init__(self, model, discrete=True, deadzone=0.35, device=None):
+        if not _ensure_torch():
+            raise RuntimeError("DpgTimingPolicy requires PyTorch")
         self.model = model
         self.discrete = bool(discrete)
         self.deadzone = float(deadzone)
