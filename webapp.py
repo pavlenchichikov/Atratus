@@ -2237,6 +2237,33 @@ def asset_page(request: Request, name: str):
     else:
         pos_display = pos["current"]
 
+    # Sync position-history ribbon with Session Timing Policy when active so the
+    # colored ribbon matches the LONG/SHORT/FLAT header above it.
+    ribbon_segments = pos["segments"]
+    if sess_sig["session_action"]:
+        try:
+            import sqlite3
+
+            from core import session_split as _ss
+            _ret_by_date = {str(t.get("date"))[:10]: t.get("actual_next_ret") for t in (track or [])}
+            with sqlite3.connect(_ss.DB_PATH, timeout=5) as _scon:
+                _srows = _scon.execute(
+                    "SELECT date, pos FROM session_timing_log WHERE asset = ? ORDER BY date DESC LIMIT 120",
+                    (name,),
+                ).fetchall()
+            if _srows:
+                _sbars = [
+                    {
+                        "date": str(d)[:10],
+                        "signal": "BUY" if (p or 0) > 0 else ("SELL" if (p or 0) < 0 else "WAIT"),
+                        "ret": _ret_by_date.get(str(d)[:10]),
+                    }
+                    for d, p in reversed(_srows)
+                ]
+                ribbon_segments = positions_mod.build_positions(_sbars)["segments"]
+        except Exception:
+            pass
+
     if ticket:
         if "raw" in ticket and isinstance(ticket["raw"], dict):
             ticket["raw"]["signal"] = sess_sig["primary_sig"]
@@ -2302,7 +2329,7 @@ def asset_page(request: Request, name: str):
         "conf_ev": conf_ev,
         "position": pos_display,
         "trades": pos["trades"],
-        "segments": pos["segments"],
+        "segments": ribbon_segments,
         "reg": reg,
         "thr": thr,
         "quality": quality,

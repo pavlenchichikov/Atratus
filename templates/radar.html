@@ -55,6 +55,129 @@ html[data-theme="light"] body.page-radar .asset-link:hover {
   white-space: nowrap;
   font-size: 11px;
 }
+
+/* Radar full-width no-horizontal-scroll layout (Desktop & WebUI) */
+body.page-radar main {
+  max-width: min(98vw, 1780px);
+  padding: 18px 14px 36px;
+}
+body.page-radar .table-wrap {
+  overflow-x: hidden;
+}
+body.page-radar table.grid {
+  width: 100%;
+  table-layout: auto;
+}
+body.page-radar table.grid th {
+  font-size: 11px;
+  letter-spacing: 0.4px;
+  padding: 6px 5px;
+  line-height: 1.15;
+  white-space: normal;
+}
+body.page-radar table.grid .sort-btn {
+  padding: 5px 4px;
+  min-height: 24px;
+  gap: 3px;
+  white-space: normal;
+  line-height: 1.15;
+}
+body.page-radar table.grid td {
+  padding: 6px 5px;
+  font-size: 12px;
+  vertical-align: middle;
+}
+body.page-radar .asset-sub {
+  display: block;
+  max-width: 125px;
+  margin-left: 20px;
+  margin-top: 1px;
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+body.page-radar .c-sig {
+  white-space: nowrap;
+}
+body.page-radar .c-sig .chip {
+  font-size: 10.5px;
+  padding: 2px 5px;
+}
+body.page-radar .c-rl {
+  font-size: 11.5px;
+  line-height: 1.25;
+}
+body.page-radar .c-rl .font-11 {
+  font-size: 10px;
+}
+body.page-radar .cell-prob .probbar {
+  width: 48px;
+  min-width: 44px;
+}
+body.page-radar .cell-spark {
+  white-space: nowrap;
+}
+body.page-radar .cell-spark .spark {
+  width: 52px;
+  height: 20px;
+}
+body.page-radar .cell-spark .spark-chg {
+  font-size: 10.5px;
+  margin-left: 4px;
+}
+body.page-radar .c-levels {
+  font-size: 10.5px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+body.page-radar .c-date {
+  font-size: 11px;
+  white-space: nowrap;
+}
+body.page-radar .action-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+body.page-radar .action-btns .btn-mini {
+  padding: 2px 6px;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+@media (max-width: 1320px) {
+  body.page-radar table.grid td {
+    padding: 5px 4px;
+    font-size: 11.5px;
+  }
+  body.page-radar table.grid th {
+    font-size: 10.5px;
+    padding: 5px 4px;
+  }
+  /* Hide redundant visual bar on narrower windows; numeric Conviction stays visible */
+  body.page-radar table.grid th:nth-child(5),
+  body.page-radar table.grid td.cell-prob {
+    display: none;
+  }
+  body.page-radar .asset-sub {
+    max-width: 100px;
+  }
+  body.page-radar .cell-spark .spark {
+    width: 42px;
+  }
+}
+@media (max-width: 1120px) {
+  body.page-radar table.grid th:nth-child(12),
+  body.page-radar table.grid td.c-date {
+    display: none;
+  }
+}
+@media (max-width: 960px) {
+  body.page-radar .table-wrap {
+    overflow-x: auto;
+  }
+}
 </style>
 <div class="radar-page">
 
