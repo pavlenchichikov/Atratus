@@ -71,7 +71,7 @@ def test_check_for_update_mocked(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(
         updater,
         "fetch_latest_release",
-        lambda api_url=updater.RELEASES_API_URL, timeout=8: {
+        lambda api_url=updater.RELEASES_API_URL, timeout=8, root_dir=None: {
             "tag": "v1.8.1",
             "version": "1.8.1",
             "name": "v1.8.1",

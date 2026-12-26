@@ -93,39 +93,121 @@ def get_local_version(root_dir: Path | None = None) -> str:
     return DEFAULT_VERSION
 
 
-def fetch_latest_release(api_url: str = RELEASES_API_URL, timeout: int = 8) -> dict:
-    """Fetch latest release metadata from GitHub Releases API."""
-    req = urllib.request.Request(
-        api_url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "Atratus-Updater/1.0",
-        },
-    )
+def _fetch_release_via_web_redirect(repo_slug: str = REPO_SLUG, timeout: int = 8) -> dict:
+    """Fallback release lookup via github.com/releases/latest redirect (no API rate limit)."""
+    url = f"https://github.com/{repo_slug}/releases/latest"
+    req = urllib.request.Request(url, headers={"User-Agent": "Atratus-Updater/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    tag = str(data.get("tag_name") or "").strip()
+        final_url = str(resp.geturl() or url)
+    m = re.search(r"/releases/tag/([^/?#]+)", final_url)
+    if not m:
+        raise ValueError(f"Could not parse release tag from {final_url}")
+    tag = m.group(1).strip()
     version = tag.lstrip("v")
-    body = str(data.get("body") or "").strip()
-    html_url = str(data.get("html_url") or f"https://github.com/{REPO_SLUG}/releases/latest")
-    zipball_url = str(data.get("zipball_url") or "")
-    assets = []
-    for a in data.get("assets") or []:
-        if isinstance(a, dict):
-            assets.append({
-                "name": str(a.get("name") or ""),
-                "url": str(a.get("browser_download_url") or ""),
-                "size": int(a.get("size") or 0),
-            })
     return {
         "tag": tag,
         "version": version,
-        "name": str(data.get("name") or tag),
-        "body": body,
-        "html_url": html_url,
-        "zipball_url": zipball_url,
-        "assets": assets,
+        "name": tag,
+        "body": "",
+        "html_url": final_url,
+        "zipball_url": f"https://github.com/{repo_slug}/archive/refs/tags/{tag}.zip",
+        "assets": [],
     }
+
+
+def _fetch_release_via_git_tags(root: Path) -> dict | None:
+    """Fallback release lookup via `git ls-remote --tags --refs origin`."""
+    if not (root / ".git").exists():
+        return None
+    res = subprocess.run(
+        ["git", "ls-remote", "--tags", "--refs", "origin"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    tags = []
+    for line in res.stdout.splitlines():
+        m = re.search(r"refs/tags/([^\s]+)$", line.strip())
+        if m:
+            t = m.group(1).strip()
+            if parse_version(t) > (0, 0, 0):
+                tags.append(t)
+    if not tags:
+        return None
+    best = max(tags, key=parse_version)
+    version = best.lstrip("v")
+    return {
+        "tag": best,
+        "version": version,
+        "name": best,
+        "body": "",
+        "html_url": f"https://github.com/{REPO_SLUG}/releases/tag/{best}",
+        "zipball_url": f"https://github.com/{REPO_SLUG}/archive/refs/tags/{best}.zip",
+        "assets": [],
+    }
+
+
+def fetch_latest_release(
+    api_url: str = RELEASES_API_URL,
+    timeout: int = 8,
+    root_dir: Path | None = None,
+) -> dict:
+    """Fetch latest release metadata from GitHub (API -> web redirect -> git ls-remote)."""
+    last_err: Exception | None = None
+    try:
+        req = urllib.request.Request(
+            api_url,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "Atratus-Updater/1.0",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        tag = str(data.get("tag_name") or "").strip()
+        version = tag.lstrip("v")
+        body = str(data.get("body") or "").strip()
+        html_url = str(data.get("html_url") or f"https://github.com/{REPO_SLUG}/releases/latest")
+        zipball_url = str(
+            data.get("zipball_url")
+            or (f"https://github.com/{REPO_SLUG}/archive/refs/tags/{tag}.zip" if tag else "")
+        )
+        assets = []
+        for a in data.get("assets") or []:
+            if isinstance(a, dict):
+                assets.append({
+                    "name": str(a.get("name") or ""),
+                    "url": str(a.get("browser_download_url") or ""),
+                    "size": int(a.get("size") or 0),
+                })
+        return {
+            "tag": tag,
+            "version": version,
+            "name": str(data.get("name") or tag),
+            "body": body,
+            "html_url": html_url,
+            "zipball_url": zipball_url,
+            "assets": assets,
+        }
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        last_err = exc
+
+    try:
+        return _fetch_release_via_web_redirect(REPO_SLUG, timeout=timeout)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        last_err = exc
+
+    git_rel = _fetch_release_via_git_tags(Path(root_dir) if root_dir is not None else ROOT_DIR)
+    if git_rel is not None:
+        return git_rel
+
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError("Unable to determine latest release.")
 
 
 def check_for_update(root_dir: Path | None = None, api_url: str = RELEASES_API_URL, timeout: int = 8) -> dict:
@@ -144,7 +226,7 @@ def check_for_update(root_dir: Path | None = None, api_url: str = RELEASES_API_U
         "error": "",
     }
     try:
-        rel = fetch_latest_release(api_url=api_url, timeout=timeout)
+        rel = fetch_latest_release(api_url=api_url, timeout=timeout, root_dir=root)
         latest_ver = rel["version"] or local_ver
         result["latest_version"] = latest_ver
         result["tag"] = rel["tag"] or f"v{latest_ver}"
