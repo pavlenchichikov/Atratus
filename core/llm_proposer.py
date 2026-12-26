@@ -587,15 +587,46 @@ def _gpu_compute_apps():
     return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
 
 
+_NON_TRAINING_GPU_APPS = (
+    "ollama",
+    "llama-server",
+    "msedge",
+    "edgegameassist",
+    "chrome",
+    "firefox",
+    "brave",
+    "opera",
+    "vivaldi",
+    "yandex",
+    "explorer",
+    "dwm",
+    "searchhost",
+    "shellexperiencehost",
+    "startmenuexperiencehost",
+    "textinputhost",
+    "applicationframehost",
+    "lockapp",
+    "nvcontainer",
+    "nvidia",
+    "discord",
+    "telegram",
+    "code",
+)
+
+
 def _card_in_training():
-    """True when anything other than Ollama computes on the card: a trainer,
-    an A/B arm, or this very process if it holds a TF context. An unreadable
-    card counts as in training."""
+    """True when anything other than Ollama or desktop/browser UI computes on
+    the card: a trainer, an A/B arm, or this very process if it holds a TF
+    context. An unreadable card counts as in training."""
     apps = _gpu_compute_apps()
     if apps is None:
         return True
-    return any(not os.path.basename(a.replace("\\", "/")).lower().startswith(
-        ("ollama", "llama-server")) for a in apps)
+    return any(
+        not os.path.basename(a.replace("\\", "/")).lower().startswith(
+            _NON_TRAINING_GPU_APPS
+        )
+        for a in apps
+    )
 
 
 def _ollama_ps(base):

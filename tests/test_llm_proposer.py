@@ -1080,6 +1080,10 @@ def test_card_in_training_means_anyone_but_ollama(monkeypatch):
         r"C:\Users\User\AppData\Local\Programs\Ollama\lib\ollama\llama-server.exe"])
     assert lp._card_in_training() is False
     monkeypatch.setattr(lp, "_gpu_compute_apps", lambda: [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\WindowsApps\Microsoft.Edge.GameAssist_1.0\EdgeGameAssist.exe"])
+    assert lp._card_in_training() is False
+    monkeypatch.setattr(lp, "_gpu_compute_apps", lambda: [
         r"C:\Users\User\anaconda3\envs\jackpot_gpu\python.exe"])
     assert lp._card_in_training() is True
     monkeypatch.setattr(lp, "_gpu_compute_apps", lambda: None)     # unreadable
