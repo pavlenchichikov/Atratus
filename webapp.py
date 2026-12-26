@@ -1794,6 +1794,32 @@ def live_monitor_page(request: Request, market: str = "ALL", asset: str = ""):
     })
 
 
+_LIVE_TARGET_PRECISION_STATE: dict[str, object] = {"val": None}
+
+
+def _set_live_target_precision(val: float) -> float:
+    tp = max(65.0, min(98.0, float(val)))
+    _LIVE_TARGET_PRECISION_STATE["val"] = tp
+    return tp
+
+
+def _get_live_target_precision(intraday_db: str | None = None) -> float:
+    cur = _LIVE_TARGET_PRECISION_STATE.get("val")
+    if cur is not None:
+        return float(cur)
+    try:
+        from core import live_rl_online
+
+        logs = live_rl_online.latest_learning_log(limit=1, intraday_db=intraday_db)
+        if logs and logs[0].get("target_hit_pct"):
+            tp = max(65.0, min(98.0, float(logs[0]["target_hit_pct"])))
+            _LIVE_TARGET_PRECISION_STATE["val"] = tp
+            return tp
+    except Exception:
+        pass
+    return 90.0
+
+
 @app.get("/api/live/board")
 def api_live_board(
     market: str = "ALL",
@@ -1807,6 +1833,7 @@ def api_live_board(
 ):
     from core import live_trading
     in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
+    tp = _set_live_target_precision(target_precision)
     pinned = [
         a.strip().upper()
         for a in (assets or "").split(",")
@@ -1820,7 +1847,7 @@ def api_live_board(
         pinned_assets=pinned,
         max_spread_bp=max(5.0, min(500.0, float(max_spread_bp))),
         use_online_rl=bool(online_rl),
-        target_precision=max(65.0, min(98.0, float(target_precision))),
+        target_precision=tp,
         workers=max(2, min(32, int(workers))),
     )
 
@@ -1883,7 +1910,7 @@ def api_live_chart(asset: str, tf: str = "1m", refresh: int = 1, bars: int = 180
 def api_live_bootstrap_rl(target_precision: float = 90.0):
     from core import live_rl_online, live_trading
     target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
-    tp = max(65.0, min(98.0, float(target_precision)))
+    tp = _set_live_target_precision(target_precision)
     res = live_rl_online.bootstrap_replay_from_bars(intraday_db=target_intra, target_hit_pct=tp)
     with live_trading._CACHE_LOCK:
         live_trading._LIVE_BOARD_CACHE["ts"] = 0.0
@@ -1903,7 +1930,7 @@ def api_live_bootstrap_rl(target_precision: float = 90.0):
 def api_live_reconcile(target_precision: float = 90.0):
     from core import live_rl_online, live_trading
     target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
-    tp = max(65.0, min(98.0, float(target_precision)))
+    tp = _set_live_target_precision(target_precision)
     rec = live_trading.reconcile_live_signals(intraday_db=target_intra, target_hit_pct=tp)
     rl_res = live_rl_online.update_online_rl_policies(intraday_db=target_intra, target_hit_pct=tp)
     with live_trading._CACHE_LOCK:
@@ -1963,9 +1990,10 @@ def _start_live_rl_autolearn_daemon() -> None:
                 if not os.path.exists(target_intra):
                     continue
                 li.refresh_pending_signal_assets(db_path=target_intra, max_assets=8)
-                rec = live_trading.reconcile_live_signals(intraday_db=target_intra, target_hit_pct=90.0)
+                tp_cur = _get_live_target_precision(target_intra)
+                rec = live_trading.reconcile_live_signals(intraday_db=target_intra, target_hit_pct=tp_cur)
                 if rec > 0:
-                    live_rl_online.update_online_rl_policies(intraday_db=target_intra, target_hit_pct=90.0)
+                    live_rl_online.update_online_rl_policies(intraday_db=target_intra, target_hit_pct=tp_cur)
                 li.prune_old_intraday_data(db_path=target_intra)
             except Exception:
                 pass

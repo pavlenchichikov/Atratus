@@ -56,6 +56,7 @@ namespace Atratus.Launcher
         private SmoothPanel heroProgressTrack;
         private Panel cardsToolbar;
         private FlowLayoutPanel cardsContainer;
+        private AdvancedSettingsPanel advancedSettingsPanel;
         private Panel consoleDrawer;
         private Panel consoleToolbar;
         private SmoothPanel searchWrapper;
@@ -762,6 +763,27 @@ namespace Atratus.Launcher
             };
             cardsContainer.Resize += delegate { ResizeCards(); };
 
+            advancedSettingsPanel = new AdvancedSettingsPanel(
+                this.rootDir,
+                delegate(string pyArgs)
+                {
+                    CommandItem rebuildCmd = new CommandItem(
+                        "policies", "Policies", "Политики", "REBUILD",
+                        "Rebuild Session Timing Log", "Пересборка лога Session Policy",
+                        "Replay session_timing_log with updated parameters and clear cache",
+                        "Пересборка session_timing_log с обновлёнными параметрами и сброс кэша",
+                        pyArgs, "POLICY", false, "base");
+                    LaunchCommand(rebuildCmd);
+                },
+                delegate(string msg)
+                {
+                    lblHeroStatus.Text = msg;
+                    lblHeroStatus.ForeColor = AccentEmerald;
+                    AppendLog("[Advanced Settings] " + msg, AccentEmerald);
+                });
+            advancedSettingsPanel.Visible = false;
+
+            workspacePanel.Controls.Add(advancedSettingsPanel);
             workspacePanel.Controls.Add(cardsContainer);
             workspacePanel.Controls.Add(cardsToolbar);
             workspacePanel.Controls.Add(heroCard);
@@ -879,6 +901,7 @@ namespace Atratus.Launcher
 
             CheckWebUIStatus();
             BuildCategorySidebar();
+            if (advancedSettingsPanel != null) advancedSettingsPanel.RefreshLanguage();
             RenderCards(activeCategory, txtSearch.Text.Trim());
         }
 
@@ -897,8 +920,9 @@ namespace Atratus.Launcher
                 new { Id = "rl",        En = "Universal RL",Ru = "Universal RL" },
                 new { Id = "policies",  En = "Policies",    Ru = "Политики" },
                 new { Id = "research",  En = "Research & TA",Ru = "Теханализ" },
-                new { Id = "services",  En = "Services",    Ru = "Службы и БД" },
-                new { Id = "all",       En = "All Actions", Ru = "Все действия" }
+                new { Id = "services",  En = "Services",          Ru = "Службы и БД" },
+                new { Id = "advanced",  En = "Advanced Settings", Ru = "Advanced Settings" },
+                new { Id = "all",       En = "All Actions",       Ru = "Все действия" }
             };
 
             foreach (var cat in categories)
@@ -975,6 +999,21 @@ namespace Atratus.Launcher
 
         private void RenderCards(string category, string searchFilter)
         {
+            bool showAdvanced = (category == "advanced" && string.IsNullOrEmpty(searchFilter));
+            if (advancedSettingsPanel != null)
+            {
+                advancedSettingsPanel.Visible = showAdvanced;
+                if (showAdvanced)
+                {
+                    cardsContainer.Visible = false;
+                    cardsToolbar.Visible = false;
+                    advancedSettingsPanel.BringToFront();
+                    return;
+                }
+            }
+            cardsContainer.Visible = true;
+            cardsToolbar.Visible = true;
+
             cardsContainer.SuspendLayout();
             cardsContainer.Controls.Clear();
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import queue
@@ -69,6 +70,7 @@ CATEGORIES: tuple[tuple[str, str, str], ...] = (
     ("policies", "Policies", "Политики"),
     ("research", "Research & TA", "Теханализ"),
     ("services", "Services", "Службы и БД"),
+    ("advanced", "Advanced Settings", "Advanced Settings"),
     ("all", "All Actions", "Все действия"),
 )
 
@@ -863,6 +865,9 @@ class AtratusMacHub(tk.Tk):
         for child in self.cards_inner.winfo_children():
             child.destroy()
         q = self.search_var.get().strip().lower()
+        if self.active_cat == "advanced" and not q:
+            self._render_advanced_settings()
+            return
         items = []
         for a in ACTIONS:
             name = a.name_ru if self.lang == "ru" else a.name_en
@@ -939,6 +944,488 @@ class AtratusMacHub(tk.Tk):
                 w.bind("<Button-1>", lambda _e, it=item: self._launch_action(it))
                 w.bind("<Enter>", lambda _e, f=card, t=top, d=desc, l=title: self._hover_card(f, t, d, l, True))
                 w.bind("<Leave>", lambda _e, f=card, t=top, d=desc, l=title: self._hover_card(f, t, d, l, False))
+
+    def _adv_read_json(self, rel_path: Path) -> dict:
+        try:
+            if rel_path.exists():
+                data = json.loads(rel_path.read_text(encoding="utf-8"))
+                return data if isinstance(data, dict) else {}
+        except Exception:
+            pass
+        return {}
+
+    def _adv_read_env(self) -> dict[str, str]:
+        env_path = self.app_dir / ".env"
+        out: dict[str, str] = {}
+        if not env_path.exists():
+            return out
+        try:
+            for raw in env_path.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip()
+        except Exception:
+            pass
+        return out
+
+    def _adv_write_env(self, updates: dict[str, str]) -> None:
+        env_path = self.app_dir / ".env"
+        lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+        written: set[str] = set()
+        for idx, raw in enumerate(lines):
+            s = raw.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k = s.split("=", 1)[0].strip()
+            if k in updates:
+                lines[idx] = f"{k}={updates[k]}"
+                written.add(k)
+        for k, v in updates.items():
+            if k not in written:
+                lines.append(f"{k}={v}")
+        env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def _render_advanced_settings(self) -> None:
+        self.cards_inner.grid_columnconfigure(0, weight=1, uniform="")
+        self._adv_session = self._adv_read_json(self.app_dir / "timing_policy_session.json")
+        self._adv_dpg = self._adv_read_json(self.app_dir / "models" / "rl" / "dpg_universal_meta.json")
+        self._adv_iql = self._adv_read_json(self.app_dir / "models" / "rl" / "iql_universal_meta.json")
+        self._adv_env = self._adv_read_env()
+        self._adv_mkt = getattr(self, "_adv_mkt", "RUS")
+        self._adv_vars: dict[str, tk.Variable] = {}
+        self._adv_secret_entries: list[tk.Entry] = []
+
+        def make_card(title_en: str, title_ru: str, sub_en: str, sub_ru: str) -> tk.Frame:
+            card = tk.Frame(
+                self.cards_inner,
+                bg=BG_CARD,
+                highlightbackground=BORDER_COL,
+                highlightthickness=1,
+                padx=16,
+                pady=12,
+            )
+            card.pack(fill=tk.X, pady=(0, 12))
+            tk.Label(
+                card,
+                text=self._t(title_en, title_ru),
+                bg=BG_CARD,
+                fg=TEXT_PRIMARY,
+                font=("Helvetica", 12, "bold"),
+                anchor="w",
+            ).pack(fill=tk.X)
+            tk.Label(
+                card,
+                text=self._t(sub_en, sub_ru),
+                bg=BG_CARD,
+                fg=TEXT_SECONDARY,
+                font=("Helvetica", 10),
+                justify=tk.LEFT,
+                anchor="w",
+                wraplength=680,
+            ).pack(fill=tk.X, pady=(3, 10))
+            return card
+
+        def add_entry(parent: tk.Frame, key: str, lbl_en: str, lbl_ru: str, val: str, help_en: str, help_ru: str, secret: bool = False) -> None:
+            row = tk.Frame(parent, bg=BG_CARD)
+            row.pack(fill=tk.X, pady=(0, 8))
+            top = tk.Frame(row, bg=BG_CARD)
+            top.pack(fill=tk.X)
+            tk.Label(top, text=self._t(lbl_en, lbl_ru), bg=BG_CARD, fg=TEXT_PRIMARY, font=("Helvetica", 10, "bold"), anchor="w").pack(side=tk.LEFT)
+            var = tk.StringVar(value=str(val))
+            self._adv_vars[key] = var
+            ent = tk.Entry(
+                top,
+                textvariable=var,
+                bg=BG_INPUT,
+                fg=TEXT_PRIMARY,
+                insertbackground=TEXT_PRIMARY,
+                relief=tk.FLAT,
+                highlightbackground=BORDER_COL,
+                highlightthickness=1,
+                font=("Menlo", 10),
+                width=26,
+                show="*" if secret else "",
+            )
+            ent.pack(side=tk.RIGHT)
+            if secret:
+                self._adv_secret_entries.append(ent)
+            tk.Label(
+                row,
+                text=self._t(help_en, help_ru),
+                bg=BG_CARD,
+                fg=TEXT_MUTED,
+                font=("Helvetica", 9),
+                justify=tk.LEFT,
+                anchor="w",
+                wraplength=680,
+            ).pack(fill=tk.X, pady=(2, 0))
+
+        def add_option(parent: tk.Frame, key: str, lbl_en: str, lbl_ru: str, choices: list[str], val: str, help_en: str, help_ru: str, on_change=None) -> None:
+            row = tk.Frame(parent, bg=BG_CARD)
+            row.pack(fill=tk.X, pady=(0, 8))
+            top = tk.Frame(row, bg=BG_CARD)
+            top.pack(fill=tk.X)
+            tk.Label(top, text=self._t(lbl_en, lbl_ru), bg=BG_CARD, fg=TEXT_PRIMARY, font=("Helvetica", 10, "bold"), anchor="w").pack(side=tk.LEFT)
+            var = tk.StringVar(value=val if val in choices else choices[0])
+            self._adv_vars[key] = var
+            if on_change is not None:
+                var.trace_add("write", lambda *_a: on_change(var.get()))
+            om = tk.OptionMenu(top, var, *choices)
+            om.configure(bg=BG_INPUT, fg=TEXT_PRIMARY, activebackground=BG_CARD_HOVER, activeforeground=TEXT_PRIMARY, highlightthickness=1, highlightbackground=BORDER_COL, relief=tk.FLAT, font=("Helvetica", 10))
+            om["menu"].configure(bg=BG_INPUT, fg=TEXT_PRIMARY)
+            om.pack(side=tk.RIGHT)
+            tk.Label(
+                row,
+                text=self._t(help_en, help_ru),
+                bg=BG_CARD,
+                fg=TEXT_MUTED,
+                font=("Helvetica", 9),
+                justify=tk.LEFT,
+                anchor="w",
+                wraplength=680,
+            ).pack(fill=tk.X, pady=(2, 0))
+
+        # Header & Presets
+        hdr = make_card(
+            "Advanced Settings — Calibration & Feeds",
+            "Advanced Settings — Калибровка и источники данных",
+            "Fine-tune Live RL target precision, Universal RL, Session Policy, and Real-Time MOEX feeds. Every setting includes an explanation.",
+            "Настройка целевой точности Live RL, Universal RL, Session Policy и real-time источников MOEX. Для каждого параметра дано пояснение.",
+        )
+        btn_bar = tk.Frame(hdr, bg=BG_CARD)
+        btn_bar.pack(fill=tk.X, pady=(0, 6))
+        self._adv_status_lbl = tk.Label(hdr, text=self._t("Loaded configs from disk.", "Конфигурации загружены с диска."), bg=BG_CARD, fg=TEXT_SECONDARY, font=("Helvetica", 9), anchor="w")
+        self._adv_status_lbl.pack(fill=tk.X)
+
+        def make_btn(text: str, bg: str, fg: str, cmd) -> None:
+            tk.Button(
+                btn_bar,
+                text=text,
+                command=cmd,
+                bg=bg,
+                fg=fg,
+                activebackground=bg,
+                activeforeground=fg,
+                relief=tk.FLAT,
+                padx=10,
+                pady=5,
+                font=("Helvetica", 9, "bold"),
+                cursor="hand2",
+            ).pack(side=tk.LEFT, padx=(0, 6))
+
+        def get_mkt_dict(mkt: str) -> dict:
+            bm = self._adv_session.setdefault("by_market", {})
+            return bm.setdefault(mkt, {})
+
+        def sync_mkt() -> None:
+            m = get_mkt_dict(self._adv_mkt)
+            for k, lo, hi in (
+                ("entry_margin", 0.0, 0.52),
+                ("entry_margin_short", 0.0, 0.52),
+                ("min_z_edge", 0.0, 3.0),
+                ("take_profit_atr", 0.0, 3.0),
+                ("min_tp_ret", 0.0, 0.05),
+                ("trail_atr", 1.0, 10.0),
+                ("flip_margin", 0.20, 0.52),
+            ):
+                if f"sp_{k}" in self._adv_vars:
+                    try:
+                        m[k] = round(max(lo, min(hi, float(str(self._adv_vars[f"sp_{k}"].get()).replace(",", ".")))), 6)
+                    except ValueError:
+                        pass
+            for k, lo, hi in (("max_hold_days", 1, 60), ("cooldown_days", 0, 10), ("max_open_per_side", 0, 300), ("mkt_trend_ma", 0, 2)):
+                if f"sp_{k}" in self._adv_vars:
+                    try:
+                        m[k] = max(lo, min(hi, round(float(str(self._adv_vars[f"sp_{k}"].get()).replace(",", ".")))))
+                    except ValueError:
+                        pass
+
+        def populate_mkt(mkt: str) -> None:
+            m = get_mkt_dict(mkt)
+            defaults = {
+                "entry_margin": 0.08, "entry_margin_short": 0.16, "min_z_edge": 0.75,
+                "take_profit_atr": 0.55, "min_tp_ret": 0.0012 if mkt == "FOREX" else 0.0056,
+                "trail_atr": 3.8, "flip_margin": 0.52, "max_hold_days": 15,
+                "cooldown_days": 0, "max_open_per_side": 36, "mkt_trend_ma": 1,
+            }
+            for k, dv in defaults.items():
+                if f"sp_{k}" in self._adv_vars:
+                    self._adv_vars[f"sp_{k}"].set(str(m.get(k, dv)))
+
+        def apply_preset(name: str) -> None:
+            if name == "precision":
+                self._adv_vars["live_tp"].set("90")
+                self._adv_vars["dpg_ec"].set("0.32")
+                self._adv_vars["dpg_tp"].set("0.48")
+                self._adv_vars["dpg_mh"].set("14")
+                self._adv_vars["iql_md"].set("0.009")
+                presets = {
+                    "RUS": (0.08, 0.06, 0.60, 0.45, 0.0056, 3.8, 0.52, 15, 0, 92, 1),
+                    "CRYPTO": (0.34, 0.08, 0.55, 0.48, 0.0056, 3.8, 0.52, 14, 0, 40, 1),
+                    "COMMOD": (0.14, 0.08, 0.52, 0.50, 0.0056, 3.8, 0.52, 15, 0, 28, 1),
+                    "US": (0.43, 0.36, 1.45, 0.56, 0.0056, 3.8, 0.52, 15, 1, 60, 2),
+                    "EU": (0.00, 0.42, 1.32, 0.64, 0.0056, 3.5, 0.52, 14, 1, 36, 0),
+                    "FOREX": (0.00, 0.38, 1.25, 0.48, 0.0012, 3.6, 0.52, 14, 1, 28, 0),
+                    "ETFS": (0.18, 0.38, 1.20, 0.58, 0.0056, 3.8, 0.52, 15, 1, 36, 0),
+                }
+            elif name == "balanced":
+                self._adv_vars["live_tp"].set("85")
+                self._adv_vars["dpg_ec"].set("0.32")
+                self._adv_vars["dpg_tp"].set("0.52")
+                self._adv_vars["dpg_mh"].set("15")
+                self._adv_vars["iql_md"].set("0.0075")
+                presets = {
+                    "RUS": (0.06, 0.06, 0.55, 0.50, 0.0056, 3.8, 0.52, 15, 0, 92, 1),
+                    "CRYPTO": (0.30, 0.08, 0.50, 0.52, 0.0056, 3.8, 0.52, 14, 0, 40, 1),
+                    "COMMOD": (0.12, 0.08, 0.50, 0.55, 0.0056, 3.8, 0.52, 15, 0, 28, 1),
+                    "US": (0.38, 0.34, 1.30, 0.58, 0.0056, 3.8, 0.52, 15, 1, 64, 2),
+                }
+            else:
+                self._adv_vars["live_tp"].set("80")
+                self._adv_vars["dpg_ec"].set("0.28")
+                self._adv_vars["dpg_tp"].set("0.45")
+                self._adv_vars["dpg_mh"].set("12")
+                self._adv_vars["iql_md"].set("0.006")
+                presets = {
+                    "RUS": (0.02, 0.04, 0.45, 0.42, 0.0056, 3.8, 0.52, 14, 0, 110, 1),
+                    "CRYPTO": (0.25, 0.05, 0.45, 0.45, 0.0056, 3.8, 0.52, 12, 0, 48, 1),
+                    "COMMOD": (0.10, 0.06, 0.45, 0.46, 0.0056, 3.8, 0.52, 14, 0, 32, 1),
+                    "US": (0.34, 0.30, 1.15, 0.52, 0.0056, 3.8, 0.52, 14, 0, 72, 1),
+                }
+            for mk, vals in presets.items():
+                md = get_mkt_dict(mk)
+                md.update({
+                    "entry_margin": vals[0], "entry_margin_short": vals[1], "min_z_edge": vals[2],
+                    "take_profit_atr": vals[3], "min_tp_ret": vals[4], "trail_atr": vals[5],
+                    "flip_margin": vals[6], "exit_hysteresis": vals[6],
+                    "exit_z_floor": -1.0 if vals[6] >= 0.50 else -0.6,
+                    "max_hold_days": vals[7], "cooldown_days": vals[8],
+                    "max_open_per_side": vals[9], "mkt_trend_ma": vals[10],
+                })
+            populate_mkt(self._adv_mkt)
+            self._adv_status_lbl.configure(
+                text=self._t("Preset loaded (click Save to write to disk).", "Пресет загружен (нажмите «Сохранить» для записи)."),
+                fg=ACCENT_AMBER,
+            )
+
+        def save_all(rebuild: bool) -> None:
+            try:
+                sync_mkt()
+                self._adv_dpg["entry_center"] = round(max(0.10, min(0.80, float(self._adv_vars["dpg_ec"].get().replace(",", ".")))), 4)
+                self._adv_dpg["tp_atr_mult"] = round(max(0.10, min(3.0, float(self._adv_vars["dpg_tp"].get().replace(",", ".")))), 4)
+                self._adv_dpg["max_hold"] = max(2, min(60, round(float(self._adv_vars["dpg_mh"].get().replace(",", ".")))))
+                self._adv_iql["margin_delta"] = round(max(0.0001, min(0.05, float(self._adv_vars["iql_md"].get().replace(",", ".")))), 6)
+
+                (self.app_dir / "timing_policy_session.json").write_text(json.dumps(self._adv_session, indent=2) + "\n", encoding="utf-8")
+                rl_dir = self.app_dir / "models" / "rl"
+                rl_dir.mkdir(parents=True, exist_ok=True)
+                (rl_dir / "dpg_universal_meta.json").write_text(json.dumps(self._adv_dpg, indent=2) + "\n", encoding="utf-8")
+                (rl_dir / "iql_universal_meta.json").write_text(json.dumps(self._adv_iql, indent=2) + "\n", encoding="utf-8")
+
+                self._adv_write_env({
+                    "LIVE_RL_TARGET_PRECISION": str(self._adv_vars["live_tp"].get()).strip() or "90",
+                    "MOEX_LIVE_PROVIDER": str(self._adv_vars["env_prov"].get()).strip() or "auto",
+                    "FINAM_API_SECRET": str(self._adv_vars["env_finam"].get()).strip(),
+                    "TINVEST_TOKEN": str(self._adv_vars["env_tinvest"].get()).strip(),
+                    "ALOR_REFRESH_TOKEN": str(self._adv_vars["env_alor"].get()).strip(),
+                    "BCS_REFRESH_TOKEN": str(self._adv_vars["env_bcs"].get()).strip(),
+                    "MOEX_API_KEY": str(self._adv_vars["env_apim"].get()).strip(),
+                    "GTRADE_LIVE_TG_ALERTS": "1" if self._adv_vars["env_tg"].get() else "0",
+                    "ATRATUS_LOW_RAM": "1" if self._adv_vars["env_lowram"].get() else "0",
+                })
+                msg = self._t("Settings saved cleanly to disk.", "Настройки успешно сохранены на диск.")
+                self._adv_status_lbl.configure(text=msg, fg=ACCENT_EMERALD)
+                self.lbl_hero_status.configure(text=msg, fg=ACCENT_EMERALD)
+                if rebuild:
+                    self._launch_action(ActionItem(
+                        "policies", "REBUILD",
+                        "Rebuild Session Timing Log", "Пересборка лога Session Policy",
+                        "Replay session_timing_log with updated parameters.",
+                        "Пересборка session_timing_log с обновлёнными параметрами.",
+                        ("-c", "from core import session_timing as st, dashboard; st.rebuild_log(); dashboard.cache_clear(); print('[OK] Session Policy log rebuilt.')"),
+                        "POLICY",
+                    ))
+            except Exception as exc:
+                self._adv_status_lbl.configure(text=self._t("Save failed: ", "Ошибка сохранения: ") + str(exc), fg=ACCENT_RED_SOFT)
+
+        make_btn(self._t("Save Settings", "Сохранить"), ACCENT_EMERALD, "#061C16", lambda: save_all(False))
+        make_btn(self._t("Save & Rebuild Log", "Сохранить и пересчитать логи"), ACCENT_INDIGO, "#FFFFFF", lambda: save_all(True))
+        make_btn(self._t("Precision 80%+", "Точность 80%+"), "#1E293B", TEXT_PRIMARY, lambda: apply_preset("precision"))
+        make_btn(self._t("Balanced", "Баланс"), "#1E293B", TEXT_PRIMARY, lambda: apply_preset("balanced"))
+        make_btn(self._t("High-Volume", "Макс. объём"), "#1E293B", TEXT_PRIMARY, lambda: apply_preset("volume"))
+        make_btn(self._t("Reset", "Сброс"), "#3B1F1F", "#FCA5A5", lambda: apply_preset("precision"))
+
+        # 1. Live RL & Universal RL
+        rl_c = make_card(
+            "1. Live RL & Universal RL Calibration",
+            "1. Калибровка Live RL и Universal RL",
+            "Controls Live RL target precision for [AL]/[LIVE] and entry/harvest thresholds for DPG & Double-IQL.",
+            "Управляет целевой точностью Live RL для [AL]/[LIVE] и порогами входа/фиксации DPG и Double-IQL.",
+        )
+        add_option(
+            rl_c, "live_tp",
+            "Live RL Target Precision (%)", "Целевая точность Live RL (%)",
+            ["75", "80", "85", "90", "95"],
+            self._adv_env.get("LIVE_RL_TARGET_PRECISION", "90"),
+            "Target precision passed via --target-precision when launching Live RL Auto-Learner [AL] or Monitor [LIVE].",
+            "Целевая точность (--target-precision), передаваемая при запуске автообучения Live RL [AL] и монитора [LIVE].",
+        )
+        add_entry(
+            rl_c, "dpg_ec", "DPG Entry Center (entry_center)", "Порог входа DPG (entry_center)",
+            str(self._adv_dpg.get("entry_center", 0.32)),
+            "Minimum DPG band center strength to enter (0.25–0.45). Higher = stricter filter, fewer but cleaner trades.",
+            "Минимальная сила сигнала DPG для входа (0.25–0.45). Выше значение — строже отбор, ниже — больше сигналов.",
+        )
+        add_entry(
+            rl_c, "dpg_tp", "DPG Take-Profit ATR (tp_atr_mult)", "Тейк-профит DPG в ATR (tp_atr_mult)",
+            str(self._adv_dpg.get("tp_atr_mult", 0.48)),
+            "Profit harvest target in daily ATR units (0.40–0.85). Lower harvests gains faster and increases win rate.",
+            "Цель фиксации прибыли в долях дневного ATR (0.40–0.85). Меньше значение — быстрее фиксация профита и выше Win Rate.",
+        )
+        add_entry(
+            rl_c, "dpg_mh", "DPG Max Hold Days (max_hold)", "Макс. удержание DPG, дней (max_hold)",
+            str(self._adv_dpg.get("max_hold", 14)),
+            "Maximum holding duration in trading days before forced exit (5–28).",
+            "Максимальное число торговых дней удержания позиции DPG до принудительного закрытия (5–28).",
+        )
+        add_entry(
+            rl_c, "iql_md", "Double-IQL Margin Delta (margin_delta)", "Порог перевеса Double-IQL (margin_delta)",
+            str(self._adv_iql.get("margin_delta", 0.009)),
+            "Minimum Q-value advantage for Double-IQL (0.004–0.015). Directly balances RL Strong accuracy vs trade volume.",
+            "Минимальный перевес Q-значения Double-IQL (0.004–0.015). Напрямую регулирует баланс точности RL Strong и объёма сделок.",
+        )
+
+        # 2. Session Policy
+        sp_c = make_card(
+            "2. Session Policy Calibration (timing_policy_session.json)",
+            "2. Калибровка Session Policy (timing_policy_session.json)",
+            "Per-market entry/exit rules driving Session Policy Win Rate and Stage-A anchor for Universal RL.",
+            "Порыночные правила входа/выхода, формирующие Session Policy Win Rate и якорь Stage-A для Universal RL.",
+        )
+
+        def on_mkt_switch(new_mkt: str) -> None:
+            if new_mkt == self._adv_mkt:
+                return
+            sync_mkt()
+            self._adv_mkt = new_mkt
+            populate_mkt(new_mkt)
+
+        add_option(
+            sp_c, "sp_mkt", "Market", "Рынок",
+            ["RUS", "US", "CRYPTO", "COMMOD", "EU", "FOREX", "ETFS", "INDICES"],
+            self._adv_mkt,
+            "Select which market's rules to edit below.",
+            "Выберите рынок для редактирования параметров ниже.",
+            on_change=on_mkt_switch,
+        )
+        add_entry(sp_c, "sp_entry_margin", "Long Entry Margin (entry_margin)", "Порог входа LONG (entry_margin)", "0.08",
+                  "Required quantile edge above 0.50 for LONG (0.00–0.52; 0.52 disables LONG).",
+                  "Запас ранга q выше 0.50 для входа в LONG (0.00–0.52; 0.52 отключает LONG).")
+        add_entry(sp_c, "sp_entry_margin_short", "Short Entry Margin (entry_margin_short)", "Порог входа SHORT (entry_margin_short)", "0.06",
+                  "Required quantile edge below 0.50 for SHORT (0.00–0.52; 0.52 disables SHORT).",
+                  "Запас ранга q ниже 0.50 для входа в SHORT (0.00–0.52; 0.52 отключает SHORT).")
+        add_entry(sp_c, "sp_min_z_edge", "Min Z-Score Conviction (min_z_edge)", "Мин. уверенность Z-Score (min_z_edge)", "0.60",
+                  "Minimum cross-sectional z-score required to enter (0.0–2.5).",
+                  "Минимальный cross-sectional z-score уверенности сигнала (0.0–2.5).")
+        add_entry(sp_c, "sp_take_profit_atr", "Take-Profit Target ATR (take_profit_atr)", "Цель тейк-профита в ATR (take_profit_atr)", "0.45",
+                  "Profit harvest target in 14-day ATR multiples (0.35–1.50).",
+                  "Цель фиксации прибыли в долях 14-дневного ATR (0.35–1.50).")
+        add_entry(sp_c, "sp_min_tp_ret", "Min Take-Profit Floor (min_tp_ret)", "Мин. порог тейка выше комиссии (min_tp_ret)", "0.0056",
+                  "Minimum gross profit before take-profit fires (0.0056 = 56 bp, 0.0012 = 12 bp FX). Prevents sub-commission exits.",
+                  "Минимальный валовый профит для тейка (0.0056 = 56 bp, 0.0012 = 12 bp для Forex). Исключает выход в минус из-за комиссии.")
+        add_entry(sp_c, "sp_trail_atr", "Trailing Stop ATR (trail_atr)", "Трейлинг-стоп в ATR (trail_atr)", "3.8",
+                  "Protective drawdown limit from peak profit in ATR units (2.0–6.0).",
+                  "Защитный трейлинг-стоп от пика прибыли в единицах ATR (2.0–6.0).")
+        add_entry(sp_c, "sp_flip_margin", "Flip Exit Margin (flip_margin)", "Порог выхода по развороту (flip_margin)", "0.52",
+                  "Opposite-rank threshold for flip exit (0.52 disables noisy 1-bar flip churn).",
+                  "Порог противоположного сигнала для закрытия (0.52 отключает убыточный 1-барный «пинг-понг»).")
+        add_entry(sp_c, "sp_max_hold_days", "Max Hold Days (max_hold_days)", "Макс. удержание, дней (max_hold_days)", "15",
+                  "Maximum trade duration in days (5–22).",
+                  "Максимальная длительность сделки в днях (5–22).")
+        add_entry(sp_c, "sp_cooldown_days", "Cooldown Days (cooldown_days)", "Пауза после закрытия (cooldown_days)", "0",
+                  "Days to wait after an exit before re-entering (0 = immediate slot recycling).",
+                  "Дней паузы после закрытия сделки перед повторным входом (0 = сразу).")
+        add_entry(sp_c, "sp_max_open_per_side", "Max Open Per Side (max_open_per_side)", "Лимит позиций на сторону (max_open_per_side)", "92",
+                  "Max concurrent LONG or SHORT positions on this market (0 = unlimited).",
+                  "Максимум одновременно открытых LONG или SHORT позиций на рынке (0 = без лимита).")
+        add_option(sp_c, "sp_mkt_trend_ma", "Market Trend Filter (mkt_trend_ma)", "Фильтр тренда рынка (mkt_trend_ma)",
+                   ["0", "1", "2"], "1",
+                   "0 = disabled, 1 = market MA50 trend guard, 2 = market MA200 trend guard.",
+                   "0 = выкл, 1 = фильтр тренда рынка по MA50, 2 = фильтр по MA200.")
+        populate_mkt(self._adv_mkt)
+
+        # 3. Live Feeds & .env
+        env_c = make_card(
+            "3. Real-Time MOEX Feeds & System (.env)",
+            "3. Real-Time источники MOEX и система (.env)",
+            "Configure free read-only broker tokens or paid MOEX AlgoPack API key for zero-delay MOEX quotes, plus Telegram and Low-RAM switches.",
+            "Настройка бесплатных read-only токенов брокеров или платного ключа MOEX AlgoPack для данных без задержки 15 мин, а также Telegram и режима ОЗУ.",
+        )
+        add_option(env_c, "env_prov", "MOEX Live Provider (MOEX_LIVE_PROVIDER)", "Провайдер MOEX Live (MOEX_LIVE_PROVIDER)",
+                   ["auto", "finam", "tinvest", "alor", "bcs", "moex_apim", "moex_iss"],
+                   self._adv_env.get("MOEX_LIVE_PROVIDER", "auto"),
+                   "auto tries configured tokens in order with automatic failover; moex_iss uses 15-min delayed public feed.",
+                   "auto использует первый заполненный токен с авто-фолбэком; moex_iss — публичный фид с задержкой 15 мин.")
+        add_entry(env_c, "env_finam", "Finam Trade API Secret (FINAM_API_SECRET)", "Секретный ключ Финам (FINAM_API_SECRET)",
+                  self._adv_env.get("FINAM_API_SECRET", ""),
+                  "Free read-only API secret from tradeapi.finam.ru (1m, 1s OFI, L1 order book).",
+                  "Бесплатный read-only ключ из личного кабинета Финам (tradeapi.finam.ru).", secret=True)
+        add_entry(env_c, "env_tinvest", "T-Invest Read-Only Token (TINVEST_TOKEN)", "Токен Т-Инвестиций (TINVEST_TOKEN)",
+                  self._adv_env.get("TINVEST_TOKEN", ""),
+                  "Free read-only token from T-Investments Settings -> T-Invest API Tokens.",
+                  "Бесплатный read-only токен из веб-кабинета Т-Инвестиций -> Настройки -> Токены API.", secret=True)
+        add_entry(env_c, "env_alor", "Alor Refresh Token (ALOR_REFRESH_TOKEN)", "Refresh-токен Алор (ALOR_REFRESH_TOKEN)",
+                  self._adv_env.get("ALOR_REFRESH_TOKEN", ""),
+                  "Free read-only Refresh Token from alor.dev developer portal.",
+                  "Бесплатный read-only Refresh Token с портала разработчиков alor.dev.", secret=True)
+        add_entry(env_c, "env_bcs", "BCS Refresh Token (BCS_REFRESH_TOKEN)", "Refresh-токен БКС (BCS_REFRESH_TOKEN)",
+                  self._adv_env.get("BCS_REFRESH_TOKEN", ""),
+                  "Free trade-api-read refresh token from BCS World of Investments web cabinet.",
+                  "Бесплатный refresh-токен trade-api-read из веб-кабинета БКС Мир Инвестиций.", secret=True)
+        add_entry(env_c, "env_apim", "MOEX ISS / AlgoPack Key (MOEX_API_KEY)", "Платный ключ MOEX AlgoPack (MOEX_API_KEY)",
+                  self._adv_env.get("MOEX_API_KEY", ""),
+                  "Optional paid Bearer API key for apim.moex.com (includes real-time full-board L1 & IMOEX).",
+                  "Опциональный платный Bearer ключ для apim.moex.com (включает real-time TQBR и IMOEX).", secret=True)
+
+        show_var = tk.BooleanVar(value=False)
+
+        def toggle_secrets() -> None:
+            ch = "" if show_var.get() else "*"
+            for e in self._adv_secret_entries:
+                e.configure(show=ch)
+
+        tk.Checkbutton(
+            env_c,
+            text=self._t("Show token values", "Показать значения токенов"),
+            variable=show_var,
+            command=toggle_secrets,
+            bg=BG_CARD, fg=TEXT_SECONDARY, selectcolor=BG_INPUT,
+            activebackground=BG_CARD, activeforeground=TEXT_PRIMARY, anchor="w",
+        ).pack(fill=tk.X, pady=(0, 6))
+
+        tg_var = tk.BooleanVar(value=self._adv_env.get("GTRADE_LIVE_TG_ALERTS", "0") == "1")
+        self._adv_vars["env_tg"] = tg_var
+        tk.Checkbutton(
+            env_c,
+            text=self._t("Enable automatic Live RL push alerts in Telegram bot (GTRADE_LIVE_TG_ALERTS=1)",
+                         "Включить автоматическую рассылку Live RL сигналов в Telegram-боте (GTRADE_LIVE_TG_ALERTS=1)"),
+            variable=tg_var,
+            bg=BG_CARD, fg=TEXT_PRIMARY, selectcolor=BG_INPUT,
+            activebackground=BG_CARD, activeforeground=TEXT_PRIMARY, anchor="w",
+        ).pack(fill=tk.X, pady=(0, 4))
+
+        lr_var = tk.BooleanVar(value=self._adv_env.get("ATRATUS_LOW_RAM", "0") == "1")
+        self._adv_vars["env_lowram"] = lr_var
+        tk.Checkbutton(
+            env_c,
+            text=self._t("Low-RAM mode for WebUI / Desktop (ATRATUS_LOW_RAM=1)",
+                         "Режим экономии ОЗУ для WebUI / Desktop (ATRATUS_LOW_RAM=1)"),
+            variable=lr_var,
+            bg=BG_CARD, fg=TEXT_PRIMARY, selectcolor=BG_INPUT,
+            activebackground=BG_CARD, activeforeground=TEXT_PRIMARY, anchor="w",
+        ).pack(fill=tk.X, pady=(0, 4))
 
     def _hover_card(self, card, top, desc, title, on: bool) -> None:
         bg = BG_CARD_HOVER if on else BG_CARD
@@ -1137,7 +1624,16 @@ class AtratusMacHub(tk.Tk):
         if item.args == ("__BOOTSTRAP__",):
             cmd = ["bash", str(self.app_dir / "installer" / "macos" / "bootstrap_env.sh"), str(self.app_dir)]
         else:
-            cmd = [self._python_exe(), *item.args]
+            args_list = list(item.args)
+            if item.code in ("AL", "LIVE"):
+                tp_val = self._adv_read_env().get("LIVE_RL_TARGET_PRECISION", "90")
+                if "--target-precision" in args_list:
+                    idx_tp = args_list.index("--target-precision")
+                    if idx_tp + 1 < len(args_list):
+                        args_list[idx_tp + 1] = tp_val
+                else:
+                    args_list.extend(["--target-precision", tp_val])
+            cmd = [self._python_exe(), *args_list]
 
         name = item.name_ru if self.lang == "ru" else item.name_en
         self.active_task_name = name

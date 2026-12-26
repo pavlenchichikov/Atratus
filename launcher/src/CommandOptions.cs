@@ -108,7 +108,7 @@ namespace Atratus.Launcher
     {
         private static readonly HashSet<string> ConfigurableIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "3", "RL", "LIVE",
+            "3", "RL", "LIVE", "AL",
             "HY", "VR", "SS", "PF", "W5",
             "ANR", "ANA", "ANI", "ANM", "ANH", "ANS",
             "TA",
@@ -450,6 +450,58 @@ namespace Atratus.Launcher
 
                 opts.Add(new CommandOption("interval", "Refresh Seconds (--interval)", "Период обновления, сек (--interval)", OptionKind.Text, "5"));
                 opts.Add(new CommandOption("limit", "Max Watched Assets (--limit)", "Макс. число активов в потоке (--limit)", OptionKind.Text, "30"));
+
+                CommandOption tpLive = new CommandOption("target_precision", "Online RL Target Precision", "Целевая точность Online RL", OptionKind.Choice, "90");
+                tpLive.Choices = new List<OptionChoice>
+                {
+                    new OptionChoice("90", "90% (Strict)", "90% (Строгий)"),
+                    new OptionChoice("85", "85% (Balanced)", "85% (Сбалансированный)"),
+                    new OptionChoice("80", "80% (Active)", "80% (Активный)"),
+                    new OptionChoice("75", "75% (High-Frequency)", "75% (Частые сигналы)"),
+                    new OptionChoice("95", "95% (Ultra-Strict)", "95% (Ультра-строгий)")
+                };
+                opts.Add(tpLive);
+            }
+            else if (id == "AL")
+            {
+                CommandOption modeAl = new CommandOption("mode", "Live RL Training Mode", "Режим обучения Live RL", OptionKind.Choice, "autolearn");
+                modeAl.Choices = new List<OptionChoice>
+                {
+                    new OptionChoice("autolearn", "24/7 Live RL Auto-Learner (--autolearn)", "24/7 Автообучение Live RL (--autolearn)"),
+                    new OptionChoice("bootstrap", "Fast 1m Experience Replay (--bootstrap-rl)", "Ускоренное обучение на 1m истории (--bootstrap-rl)"),
+                    new OptionChoice("learn", "One-shot Reconcile & RL Step (--learn)", "Разовая сверка и шаг Online RL (--learn)")
+                };
+                opts.Add(modeAl);
+
+                CommandOption tpAl = new CommandOption("target_precision", "Target Precision (--target-precision)", "Целевая точность (--target-precision)", OptionKind.Choice, "90");
+                tpAl.Choices = new List<OptionChoice>
+                {
+                    new OptionChoice("90", "90% (Strict — default)", "90% (Строгий — по умолчанию)"),
+                    new OptionChoice("85", "85% (Balanced)", "85% (Сбалансированный)"),
+                    new OptionChoice("80", "80% (Active)", "80% (Активный)"),
+                    new OptionChoice("75", "75% (High-Frequency)", "75% (Частые сигналы)"),
+                    new OptionChoice("95", "95% (Ultra-Strict)", "95% (Ультра-строгий)")
+                };
+                opts.Add(tpAl);
+
+                CommandOption mktAl = new CommandOption("market", "Market Filter", "Фильтр рынка", OptionKind.Choice, "ALL");
+                mktAl.Choices = new List<OptionChoice>
+                {
+                    new OptionChoice("ALL", "All Markets", "Все рынки"),
+                    new OptionChoice("CRYPTO", "Crypto (Binance 1m + 1s)", "Крипта (Binance 1m + 1s)"),
+                    new OptionChoice("RUS", "MOEX Russia (Real-Time / ISS)", "Мосбиржа MOEX"),
+                    new OptionChoice("US", "US Equities", "Акции США"),
+                    new OptionChoice("EU", "EU Equities", "Акции Европы"),
+                    new OptionChoice("FOREX", "Forex", "Форекс"),
+                    new OptionChoice("COMMOD", "Commodities", "Сырье"),
+                    new OptionChoice("ETFS", "ETFs", "ETF"),
+                    new OptionChoice("INDICES", "Indices", "Индексы")
+                };
+                opts.Add(mktAl);
+
+                opts.Add(new CommandOption("interval", "Cycle Interval, sec (--interval)", "Интервал цикла, сек (--interval)", OptionKind.Text, "60"));
+                opts.Add(new CommandOption("limit", "Max Watched Assets (--limit)", "Макс. число активов (--limit)", OptionKind.Text, "45"));
+                opts.Add(new CommandOption("telegram", "Send Live Alerts to Telegram (--telegram)", "Отправлять Live-сигналы в Telegram (--telegram)", OptionKind.Bool, "false"));
             }
             else if (id == "TA")
             {
@@ -762,6 +814,31 @@ namespace Atratus.Launcher
                 if (!string.IsNullOrEmpty(iv) && mode == "monitor") sb.Append(" --interval ").Append(iv);
                 string lim = Val(values, "limit", "30");
                 if (!string.IsNullOrEmpty(lim)) sb.Append(" --limit ").Append(lim);
+                string tpLive = Val(values, "target_precision", "90");
+                if (!string.IsNullOrEmpty(tpLive)) sb.Append(" --target-precision ").Append(tpLive);
+                spec.Arguments = sb.ToString();
+            }
+            else if (id == "AL")
+            {
+                string modeAl = Val(values, "mode", "autolearn");
+                StringBuilder sb = new StringBuilder("live_intraday.py");
+                if (modeAl == "bootstrap") sb.Append(" --bootstrap-rl");
+                else if (modeAl == "learn") sb.Append(" --learn");
+                else sb.Append(" --autolearn");
+
+                string tpAl = Val(values, "target_precision", "90");
+                if (!string.IsNullOrEmpty(tpAl)) sb.Append(" --target-precision ").Append(tpAl);
+
+                string mktAl = Val(values, "market", "ALL");
+                if (!string.IsNullOrEmpty(mktAl) && mktAl != "ALL") sb.Append(" --market ").Append(mktAl);
+
+                string ivAl = Val(values, "interval", "60");
+                if (!string.IsNullOrEmpty(ivAl) && modeAl == "autolearn") sb.Append(" --interval ").Append(ivAl);
+
+                string limAl = Val(values, "limit", "45");
+                if (!string.IsNullOrEmpty(limAl) && modeAl == "autolearn") sb.Append(" --limit ").Append(limAl);
+
+                if (IsTrue(values, "telegram") && modeAl == "autolearn") sb.Append(" --telegram");
                 spec.Arguments = sb.ToString();
             }
             else if (id == "TA")

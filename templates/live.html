@@ -1455,9 +1455,26 @@
   });
   const tpEl = document.getElementById('set-target-prec');
   if (tpEl) {
-    tpEl.addEventListener('change', function() {
+    tpEl.addEventListener('change', async function() {
       settings.targetPrecision = parseInt(this.value, 10) || 90;
       saveSettings();
+      const stEl = document.getElementById('live-reconcile-state');
+      if (stEl) stEl.textContent = `Recalibrating Online RL (target ${settings.targetPrecision}%)...`;
+      try {
+        const resp = await fetch(`/api/live/reconcile?target_precision=${encodeURIComponent(settings.targetPrecision)}`, { method: 'POST' });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (stEl) stEl.textContent = `Target ${settings.targetPrecision}% applied`;
+          renderJournalAndPolicies({
+            perf: data.perf,
+            online_rl: data.online_rl ? { _GLOBAL: data.online_rl.global, ...(data.online_rl.markets || {}) } : null,
+            mistake_guards: data.mistake_guards,
+            learning_log: data.learning_log,
+            journal: data.journal
+          });
+        }
+      } catch (e) {
+      }
       refreshBoard();
     });
   }
