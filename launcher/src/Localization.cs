@@ -272,6 +272,22 @@ namespace Atratus.Launcher
             }
         }
 
+        public static string TaskConflictPrompt(string conflicting, string next)
+        {
+            return CurrentLanguage == AppLanguage.EN
+                ? "A conflicting task is currently running: " + conflicting
+                  + "\n\nStop it to start \"" + next + "\"? (Other parallel tasks will keep running.)"
+                : "Сейчас выполняется конфликтующая задача: " + conflicting
+                  + "\n\nОстановить её и запустить «" + next + "»? (Остальные параллельные задачи продолжат работу.)";
+        }
+
+        public static string ActiveTasksBadge(int count)
+        {
+            return CurrentLanguage == AppLanguage.EN
+                ? count + " tasks"
+                : "Задач: " + count;
+        }
+
         public static void OpenBrowser(string url)
         {
             try

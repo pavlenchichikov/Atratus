@@ -14,7 +14,7 @@ import threading
 import time
 import tkinter as tk
 import webbrowser
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
@@ -435,6 +435,27 @@ class RoundedButton(tk.Canvas):
             self.move(tid, (w / 2.0) - (bb[0] + bb[2]) / 2.0, (h / 2.0) - (bb[1] + bb[3]) / 2.0)
 
 
+@dataclass
+class TaskSession:
+    task_id: int
+    item: ActionItem
+    group: str
+    proc: subprocess.Popen[str] | None = None
+    is_running: bool = True
+    exit_code: int = 0
+    progress_pct: float | None = None
+    start_time: float = 0.0
+    end_time: float | None = None
+    status_text: str = ""
+    status_color: str = ACCENT_EMERALD
+    final_pct_text: str = ""
+    web_route: str = ""
+    raw_lines: list[str] = field(default_factory=list)
+    log_chunks: list[str] = field(default_factory=list)
+    log_chars: int = 0
+    tab_btn: tk.Button | None = None
+
+
 class AtratusMacHub(tk.Tk):
     def __init__(self, app_dir: Path) -> None:
         super().__init__()
@@ -446,22 +467,18 @@ class AtratusMacHub(tk.Tk):
         self.active_cat = "daily"
         self.console_open = False
         self.is_web_up = False
-        self.proc: subprocess.Popen[str] | None = None
-        self.proc_running = False
-        self.progress_pct: float | None = None
-        self.active_task_name = ""
+        self.tasks: list[TaskSession] = []
+        self.active_task: TaskSession | None = None
+        self._next_task_id = 1
         self._last_meta_tick = 0.0
-        self.anim_start = 0.0
         self.anim_after_id: str | None = None
-        self.log_queue: queue.Queue[str] = queue.Queue()
+        self.log_queue: queue.Queue[tuple[int, str]] = queue.Queue()
         self.web_check_busy = False
         self.update_available = False
         self.update_check_busy = False
         self.latest_release_tag = ""
         self.latest_release_notes = ""
         self.current_local_version = ""
-        self._active_action_code = ""
-        self._current_run_lines: list[str] = []
         self._last_run_output = ""
         self._last_run_title = ""
         self._last_run_web_route = ""
@@ -684,6 +701,9 @@ class AtratusMacHub(tk.Tk):
         )
         self.btn_clear.pack(side=tk.LEFT)
 
+        self.task_tabs_bar = tk.Frame(self.console_drawer, bg="#0D121C", height=30)
+        self.task_tabs_bar.pack_propagate(False)
+
         self.txt_log = tk.Text(
             self.console_drawer,
             bg="#090C11",
@@ -804,6 +824,20 @@ class AtratusMacHub(tk.Tk):
             ACCENT_RED,
             "#FFFFFF",
             self._stop_proc,
+            radius=6,
+            font=("Helvetica", 9, "bold"),
+        )
+        self.btn_hero_tasks = RoundedButton(
+            hero_bot,
+            self._t("2 tasks", "Задач: 2"),
+            84,
+            24,
+            BG_CARD,
+            "#1E293B",
+            BG_CARD_HOVER,
+            ACCENT_INDIGO,
+            "#A5B4FC",
+            lambda: self._toggle_console() if not self.console_open else None,
             radius=6,
             font=("Helvetica", 9, "bold"),
         )
@@ -1530,9 +1564,11 @@ class AtratusMacHub(tk.Tk):
         self.btn_hero_web_route.configure_style(text=self._t("Open WebUI", "В WebUI"))
         self.btn_copy.configure_style(text=self._t("Copy", "Копир."))
         self.btn_clear.configure_style(text=self._t("Clear", "Очистить"))
-        if not self.proc_running:
+        if not (self.active_task and self.active_task.is_running):
             self.lbl_hero_status.configure(text=self._t("Ready", "Готово"))
             self.lbl_proc.configure(text=self._t("Ready", "Готово"))
+        self._update_hero_tasks_badge()
+        self._refresh_task_tabs()
         self._draw_web_pill()
         self._build_sidebar()
         self._render_cards()
@@ -1545,47 +1581,55 @@ class AtratusMacHub(tk.Tk):
             return
         c.delete("all")
         draw_rounded_rect(c, 0.5, 0.5, w - 0.5, h - 0.5, h / 2.0, fill=TRACK_BG, outline="")
-        if not self.proc_running and self.progress_pct is None:
+        t = self.active_task
+        running = bool(t and t.is_running)
+        pct = t.progress_pct if t is not None else None
+        if not running and pct is None:
             return
-        if self.progress_pct is not None:
-            frac = max(0.02, min(1.0, self.progress_pct / 100.0))
+        start_t = t.start_time if t is not None else time.monotonic()
+        if pct is not None:
+            frac = max(0.02, min(1.0, pct / 100.0))
             fill_w = max(h, (w - 2.0) * frac)
             draw_rounded_rect(c, 1.0, 1.0, 1.0 + fill_w, h - 1.0, (h - 2.0) / 2.0, fill=ACCENT_EMERALD, outline="")
-            if self.proc_running and fill_w > 24.0:
-                st = ((time.monotonic() - self.anim_start) * 0.75) % 1.0
+            if running and fill_w > 24.0:
+                st = ((time.monotonic() - start_t) * 0.75) % 1.0
                 sheen_w = max(18.0, fill_w * 0.22)
                 sx0 = max(1.0, 1.0 + st * fill_w - sheen_w * 0.5)
                 sx1 = min(1.0 + fill_w, sx0 + sheen_w)
                 if sx1 - sx0 > 3.0:
                     draw_rounded_rect(c, sx0, 1.0, sx1, h - 1.0, (h - 2.0) / 2.0, fill="#34D399", outline="")
             return
-        elapsed = time.monotonic() - self.anim_start
+        elapsed = time.monotonic() - start_t
         x0, x1 = compute_smooth_bar_bounds(elapsed, w, pad=1.0)
-        # Soft red gradient layered segments for silky continuous movement
         mid = (x0 + x1) / 2.0
         half = max(1.0, (x1 - x0) / 2.0)
         draw_rounded_rect(c, x0, 1.0, x1, h - 1.0, (h - 2.0) / 2.0, fill="#991B1B", outline="")
         draw_rounded_rect(c, mid - half * 0.72, 1.0, mid + half * 0.72, h - 1.0, (h - 2.0) / 2.0, fill=ACCENT_RED, outline="")
         draw_rounded_rect(c, mid - half * 0.34, 1.0, mid + half * 0.34, h - 1.0, (h - 2.0) / 2.0, fill=ACCENT_RED_SOFT, outline="")
 
-    def _format_elapsed(self) -> str:
-        secs = max(0, int(time.monotonic() - self.anim_start))
+    def _format_elapsed(self, session: TaskSession | None = None) -> str:
+        t = session or self.active_task
+        if t is None or t.start_time <= 0:
+            return "00:00"
+        end = time.monotonic() if t.is_running else (t.end_time or time.monotonic())
+        secs = max(0, int(end - t.start_time))
         h, rem = divmod(secs, 3600)
         m, s = divmod(rem, 60)
         return f"{h:02d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
     def _update_pct_label(self) -> None:
-        if not self.proc_running:
+        t = self.active_task
+        if not (t and t.is_running):
             return
-        el = self._format_elapsed()
-        if self.progress_pct is not None:
-            pct_int = round(max(0.0, min(100.0, self.progress_pct)))
+        el = self._format_elapsed(t)
+        if t.progress_pct is not None:
+            pct_int = round(max(0.0, min(100.0, t.progress_pct)))
             self.lbl_hero_pct.configure(text=f"{pct_int}% · {el}", fg=ACCENT_EMERALD)
         else:
             self.lbl_hero_pct.configure(text=el, fg=TEXT_SECONDARY)
 
-    def _parse_progress_line(self, raw_line: str) -> None:
-        if not self.proc_running:
+    def _parse_progress_line(self, session: TaskSession, raw_line: str) -> None:
+        if not session.is_running:
             return
         clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", raw_line).strip()
         if len(clean) < 2:
@@ -1594,8 +1638,9 @@ class AtratusMacHub(tk.Tk):
         if pm:
             val = float(pm.group(1))
             if 0.0 <= val <= 100.0:
-                self.progress_pct = val
-                self._update_pct_label()
+                session.progress_pct = val
+                if self.active_task is session:
+                    self._update_pct_label()
         else:
             fm = re.search(
                 r"(?:\[|\(|\b(?:step|epoch|iter|bar|batch|trial|stage|asset|assets|item|done)\s*)(\d{1,6})\s*/\s*(\d{1,6})(?:\]|\)|\b)",
@@ -1605,49 +1650,192 @@ class AtratusMacHub(tk.Tk):
             if fm:
                 done, total = int(fm.group(1)), int(fm.group(2))
                 if total >= 2 and 0 <= done <= total:
-                    self.progress_pct = 100.0 * done / total
-                    self._update_pct_label()
+                    session.progress_pct = 100.0 * done / total
+                    if self.active_task is session:
+                        self._update_pct_label()
         summary = " ".join(clean.split())
         if len(summary) >= 4 and not summary.startswith(("---", "===")):
             if len(summary) > 48:
                 summary = summary[:45] + "..."
-            prefix = f"{self.active_task_name} · " if self.active_task_name else ""
-            self.lbl_hero_status.configure(text=prefix + summary)
+            name = session.item.name_ru if self.lang == "ru" else session.item.name_en
+            session.status_text = f"{name} · {summary}" if name else summary
+            if self.active_task is session:
+                self.lbl_hero_status.configure(text=session.status_text)
+
+    def _count_running(self) -> int:
+        return sum(1 for t in self.tasks if t.is_running)
 
     def _tick_progress(self) -> None:
-        if not self.proc_running:
+        if self._count_running() == 0:
             self.anim_after_id = None
             self._draw_progress_frame()
             return
-        self._draw_progress_frame()
+        if self.active_task and self.active_task.is_running:
+            self._draw_progress_frame()
         now = time.monotonic()
         if now - self._last_meta_tick >= 0.5:
             self._last_meta_tick = now
             self._update_pct_label()
+            self._refresh_task_tabs()
         self.anim_after_id = self.after(16, self._tick_progress)
 
-    def _start_progress(self) -> None:
-        self.proc_running = True
-        self.progress_pct = None
-        self.anim_start = time.monotonic()
-        self._last_meta_tick = 0.0
-        self.lbl_hero_pct.configure(text="00:00", fg=TEXT_SECONDARY)
-        if self.anim_after_id is None:
+    def _ensure_progress_timer(self) -> None:
+        if self.anim_after_id is None and self._count_running() > 0:
             self._tick_progress()
 
-    def _stop_progress(self, completed: bool = False) -> None:
-        self.proc_running = False
-        self.progress_pct = 100.0 if completed else None
-        if self.anim_after_id is not None:
-            try:
-                self.after_cancel(self.anim_after_id)
-            except tk.TclError:
-                pass
-            self.anim_after_id = None
-        self.lbl_hero_pct.configure(
-            text="100%" if completed else "",
-            fg=ACCENT_EMERALD if completed else TEXT_SECONDARY,
+    @staticmethod
+    def _classify_task_group(item: ActionItem, cmd: list[str]) -> str:
+        code = (item.code or "").upper()
+        joined = " ".join(cmd).lower()
+        if code in ("WU", "DT"):
+            return "ui_service"
+        if code in ("ANR", "ANA", "ANI", "ANX", "ANH"):
+            if any(p in joined for p in ("--llm ollama-cloud", "--llm claude", "--llm openai")):
+                return "read"
+            return "local_llm"
+        if code in ("TR", "RL", "HYB", "SS", "VR", "TA", "TAH", "TP", "TL", "AR", "OPT", "BT", "WFO", "ML", "CAL", "RC", "OS") or "train_" in joined:
+            return "gpu_train"
+        if code in ("2", "3", "4", "4H", "AL", "DF", "REPAIR", "SELF_UPDATE"):
+            return "db_write"
+        return "read"
+
+    def _find_conflicting_task(self, item: ActionItem, group: str) -> TaskSession | None:
+        code = (item.code or "").upper()
+        if group in ("ui_service", "read"):
+            return None
+        for t in self.tasks:
+            if not t.is_running:
+                continue
+            tcode = (t.item.code or "").upper()
+            if code == "SELF_UPDATE" or tcode == "SELF_UPDATE":
+                return t
+            if group == "local_llm" and t.group in ("local_llm", "gpu_train"):
+                return t
+            if group == "gpu_train" and t.group in ("gpu_train", "local_llm"):
+                return t
+            if group == "db_write" and t.group == "db_write" and (
+                tcode == code or (tcode in ("2", "4") and code in ("2", "4"))
+            ):
+                return t
+        return None
+
+    def _update_hero_tasks_badge(self) -> None:
+        running = self._count_running()
+        show = running > 1 or len(self.tasks) > 1
+        if show:
+            cnt = running if running > 0 else len(self.tasks)
+            self.btn_hero_tasks.configure_style(text=self._t(f"{cnt} tasks", f"Задач: {cnt}"))
+            if not self.btn_hero_tasks.winfo_ismapped():
+                self.btn_hero_tasks.pack(side=tk.RIGHT, padx=(6, 0))
+        else:
+            self.btn_hero_tasks.pack_forget()
+
+    def _add_task_tab(self, session: TaskSession) -> None:
+        btn = tk.Button(
+            self.task_tabs_bar,
+            text=session.item.code,
+            bg=BG_CARD,
+            fg=TEXT_SECONDARY,
+            activebackground=BG_CARD_HOVER,
+            activeforeground=TEXT_PRIMARY,
+            relief=tk.FLAT,
+            bd=1,
+            highlightthickness=1,
+            highlightbackground=BORDER_COL,
+            font=("Helvetica", 9, "bold"),
+            padx=8,
+            pady=1,
+            cursor="hand2",
+            command=lambda s=session: self._select_task(s),
         )
+        btn.bind("<Button-2>", lambda _e, s=session: self._remove_finished_task(s))
+        btn.bind("<Button-3>", lambda _e, s=session: self._remove_finished_task(s))
+        btn.pack(side=tk.LEFT, padx=(4, 2), pady=3)
+        session.tab_btn = btn
+        if not self.task_tabs_bar.winfo_ismapped():
+            self.task_tabs_bar.pack(side=tk.TOP, fill=tk.X, before=self.txt_log)
+        self._refresh_task_tabs()
+
+    def _remove_finished_task(self, session: TaskSession) -> None:
+        if session.is_running:
+            return
+        if session in self.tasks:
+            self.tasks.remove(session)
+        if session.tab_btn is not None:
+            session.tab_btn.destroy()
+            session.tab_btn = None
+        if not self.tasks:
+            self.task_tabs_bar.pack_forget()
+        if self.active_task is session:
+            nxt = self.tasks[-1] if self.tasks else None
+            if nxt is not None:
+                self._select_task(nxt)
+            else:
+                self.active_task = None
+                self.txt_log.delete("1.0", tk.END)
+                self._sync_hero_to_active_task()
+        self._update_hero_tasks_badge()
+
+    def _refresh_task_tabs(self) -> None:
+        for t in self.tasks:
+            if t.tab_btn is None:
+                continue
+            mark = "●" if t.is_running else ("✓" if t.exit_code == 0 else "✗")
+            short_id = t.item.code or f"#{t.task_id}"
+            label = f"{mark} {short_id} {self._format_elapsed(t)}" if t.is_running else f"{mark} {short_id}"
+            is_sel = t is self.active_task
+            bg = "#1E293B" if is_sel else "#0F172A"
+            fg = (ACCENT_EMERALD if is_sel else "#6EE7B7") if t.is_running else ((TEXT_PRIMARY if is_sel else TEXT_SECONDARY) if t.exit_code == 0 else ACCENT_RED)
+            t.tab_btn.configure(text=label, bg=bg, fg=fg, highlightbackground=ACCENT_INDIGO if is_sel else BORDER_COL)
+
+    def _select_task(self, session: TaskSession) -> None:
+        self.active_task = session
+        self.txt_log.delete("1.0", tk.END)
+        if session.log_chunks:
+            self.txt_log.insert(tk.END, "".join(session.log_chunks))
+            self.txt_log.see(tk.END)
+        self._last_run_output = "".join(session.raw_lines).strip()
+        self._last_run_title = session.item.name_ru if self.lang == "ru" else session.item.name_en
+        self._last_run_rc = session.exit_code
+        self._last_run_web_route = session.web_route
+        self._sync_hero_to_active_task()
+        self._refresh_task_tabs()
+
+    def _sync_hero_to_active_task(self) -> None:
+        t = self.active_task
+        self.btn_hero_result.pack_forget()
+        self.btn_hero_web_route.pack_forget()
+        if t is None:
+            self.btn_stop.configure_style(enabled=False)
+            self.btn_hero_stop.pack_forget()
+            self.lbl_hero_status.configure(text=self._t("Ready", "Готово"), fg=TEXT_MUTED)
+            self.lbl_proc.configure(text=self._t("Ready", "Готово"), fg=TEXT_SECONDARY)
+            self.lbl_hero_pct.configure(text="", fg=TEXT_SECONDARY)
+            self._draw_progress_frame()
+            return
+        name = t.item.name_ru if self.lang == "ru" else t.item.name_en
+        if t.is_running:
+            msg = self._t(f"Running: {name}...", f"Выполняется: {name}...")
+            self.lbl_hero_status.configure(text=t.status_text or msg, fg=ACCENT_EMERALD)
+            self.lbl_proc.configure(text=msg, fg=ACCENT_EMERALD)
+            self.btn_stop.configure_style(enabled=True)
+            if not self.btn_hero_stop.winfo_ismapped():
+                self.btn_hero_stop.pack(side=tk.RIGHT)
+            self._update_pct_label()
+        else:
+            self.btn_stop.configure_style(enabled=False)
+            self.btn_hero_stop.pack_forget()
+            self.lbl_hero_status.configure(text=t.status_text, fg=t.status_color)
+            self.lbl_proc.configure(text=t.status_text, fg=t.status_color)
+            self.lbl_hero_pct.configure(text=t.final_pct_text, fg=t.status_color)
+            self._last_run_output = "".join(t.raw_lines).strip()
+            self._last_run_title = name
+            self._last_run_rc = t.exit_code
+            self._last_run_web_route = t.web_route
+            if self._last_run_web_route:
+                self.btn_hero_web_route.pack(side=tk.RIGHT, padx=(6, 0))
+            if self._last_run_output:
+                self.btn_hero_result.pack(side=tk.RIGHT, padx=(6, 0))
         self._draw_progress_frame()
 
     def _trigger_webui(self) -> None:
@@ -1671,15 +1859,6 @@ class AtratusMacHub(tk.Tk):
             webbrowser.open("http://127.0.0.1:8000")
             return
 
-        if self.proc and self.proc.poll() is None:
-            ok = messagebox.askyesno(
-                self._t("Process Active", "Процесс уже активен"),
-                self._t("Stop the active task and start the new one?", "Остановить текущую задачу и запустить новую?"),
-            )
-            if not ok:
-                return
-            self._stop_proc()
-
         if item.args == ("__BOOTSTRAP__",):
             cmd = ["bash", str(self.app_dir / "installer" / "macos" / "bootstrap_env.sh"), str(self.app_dir)]
         else:
@@ -1694,19 +1873,50 @@ class AtratusMacHub(tk.Tk):
                     args_list.extend(["--target-precision", tp_val])
             cmd = [self._python_exe(), *args_list]
 
+        grp = self._classify_task_group(item, cmd)
+        conflict = self._find_conflicting_task(item, grp)
+        if conflict is not None:
+            cname = conflict.item.name_ru if self.lang == "ru" else conflict.item.name_en
+            nname = item.name_ru if self.lang == "ru" else item.name_en
+            ok = messagebox.askyesno(
+                self._t("Process Active", "Процесс уже активен"),
+                self._t(
+                    f"A conflicting task is running: {cname}\n\nStop it and start \"{nname}\"? (Other parallel tasks will keep running.)",
+                    f"Сейчас выполняется конфликтующая задача: {cname}\n\nОстановить её и запустить «{nname}»? (Остальные параллельные задачи продолжат работу.)",
+                ),
+            )
+            if not ok:
+                return
+            self._stop_task(conflict)
+
+        while len(self.tasks) >= 12:
+            oldest = next((t for t in self.tasks if not t.is_running and t is not self.active_task), None)
+            if oldest is not None:
+                self._remove_finished_task(oldest)
+            else:
+                break
+
         name = item.name_ru if self.lang == "ru" else item.name_en
-        self.active_task_name = name
-        self._active_action_code = item.code
-        self._current_run_lines = []
-        self.btn_hero_result.pack_forget()
-        self.btn_hero_web_route.pack_forget()
-        msg = self._t(f"Running: {name}...", f"Выполняется: {name}...")
-        self.lbl_hero_status.configure(text=msg, fg=ACCENT_EMERALD)
-        self.lbl_proc.configure(text=msg, fg=ACCENT_EMERALD)
-        self.btn_stop.configure_style(enabled=True)
-        self.btn_hero_stop.pack(side=tk.RIGHT)
-        self._start_progress()
-        self.log_queue.put(f"\n>>> {' '.join(cmd)}\n")
+        session = TaskSession(
+            task_id=self._next_task_id,
+            item=item,
+            group=grp,
+            is_running=True,
+            start_time=time.monotonic(),
+            status_text=self._t(f"Running: {name}...", f"Выполняется: {name}..."),
+            status_color=ACCENT_EMERALD,
+            web_route=self._web_route_for_code(item.code),
+        )
+        self._next_task_id += 1
+        self.tasks.append(session)
+
+        keep_focus = grp == "ui_service" and self.active_task is not None and self.active_task.is_running
+        self._add_task_tab(session)
+        if not keep_focus:
+            self._select_task(session)
+        self._update_hero_tasks_badge()
+        self._ensure_progress_timer()
+        self.log_queue.put((session.task_id, f"\n>>> {' '.join(cmd)}\n"))
 
         if item.code == "WU":
             threading.Thread(target=self._wait_and_open_browser, daemon=True).start()
@@ -1715,7 +1925,7 @@ class AtratusMacHub(tk.Tk):
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         try:
-            self.proc = subprocess.Popen(
+            session.proc = subprocess.Popen(
                 cmd,
                 cwd=str(self.app_dir),
                 stdout=subprocess.PIPE,
@@ -1725,13 +1935,13 @@ class AtratusMacHub(tk.Tk):
                 env=env,
             )
         except OSError as exc:
-            self.log_queue.put(f"[ERROR] {exc}\n")
-            self._finish_proc(-1, name)
-            if not self.console_open:
+            self.log_queue.put((session.task_id, f"[ERROR] {exc}\n"))
+            self._finish_proc(session, -1)
+            if self.active_task is session and not self.console_open:
                 self._toggle_console()
             return
 
-        threading.Thread(target=self._read_proc_output, args=(self.proc, name), daemon=True).start()
+        threading.Thread(target=self._read_proc_output, args=(session,), daemon=True).start()
 
     def _wait_and_open_browser(self) -> None:
         for _ in range(40):
@@ -1740,47 +1950,54 @@ class AtratusMacHub(tk.Tk):
                 webbrowser.open("http://127.0.0.1:8000")
                 return
 
-    def _read_proc_output(self, proc: subprocess.Popen[str], name: str) -> None:
+    def _read_proc_output(self, session: TaskSession) -> None:
+        proc = session.proc
+        if proc is None:
+            return
         if proc.stdout is not None:
             for line in proc.stdout:
-                self.log_queue.put(line)
-                if len(self._current_run_lines) < 5000:
+                self.log_queue.put((session.task_id, line))
+                if len(session.raw_lines) < 5000:
                     clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line).replace("\r", "")
-                    self._current_run_lines.append(clean)
+                    session.raw_lines.append(clean)
         rc = proc.wait()
-        self.after(0, lambda: self._finish_proc(rc, name))
+        self.after(0, lambda s=session, code=rc: self._finish_proc(s, code))
 
-    def _finish_proc(self, rc: int, name: str) -> None:
-        self._stop_progress(completed=(rc == 0))
-        self.btn_stop.configure_style(enabled=False)
-        self.btn_hero_stop.pack_forget()
+    def _finish_proc(self, session: TaskSession, rc: int) -> None:
+        if not session.is_running:
+            return
+        session.is_running = False
+        session.exit_code = rc
+        session.end_time = time.monotonic()
+        session.progress_pct = 100.0 if rc == 0 else None
+        session.final_pct_text = "100%" if rc == 0 else ""
+        name = session.item.name_ru if self.lang == "ru" else session.item.name_en
         if rc == 0:
-            done_txt = self._t(f"Done: {name}", f"Готово: {name}")
-            col = ACCENT_EMERALD
+            session.status_text = self._t(f"Done: {name}", f"Готово: {name}")
+            session.status_color = ACCENT_EMERALD
         else:
-            done_txt = self._t(f"Exited ({rc}): {name}", f"Завершено ({rc}): {name}")
-            col = ACCENT_AMBER
-        self.lbl_hero_status.configure(text=done_txt, fg=col)
-        self.lbl_proc.configure(text=self._t("Ready", "Готово"), fg=TEXT_SECONDARY)
-        self.log_queue.put(f"--- {done_txt} ---\n")
-        done_code = self._active_action_code
-        self._active_action_code = ""
+            session.status_text = self._t(f"Exited ({rc}): {name}", f"Завершено ({rc}): {name}")
+            session.status_color = ACCENT_AMBER
+        self.log_queue.put((session.task_id, f"--- {session.status_text} ---\n"))
 
-        self._last_run_output = "".join(self._current_run_lines).strip()
-        self._last_run_title = name
-        self._last_run_rc = rc
-        self._last_run_web_route = self._web_route_for_code(done_code)
-        if self._last_run_web_route:
-            self.btn_hero_web_route.pack(side=tk.RIGHT, padx=(6, 0))
-        if self._last_run_output:
-            self.btn_hero_result.pack(side=tk.RIGHT, padx=(6, 0))
+        if self._count_running() == 0 and self.anim_after_id is not None:
+            try:
+                self.after_cancel(self.anim_after_id)
+            except tk.TclError:
+                pass
+            self.anim_after_id = None
 
-        if done_code == "SELF_UPDATE" and rc == 0:
+        if self.active_task is session:
+            self._sync_hero_to_active_task()
+        self._refresh_task_tabs()
+        self._update_hero_tasks_badge()
+
+        if session.item.code == "SELF_UPDATE" and rc == 0:
             self._handle_self_update_completed()
-        elif rc != 0:
+        elif rc != 0 and self.active_task is session:
             if not self.console_open:
                 self._toggle_console()
-        elif self._is_report_code(done_code) and self._last_run_output:
+        elif self._is_report_code(session.item.code) and self.active_task is session and session.raw_lines:
             self._show_last_result_dialog()
 
     @staticmethod
@@ -2020,13 +2237,12 @@ class AtratusMacHub(tk.Tk):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _start_self_update(self) -> None:
-        if self.proc and self.proc.poll() is None:
+        if self._count_running() > 0:
             messagebox.showinfo(
                 self._t("Atratus Updates", "Обновление Atratus"),
-                self._t("Please stop the currently running task first.", "Сначала остановите текущую задачу."),
+                self._t("Please stop all currently running tasks first.", "Сначала остановите все активные задачи."),
             )
             return
-        self._active_action_code = "SELF_UPDATE"
         if not self.console_open:
             self._toggle_console()
         upd = ActionItem(
@@ -2056,26 +2272,60 @@ class AtratusMacHub(tk.Tk):
             os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())])
 
     def _stop_proc(self) -> None:
-        if self.proc and self.proc.poll() is None:
+        if self.active_task is not None and self.active_task.is_running:
+            self._stop_task(self.active_task)
+
+    def _stop_task(self, session: TaskSession) -> None:
+        if not session.is_running:
+            return
+        if session.proc and session.proc.poll() is None:
             try:
-                self.proc.terminate()
+                session.proc.terminate()
             except OSError:
                 pass
-        self._stop_progress()
-        self.btn_stop.configure_style(enabled=False)
-        self.btn_hero_stop.pack_forget()
-        self.lbl_hero_status.configure(text=self._t("Stopped", "Остановлено"), fg=TEXT_MUTED)
-        self.lbl_proc.configure(text=self._t("Ready", "Готово"), fg=TEXT_SECONDARY)
+        session.is_running = False
+        session.exit_code = -1
+        session.end_time = time.monotonic()
+        session.progress_pct = None
+        session.final_pct_text = ""
+        name = session.item.name_ru if self.lang == "ru" else session.item.name_en
+        session.status_text = self._t(f"Stopped: {name}", f"Остановлено: {name}")
+        session.status_color = TEXT_MUTED
+        if self._count_running() == 0 and self.anim_after_id is not None:
+            try:
+                self.after_cancel(self.anim_after_id)
+            except tk.TclError:
+                pass
+            self.anim_after_id = None
+        if self.active_task is session:
+            self._sync_hero_to_active_task()
+        self._refresh_task_tabs()
+        self._update_hero_tasks_badge()
+
+    def _find_task(self, task_id: int) -> TaskSession | None:
+        for t in self.tasks:
+            if t.task_id == task_id:
+                return t
+        return None
 
     def _drain_logs(self) -> None:
         try:
             while True:
-                chunk = self.log_queue.get_nowait()
-                self.txt_log.insert(tk.END, chunk)
-                self.txt_log.see(tk.END)
+                task_id, chunk = self.log_queue.get_nowait()
+                session = self._find_task(task_id)
+                if session is None:
+                    continue
+                session.log_chunks.append(chunk)
+                session.log_chars += len(chunk)
+                if session.log_chars > 260000:
+                    while session.log_chunks and session.log_chars > 180000:
+                        session.log_chars -= len(session.log_chunks.pop(0))
+                if self.active_task is session:
+                    self.txt_log.insert(tk.END, chunk)
+                    self.txt_log.see(tk.END)
                 for seg in chunk.replace("\r", "\n").split("\n"):
                     if seg.strip():
-                        self._parse_progress_line(seg)
+                        self._parse_progress_line(session, seg)
         except queue.Empty:
             pass
         self.after(80, self._drain_logs)
@@ -2089,6 +2339,9 @@ class AtratusMacHub(tk.Tk):
 
     def _clear_log(self) -> None:
         self.txt_log.delete("1.0", tk.END)
+        if self.active_task is not None:
+            self.active_task.log_chunks.clear()
+            self.active_task.log_chars = 0
 
     def _poll_webui(self) -> None:
         if not self.web_check_busy:
@@ -2114,12 +2367,18 @@ class AtratusMacHub(tk.Tk):
         self.after(2500, self._poll_webui)
 
     def _on_close(self) -> None:
-        self._stop_progress()
-        if self.proc and self.proc.poll() is None:
+        if self.anim_after_id is not None:
             try:
-                self.proc.terminate()
-            except OSError:
+                self.after_cancel(self.anim_after_id)
+            except tk.TclError:
                 pass
+            self.anim_after_id = None
+        for t in self.tasks:
+            if t.is_running and t.proc and t.proc.poll() is None:
+                try:
+                    t.proc.terminate()
+                except OSError:
+                    pass
         self.destroy()
 
 

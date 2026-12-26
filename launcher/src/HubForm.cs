@@ -59,6 +59,7 @@ namespace Atratus.Launcher
         private AdvancedSettingsPanel advancedSettingsPanel;
         private Panel consoleDrawer;
         private Panel consoleToolbar;
+        private FlowLayoutPanel taskTabsBar;
         private SmoothPanel searchWrapper;
 
         private TextBox txtSearch;
@@ -75,6 +76,7 @@ namespace Atratus.Launcher
         private Button btnHeroWebUi;
         private Button btnHeroDaily;
         private Button btnHeroStop;
+        private Button btnHeroTasks;
         private Button btnHeroResult;
         private Button btnHeroOpenWeb;
         private Button btnUpdate;
@@ -88,13 +90,56 @@ namespace Atratus.Launcher
         private StatusStrip statusStrip;
         private ToolStripStatusLabel lblFooterStatus;
 
-        private Process currentProc = null;
+        private enum TaskResourceGroup
+        {
+            UiService,
+            Read,
+            LocalLlm,
+            GpuTrain,
+            DbWrite
+        }
+
+        private class LogChunk
+        {
+            public string Text;
+            public Color Color;
+            public LogChunk(string text, Color color)
+            {
+                Text = text;
+                Color = color;
+            }
+        }
+
+        private class TaskSession
+        {
+            public int TaskId;
+            public CommandItem Item;
+            public LaunchSpec Spec;
+            public TaskResourceGroup Group;
+            public Process Proc;
+            public bool IsRunning;
+            public int ExitCode;
+            public double ProgressPercent = -1.0;
+            public string StatusText = "";
+            public Color StatusColor = Color.FromArgb(148, 163, 184);
+            public string FinalPctText = "";
+            public string WebRoute = "";
+            public Stopwatch Watch = new Stopwatch();
+            public StringBuilder RawOutput = new StringBuilder();
+            public List<LogChunk> Chunks = new List<LogChunk>();
+            public int ChunksCharCount = 0;
+            public int LineStartChunkIdx = 0;
+            public Color CurrentColor = Color.FromArgb(203, 213, 225);
+            public Button TabButton;
+        }
+
+        private readonly List<TaskSession> tasks = new List<TaskSession>();
+        private TaskSession activeTask = null;
+        private int nextTaskId = 1;
         private System.Windows.Forms.Timer statusTimer;
         private System.Windows.Forms.Timer progressTimer;
-        private readonly Stopwatch progressWatch = new Stopwatch();
         private int webCheckInFlight = 0;
         private bool webStatusInitialized = false;
-        private bool isProcRunning = false;
         private bool isWebUp = false;
         private bool consoleOpen = false;
         private bool updateAvailable = false;
@@ -102,14 +147,12 @@ namespace Atratus.Launcher
         private string latestReleaseTag = "";
         private string latestReleaseNotes = "";
         private string currentLocalVersion = "";
-        private readonly StringBuilder currentRunOutput = new StringBuilder();
         private string lastRunOutput = "";
         private string lastRunTitle = "";
         private string lastRunWebRoute = "";
         private int lastRunExitCode = 0;
-        private double progressPercent = -1.0;
-        private string activeTaskName = "";
         private long lastMetaTickMs = 0;
+        private readonly Stopwatch uiClock = Stopwatch.StartNew();
         private static readonly System.Text.RegularExpressions.Regex PctRegex =
             new System.Text.RegularExpressions.Regex(@"(?<!\d)(\d{1,3}(?:\.\d+)?)\s*%", System.Text.RegularExpressions.RegexOptions.Compiled);
         private static readonly System.Text.RegularExpressions.Regex FracRegex =
@@ -493,6 +536,12 @@ namespace Atratus.Launcher
                 txtLog.Clear();
                 currentLineStart = 0;
                 currentColor = Color.FromArgb(203, 213, 225);
+                if (activeTask != null)
+                {
+                    activeTask.Chunks.Clear();
+                    activeTask.ChunksCharCount = 0;
+                    activeTask.LineStartChunkIdx = 0;
+                }
             };
 
             cBtns.Controls.Add(btnStop);
@@ -504,6 +553,18 @@ namespace Atratus.Launcher
             consoleToolbar.Resize += delegate
             {
                 lblProcStatus.Width = Math.Max(100, consoleToolbar.Width - cBtns.Width - 16);
+            };
+
+            taskTabsBar = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 32,
+                BackColor = Color.FromArgb(13, 18, 28),
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                AutoScroll = false,
+                Padding = new Padding(4, 3, 4, 2),
+                Visible = false
             };
 
             txtLog = new RichTextBox
@@ -529,6 +590,7 @@ namespace Atratus.Launcher
             txtLog.KeyPress += delegate(object sender, KeyPressEventArgs e) { e.Handled = true; };
 
             consoleDrawer.Controls.Add(txtLog);
+            consoleDrawer.Controls.Add(taskTabsBar);
             consoleDrawer.Controls.Add(consoleToolbar);
 
             // 4. Main Workspace Panel (Hero Quick-Start + Search + Responsive 2-col Card Grid)
@@ -599,6 +661,14 @@ namespace Atratus.Launcher
             btnHeroStop.Visible = false;
             btnHeroStop.Click += delegate { StopCurrentProcess(); };
 
+            btnHeroTasks = CreatePillButton(
+                Loc.ActiveTasksBadge(2), 92, 26, BgCard,
+                () => Color.FromArgb(30, 41, 59), () => BgCardHover,
+                () => AccentIndigo, () => Color.FromArgb(165, 180, 252),
+                7, new Font("Segoe UI", 8f, FontStyle.Bold));
+            btnHeroTasks.Visible = false;
+            btnHeroTasks.Click += delegate { ToggleConsoleDrawer(true); };
+
             btnHeroResult = CreatePillButton(
                 Loc.CurrentLanguage == AppLanguage.RU ? "Результат" : "View Result", 112, 26, BgCard,
                 () => Color.FromArgb(30, 41, 59), () => BgCardHover,
@@ -659,13 +729,16 @@ namespace Atratus.Launcher
                 using (SolidBrush br = new SolidBrush(Color.FromArgb(34, 44, 58)))
                 {
                     e.Graphics.FillPath(br, gp);
-                    if (isProcRunning || progressPercent >= 100.0)
+                    bool runningNow = activeTask != null && activeTask.IsRunning;
+                    double pctNow = activeTask != null ? activeTask.ProgressPercent : -1.0;
+                    double elapsedSec = activeTask != null ? activeTask.Watch.Elapsed.TotalSeconds : 0.0;
+                    if (runningNow || pctNow >= 100.0)
                     {
                         Region oldClip = e.Graphics.Clip;
                         e.Graphics.SetClip(gp, CombineMode.Intersect);
-                        if (progressPercent >= 0.0)
+                        if (pctNow >= 0.0)
                         {
-                            float frac = (float)Math.Max(0.02, Math.Min(1.0, progressPercent / 100.0));
+                            float frac = (float)Math.Max(0.02, Math.Min(1.0, pctNow / 100.0));
                             float fillW = Math.Max(h, w * frac);
                             RectangleF fillRect = new RectangleF(tr.X, tr.Y, fillW, h);
                             using (LinearGradientBrush fb = new LinearGradientBrush(
@@ -677,9 +750,9 @@ namespace Atratus.Launcher
                             {
                                 e.Graphics.FillPath(fb, fp);
                             }
-                            if (isProcRunning && fillW > 24f)
+                            if (runningNow && fillW > 24f)
                             {
-                                double st = (progressWatch.Elapsed.TotalSeconds * 0.75) % 1.0;
+                                double st = (elapsedSec * 0.75) % 1.0;
                                 float sheenW = Math.Max(22f, fillW * 0.25f);
                                 float sx = tr.X - sheenW + (float)st * (fillW + sheenW);
                                 RectangleF sheenRect = new RectangleF(sx, tr.Y, sheenW, h);
@@ -704,7 +777,7 @@ namespace Atratus.Launcher
                         }
                         else
                         {
-                            double t = progressWatch.Elapsed.TotalSeconds * 0.95;
+                            double t = elapsedSec * 0.95;
                             float u = (float)(0.5 - 0.5 * Math.Cos(t * Math.PI));
                             float barW = Math.Max(42f, w * 0.28f);
                             float x = tr.X + u * Math.Max(0f, w - barW);
@@ -742,6 +815,7 @@ namespace Atratus.Launcher
             heroCard.Controls.Add(btnHeroWebUi);
             heroCard.Controls.Add(btnHeroDaily);
             heroCard.Controls.Add(btnHeroStop);
+            heroCard.Controls.Add(btnHeroTasks);
             heroCard.Controls.Add(btnHeroResult);
             heroCard.Controls.Add(btnHeroOpenWeb);
             heroCard.Controls.Add(lblHeroStatus);
@@ -872,6 +946,11 @@ namespace Atratus.Launcher
 
             btnHeroStop.Location = new Point(heroCard.Width - rightPad - btnHeroStop.Width, 74);
             int rightEdge = btnHeroStop.Visible ? (btnHeroStop.Left - 10) : (heroCard.Width - rightPad);
+            if (btnHeroTasks != null && btnHeroTasks.Visible)
+            {
+                btnHeroTasks.Location = new Point(rightEdge - btnHeroTasks.Width, 74);
+                rightEdge = btnHeroTasks.Left - 8;
+            }
             if (!btnHeroStop.Visible && btnHeroOpenWeb != null && btnHeroOpenWeb.Visible)
             {
                 btnHeroOpenWeb.Location = new Point(rightEdge - btnHeroOpenWeb.Width, 74);
@@ -956,11 +1035,13 @@ namespace Atratus.Launcher
             btnClear.Text = Loc.BtnClear;
             lblHeroTitle.Text = Loc.CurrentLanguage == AppLanguage.RU ? "Быстрый старт" : "Quick Start";
             lblHeroSub.Text = Loc.HeroReadySubtitle;
-            if (!isProcRunning)
+            if (activeTask == null || !activeTask.IsRunning)
             {
                 lblHeroStatus.Text = Loc.StatusIdle;
                 lblProcStatus.Text = Loc.StatusIdle;
             }
+            UpdateHeroTasksBadge();
+            RefreshTaskTabLabels();
             lblFooterStatus.Text = Loc.ReadyStatus(this.rootDir);
             lblWebPill.Text = isWebUp ? Loc.WebUiOnline : Loc.WebUiOffline;
             btnHeroWebUi.Text = isWebUp ? Loc.OpenBrowserBtn : Loc.LaunchWebUiBtn;
@@ -1197,6 +1278,242 @@ namespace Atratus.Launcher
             return card;
         }
 
+        private TaskResourceGroup ClassifyTaskGroup(CommandItem item, LaunchSpec spec)
+        {
+            string id = (item.Id ?? "").ToUpperInvariant();
+            string args = (spec != null && spec.Arguments != null) ? spec.Arguments.ToLowerInvariant() : "";
+            string env = (spec != null && spec.Env != null) ? spec.Env.ToLowerInvariant() : "";
+
+            if (id == "WU" || id == "DT") return TaskResourceGroup.UiService;
+
+            if (id == "ANR" || id == "ANA" || id == "ANI" || id == "ANX" || id == "ANH")
+            {
+                if (args.Contains("--llm ollama-cloud") || args.Contains("--llm claude") || args.Contains("--llm openai"))
+                    return TaskResourceGroup.Read;
+                return TaskResourceGroup.LocalLlm;
+            }
+
+            if (env == "gpu" || args.StartsWith("train_") || id == "TR" || id == "RL" || id == "HYB"
+                || id == "SS" || id == "VR" || id == "TA" || id == "TAH" || id == "TP" || id == "TL"
+                || id == "AR" || id == "OPT" || id == "BT" || id == "WFO" || id == "ML" || id == "CAL"
+                || id == "RC" || id == "OS")
+                return TaskResourceGroup.GpuTrain;
+
+            if (id == "2" || id == "3" || id == "4" || id == "4H" || id == "AL" || id == "DF"
+                || id == "REPAIR" || id == "SELF_UPDATE")
+                return TaskResourceGroup.DbWrite;
+
+            return TaskResourceGroup.Read;
+        }
+
+        private TaskSession FindConflictingTask(CommandItem item, TaskResourceGroup grp)
+        {
+            string id = (item.Id ?? "").ToUpperInvariant();
+            if (grp == TaskResourceGroup.UiService || grp == TaskResourceGroup.Read)
+                return null;
+
+            foreach (TaskSession t in tasks)
+            {
+                if (!t.IsRunning) continue;
+                string tid = (t.Item.Id ?? "").ToUpperInvariant();
+                if (id == "SELF_UPDATE" || tid == "SELF_UPDATE")
+                    return t;
+                if (grp == TaskResourceGroup.LocalLlm && (t.Group == TaskResourceGroup.LocalLlm || t.Group == TaskResourceGroup.GpuTrain))
+                    return t;
+                if (grp == TaskResourceGroup.GpuTrain && (t.Group == TaskResourceGroup.GpuTrain || t.Group == TaskResourceGroup.LocalLlm))
+                    return t;
+                if (grp == TaskResourceGroup.DbWrite && t.Group == TaskResourceGroup.DbWrite)
+                {
+                    if (tid == id || ((tid == "2" || tid == "4") && (id == "2" || id == "4")))
+                        return t;
+                }
+            }
+            return null;
+        }
+
+        private int CountRunningTasks()
+        {
+            int n = 0;
+            foreach (TaskSession t in tasks)
+                if (t.IsRunning) n++;
+            return n;
+        }
+
+        private void UpdateHeroTasksBadge()
+        {
+            if (btnHeroTasks == null) return;
+            int running = CountRunningTasks();
+            bool show = running > 1 || tasks.Count > 1;
+            btnHeroTasks.Visible = show;
+            if (show)
+            {
+                btnHeroTasks.Text = Loc.ActiveTasksBadge(running > 0 ? running : tasks.Count);
+                btnHeroTasks.Invalidate();
+            }
+            LayoutHeroCard();
+        }
+
+        private void AddTaskTabButton(TaskSession session)
+        {
+            Button btn = new Button
+            {
+                FlatStyle = FlatStyle.Flat,
+                Height = 24,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(6, 0, 6, 0),
+                Margin = new Padding(0, 1, 6, 0),
+                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                BackColor = BgCard,
+                ForeColor = TextSecondary
+            };
+            btn.FlatAppearance.BorderSize = 1;
+            btn.FlatAppearance.BorderColor = BorderCol;
+            btn.Click += delegate { SelectTask(session); };
+            btn.MouseUp += delegate(object s, MouseEventArgs me)
+            {
+                if (me.Button == MouseButtons.Right && !session.IsRunning)
+                    RemoveFinishedTask(session);
+            };
+            session.TabButton = btn;
+            taskTabsBar.Controls.Add(btn);
+            taskTabsBar.Visible = tasks.Count > 0;
+            RefreshTaskTabLabels();
+        }
+
+        private void RemoveFinishedTask(TaskSession session)
+        {
+            if (session == null || session.IsRunning) return;
+            tasks.Remove(session);
+            if (session.TabButton != null)
+            {
+                taskTabsBar.Controls.Remove(session.TabButton);
+                session.TabButton.Dispose();
+                session.TabButton = null;
+            }
+            taskTabsBar.Visible = tasks.Count > 0;
+            if (activeTask == session)
+            {
+                TaskSession next = tasks.Count > 0 ? tasks[tasks.Count - 1] : null;
+                if (next != null) SelectTask(next);
+                else
+                {
+                    activeTask = null;
+                    txtLog.Clear();
+                    AppendWelcomeLog();
+                    SyncHeroToActiveTask();
+                }
+            }
+            UpdateHeroTasksBadge();
+        }
+
+        private void RefreshTaskTabLabels()
+        {
+            foreach (TaskSession t in tasks)
+            {
+                if (t.TabButton == null) continue;
+                string mark = t.IsRunning ? "●" : (t.ExitCode == 0 ? "✓" : "✗");
+                string shortId = string.IsNullOrEmpty(t.Item.Id) ? ("#" + t.TaskId) : t.Item.Id;
+                string label = t.IsRunning
+                    ? string.Format("{0} {1} {2}", mark, shortId, FormatElapsed(t.Watch))
+                    : string.Format("{0} {1}", mark, shortId);
+                t.TabButton.Text = label;
+
+                bool isSel = (t == activeTask);
+                t.TabButton.BackColor = isSel ? Color.FromArgb(30, 41, 59) : Color.FromArgb(15, 23, 42);
+                t.TabButton.ForeColor = t.IsRunning
+                    ? (isSel ? AccentEmerald : Color.FromArgb(110, 231, 183))
+                    : (t.ExitCode == 0 ? (isSel ? Color.White : TextSecondary) : AccentRed);
+                t.TabButton.FlatAppearance.BorderColor = isSel ? AccentIndigo : BorderCol;
+            }
+        }
+
+        private void SelectTask(TaskSession session)
+        {
+            if (session == null) return;
+            activeTask = session;
+
+            txtLog.SuspendLayout();
+            txtLog.Clear();
+            currentLineStart = 0;
+            currentColor = session.CurrentColor;
+            for (int i = 0; i < session.Chunks.Count; i++)
+            {
+                LogChunk ch = session.Chunks[i];
+                txtLog.SelectionStart = txtLog.TextLength;
+                txtLog.SelectionLength = 0;
+                txtLog.SelectionColor = ch.Color;
+                txtLog.AppendText(ch.Text);
+                if (ch.Text.EndsWith("\n"))
+                    currentLineStart = txtLog.TextLength;
+            }
+            txtLog.SelectionStart = txtLog.TextLength;
+            txtLog.SelectionLength = 0;
+            txtLog.ScrollToCaret();
+            txtLog.ResumeLayout();
+
+            lastRunOutput = session.RawOutput.ToString().Trim();
+            lastRunTitle = session.Item.Name;
+            lastRunExitCode = session.ExitCode;
+            lastRunWebRoute = session.WebRoute;
+
+            SyncHeroToActiveTask();
+            RefreshTaskTabLabels();
+        }
+
+        private void SyncHeroToActiveTask()
+        {
+            if (activeTask == null)
+            {
+                lblProcStatus.Text = Loc.StatusIdle;
+                lblProcStatus.ForeColor = TextSecondary;
+                lblHeroStatus.Text = Loc.StatusIdle;
+                lblHeroStatus.ForeColor = TextMuted;
+                lblHeroPct.Text = "";
+                btnStop.Enabled = false;
+                btnHeroStop.Visible = false;
+                if (btnHeroResult != null) btnHeroResult.Visible = false;
+                if (btnHeroOpenWeb != null) btnHeroOpenWeb.Visible = false;
+                LayoutHeroCard();
+                heroProgressTrack.Invalidate();
+                return;
+            }
+
+            if (activeTask.IsRunning)
+            {
+                string runMsg = Loc.StatusRunning(activeTask.Item.Id, activeTask.Item.Name);
+                lblProcStatus.Text = runMsg;
+                lblProcStatus.ForeColor = AccentEmerald;
+                lblHeroStatus.Text = string.IsNullOrEmpty(activeTask.StatusText) ? runMsg : activeTask.StatusText;
+                lblHeroStatus.ForeColor = AccentEmerald;
+                btnStop.Enabled = true;
+                btnHeroStop.Visible = true;
+                if (btnHeroResult != null) btnHeroResult.Visible = false;
+                if (btnHeroOpenWeb != null) btnHeroOpenWeb.Visible = false;
+                UpdateHeroProgressLabel();
+            }
+            else
+            {
+                lblProcStatus.Text = activeTask.StatusText;
+                lblProcStatus.ForeColor = activeTask.StatusColor;
+                lblHeroStatus.Text = activeTask.StatusText;
+                lblHeroStatus.ForeColor = activeTask.StatusColor;
+                lblHeroPct.Text = activeTask.FinalPctText;
+                lblHeroPct.ForeColor = activeTask.StatusColor;
+                btnStop.Enabled = false;
+                btnHeroStop.Visible = false;
+                lastRunOutput = activeTask.RawOutput.ToString().Trim();
+                lastRunTitle = activeTask.Item.Name;
+                lastRunExitCode = activeTask.ExitCode;
+                lastRunWebRoute = activeTask.WebRoute;
+                if (btnHeroResult != null) btnHeroResult.Visible = !string.IsNullOrEmpty(lastRunOutput);
+                if (btnHeroOpenWeb != null) btnHeroOpenWeb.Visible = !string.IsNullOrEmpty(lastRunWebRoute);
+            }
+            LayoutHeroCard();
+            heroProgressTrack.Invalidate();
+        }
+
         private void LaunchCommand(CommandItem item)
         {
             if (item.Id.Equals("WU", StringComparison.OrdinalIgnoreCase) && IsPortListening(8000))
@@ -1218,41 +1535,55 @@ namespace Atratus.Launcher
                 }
             }
 
-            if (currentProc != null && !currentProc.HasExited)
+            TaskResourceGroup grp = ClassifyTaskGroup(item, spec);
+            TaskSession conflict = FindConflictingTask(item, grp);
+            if (conflict != null)
             {
                 DialogResult dr = MessageBox.Show(
-                    Loc.ProcessBusyPrompt(lblProcStatus.Text),
+                    Loc.TaskConflictPrompt(conflict.Item.Name, item.Name),
                     Loc.ProcessBusyTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                if (dr == DialogResult.Yes) StopCurrentProcess();
+                if (dr == DialogResult.Yes) StopTask(conflict);
                 else return;
             }
 
+            // Cap finished history tabs at 12
+            while (tasks.Count >= 12)
+            {
+                TaskSession oldestDone = null;
+                foreach (TaskSession t in tasks)
+                {
+                    if (!t.IsRunning && t != activeTask) { oldestDone = t; break; }
+                }
+                if (oldestDone != null) RemoveFinishedTask(oldestDone);
+                else break;
+            }
+
             string pyPath = CommandRegistry.ResolvePython(spec.Env);
-            AppendLog(Loc.StatusStart(item.Name, spec.Arguments, pyPath), AccentEmerald);
+            TaskSession session = new TaskSession
+            {
+                TaskId = nextTaskId++,
+                Item = item,
+                Spec = spec,
+                Group = grp,
+                IsRunning = true,
+                WebRoute = GetWebRouteForCommand(item.Id),
+                StatusText = Loc.StatusRunning(item.Id, item.Name),
+                StatusColor = AccentEmerald
+            };
+            session.Watch.Restart();
+            tasks.Add(session);
 
-            isProcRunning = true;
-            currentRunOutput.Length = 0;
-            if (btnHeroResult != null) btnHeroResult.Visible = false;
-            if (btnHeroOpenWeb != null) btnHeroOpenWeb.Visible = false;
-            progressPercent = -1.0;
-            activeTaskName = item.Name;
-            lastMetaTickMs = 0;
-            progressWatch.Restart();
-            string runMsg = Loc.StatusRunning(item.Id, item.Name);
-            lblProcStatus.Text = runMsg;
-            lblProcStatus.ForeColor = AccentEmerald;
-            lblHeroStatus.Text = runMsg;
-            lblHeroStatus.ForeColor = AccentEmerald;
-            lblHeroPct.Text = "00:00";
-            lblHeroPct.ForeColor = TextSecondary;
-            btnStop.Enabled = true;
-            btnHeroStop.Visible = true;
-            LayoutHeroCard();
-            progressTimer.Start();
+            bool keepCurrentFocus = (grp == TaskResourceGroup.UiService && activeTask != null && activeTask.IsRunning);
+            AddTaskTabButton(session);
+            if (!keepCurrentFocus)
+                SelectTask(session);
+            else
+                UpdateHeroTasksBadge();
 
+            AppendTaskHeader(session, Loc.StatusStart(item.Name, spec.Arguments, pyPath), AccentEmerald);
             if (item.Id.Equals("WU", StringComparison.OrdinalIgnoreCase))
             {
-                AppendLog(Loc.WebUiAutoPrompt, Color.FromArgb(99, 102, 241));
+                AppendTaskHeader(session, Loc.WebUiAutoPrompt, Color.FromArgb(99, 102, 241));
                 ThreadPool.QueueUserWorkItem(delegate
                 {
                     bool launched = false;
@@ -1270,11 +1601,11 @@ namespace Atratus.Launcher
                 });
             }
 
+            if (!progressTimer.Enabled) progressTimer.Start();
+            UpdateHeroTasksBadge();
+
             try
             {
-                currentLineStart = txtLog.TextLength;
-                currentColor = Color.FromArgb(203, 213, 225);
-
                 ProcessStartInfo psi = new ProcessStartInfo
                 {
                     FileName = pyPath,
@@ -1294,41 +1625,42 @@ namespace Atratus.Launcher
                     psi.EnvironmentVariables[kv.Key] = kv.Value;
                 }
 
-                currentProc = new Process { StartInfo = psi, EnableRaisingEvents = true };
-                currentProc.Exited += delegate
+                Process proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                session.Proc = proc;
+                proc.Exited += delegate
                 {
                     int code = 0;
-                    try { code = currentProc != null ? currentProc.ExitCode : 0; } catch { }
+                    try { code = proc.ExitCode; } catch { }
                     if (!this.IsDisposed && this.IsHandleCreated)
                     {
                         this.BeginInvoke(new Action(delegate
                         {
-                            currentLineStart = txtLog.TextLength;
-                            AppendLog("\n" + Loc.StatusFinished(item.Name, code), Color.FromArgb(56, 189, 248));
-                            progressPercent = (code == 0) ? 100.0 : -1.0;
-                            string finalPct = (code == 0) ? "100%" : "";
-                            SetIdleState(code == 0
+                            if (!session.IsRunning) return;
+                            session.IsRunning = false;
+                            session.ExitCode = code;
+                            session.Watch.Stop();
+                            AppendTaskHeader(session, "\n" + Loc.StatusFinished(item.Name, code), Color.FromArgb(56, 189, 248));
+                            session.ProgressPercent = (code == 0) ? 100.0 : -1.0;
+                            session.FinalPctText = (code == 0) ? "100%" : "";
+                            session.StatusText = code == 0
                                 ? (Loc.CurrentLanguage == AppLanguage.RU ? "Готово: " + item.Name : "Done: " + item.Name)
-                                : (Loc.CurrentLanguage == AppLanguage.RU ? "Ошибка (код " + code + ")" : "Exited with code " + code),
-                                code == 0 ? AccentEmerald : AccentAmber,
-                                finalPct);
-                            lastRunOutput = currentRunOutput.ToString().Trim();
-                            lastRunTitle = item.Name;
-                            lastRunExitCode = code;
-                            lastRunWebRoute = GetWebRouteForCommand(item.Id);
-                            if (btnHeroResult != null) btnHeroResult.Visible = !string.IsNullOrEmpty(lastRunOutput);
-                            if (btnHeroOpenWeb != null) btnHeroOpenWeb.Visible = !string.IsNullOrEmpty(lastRunWebRoute);
-                            LayoutHeroCard();
+                                : (Loc.CurrentLanguage == AppLanguage.RU ? "Ошибка (код " + code + ")" : "Exited with code " + code);
+                            session.StatusColor = code == 0 ? AccentEmerald : AccentAmber;
+
+                            if (CountRunningTasks() == 0) progressTimer.Stop();
+                            if (activeTask == session) SyncHeroToActiveTask();
+                            RefreshTaskTabLabels();
+                            UpdateHeroTasksBadge();
 
                             if (item.Id == "SELF_UPDATE" && code == 0)
                             {
                                 HandleSelfUpdateCompleted();
                             }
-                            else if (code != 0)
+                            else if (code != 0 && activeTask == session)
                             {
                                 ToggleConsoleDrawer(true);
                             }
-                            else if (IsReportCommand(item.Id) && !string.IsNullOrEmpty(lastRunOutput))
+                            else if (IsReportCommand(item.Id) && activeTask == session && session.RawOutput.Length > 0)
                             {
                                 ShowLastResultDialog();
                             }
@@ -1336,20 +1668,42 @@ namespace Atratus.Launcher
                     }
                 };
 
-                currentProc.Start();
-                StartStreamReader(currentProc.StandardOutput, false, "AtratusStdOut");
-                StartStreamReader(currentProc.StandardError, true, "AtratusStdErr");
+                proc.Start();
+                StartStreamReader(session, proc.StandardOutput, false, "AtratusStdOut_" + session.TaskId);
+                StartStreamReader(session, proc.StandardError, true, "AtratusStdErr_" + session.TaskId);
             }
             catch (Exception ex)
             {
+                session.IsRunning = false;
+                session.ExitCode = -1;
+                session.Watch.Stop();
                 string errPrefix = Loc.CurrentLanguage == AppLanguage.RU ? "[ОШИБКА] " : "[ERROR] ";
-                AppendLog(errPrefix + ex.Message + "\n", AccentRed);
-                SetIdleState(Loc.CurrentLanguage == AppLanguage.RU ? "Ошибка запуска" : "Launch error", AccentRed);
-                ToggleConsoleDrawer(true);
+                AppendTaskHeader(session, errPrefix + ex.Message + "\n", AccentRed);
+                session.StatusText = Loc.CurrentLanguage == AppLanguage.RU ? "Ошибка запуска" : "Launch error";
+                session.StatusColor = AccentRed;
+                if (CountRunningTasks() == 0) progressTimer.Stop();
+                if (activeTask == session)
+                {
+                    SyncHeroToActiveTask();
+                    ToggleConsoleDrawer(true);
+                }
+                RefreshTaskTabLabels();
+                UpdateHeroTasksBadge();
             }
         }
 
-        private void StartStreamReader(StreamReader reader, bool isStderr, string threadName)
+        private void AppendTaskHeader(TaskSession session, string text, Color col)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            text = text.Replace("\a", "").Replace("\x07", "");
+            session.Chunks.Add(new LogChunk(text, col));
+            session.ChunksCharCount += text.Length;
+            session.LineStartChunkIdx = session.Chunks.Count;
+            if (activeTask == session)
+                AppendLog(text, col);
+        }
+
+        private void StartStreamReader(TaskSession session, StreamReader reader, bool isStderr, string threadName)
         {
             Thread t = new Thread(new ThreadStart(delegate
             {
@@ -1362,7 +1716,7 @@ namespace Atratus.Launcher
                         string text = new string(buf, 0, n);
                         if (!this.IsDisposed && this.IsHandleCreated)
                         {
-                            this.BeginInvoke(new Action(delegate { AppendStreamingChunk(text, isStderr); }));
+                            this.BeginInvoke(new Action(delegate { AppendStreamingChunk(session, text, isStderr); }));
                         }
                     }
                 }
@@ -1375,27 +1729,9 @@ namespace Atratus.Launcher
             t.Start();
         }
 
-        private void SetIdleState(string statusText, Color statusCol, string pctText = "")
+        private string FormatElapsed(Stopwatch sw)
         {
-            isProcRunning = false;
-            progressTimer.Stop();
-            progressWatch.Reset();
-            if (string.IsNullOrEmpty(pctText)) progressPercent = -1.0;
-            lblProcStatus.Text = Loc.StatusIdle;
-            lblProcStatus.ForeColor = TextSecondary;
-            lblHeroStatus.Text = statusText;
-            lblHeroStatus.ForeColor = statusCol;
-            lblHeroPct.Text = pctText;
-            lblHeroPct.ForeColor = statusCol;
-            btnStop.Enabled = false;
-            btnHeroStop.Visible = false;
-            LayoutHeroCard();
-            heroProgressTrack.Invalidate();
-        }
-
-        private string FormatElapsed()
-        {
-            TimeSpan ts = progressWatch.Elapsed;
+            TimeSpan ts = sw != null ? sw.Elapsed : TimeSpan.Zero;
             if (ts.TotalHours >= 1.0)
                 return string.Format("{0:00}:{1:00}:{2:00}", (int)ts.TotalHours, ts.Minutes, ts.Seconds);
             return string.Format("{0:00}:{1:00}", ts.Minutes, ts.Seconds);
@@ -1403,11 +1739,11 @@ namespace Atratus.Launcher
 
         private void UpdateHeroProgressLabel()
         {
-            if (!isProcRunning) return;
-            string elapsed = FormatElapsed();
-            if (progressPercent >= 0.0)
+            if (activeTask == null || !activeTask.IsRunning) return;
+            string elapsed = FormatElapsed(activeTask.Watch);
+            if (activeTask.ProgressPercent >= 0.0)
             {
-                int pctInt = (int)Math.Round(Math.Max(0.0, Math.Min(100.0, progressPercent)));
+                int pctInt = (int)Math.Round(Math.Max(0.0, Math.Min(100.0, activeTask.ProgressPercent)));
                 lblHeroPct.Text = string.Format("{0}% · {1}", pctInt, elapsed);
                 lblHeroPct.ForeColor = AccentEmerald;
             }
@@ -1418,63 +1754,97 @@ namespace Atratus.Launcher
             }
         }
 
-        private void ParseProgressFromSegment(string rawSegment)
+        private void ParseProgressFromSegment(TaskSession session, string rawSegment)
         {
-            if (!isProcRunning || string.IsNullOrEmpty(rawSegment)) return;
+            if (session == null || !session.IsRunning || string.IsNullOrEmpty(rawSegment)) return;
             string clean = AnsiRegex.Replace(rawSegment, "").Trim();
             if (clean.Length < 2) return;
 
-            // 1. Explicit percentage (e.g. tqdm "42%|...", "73.5%")
             var pm = PctRegex.Match(clean);
             if (pm.Success)
             {
                 double v;
                 if (double.TryParse(pm.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) && v >= 0.0 && v <= 100.0)
                 {
-                    progressPercent = v;
-                    UpdateHeroProgressLabel();
+                    session.ProgressPercent = v;
+                    if (activeTask == session) UpdateHeroProgressLabel();
                 }
             }
             else
             {
-                // 2. Fraction counter (e.g. "[120/846]", "step 2/5", "Epoch 3/10")
                 var fm = FracRegex.Match(clean);
                 if (fm.Success)
                 {
                     int done, total;
                     if (int.TryParse(fm.Groups[1].Value, out done) && int.TryParse(fm.Groups[2].Value, out total) && total >= 2 && done >= 0 && done <= total)
                     {
-                        progressPercent = (100.0 * done) / total;
-                        UpdateHeroProgressLabel();
+                        session.ProgressPercent = (100.0 * done) / total;
+                        if (activeTask == session) UpdateHeroProgressLabel();
                     }
                 }
             }
 
-            // 3. Compact live status line without needing to open console
             string summary = clean.Replace("\t", " ");
             while (summary.Contains("  ")) summary = summary.Replace("  ", " ");
             if (summary.Length >= 4 && !summary.StartsWith("---") && !summary.StartsWith("==="))
             {
                 if (summary.Length > 54) summary = summary.Substring(0, 51) + "...";
-                lblHeroStatus.Text = string.IsNullOrEmpty(activeTaskName) ? summary : (activeTaskName + " · " + summary);
+                session.StatusText = string.IsNullOrEmpty(session.Item.Name) ? summary : (session.Item.Name + " · " + summary);
+                if (activeTask == session) lblHeroStatus.Text = session.StatusText;
             }
         }
 
         private void StopCurrentProcess()
         {
-            if (currentProc != null && !currentProc.HasExited)
+            if (activeTask != null && activeTask.IsRunning)
+                StopTask(activeTask);
+        }
+
+        private void StopTask(TaskSession session)
+        {
+            if (session == null || !session.IsRunning) return;
+            try
             {
-                try
+                AppendTaskHeader(session, Loc.CurrentLanguage == AppLanguage.RU ? "\n[СТОП] Остановка...\n" : "\n[STOP] Stopping...\n", AccentRed);
+                if (session.Proc != null && !session.Proc.HasExited)
                 {
-                    AppendLog(Loc.CurrentLanguage == AppLanguage.RU ? "\n[СТОП] Остановка...\n" : "\n[STOP] Stopping...\n", AccentRed);
-                    currentProc.Kill();
-                    currentProc.WaitForExit(1000);
+                    session.Proc.Kill();
+                    session.Proc.WaitForExit(1000);
                 }
-                catch { }
-                finally
+            }
+            catch { }
+            finally
+            {
+                session.IsRunning = false;
+                session.ExitCode = -1;
+                session.Watch.Stop();
+                session.StatusText = Loc.CurrentLanguage == AppLanguage.RU ? "Остановлено: " + session.Item.Name : "Stopped: " + session.Item.Name;
+                session.StatusColor = TextMuted;
+                session.FinalPctText = "";
+                session.ProgressPercent = -1.0;
+                if (CountRunningTasks() == 0) progressTimer.Stop();
+                if (activeTask == session) SyncHeroToActiveTask();
+                RefreshTaskTabLabels();
+                UpdateHeroTasksBadge();
+            }
+        }
+
+        private void StopAllTasks()
+        {
+            foreach (TaskSession t in tasks)
+            {
+                if (t.IsRunning && t.Proc != null)
                 {
-                    currentProc = null;
-                    SetIdleState(Loc.StatusIdle, TextMuted);
+                    try
+                    {
+                        if (!t.Proc.HasExited)
+                        {
+                            t.Proc.Kill();
+                            t.Proc.WaitForExit(500);
+                        }
+                    }
+                    catch { }
+                    t.IsRunning = false;
                 }
             }
         }
@@ -1491,16 +1861,43 @@ namespace Atratus.Launcher
             txtLog.ScrollToCaret();
         }
 
-        private void AppendStreamingChunk(string text, bool isStderr)
+        private void AppendTaskChunk(TaskSession session, string text, Color col, bool isLive)
         {
-            if (string.IsNullOrEmpty(text) || this.IsDisposed || !this.IsHandleCreated) return;
+            if (string.IsNullOrEmpty(text)) return;
+            session.Chunks.Add(new LogChunk(text, col));
+            session.ChunksCharCount += text.Length;
+            if (session.ChunksCharCount > 260000)
+            {
+                int drop = 0;
+                int droppedChars = 0;
+                while (drop < session.Chunks.Count && droppedChars < 80000)
+                {
+                    droppedChars += session.Chunks[drop].Text.Length;
+                    drop++;
+                }
+                if (drop > 0)
+                {
+                    session.Chunks.RemoveRange(0, drop);
+                    session.ChunksCharCount = Math.Max(0, session.ChunksCharCount - droppedChars);
+                    session.LineStartChunkIdx = Math.Max(0, session.LineStartChunkIdx - drop);
+                }
+            }
+            if (isLive)
+                AppendTextInternal(text, col);
+        }
+
+        private void AppendStreamingChunk(TaskSession session, string text, bool isStderr)
+        {
+            if (session == null || string.IsNullOrEmpty(text) || this.IsDisposed || !this.IsHandleCreated) return;
             text = text.Replace("\a", "").Replace("\x07", "");
             if (text.Length == 0) return;
 
-            if (currentRunOutput.Length < 400000)
+            bool isLive = (activeTask == session);
+
+            if (session.RawOutput.Length < 400000)
             {
                 string clean = AnsiRegex.Replace(text, "");
-                currentRunOutput.Append(clean.Replace("\r\n", "\n").Replace("\r", "\n"));
+                session.RawOutput.Append(clean.Replace("\r\n", "\n").Replace("\r", "\n"));
             }
 
             int i = 0;
@@ -1510,12 +1907,19 @@ namespace Atratus.Launcher
                 {
                     if (i + 1 < text.Length && text[i + 1] == '\n')
                     {
-                        AppendTextInternal("\n", currentColor);
-                        currentLineStart = txtLog.TextLength;
+                        AppendTaskChunk(session, "\n", session.CurrentColor, isLive);
+                        session.LineStartChunkIdx = session.Chunks.Count;
+                        if (isLive) currentLineStart = txtLog.TextLength;
                         i += 2;
                         continue;
                     }
-                    if (txtLog.TextLength > currentLineStart)
+                    if (session.Chunks.Count > session.LineStartChunkIdx)
+                    {
+                        for (int k = session.LineStartChunkIdx; k < session.Chunks.Count; k++)
+                            session.ChunksCharCount = Math.Max(0, session.ChunksCharCount - session.Chunks[k].Text.Length);
+                        session.Chunks.RemoveRange(session.LineStartChunkIdx, session.Chunks.Count - session.LineStartChunkIdx);
+                    }
+                    if (isLive && txtLog.TextLength > currentLineStart)
                     {
                         txtLog.Select(currentLineStart, txtLog.TextLength - currentLineStart);
                         txtLog.SelectedText = "";
@@ -1525,56 +1929,60 @@ namespace Atratus.Launcher
                 }
                 if (text[i] == '\n')
                 {
-                    AppendTextInternal("\n", currentColor);
-                    currentLineStart = txtLog.TextLength;
+                    AppendTaskChunk(session, "\n", session.CurrentColor, isLive);
+                    session.LineStartChunkIdx = session.Chunks.Count;
+                    if (isLive) currentLineStart = txtLog.TextLength;
                     i++;
                     continue;
                 }
                 int nextCr = text.IndexOfAny(new char[] { '\r', '\n' }, i);
                 int segLen = (nextCr >= 0) ? (nextCr - i) : (text.Length - i);
                 string seg = text.Substring(i, segLen);
-                RenderSegmentWithAnsi(seg, isStderr);
-                ParseProgressFromSegment(seg);
+                RenderSegmentWithAnsi(session, seg, isStderr, isLive);
+                ParseProgressFromSegment(session, seg);
                 i += segLen;
             }
 
-            if (txtLog.TextLength > 300000)
+            if (isLive)
             {
-                txtLog.Select(0, 100000);
-                txtLog.SelectedText = "";
-                currentLineStart = Math.Max(0, currentLineStart - 100000);
+                if (txtLog.TextLength > 300000)
+                {
+                    txtLog.Select(0, 100000);
+                    txtLog.SelectedText = "";
+                    currentLineStart = Math.Max(0, currentLineStart - 100000);
+                }
+                txtLog.SelectionStart = txtLog.TextLength;
+                txtLog.SelectionLength = 0;
+                txtLog.ScrollToCaret();
             }
-            txtLog.SelectionStart = txtLog.TextLength;
-            txtLog.SelectionLength = 0;
-            txtLog.ScrollToCaret();
         }
 
-        private void RenderSegmentWithAnsi(string segment, bool isStderr)
+        private void RenderSegmentWithAnsi(TaskSession session, string segment, bool isStderr, bool isLive)
         {
             var matches = AnsiRegex.Matches(segment);
             if (matches.Count == 0)
             {
-                AppendTextInternal(segment, PickColorForLog(segment, isStderr));
+                AppendTaskChunk(session, segment, PickColorForLog(segment, isStderr), isLive);
                 return;
             }
             int lastIdx = 0;
             foreach (System.Text.RegularExpressions.Match m in matches)
             {
                 if (m.Index > lastIdx)
-                    AppendTextInternal(segment.Substring(lastIdx, m.Index - lastIdx), currentColor);
+                    AppendTaskChunk(session, segment.Substring(lastIdx, m.Index - lastIdx), session.CurrentColor, isLive);
                 if (m.Groups[2].Value == "m")
-                    ApplyAnsiColor(m.Groups[1].Value);
+                    ApplyAnsiColor(session, m.Groups[1].Value);
                 lastIdx = m.Index + m.Length;
             }
             if (lastIdx < segment.Length)
-                AppendTextInternal(segment.Substring(lastIdx), currentColor);
+                AppendTaskChunk(session, segment.Substring(lastIdx), session.CurrentColor, isLive);
         }
 
-        private void ApplyAnsiColor(string code)
+        private void ApplyAnsiColor(TaskSession session, string code)
         {
             if (string.IsNullOrEmpty(code) || code == "0")
             {
-                currentColor = Color.FromArgb(203, 213, 225);
+                session.CurrentColor = Color.FromArgb(203, 213, 225);
                 return;
             }
             foreach (string p in code.Split(';'))
@@ -1583,13 +1991,13 @@ namespace Atratus.Launcher
                 if (!int.TryParse(p, out val)) continue;
                 switch (val)
                 {
-                    case 0: currentColor = Color.FromArgb(203, 213, 225); break;
-                    case 31: case 91: currentColor = AccentRed; break;
-                    case 32: case 92: currentColor = AccentEmerald; break;
-                    case 33: case 93: currentColor = AccentAmber; break;
-                    case 34: case 94: currentColor = Color.FromArgb(96, 165, 250); break;
-                    case 36: case 96: currentColor = Color.FromArgb(56, 189, 248); break;
-                    case 90: currentColor = TextMuted; break;
+                    case 0: session.CurrentColor = Color.FromArgb(203, 213, 225); break;
+                    case 31: case 91: session.CurrentColor = AccentRed; break;
+                    case 32: case 92: session.CurrentColor = AccentEmerald; break;
+                    case 33: case 93: session.CurrentColor = AccentAmber; break;
+                    case 34: case 94: session.CurrentColor = Color.FromArgb(96, 165, 250); break;
+                    case 36: case 96: session.CurrentColor = Color.FromArgb(56, 189, 248); break;
+                    case 90: session.CurrentColor = TextMuted; break;
                 }
             }
         }
@@ -1632,14 +2040,16 @@ namespace Atratus.Launcher
             progressTimer = new System.Windows.Forms.Timer { Interval = 16 };
             progressTimer.Tick += delegate
             {
-                if (isProcRunning)
+                if (CountRunningTasks() > 0)
                 {
-                    heroProgressTrack.Invalidate();
-                    long ms = progressWatch.ElapsedMilliseconds;
+                    if (activeTask != null && activeTask.IsRunning)
+                        heroProgressTrack.Invalidate();
+                    long ms = uiClock.ElapsedMilliseconds;
                     if (ms - lastMetaTickMs >= 500)
                     {
                         lastMetaTickMs = ms;
                         UpdateHeroProgressLabel();
+                        RefreshTaskTabLabels();
                     }
                 }
             };
@@ -1972,12 +2382,12 @@ namespace Atratus.Launcher
 
         private void StartSelfUpdate()
         {
-            if (isProcRunning)
+            if (CountRunningTasks() > 0)
             {
                 bool ru = (Loc.CurrentLanguage == AppLanguage.RU);
                 MessageBox.Show(
                     this,
-                    ru ? "Сначала остановите текущую задачу." : "Please stop the currently running task first.",
+                    ru ? "Сначала остановите все активные задачи." : "Please stop all currently running tasks first.",
                     ru ? "Обновление Atratus" : "Atratus Updates",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
@@ -2077,7 +2487,7 @@ namespace Atratus.Launcher
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            try { StopCurrentProcess(); } catch { }
+            try { StopAllTasks(); } catch { }
             try
             {
                 if (IsPortListening(8000))
