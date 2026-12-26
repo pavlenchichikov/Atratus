@@ -148,24 +148,6 @@ namespace Atratus.Launcher
                     "Выгрузка актуального среза рыночных рекомендаций, вероятностей и уровней в файл сигналов",
                     "export_signals.py", "EXPORT", false, "base"),
 
-                new CommandItem("signals", "Signals & Backtest", "Сигналы и Бэктест", "L",
-                    "Signal Journal Log", "Журнал прогнозов (Signal Log)",
-                    "Inspect prediction journal as plain text log with historical outcome verifications",
-                    "Текстовый лог журнала реальных прогнозов с историческими результатами проверки",
-                    "signal_log.py", "LOG", false, "base"),
-
-                new CommandItem("signals", "Signals & Backtest", "Сигналы и Бэктест", "H",
-                    "HTML Performance Report", "HTML-отчет эффективности",
-                    "Generate comprehensive visual HTML report on portfolio equity and prediction accuracy",
-                    "Генерация подробного наглядного HTML-отчета по доходности и статистике сигналов",
-                    "performance_report.py", "REPORT", false, "base"),
-
-                new CommandItem("signals", "Signals & Backtest", "Сигналы и Бэктест", "Q",
-                    "Equity Curve Simulation", "Кривая капитала (Equity Curve)",
-                    "Simulate compounding equity curve from following system trade signals",
-                    "Моделирование сложного процента и роста депозита при следовании сигналам системы",
-                    "equity_curve.py", "SIM", false, "base"),
-
                 new CommandItem("signals", "Signals & Backtest", "Сигналы и Бэктест", "CONF",
                     "High-Conviction Confluence", "Фильтр слияния (Confluence 65-75%+)",
                     "Scan 4-way multi-model confluence: session edges, hybrid rank momentum, storm veto & 1H Snell RL",
@@ -197,29 +179,11 @@ namespace Atratus.Launcher
                     "Анализ корреляционных связей между активами для предотвращения скрытого скопления риска",
                     "correlation_alert.py", "RISK", false, "base"),
 
-                new CommandItem("analytics", "Market Analytics", "Аналитика и Рынки", "WL",
-                    "Watchlist Manager", "Управление вотчлистом (Watchlist)",
-                    "Configure custom personal watchlist across equities, commodities, forex and crypto",
-                    "Настройка персонального списка отслеживаемых акций, валют и криптовалют",
-                    "watchlist.py", "CONFIG", false, "base"),
-
-                new CommandItem("analytics", "Market Analytics", "Аналитика и Рынки", "P",
-                    "Paper Trading Account", "Демо-счет (Paper Trading)",
-                    "Track paper execution, active mock positions, cash balance and theoretical returns",
-                    "Учет симулированных сделок, расчет открытых позиций и фиксация бумажной прибыли",
-                    "paper_trading.py", "DEMO", false, "base"),
-
                 new CommandItem("analytics", "Market Analytics", "Аналитика и Рынки", "W5",
                     "What-If Portfolio Simulator", "Симулятор портфеля What-If",
                     "Backtest top-N signals or custom tickers with equal or Kelly capital allocation",
                     "Симуляция портфеля из топ-сигналов или выбранных тикеров (равные доли или критерий Келли)",
                     "whatif_simulator.py --top 5 --days 90 --strategy equal", "SIM", false, "base"),
-
-                new CommandItem("analytics", "Market Analytics", "Аналитика и Рынки", "PF",
-                    "Asset Performance Analysis", "Доходность актива (Performance)",
-                    "Measure single asset performance over customizable periods compared against benchmark index",
-                    "Детальный расчет доходности выбранного инструмента за разные периоды в сравнении с индексом",
-                    "performance.py", "STATS", false, "base"),
 
                 new CommandItem("analytics", "Market Analytics", "Аналитика и Рынки", "MC",
                     "Macro Calendar (CBR + FOMC)", "Макрокалендарь (CBR + FOMC)",
