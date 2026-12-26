@@ -65,6 +65,14 @@ THRESHOLDS = {
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 TELEGRAM_USER_ID = os.getenv("TELEGRAM_USER_ID", "")
 
+# Optional free real-time MOEX broker API tokens (zero-delay 1m/1s/L1 quotes).
+# Leave empty to fall back to public MOEX ISS (15-min delayed).
+MOEX_LIVE_PROVIDER = os.getenv("MOEX_LIVE_PROVIDER", "auto")
+TINVEST_TOKEN = os.getenv("TINVEST_TOKEN", "")
+FINAM_API_SECRET = os.getenv("FINAM_API_SECRET", "")
+ALOR_REFRESH_TOKEN = os.getenv("ALOR_REFRESH_TOKEN", "")
+BCS_REFRESH_TOKEN = os.getenv("BCS_REFRESH_TOKEN", "")
+
 # Proxy: empty string = no proxy. The address is set only via .env.
 SOCKS5_PROXY = os.getenv("SOCKS5_PROXY", "")
 

@@ -221,6 +221,38 @@ python desktop_app.py
 | `GTRADE_LIVE_TG_ALERTS=1` | Включить автоматическую рассылку Live RL сигналов в `alert_bot.py` (также переключается командой `/livealert on\|off`) |
 | `ATRATUS_PYTHON` | Опциональный явный путь к интерпретатору Python для `desktop_app.py` |
 | `SOCKS5_PROXY` / `GTRADE_PROXY_MODE` | Опциональный прокси (`auto`, `on`, `off`) с прямым фолбэком |
+| `MOEX_LIVE_PROVIDER` | Выбор real-time источника MOEX: `auto` (по умолчанию: `tinvest` → `finam` → `alor` → `bcs` → `moex_iss`) или явно `tinvest` \| `finam` \| `alor` \| `bcs` \| `moex_iss` |
+
+<details>
+<summary><b>Инструкция: подключение бесплатных real-time источников MOEX для Live-торговли (без задержки 15 мин)</b></summary>
+
+По умолчанию публичный **MOEX ISS** отдаёт данные с задержкой 15 минут. Чтобы получать минутные свечи (`1m`), секундную ленту сделок (`1s` + OFI) и реальный стакан L1 (`bid`/`ask`/спред) по акциям Мосбиржи (`TQBR`) в реальном времени без установки сторонних SDK, достаточно подключить **любой один** бесплатный read-only токен брокера:
+
+| Источник | Переменная в `.env` | Real-time данные | Где получить бесплатный read-only токен |
+| --- | --- | --- | --- |
+| **T-Invest API (Т-Банк)** | `TINVEST_TOKEN` | `1m`, `1s` (OFI), стакан L1 | Веб-кабинет Т-Инвестиций → *Настройки → Токены T-Invest API* (**только чтение**) |
+| **Finam Trade API (Финам)** | `FINAM_API_SECRET` | `1m`, `1s` (OFI), стакан L1 | Личный кабинет Финам (`tradeapi.finam.ru`) → *Токены API* (read-only secret) |
+| **Alor OpenAPI (Алор)** | `ALOR_REFRESH_TOKEN` | `1m`, `1s` (OFI), стакан L1 | Портал разработчиков Алор (`alor.dev` / личный кабинет) → *Refresh Token* (только чтение) |
+| **BCS Trade API (БКС)** | `BCS_REFRESH_TOKEN` | `1m`, котировки L1 (`bid`/`ask`/`last`) | Веб-кабинет БКС Мир Инвестиций → *Токены API* (refresh-токен `trade-api-read`) |
+| **MOEX ISS (по умолчанию)** | *(не требуется)* | `1m`, `1s`, L1 (задержка 15 мин) | Работает сразу без токенов и используется автоматически как фолбэк |
+
+**Как подключить:**
+
+1. Выпустите бесплатный токен с правами **только чтение** у любого из брокеров выше (права на выставление заявок не нужны).
+2. Скопируйте `.env.example` в `.env` (если файла `.env` ещё нет) и добавьте токен:
+
+```env
+MOEX_LIVE_PROVIDER=auto
+TINVEST_TOKEN=t.ваш_токен_только_чтение
+# FINAM_API_SECRET=ваш_ключ_финам
+# ALOR_REFRESH_TOKEN=ваш_refresh_токен_алор
+# BCS_REFRESH_TOKEN=ваш_refresh_токен_бкс
+```
+
+3. Перезапустите WebUI (`webapp.py`) или десктоп-приложение (`desktop_app.py`).
+4. В режиме `auto` Atratus использует настроенные провайдеры по приоритету (`tinvest` → `finam` → `alor` → `bcs` → `moex_iss`) с автоматическим переключением при сбое. Чтобы закрепить конкретный источник, укажите `MOEX_LIVE_PROVIDER=finam` (или `tinvest`/`alor`/`bcs`).
+
+</details>
 
 ---
 

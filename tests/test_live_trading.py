@@ -503,3 +503,157 @@ def test_barrier_first_reconciliation_counterfactuals_and_db_pruning(tmp_path):
 
     pruned = li.prune_old_intraday_data(db_path=db, keep_1s_days=3, force=True)
     assert pruned["bars_1s"] == 1
+
+
+def test_tinvest_parsers_and_orderbook():
+    candles_payload = {
+        "candles": [
+            {
+                "time": "2026-12-26T08:15:00Z",
+                "open": {"units": "276", "nano": 500000000},
+                "high": {"units": "277", "nano": 0},
+                "low": {"units": "276", "nano": 400000000},
+                "close": {"units": "276", "nano": 900000000},
+                "volume": "1200",
+            },
+            {
+                "time": "2026-12-26T08:16:00Z",
+                "open": {"units": "276", "nano": 900000000},
+                "high": {"units": "277", "nano": 200000000},
+                "low": {"units": "276", "nano": 800000000},
+                "close": {"units": "277", "nano": 100000000},
+                "volume": "900",
+            },
+        ]
+    }
+    b1m = li.parse_tinvest_candles(candles_payload)
+    assert len(b1m) == 2
+    assert b1m[-1]["ts"] == "2026-12-26T08:16:00Z"
+    assert abs(b1m[-1]["close"] - 277.1) < 1e-6
+
+    trades_payload = {
+        "trades": [
+            {
+                "time": "2026-12-26T08:16:05.123Z",
+                "price": {"units": "277", "nano": 100000000},
+                "quantity": "10",
+                "direction": "TRADE_DIRECTION_BUY",
+            },
+            {
+                "time": "2026-12-26T08:16:05.890Z",
+                "price": {"units": "277", "nano": 200000000},
+                "quantity": "5",
+                "direction": "TRADE_DIRECTION_SELL",
+            },
+        ]
+    }
+    b1s = li.parse_tinvest_trades_to_1s(trades_payload)
+    assert len(b1s) == 1
+    assert b1s[0]["ts"] == "2026-12-26T08:16:05Z"
+    assert b1s[0]["volume"] == 15.0
+    assert b1s[0]["buy_volume"] == 10.0
+    assert b1s[0]["trades"] == 2
+
+    ob_payload = {
+        "bids": [{"price": {"units": "277", "nano": 0}, "quantity": "150"}],
+        "asks": [{"price": {"units": "277", "nano": 200000000}, "quantity": "80"}],
+        "lastPrice": {"units": "277", "nano": 100000000},
+        "orderbookTs": "2026-12-26T08:16:06Z",
+    }
+    q = li.parse_tinvest_orderbook(ob_payload, "SBER")
+    assert q is not None
+    assert q["source"] == "tinvest_l1"
+    assert abs(q["bid"] - 277.0) < 1e-6
+    assert abs(q["ask"] - 277.2) < 1e-6
+    assert q["spread_bp"] > 0.0
+
+
+def test_finam_alor_bcs_parsers_and_provider_order(monkeypatch):
+    # Finam Trade API v1
+    finam_bars = li.parse_finam_bars({
+        "bars": [{
+            "timestamp": "2026-12-26T08:16:00Z",
+            "open": {"value": "276.5"},
+            "high": {"value": "277.2"},
+            "low": {"value": "276.4"},
+            "close": {"value": "277.1"},
+            "volume": "1400",
+        }]
+    })
+    assert len(finam_bars) == 1
+    assert abs(finam_bars[0]["close"] - 277.1) < 1e-6
+
+    finam_1s = li.parse_finam_trades_to_1s({
+        "trades": [
+            {"time": "2026-12-26T08:16:05Z", "price": {"value": "277.1"}, "quantity": "12", "buy_sell": "BUY"},
+            {"time": "2026-12-26T08:16:05Z", "price": {"value": "277.2"}, "quantity": "8", "buy_sell": "SELL"},
+        ]
+    })
+    assert len(finam_1s) == 1
+    assert finam_1s[0]["volume"] == 20.0
+    assert finam_1s[0]["buy_volume"] == 12.0
+
+    finam_q = li.parse_finam_orderbook({
+        "bids": [{"price": {"value": "277.0"}, "quantity": "100"}],
+        "asks": [{"price": {"value": "277.2"}, "quantity": "50"}],
+        "timestamp": "2026-12-26T08:16:06Z",
+    }, "SBER")
+    assert finam_q is not None and finam_q["source"] == "finam_l1"
+    assert abs(finam_q["bid"] - 277.0) < 1e-6 and abs(finam_q["ask"] - 277.2) < 1e-6
+
+    # Alor OpenAPI v2
+    alor_bars = li.parse_alor_history({
+        "history": [{
+            "time": 1766736960,
+            "open": 276.5,
+            "high": 277.2,
+            "low": 276.4,
+            "close": 277.1,
+            "volume": 950,
+        }]
+    })
+    assert len(alor_bars) == 1
+    assert abs(alor_bars[0]["close"] - 277.1) < 1e-6
+
+    alor_1s = li.parse_alor_trades_to_1s([
+        {"timestamp": 1766736965, "price": 277.1, "qty": 7, "side": "buy"},
+        {"timestamp": 1766736965, "price": 277.0, "qty": 3, "side": "sell"},
+    ])
+    assert len(alor_1s) == 1
+    assert alor_1s[0]["volume"] == 10.0 and alor_1s[0]["buy_volume"] == 7.0
+
+    alor_q = li.parse_alor_orderbook({
+        "bids": [{"price": 277.0, "volume": 200}],
+        "asks": [{"price": 277.2, "volume": 120}],
+        "timestamp": 1766736966,
+    }, "SBER")
+    assert alor_q is not None and alor_q["source"] == "alor_l1"
+    assert alor_q["spread_bp"] > 0.0
+
+    # BCS Trade API v1
+    bcs_bars = li.parse_bcs_candles({
+        "candles": [{
+            "time": "2026-12-26T08:16:00Z",
+            "open": 276.5,
+            "high": 277.2,
+            "low": 276.4,
+            "close": 277.1,
+            "volume": 500,
+        }]
+    })
+    assert len(bcs_bars) == 1
+    assert abs(bcs_bars[0]["close"] - 277.1) < 1e-6
+
+    bcs_q = li.parse_bcs_quote({
+        "quotes": [{"last": 277.1, "bid": 277.0, "ask": 277.2, "dateTime": "2026-12-26T08:16:06Z"}]
+    }, "SBER")
+    assert bcs_q is not None and bcs_q["source"] == "bcs_l1"
+    assert abs(bcs_q["last"] - 277.1) < 1e-6
+
+    # Provider priority & opt-out
+    monkeypatch.setenv("MOEX_LIVE_PROVIDER", "auto")
+    assert li._moex_provider_order() == ["tinvest", "finam", "alor", "bcs"]
+    monkeypatch.setenv("MOEX_LIVE_PROVIDER", "alor")
+    assert li._moex_provider_order()[0] == "alor"
+    monkeypatch.setenv("MOEX_LIVE_PROVIDER", "moex_iss")
+    assert li._moex_provider_order() == []

@@ -221,6 +221,38 @@ Variables d'environnement courantes :
 | `GTRADE_LIVE_TG_ALERTS=1` | Activer l'envoi automatique des alertes Live RL dans `alert_bot.py` (aussi via `/livealert on\|off`) |
 | `ATRATUS_PYTHON` | Chemin explicite optionnel de l'interpréteur Python pour `desktop_app.py` |
 | `SOCKS5_PROXY` / `GTRADE_PROXY_MODE` | Routage proxy optionnel (`auto`, `on`, `off`) avec repli direct |
+| `MOEX_LIVE_PROVIDER` | Fournisseur MOEX temps réel : `auto` (défaut : `tinvest` → `finam` → `alor` → `bcs` → `moex_iss`), ou explicite `tinvest` \| `finam` \| `alor` \| `bcs` \| `moex_iss` |
+
+<details>
+<summary><b>Guide : connecter des flux MOEX gratuits en temps réel pour le trading Live (sans délai)</b></summary>
+
+Par défaut, **MOEX ISS** anonyme est différé de 15 minutes. Pour recevoir les bougies `1m`, le ruban de transactions `1s` (OFI) et le carnet L1 (`bid`/`ask`/spread) en temps réel sur `TQBR` sans SDK supplémentaire, connectez **n'importe quel** jeton courtier gratuit en lecture seule :
+
+| Fournisseur | Variable `.env` | Données temps réel | Où obtenir un jeton gratuit (lecture seule) |
+| --- | --- | --- | --- |
+| **T-Invest API (T-Bank)** | `TINVEST_TOKEN` | `1m`, `1s` (OFI), carnet L1 | Espace web T-Investments → *Paramètres → Jetons T-Invest API* (**Lecture seule**) |
+| **Finam Trade API** | `FINAM_API_SECRET` | `1m`, `1s` (OFI), carnet L1 | Portail client Finam (`tradeapi.finam.ru`) → *Jetons API* (clé secrète lecture seule) |
+| **Alor OpenAPI** | `ALOR_REFRESH_TOKEN` | `1m`, `1s` (OFI), carnet L1 | Portail développeur Alor (`alor.dev`) → *Refresh Token* (lecture seule) |
+| **BCS Trade API** | `BCS_REFRESH_TOKEN` | `1m`, cotation L1 (`bid`/`ask`/`last`) | Espace web BCS → *Jetons API* (refresh token `trade-api-read`) |
+| **MOEX ISS (défaut)** | *(aucune)* | `1m`, `1s`, L1 (délai 15 min) | Fonctionne sans jeton et sert automatiquement de repli |
+
+**Étapes de connexion :**
+
+1. Générez un jeton API gratuit **en lecture seule** chez l'un des courtiers ci-dessus (aucun droit de passage d'ordres requis).
+2. Copiez `.env.example` vers `.env` (si nécessaire) et ajoutez le jeton :
+
+```env
+MOEX_LIVE_PROVIDER=auto
+TINVEST_TOKEN=t.votre_jeton_lecture_seule
+# FINAM_API_SECRET=votre_secret_finam
+# ALOR_REFRESH_TOKEN=votre_refresh_token_alor
+# BCS_REFRESH_TOKEN=votre_refresh_token_bcs
+```
+
+3. Redémarrez le WebUI (`webapp.py`) ou l'application bureau (`desktop_app.py`).
+4. En mode `auto`, Atratus bascule automatiquement sur le fournisseur suivant (`tinvest` → `finam` → `alor` → `bcs` → `moex_iss`) en cas d'indisponibilité ; définissez `MOEX_LIVE_PROVIDER=finam` (ou `tinvest`/`alor`/`bcs`) pour forcer un fournisseur précis.
+
+</details>
 
 ---
 

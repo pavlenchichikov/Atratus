@@ -221,6 +221,38 @@ Common environment switches:
 | `GTRADE_LIVE_TG_ALERTS=1` | Enable automatic Live RL signal push alerts in `alert_bot.py` (also toggleable via `/livealert on\|off`) |
 | `ATRATUS_PYTHON` | Optional explicit Python interpreter path for `desktop_app.py` |
 | `SOCKS5_PROXY` / `GTRADE_PROXY_MODE` | Optional proxy routing (`auto`, `on`, `off`) with direct fallback |
+| `MOEX_LIVE_PROVIDER` | Real-time MOEX provider selector: `auto` (default: `tinvest` → `finam` → `alor` → `bcs` → `moex_iss`), or explicit `tinvest` \| `finam` \| `alor` \| `bcs` \| `moex_iss` |
+
+<details>
+<summary><b>Free Real-Time MOEX Live Feeds Setup (Zero Delay: T-Invest, Finam, Alor, BCS)</b></summary>
+
+By default, anonymous **MOEX ISS** quotes are delayed by 15 minutes. To receive zero-delay real-time `1m` candles, `1s` tick tape (OFI), and L1 order books (`bid`/`ask`/spread) for Russian equities (`TQBR`) without installing any extra SDKs, connect **any one** free read-only broker API token:
+
+| Provider | `.env` Variable | Real-Time Data | Where to Issue Free Read-Only Token |
+| --- | --- | --- | --- |
+| **T-Invest API (T-Bank)** | `TINVEST_TOKEN` | `1m`, `1s` (OFI), L1 order book | T-Investments web cabinet → *Settings → T-Invest API Tokens* (select **Read-only**) |
+| **Finam Trade API** | `FINAM_API_SECRET` | `1m`, `1s` (OFI), L1 order book | Finam client portal (`tradeapi.finam.ru`) → *API Tokens* (read-only secret key) |
+| **Alor OpenAPI** | `ALOR_REFRESH_TOKEN` | `1m`, `1s` (OFI), L1 order book | Alor Developer Portal (`alor.dev` / client cabinet) → *Refresh Token* (read-only) |
+| **BCS Trade API** | `BCS_REFRESH_TOKEN` | `1m`, L1 quote (`bid`/`ask`/`last`) | BCS World of Investments web cabinet → *API Tokens* (`trade-api-read` refresh token) |
+| **MOEX ISS (default)** | *(none)* | `1m`, `1s`, L1 (15-min delay) | Works out of the box with no token; used automatically as fallback |
+
+**Steps to connect:**
+
+1. Issue a free **read-only** API token from any supported broker above (trading permissions are not required).
+2. Copy `.env.example` to `.env` (if not already present) and add your token:
+
+```env
+MOEX_LIVE_PROVIDER=auto
+TINVEST_TOKEN=t.your_readonly_token
+# FINAM_API_SECRET=your_finam_secret
+# ALOR_REFRESH_TOKEN=your_alor_refresh_token
+# BCS_REFRESH_TOKEN=your_bcs_refresh_token
+```
+
+3. Restart the WebUI (`webapp.py`) or desktop app (`desktop_app.py`).
+4. In `auto` mode, Atratus tries configured providers in order (`tinvest` → `finam` → `alor` → `bcs` → `moex_iss`) with automatic failover; set `MOEX_LIVE_PROVIDER=finam` (or `tinvest`/`alor`/`bcs`) to pin a specific provider.
+
+</details>
 
 ---
 
