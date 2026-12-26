@@ -7,9 +7,13 @@ Run:
     uvicorn webapp:app --host 0.0.0.0 --port 8000
 """
 
+import gc
 import gzip
 import json
 import os
+
+# WebUI serving uses pure NumPy for DPG/IQL; avoid loading ~450 MB of unused PyTorch/CUDA DLLs.
+os.environ.setdefault("ATRATUS_NO_TORCH", "1")
 import subprocess
 import sys
 import threading
@@ -126,6 +130,13 @@ def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
         from core import live_trading as _lt
         _lt.build_live_board(limit=45, refresh_feeds=False, db_path=track_record.DB_PATH)
 
+    # In desktop/low-RAM mode, warm only Tier 1 + Live board so unused heavy tabs
+    # (correlations, 12 asset cards, TA panels) are loaded on demand instead of holding 600+ MB.
+    if os.environ.get("ATRATUS_LOW_RAM") == "1":
+        safe_call(_warm_live_board)
+        gc.collect()
+        return
+
     # Tier 2: Pre-warm remaining tabs while yielding whenever the user is clicking around
     tier2 = [
         _warm_live_board,
@@ -201,10 +212,15 @@ async def _warm_html_on_loop(tier1_flag: threading.Event, all_done_flag: threadi
 
     while not tier1_flag.is_set():
         await asyncio.sleep(0.15)
-    for path in ("/", "/live", "/today", "/sessions", "/rl", "/intraday"):
+    low_ram = os.environ.get("ATRATUS_LOW_RAM") == "1"
+    first_batch = ("/", "/live") if low_ram else ("/", "/live", "/today", "/sessions", "/rl", "/intraday")
+    for path in first_batch:
         if path != "/":
             await _wait_http_idle_async()
         await _render_path(path)
+    if low_ram:
+        gc.collect()
+        return
 
     while not all_done_flag.is_set():
         await asyncio.sleep(0.2)

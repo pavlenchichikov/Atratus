@@ -22,16 +22,22 @@ import os
 
 import numpy as np
 
-try:
-    import torch
-    import torch.nn.functional as F
-    from torch import nn
-    HAS_TORCH = True
-except ImportError:
+if os.environ.get("ATRATUS_NO_TORCH") == "1":
     torch = None
     nn = None
     F = None
     HAS_TORCH = False
+else:
+    try:
+        import torch
+        import torch.nn.functional as F
+        from torch import nn
+        HAS_TORCH = True
+    except ImportError:
+        torch = None
+        nn = None
+        F = None
+        HAS_TORCH = False
 
 from core import timing_fqi as fq
 

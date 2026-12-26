@@ -280,10 +280,22 @@ def launch_desktop(
     height: int = 920,
     start_server: bool = True,
     force_fallback: bool = False,
+    low_ram: bool = True,
 ) -> int:
     """Start the local WebUI if needed and open the native desktop window."""
     if str(ROOT_DIR) not in sys.path:
         sys.path.insert(0, str(ROOT_DIR))
+
+    if low_ram:
+        # WebUI serving uses pure NumPy for DPG/IQL; skipping PyTorch/CUDA DLLs saves ~450 MB RAM,
+        # and skipping 23-page eager prewarming saves another ~600+ MB RAM.
+        os.environ.setdefault("ATRATUS_NO_TORCH", "1")
+        os.environ.setdefault("ATRATUS_LOW_RAM", "1")
+        os.environ.setdefault(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--js-flags=--max-old-space-size=256 --renderer-process-limit=2 "
+            "--disable-gpu-shader-disk-cache --disable-background-networking",
+        )
 
     norm_path = path if path.startswith("/") else f"/{path}"
     url = f"http://{host}:{port}{norm_path}"
@@ -350,6 +362,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--height", type=int, default=920, help="Initial window height")
     parser.add_argument("--no-server", action="store_true", help="Attach only; do not start local server")
     parser.add_argument("--fallback-app", action="store_true", help="Use minimal browser --app window instead of pywebview")
+    parser.add_argument("--no-low-ram", action="store_true", help="Disable low-RAM mode (preload all 23 pages & PyTorch)")
     args = parser.parse_args(argv)
     return launch_desktop(
         host=args.host,
@@ -359,6 +372,7 @@ def main(argv: list[str] | None = None) -> int:
         height=args.height,
         start_server=not args.no_server,
         force_fallback=args.fallback_app,
+        low_ram=not args.no_low_ram,
     )
 
 
