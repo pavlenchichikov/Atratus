@@ -221,15 +221,16 @@ Häufige Umgebungsvariablen:
 | `GTRADE_LIVE_TG_ALERTS=1` | Automatische Live-RL-Push-Alerts in `alert_bot.py` aktivieren (auch per `/livealert on\|off`) |
 | `ATRATUS_PYTHON` | Optionaler expliziter Python-Interpreterpfad für `desktop_app.py` |
 | `SOCKS5_PROXY` / `GTRADE_PROXY_MODE` | Optionales Proxy-Routing (`auto`, `on`, `off`) mit direktem Fallback |
-| `MOEX_LIVE_PROVIDER` | Echtzeit-MOEX-Anbieter: `auto` (Standard: `tinvest` → `finam` → `alor` → `bcs` → `moex_iss`) oder explizit `tinvest` \| `finam` \| `alor` \| `bcs` \| `moex_iss` |
+| `MOEX_LIVE_PROVIDER` | Echtzeit-MOEX-Anbieter: `auto` (Standard: `moex_apim` → `tinvest` → `finam` → `alor` → `bcs` → `moex_iss`) oder explizit `moex_apim` \| `tinvest` \| `finam` \| `alor` \| `bcs` \| `moex_iss` |
 
 <details>
-<summary><b>Anleitung: Kostenlose Echtzeit-MOEX-Feeds für Live-Trading verbinden (ohne 15-Min.-Verzögerung)</b></summary>
+<summary><b>Anleitung: Echtzeit-MOEX-Feeds für Live-Trading verbinden (ohne 15-Min.-Verzögerung)</b></summary>
 
-Standardmäßig sind anonyme **MOEX ISS**-Kurse um 15 Minuten verzögert. Für verzögerungsfreie `1m`-Kerzen, `1s`-Trades (OFI) und L1-Orderbücher (`bid`/`ask`/Spread) auf `TQBR` ohne zusätzliche SDKs genügt **ein beliebiger** kostenloser Read-only-API-Token eines Brokers:
+Standardmäßig sind anonyme **MOEX ISS**-Kurse um 15 Minuten verzögert. Für verzögerungsfreie `1m`-Kerzen, `1s`-Trades (OFI) und L1-Orderbücher (`bid`/`ask`/Spread) auf `TQBR` ohne zusätzliche SDKs genügt **ein beliebiger** kostenloser Read-only-Broker-Token oder ein kostenpflichtiger MOEX ISS / AlgoPack API-Key:
 
-| Anbieter | `.env`-Variable | Echtzeitdaten | Kostenlosen Read-only-Token erstellen |
+| Anbieter | `.env`-Variable | Echtzeitdaten | Token / API-Key erstellen |
 | --- | --- | --- | --- |
+| **MOEX ISS / AlgoPack (kostenpflichtig)** | `MOEX_API_KEY` | `1m`, `1s` (OFI), Börsen-L1 + `IMOEX` | MOEX AlgoPack / DataShop (`apim.moex.com`) → API-Key (`Authorization: Bearer`) |
 | **T-Invest API (T-Bank)** | `TINVEST_TOKEN` | `1m`, `1s` (OFI), L1-Orderbuch | T-Investments-Webportal → *Einstellungen → T-Invest API-Tokens* (**Nur Lesen**) |
 | **Finam Trade API** | `FINAM_API_SECRET` | `1m`, `1s` (OFI), L1-Orderbuch | Finam-Kundenportal (`tradeapi.finam.ru`) → *API-Tokens* (Read-only-Secret) |
 | **Alor OpenAPI** | `ALOR_REFRESH_TOKEN` | `1m`, `1s` (OFI), L1-Orderbuch | Alor Developer Portal (`alor.dev`) → *Refresh Token* (nur Lesen) |
@@ -243,6 +244,7 @@ Standardmäßig sind anonyme **MOEX ISS**-Kurse um 15 Minuten verzögert. Für v
 
 ```env
 MOEX_LIVE_PROVIDER=auto
+# MOEX_API_KEY=ihr_moex_algopack_api_key
 TINVEST_TOKEN=t.ihr_readonly_token
 # FINAM_API_SECRET=ihr_finam_secret
 # ALOR_REFRESH_TOKEN=ihr_alor_refresh_token
@@ -250,7 +252,7 @@ TINVEST_TOKEN=t.ihr_readonly_token
 ```
 
 3. Starten Sie WebUI (`webapp.py`) oder die Desktop-App (`desktop_app.py`) neu.
-4. Im `auto`-Modus prüft Atratus konfigurierte Anbieter der Reihe nach (`tinvest` → `finam` → `alor` → `bcs` → `moex_iss`) mit automatischem Failover; mit `MOEX_LIVE_PROVIDER=finam` (oder `tinvest`/`alor`/`bcs`) legen Sie einen festen Anbieter fest.
+4. Im `auto`-Modus prüft Atratus konfigurierte Anbieter der Reihe nach (`moex_apim` → `tinvest` → `finam` → `alor` → `bcs` → `moex_iss`) mit automatischem Failover; mit `MOEX_LIVE_PROVIDER=finam` (oder `moex_apim`/`tinvest`/`alor`/`bcs`) legen Sie einen festen Anbieter fest.
 
 </details>
 

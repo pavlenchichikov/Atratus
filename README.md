@@ -221,15 +221,16 @@ Common environment switches:
 | `GTRADE_LIVE_TG_ALERTS=1` | Enable automatic Live RL signal push alerts in `alert_bot.py` (also toggleable via `/livealert on\|off`) |
 | `ATRATUS_PYTHON` | Optional explicit Python interpreter path for `desktop_app.py` |
 | `SOCKS5_PROXY` / `GTRADE_PROXY_MODE` | Optional proxy routing (`auto`, `on`, `off`) with direct fallback |
-| `MOEX_LIVE_PROVIDER` | Real-time MOEX provider selector: `auto` (default: `tinvest` → `finam` → `alor` → `bcs` → `moex_iss`), or explicit `tinvest` \| `finam` \| `alor` \| `bcs` \| `moex_iss` |
+| `MOEX_LIVE_PROVIDER` | Real-time MOEX provider selector: `auto` (default: `moex_apim` → `tinvest` → `finam` → `alor` → `bcs` → `moex_iss`), or explicit `moex_apim` \| `tinvest` \| `finam` \| `alor` \| `bcs` \| `moex_iss` |
 
 <details>
-<summary><b>Free Real-Time MOEX Live Feeds Setup (Zero Delay: T-Invest, Finam, Alor, BCS)</b></summary>
+<summary><b>Real-Time MOEX Live Feeds Setup (Zero Delay: MOEX AlgoPack, T-Invest, Finam, Alor, BCS)</b></summary>
 
-By default, anonymous **MOEX ISS** quotes are delayed by 15 minutes. To receive zero-delay real-time `1m` candles, `1s` tick tape (OFI), and L1 order books (`bid`/`ask`/spread) for Russian equities (`TQBR`) without installing any extra SDKs, connect **any one** free read-only broker API token:
+By default, anonymous **MOEX ISS** quotes are delayed by 15 minutes. To receive zero-delay real-time `1m` candles, `1s` tick tape (OFI), and L1 order books (`bid`/`ask`/spread) for Russian equities (`TQBR`) without installing any extra SDKs, connect **any one** free read-only broker token or a paid MOEX ISS / AlgoPack API key:
 
-| Provider | `.env` Variable | Real-Time Data | Where to Issue Free Read-Only Token |
+| Provider | `.env` Variable | Real-Time Data | Where to Issue Token / API Key |
 | --- | --- | --- | --- |
+| **MOEX ISS / AlgoPack (paid)** | `MOEX_API_KEY` | `1m`, `1s` (OFI), full-exchange L1 + `IMOEX` | MOEX AlgoPack / DataShop (`apim.moex.com`) → API Key (`Authorization: Bearer`) |
 | **T-Invest API (T-Bank)** | `TINVEST_TOKEN` | `1m`, `1s` (OFI), L1 order book | T-Investments web cabinet → *Settings → T-Invest API Tokens* (select **Read-only**) |
 | **Finam Trade API** | `FINAM_API_SECRET` | `1m`, `1s` (OFI), L1 order book | Finam client portal (`tradeapi.finam.ru`) → *API Tokens* (read-only secret key) |
 | **Alor OpenAPI** | `ALOR_REFRESH_TOKEN` | `1m`, `1s` (OFI), L1 order book | Alor Developer Portal (`alor.dev` / client cabinet) → *Refresh Token* (read-only) |
@@ -243,6 +244,7 @@ By default, anonymous **MOEX ISS** quotes are delayed by 15 minutes. To receive 
 
 ```env
 MOEX_LIVE_PROVIDER=auto
+# MOEX_API_KEY=your_moex_algopack_api_key
 TINVEST_TOKEN=t.your_readonly_token
 # FINAM_API_SECRET=your_finam_secret
 # ALOR_REFRESH_TOKEN=your_alor_refresh_token
@@ -250,7 +252,7 @@ TINVEST_TOKEN=t.your_readonly_token
 ```
 
 3. Restart the WebUI (`webapp.py`) or desktop app (`desktop_app.py`).
-4. In `auto` mode, Atratus tries configured providers in order (`tinvest` → `finam` → `alor` → `bcs` → `moex_iss`) with automatic failover; set `MOEX_LIVE_PROVIDER=finam` (or `tinvest`/`alor`/`bcs`) to pin a specific provider.
+4. In `auto` mode, Atratus tries configured providers in order (`moex_apim` → `tinvest` → `finam` → `alor` → `bcs` → `moex_iss`) with automatic failover; set `MOEX_LIVE_PROVIDER=finam` (or `moex_apim`/`tinvest`/`alor`/`bcs`) to pin a specific provider.
 
 </details>
 

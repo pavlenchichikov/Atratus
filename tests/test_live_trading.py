@@ -652,8 +652,11 @@ def test_finam_alor_bcs_parsers_and_provider_order(monkeypatch):
 
     # Provider priority & opt-out
     monkeypatch.setenv("MOEX_LIVE_PROVIDER", "auto")
-    assert li._moex_provider_order() == ["tinvest", "finam", "alor", "bcs"]
+    assert li._moex_provider_order() == ["moex_apim", "tinvest", "finam", "alor", "bcs"]
     monkeypatch.setenv("MOEX_LIVE_PROVIDER", "alor")
     assert li._moex_provider_order()[0] == "alor"
+    monkeypatch.setenv("MOEX_LIVE_PROVIDER", "algopack")
+    assert li._moex_provider_order()[0] == "moex_apim"
     monkeypatch.setenv("MOEX_LIVE_PROVIDER", "moex_iss")
     assert li._moex_provider_order() == []
+    assert li._moex_apim_url(li.MOEX_SNAPSHOT_URL).startswith("https://apim.moex.com/iss/")

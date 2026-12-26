@@ -92,7 +92,8 @@ BCS_MD_BASE = "https://be.broker.ru/trade-api-market-data-connector/api/v1"
 _BCS_JWT_CACHE: dict[str, object] = {"ts": 0.0, "refresh": "", "jwt": ""}
 _BCS_LOCK = threading.Lock()
 
-_REALTIME_MOEX_PREFIXES = ("tinvest", "finam", "alor", "bcs")
+_REALTIME_MOEX_PREFIXES = ("moex_apim", "tinvest", "finam", "alor", "bcs")
+MOEX_APIM_HOST = "https://apim.moex.com"
 
 YAHOO_1M_URL = (
     "https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
@@ -1377,12 +1378,69 @@ def fetch_bcs_moex_asset(
     return bars_1m, [], quote
 
 
+def _moex_apim_url(iss_url: str) -> str:
+    """Rewrite a public `iss.moex.com` URL to the authenticated `apim.moex.com` gateway."""
+    return iss_url.replace("https://iss.moex.com", MOEX_APIM_HOST, 1)
+
+
+def fetch_moex_apim_asset(
+    asset: str,
+    sym: str,
+    api_key: str,
+    include_1s: bool = True,
+    limit_1m: int = 180,
+    limit_1s: int = 120,
+) -> tuple[list[dict], list[dict], dict | None]:
+    """Fetch zero-delay MOEX `1m` candles & `1s` trades via paid MOEX ISS / AlgoPack API key."""
+    headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+    start_msk = (datetime.now(MOEX_TZ) - timedelta(days=3)).strftime("%Y-%m-%d")
+    url_tpl = MOEX_INDEX_1M_URL if asset == "IMOEX" else MOEX_1M_URL
+    bars_1m: list[dict] = []
+    bars_1s: list[dict] = []
+    quote: dict | None = None
+
+    try:
+        r1m = _broker_request(
+            "GET",
+            _moex_apim_url(url_tpl.format(sym=sym, start=start_msk, offset=0)),
+            headers=headers,
+        )
+        if getattr(r1m, "status_code", 0) == 200:
+            bars_1m = parse_moex_1m(r1m.json())[-limit_1m:]
+    except Exception:
+        pass
+
+    if include_1s and asset != "IMOEX":
+        try:
+            rtr = _broker_request(
+                "GET",
+                _moex_apim_url(MOEX_TRADES_URL.format(sym=sym, limit=min(500, max(60, limit_1s * 3)))),
+                headers=headers,
+            )
+            if getattr(rtr, "status_code", 0) == 200:
+                bars_1s = parse_moex_trades_to_1s(rtr.json())[-limit_1s:]
+        except Exception:
+            pass
+
+    if bars_1s or bars_1m:
+        last_b = (bars_1s or bars_1m)[-1]
+        quote = _make_l1_quote(
+            asset,
+            "moex_apim_1s" if bars_1s else "moex_apim_1m",
+            last_b["close"],
+            ts=last_b["ts"],
+        )
+    return bars_1m, bars_1s, quote
+
+
 def _moex_provider_order() -> list[str]:
     """Return ordered list of enabled real-time MOEX providers based on `MOEX_LIVE_PROVIDER`."""
     pref = _env_or_cfg("MOEX_LIVE_PROVIDER", "auto").lower()
     if pref in ("moex_iss", "iss", "off", "none"):
         return []
-    all_providers = ["tinvest", "finam", "alor", "bcs"]
+    all_providers = ["moex_apim", "tinvest", "finam", "alor", "bcs"]
+    if pref in ("apim", "moex", "algopack"):
+        pref = "moex_apim"
     if pref in all_providers:
         return [pref] + [p for p in all_providers if p != pref]
     return all_providers
@@ -1395,14 +1453,17 @@ def fetch_realtime_moex_asset(
     limit_1m: int = 180,
     limit_1s: int = 120,
 ) -> tuple[list[dict], list[dict], dict | None]:
-    """Try configured zero-delay MOEX broker APIs in priority order with automatic failover."""
+    """Try configured zero-delay MOEX APIs in priority order with automatic failover."""
     dispatch = {
+        "moex_apim": ("MOEX_API_KEY", fetch_moex_apim_asset),
         "tinvest": ("TINVEST_TOKEN", fetch_tinvest_moex_asset),
         "finam": ("FINAM_API_SECRET", fetch_finam_moex_asset),
         "alor": ("ALOR_REFRESH_TOKEN", fetch_alor_moex_asset),
         "bcs": ("BCS_REFRESH_TOKEN", fetch_bcs_moex_asset),
     }
     for prov in _moex_provider_order():
+        if asset == "IMOEX" and prov != "moex_apim":
+            continue
         env_key, fn = dispatch[prov]
         tok = _env_or_cfg(env_key)
         if not tok:
@@ -1657,8 +1718,8 @@ def fetch_live_asset(
         return bars_1m, bars_1s, quote
 
     if src == "moex":
-        # Prefer zero-delay MOEX broker APIs (T-Invest / Finam / Alor / BCS) when configured
-        if (http is None or http is _default_http) and asset != "IMOEX":
+        # Prefer zero-delay MOEX APIs (MOEX AlgoPack / T-Invest / Finam / Alor / BCS) when configured
+        if http is None or http is _default_http:
             rt_1m, rt_1s, rt_q = fetch_realtime_moex_asset(
                 asset, sym, include_1s=include_1s, limit_1m=limit_1m, limit_1s=limit_1s
             )
@@ -1738,13 +1799,30 @@ def refresh_live_universe(
             pass
 
     if want_moex:
-        try:
-            rm = get(MOEX_SNAPSHOT_URL)
-            if getattr(rm, "status_code", 0) == 200:
-                for q in parse_moex_snapshot(rm.json(), moex_sec_to_asset):
-                    quotes_map[q["asset"]] = q
-        except Exception:
-            pass
+        apim_key = _env_or_cfg("MOEX_API_KEY") if (http is None and "moex_apim" in _moex_provider_order()) else ""
+        got_apim = False
+        if apim_key:
+            try:
+                rm = _broker_request(
+                    "GET",
+                    _moex_apim_url(MOEX_SNAPSHOT_URL),
+                    headers={"Authorization": f"Bearer {apim_key}", "Accept": "application/json"},
+                )
+                if getattr(rm, "status_code", 0) == 200:
+                    for q in parse_moex_snapshot(rm.json(), moex_sec_to_asset):
+                        q["source"] = "moex_apim_live"
+                        quotes_map[q["asset"]] = q
+                    got_apim = True
+            except Exception:
+                pass
+        if not got_apim:
+            try:
+                rm = get(MOEX_SNAPSHOT_URL)
+                if getattr(rm, "status_code", 0) == 200:
+                    for q in parse_moex_snapshot(rm.json(), moex_sec_to_asset):
+                        quotes_map[q["asset"]] = q
+            except Exception:
+                pass
 
     # 2. Parallel 1m & 1s bar fetch for the requested active watch-universe
     unique_assets = list(dict.fromkeys(assets))
