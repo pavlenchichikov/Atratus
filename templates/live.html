@@ -960,8 +960,11 @@
     });
   }
 
+  let chartBusy = false;
   async function loadLiveChart(asset, tf, refresh) {
     if (!asset || !chart) return;
+    if (chartBusy && !refresh) return;
+    chartBusy = true;
     const titleEl = document.getElementById('live-chart-title');
     const metaEl = document.getElementById('live-chart-meta');
     const cardLink = document.getElementById('live-open-card');
@@ -1191,7 +1194,10 @@
         ],
         series: series
       }, true);
-    } catch (e) {}
+    } catch (e) {
+    } finally {
+      chartBusy = false;
+    }
   }
 
   async function refreshBoard() {
@@ -1274,7 +1280,7 @@
       bindRowClicks();
       applyRowFilters();
       renderJournalAndPolicies(b);
-      if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
+      if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, selectedTf === '1s');
     } catch (e) {
     } finally {
       if (dot) dot.style.opacity = '1';
@@ -1450,10 +1456,22 @@
     });
   }
 
+  let chartTimerId = null;
   function scheduleStream() {
-    if (timerId) clearInterval(timerId);
+    if (timerId) { clearInterval(timerId); timerId = null; }
+    if (chartTimerId) { clearInterval(chartTimerId); chartTimerId = null; }
     const ms = parseInt(settings.intervalMs, 10) || 0;
-    if (ms > 0) timerId = setInterval(refreshBoard, ms);
+    if (ms > 0) {
+      timerId = setInterval(refreshBoard, ms);
+      if (selectedTf === '1s') {
+        const fastMs = Math.max(2000, Math.min(ms, 3000));
+        chartTimerId = setInterval(function() {
+          if (!document.hidden && selectedAsset && selectedTf === '1s' && !chartBusy) {
+            loadLiveChart(selectedAsset, '1s', true);
+          }
+        }, fastMs);
+      }
+    }
   }
 
   // Asset Picker & Quick Chips
@@ -1509,6 +1527,7 @@
     saveSettings();
     syncSettingsUI();
     if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, true);
+    scheduleStream();
   });
   document.getElementById('set-bars').addEventListener('change', function() {
     settings.bars = parseInt(this.value, 10) || 180;
@@ -1644,6 +1663,7 @@
       this.classList.add('active');
       selectedTf = this.getAttribute('data-tf') || '1m';
       if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, true);
+      scheduleStream();
     });
   });
 
