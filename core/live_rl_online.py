@@ -242,11 +242,14 @@ def _fit_ridge_trust_region(
     eff_hl = max(half_life, min(240.0, n * 0.25))
     ages = np.arange(n - 1, -1, -1, dtype=float)
     decay = math.log(2.0) / max(eff_hl, 4.0)
-    w = np.exp(-decay * ages)
-    neg_boost = np.where(y_net_bp < 0.0, float(hard_neg_weight), 1.0)
-    w = w * neg_boost
+    w_base = np.exp(-decay * ages)
     if cluster_weights is not None and len(cluster_weights) == n:
-        w = w * cluster_weights
+        w_base = w_base * cluster_weights
+    w_base_sum = max(float(np.sum(w_base)), 1e-8)
+    mu_unbiased = float(np.sum(w_base * y_net_bp) / w_base_sum)
+
+    neg_boost = np.where(y_net_bp < 0.0, float(hard_neg_weight), 1.0)
+    w = w_base * neg_boost
     w = w / max(float(np.mean(w)), 1e-8)
 
     eff_lambda = float(ridge_lambda) * max(1.0, n / 48.0)
@@ -257,6 +260,10 @@ def _fit_ridge_trust_region(
         theta = np.linalg.solve(A, b)
     except np.linalg.LinAlgError:
         theta = np.zeros(d, dtype=float)
+    # Re-center intercept so hard-negative loss weighting shapes feature slopes without biasing q_bp negative
+    if d > 0:
+        pred_mean = float(np.sum(w_base * (X @ theta)) / w_base_sum)
+        theta[0] += mu_unbiased - pred_mean
     return np.clip(theta, -14.0, 14.0)
 
 
