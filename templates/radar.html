@@ -229,16 +229,16 @@ body.page-radar .action-btns .btn-mini {
     <h3>Market breadth</h3>
     {% set tot = breadth.total or 1 %}
     <div class="breadth">
-      <div class="breadth-seg"><span>LONG</span><b class="t-buy" id="breadth-buy">{{ breadth.BUY }}</b></div>
-      <div class="breadth-seg"><span>SHORT</span><b class="t-sell" id="breadth-sell">{{ breadth.SELL }}</b></div>
-      <div class="breadth-seg"><span>FLAT</span><b class="t-wait" id="breadth-wait">{{ breadth.WAIT }}</b></div>
+      <div class="breadth-seg"><span>BUY</span><b class="t-buy" id="breadth-buy">{{ breadth.BUY }}</b></div>
+      <div class="breadth-seg"><span>SELL</span><b class="t-sell" id="breadth-sell">{{ breadth.SELL }}</b></div>
+      <div class="breadth-seg"><span>WAIT</span><b class="t-wait" id="breadth-wait">{{ breadth.WAIT }}</b></div>
     </div>
     <div class="breadth-bar">
       <i class="bb-buy" style="width: {{ (breadth.BUY / tot * 100) | round(1) }}%"></i>
       <i class="bb-sell" style="width: {{ (breadth.SELL / tot * 100) | round(1) }}%"></i>
       <i class="bb-wait" style="width: {{ (breadth.WAIT / tot * 100) | round(1) }}%"></i>
     </div>
-    <span class="cc-sub dim" id="breadth-sub">{{ breadth.actionable }} active positions of {{ breadth.total }}</span>
+    <span class="cc-sub dim" id="breadth-sub">{{ breadth.actionable }} actionable of {{ breadth.total }}{% if breadth.policy_long or breadth.policy_short %} &middot; Policy: {{ breadth.policy_long }}L / {{ breadth.policy_short }}S{% endif %}</span>
   </div>
 
   <div class="cc-card">
@@ -548,17 +548,13 @@ function flashEl(el) {
   el.classList.remove('flash-text'); void el.offsetWidth; el.classList.add('flash-text');
 }
 function updateBreadth(sigs) {
-  const hasPolicy = sigs.some(s => s.action_badge && (s.action_badge.includes('LONG') || s.action_badge.includes('SHORT')));
   const c = { BUY: 0, SELL: 0, WAIT: 0 };
+  let pLong = 0, pShort = 0;
   for (const s of sigs) {
-    if (hasPolicy) {
-      const b = s.action_badge || '';
-      if (b === 'ENTER LONG' || b === 'HOLD LONG') c.BUY++;
-      else if (b === 'ENTER SHORT' || b === 'HOLD SHORT') c.SELL++;
-      else c.WAIT++;
-    } else if (c[s.signal] !== undefined) {
-      c[s.signal]++;
-    }
+    if (c[s.signal] !== undefined) c[s.signal]++;
+    const b = s.action_badge || '';
+    if (b === 'ENTER LONG' || b === 'HOLD LONG') pLong++;
+    else if (b === 'ENTER SHORT' || b === 'HOLD SHORT') pShort++;
   }
   const tot = sigs.length || 1;
   [['breadth-buy', c.BUY], ['breadth-sell', c.SELL], ['breadth-wait', c.WAIT]].forEach(([id, v]) => {
@@ -570,7 +566,10 @@ function updateBreadth(sigs) {
   setW('.breadth-bar .bb-sell', c.SELL);
   setW('.breadth-bar .bb-wait', c.WAIT);
   const sub = document.getElementById('breadth-sub');
-  if (sub) sub.textContent = (c.BUY + c.SELL) + (hasPolicy ? ' active positions of ' : ' actionable of ') + sigs.length;
+  if (sub) {
+    const pol = (pLong || pShort) ? ` \u00b7 Policy: ${pLong}L / ${pShort}S` : '';
+    sub.textContent = (c.BUY + c.SELL) + ' actionable of ' + sigs.length + pol;
+  }
 }
 
 async function refresh() {

@@ -1357,7 +1357,6 @@ def radar(request: Request):
         sessions_data = dashboard.session_split(track_record.DB_PATH) or {}
     except Exception:
         sessions_data = {}
-    session_split_info = sessions_data.get("split") or {}
     session_record = sessions_data.get("record") or {}
     vs_old_list = sessions_data.get("vs_old") or []
     session_vs_old = vs_old_list[0] if vs_old_list else None
@@ -1388,19 +1387,20 @@ def radar(request: Request):
     score = dashboard.regime_score(regime)
     sentiment = dashboard.market_sentiment()
 
-    cards = session_split_info.get("cards", [])
-    if cards:
-        c0 = cards[0]
-        n_long = c0.get("LONG", 0)
-        n_short = c0.get("SHORT", 0)
-        tot = len(signals) or c0.get("total") or 1
-        n_flat = max(0, tot - n_long - n_short)
+    b_buy = sum(1 for s in signals if s.get("signal") == "BUY")
+    b_sell = sum(1 for s in signals if s.get("signal") == "SELL")
+    b_wait = max(0, len(signals) - b_buy - b_sell)
+    p_long = sum(1 for s in signals if s.get("action_badge") in ("ENTER LONG", "HOLD LONG"))
+    p_short = sum(1 for s in signals if s.get("action_badge") in ("ENTER SHORT", "HOLD SHORT"))
+    if signals:
         breadth = {
-            "BUY": n_long,
-            "SELL": n_short,
-            "WAIT": n_flat,
-            "total": tot,
-            "actionable": n_long + n_short,
+            "BUY": b_buy,
+            "SELL": b_sell,
+            "WAIT": b_wait,
+            "total": len(signals),
+            "actionable": b_buy + b_sell,
+            "policy_long": p_long,
+            "policy_short": p_short,
         }
     else:
         breadth = dashboard.market_breadth()
