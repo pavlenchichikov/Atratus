@@ -704,3 +704,108 @@ def test_micro_price_barrier_sanitization_and_reconcile(tmp_path):
     # Must fall back to +60m close (3.14e-6 vs 3.16e-6 -> negative return, hit=0), NOT inverted target hit=1
     assert r60 < 0.0
     assert h60 == 0
+
+
+def test_v6_precision_guards_limit_lock_breadth_and_cluster_cap(tmp_path):
+    from datetime import UTC, datetime
+
+    import numpy as np
+
+    from core import live_rl_online as lro
+
+    # 1. One-sided order book (e.g. MOEX upper price limit lock with bid > 0 and ask = None) -> WAIT SPREAD
+    bars_1m = [
+        {
+            "ts": f"2026-12-27T10:{i:02d}:00Z",
+            "open": 0.072,
+            "high": 0.07225,
+            "low": 0.0718,
+            "close": 0.07225,
+            "volume": 1000.0,
+            "buy_volume": 150.0,
+            "trades": 10,
+        }
+        for i in range(20)
+    ]
+    limit_up_quote = {"last": 0.07225, "bid": 0.07225, "ask": None, "bid_qty": 50.0, "ask_qty": None, "spread_bp": 0.0, "ts": "2026-12-27T10:19:30Z"}
+    micro_lim = lt.compute_microstructure(bars_1m, [], limit_up_quote, side=-1)
+    assert micro_lim["one_sided_book"] is True
+    v_lim, _, r_lim = lt.decide_live_execution(-1, "EXECUTE NOW", -2.0, micro_lim, confluence=3, market="RUS")
+    assert v_lim == "WAIT SPREAD"
+    assert "One-sided" in r_lim
+
+    # 2. 1H WAIT PULLBACK never falls through to premature EXECUTE NOW when vwap_z < 0.25 and not in_zone
+    micro_shallow = {
+        "price": 100.0,
+        "vwap": 100.02,
+        "vwap_z": 0.05,
+        "ofi": 0.35,
+        "ofi_5m": 0.30,
+        "spread_bp": 2.0,
+        "rsi_14m": 48.0,
+        "ret_5m_bp": 1.0,
+        "ret_15m_bp": 2.0,
+    }
+    v_wp, _, _ = lt.decide_live_execution(1, "WAIT PULLBACK", 4.0, micro_shallow, confluence=3, market="CRYPTO")
+    assert v_wp == "WAIT PULLBACK"
+
+    # 3. Weekend MOEX short throttle & opposing cross-sectional market breadth guard
+    sun_utc = datetime(2026, 12, 27, 11, 0, tzinfo=UTC)  # Sunday
+    micro_ok = {
+        "price": 100.0,
+        "vwap": 99.4,
+        "vwap_z": 0.85,
+        "ofi": -0.40,
+        "ofi_5m": -0.35,
+        "spread_bp": 3.0,
+        "rsi_14m": 52.0,
+        "ret_5m_bp": -4.0,
+        "ret_15m_bp": -6.0,
+        "bars_30m_count": 24,
+        "swing_bp": 28.0,
+    }
+    v_wknd, _, r_wknd = lt.decide_live_execution(
+        -1, "EXECUTE NOW", 0.0, micro_ok, confluence=3, market="RUS", enforce_session_hours=True, now_utc=sun_utc
+    )
+    assert v_wknd == "WAIT PULLBACK"
+    assert "Weekend MOEX short" in r_wknd
+
+    wed_utc = datetime(2026, 12, 23, 14, 0, tzinfo=UTC)
+    v_br, _, r_br = lt.decide_live_execution(
+        -1, "EXECUTE NOW", 0.0, micro_ok, confluence=3, market="CRYPTO",
+        enforce_session_hours=True, mkt_ret_15m_bp=12.0, mkt_ret_60m_bp=25.0,
+        target_precision=85.0, now_utc=wed_utc,
+    )
+    assert v_br == "WAIT PULLBACK"
+    assert "breadth" in r_br
+
+    # 4. Aligned breadth + favorable VWAP + dual OFI passes EXECUTE NOW, and 60m scalp barriers stay non-inverted
+    v_pass, sc_pass, _ = lt.decide_live_execution(
+        -1, "EXECUTE NOW", 0.0, micro_ok, confluence=3, market="CRYPTO",
+        enforce_session_hours=True, mkt_ret_15m_bp=-8.0, mkt_ret_60m_bp=-14.0,
+        target_precision=85.0, now_utc=wed_utc,
+    )
+    assert v_pass == "EXECUTE NOW"
+    assert sc_pass >= 76.0
+
+    elo60, ehi60, sl60, tp60 = lt._compute_live_60m_barriers(bars_1m, 3.16e-6, side=1, market="CRYPTO")
+    assert sl60 < 3.16e-6 < tp60
+    assert elo60 <= ehi60
+
+    # 5. Per-(market, side, bucket) cluster cap limits simultaneous correlated entries to <= 2 per hour
+    db = str(tmp_path / "cluster_cap.db")
+    batch = [
+        {"asset": sym, "market": "CRYPTO", "side": -1, "live_verdict": "EXECUTE NOW", "exec_score": 92.0 - idx, "price": 10.0, "vwap": 10.1, "ofi": -0.35}
+        for idx, sym in enumerate(["DOT", "ADA", "NEAR", "XLM", "WLD"])
+    ]
+    n_ins = lt.record_live_signals(batch, intraday_db=db)
+    assert n_ins == lt.MAX_SIGNALS_PER_MARKET_SIDE_HOUR == 2
+
+    # 6. Target precision controller reaches >= 85% threshold on high-OFI / high-score tier
+    scores = np.r_[np.linspace(62.0, 79.5, 40), np.linspace(83.0, 94.0, 30)]
+    ofis = np.r_[np.linspace(0.05, 0.35, 40), np.linspace(0.18, 0.42, 30)]
+    hits = np.r_[np.zeros(40, dtype=float), np.r_[np.ones(28, dtype=float), np.zeros(2, dtype=float)]]
+    s_t, o_t, cal_h = lro._calibrate_target_thresholds(scores, ofis, hits, target_hit_pct=85.0, market="CRYPTO")
+    assert s_t >= 80.0
+    assert o_t >= 0.02
+    assert cal_h >= 85.0
