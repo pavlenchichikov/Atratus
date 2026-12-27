@@ -158,18 +158,26 @@ class MacroContextStore:
                                 self._crypto_ofi[str(asset).upper()] = s.rolling(5, min_periods=2).mean().clip(-1.0, 1.0)
 
                 if _table_exists(con, "crypto_perp"):
-                    raw = pd.read_sql(
-                        "SELECT date, asset, funding_8h_sum FROM crypto_perp ORDER BY asset, date",
-                        con,
-                    )
+                    pcols = {r[1] for r in con.execute("PRAGMA table_info(crypto_perp)").fetchall()}
+                    has_ls = {"top_ls_ratio", "global_ls_ratio"} <= pcols
+                    sel = "date, asset, funding_8h_sum" + (", top_ls_ratio, global_ls_ratio" if has_ls else "")
+                    raw = pd.read_sql(f"SELECT {sel} FROM crypto_perp ORDER BY asset, date", con)
                     if not raw.empty:
                         raw["date"] = pd.to_datetime(raw["date"])
                         for asset, g in raw.groupby("asset"):
-                            s = g.drop_duplicates("date", keep="last").set_index("date")["funding_8h_sum"].sort_index()
+                            g = g.drop_duplicates("date", keep="last").set_index("date").sort_index()
+                            s = pd.to_numeric(g["funding_8h_sum"], errors="coerce")
                             if len(s) >= 10:
                                 mu = s.rolling(30, min_periods=7).mean()
                                 sd = s.rolling(30, min_periods=7).std().replace(0, np.nan)
-                                self._perp[str(asset).upper()] = ((s - mu) / sd).clip(-3.0, 3.0) / 3.0
+                                fz = ((s - mu) / sd).clip(-3.0, 3.0) / 3.0
+                                if has_ls:
+                                    top = pd.to_numeric(g["top_ls_ratio"], errors="coerce")
+                                    glob = pd.to_numeric(g["global_ls_ratio"], errors="coerce")
+                                    ls_div = np.log((top + 1e-6) / (glob + 1e-6)).clip(-1.0, 1.0)
+                                    fz = np.where(ls_div.notna(), 0.70 * fz.fillna(0.0) + 0.30 * ls_div.fillna(0.0), fz)
+                                    fz = pd.Series(fz, index=g.index)
+                                self._perp[str(asset).upper()] = fz
 
                 ev_rows = []
                 if _table_exists(con, "event_calendar"):
@@ -234,9 +242,17 @@ class MacroContextStore:
         # 1. macro_stress_c in [-1, +1]
         if mkt == "RUS" and not self._moex.empty and "rvi_z20" in self._moex.columns:
             stress = np.clip(self._align_series(self._moex["rvi_z20"], idx) / 2.5, -1.0, 1.0)
-        elif mkt == "CRYPTO" and not self._macro.empty and "crypto_fng" in self._macro.columns:
-            fng = self._align_series(self._macro["crypto_fng"], idx)
-            stress = np.where(fng > 0, np.clip((50.0 - fng) / 50.0, -1.0, 1.0), 0.0).astype(np.float32)
+        elif mkt == "CRYPTO" and not self._macro.empty and (
+            "crypto_fng" in self._macro.columns or "deribit_dvol_btc_z20" in self._macro.columns
+        ):
+            fng = self._align_series(self._macro["crypto_fng"], idx) if "crypto_fng" in self._macro.columns else np.zeros(n, dtype=np.float32)
+            fng_s = np.where(fng > 0, np.clip((50.0 - fng) / 50.0, -1.0, 1.0), 0.0).astype(np.float32)
+            if "deribit_dvol_btc_z20" in self._macro.columns:
+                dvol_z = self._align_series(self._macro["deribit_dvol_btc_z20"], idx)
+                dvol_s = np.clip(dvol_z / 2.5, -1.0, 1.0).astype(np.float32)
+                stress = np.where(dvol_z != 0.0, 0.55 * fng_s + 0.45 * dvol_s, fng_s).astype(np.float32)
+            else:
+                stress = fng_s
         elif not self._macro.empty and "stress_score" in self._macro.columns:
             sc = self._align_series(self._macro["stress_score"], idx, shift_days=g_shift)
             stress = np.clip((sc - 0.5) * 2.0, -1.0, 1.0).astype(np.float32)
@@ -250,11 +266,18 @@ class MacroContextStore:
             liq = np.clip(rgbi / 0.03 - rf_d / 2.5, -1.0, 1.0).astype(np.float32)
         elif mkt == "CRYPTO" and "stablecoin_r30" in self._macro.columns:
             st30 = self._align_series(self._macro["stablecoin_r30"], idx)
-            liq = np.clip(st30 / 0.05, -1.0, 1.0).astype(np.float32)
+            fed_liq = (
+                self._align_series(self._macro["fred_net_liq_r20"], idx, shift_days=1)
+                if "fred_net_liq_r20" in self._macro.columns
+                else np.zeros(n, dtype=np.float32)
+            )
+            liq = np.clip(st30 / 0.05 + 0.25 * (fed_liq / 0.03), -1.0, 1.0).astype(np.float32)
         elif not self._macro.empty and "credit_spread_20d" in self._macro.columns:
             cr = self._align_series(self._macro["credit_spread_20d"], idx, shift_days=g_shift)
             yc = self._align_series(self._macro["yc_10y3m_d20"], idx, shift_days=g_shift) if "yc_10y3m_d20" in self._macro.columns else np.zeros(n, dtype=np.float32)
-            liq = np.clip(cr / 0.025 + 0.3 * yc / 0.5, -1.0, 1.0).astype(np.float32)
+            hy_z = self._align_series(self._macro["fred_hy_oas_z60"], idx, shift_days=g_shift) if "fred_hy_oas_z60" in self._macro.columns else np.zeros(n, dtype=np.float32)
+            fed_liq = self._align_series(self._macro["fred_net_liq_r20"], idx, shift_days=g_shift) if "fred_net_liq_r20" in self._macro.columns else np.zeros(n, dtype=np.float32)
+            liq = np.clip(cr / 0.025 + 0.3 * yc / 0.5 - 0.25 * (hy_z / 2.5) + 0.25 * (fed_liq / 0.03), -1.0, 1.0).astype(np.float32)
         else:
             liq = np.zeros(n, dtype=np.float32)
 

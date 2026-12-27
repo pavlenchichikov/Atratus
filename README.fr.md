@@ -10,7 +10,7 @@
 
 [English](README.md) | [Русский](README.ru.md) | [**Français**](README.fr.md) | [Deutsch](README.de.md)
 
-**Moteur quantitatif multi-actifs de signaux et de politiques d'exécution.** Couvre **846 instruments répartis sur 35 groupes de marché et 21 secteurs** (actions américaines, européennes et russes, crypto, forex, matières premières, indices mondiaux, taux, volatilité et ETF) avec des modèles de session en coupe transversale, une analyse technique validée statistiquement, de l'apprentissage par renforcement à action continue, un contrôle du régime de volatilité et du risque extrême, et un tableau de bord FastAPI bilingue (EN/RU). Signaux et analytique de risque uniquement — l'exécution reste manuelle.
+**Moteur quantitatif multi-actifs de signaux et de politiques d'exécution.** Couvre **883 instruments répartis sur 35 groupes de marché et 21 secteurs** (actions américaines, européennes et russes, crypto, forex, matières premières, indices mondiaux, taux, volatilité et ETF) avec des modèles de session en coupe transversale, une analyse technique validée statistiquement, de l'apprentissage par renforcement à action continue, un contrôle du régime de volatilité et du risque extrême, et un tableau de bord FastAPI bilingue (EN/RU). Signaux et analytique de risque uniquement — l'exécution reste manuelle.
 
 > **Avertissement.** Atratus est un projet de recherche et d'éducation. Ses sorties sont des estimations statistiques de modèles, **et non un conseil financier ni une recommandation d'achat ou de vente d'un titre**. Les marchés comportent un risque substantiel de perte. Voir [Licence et avertissement](#licence-et-avertissement).
 

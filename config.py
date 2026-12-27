@@ -110,6 +110,11 @@ FULL_ASSET_MAP = {
     # ASIA / LATAM TECH
     'TENCENT': 'TCEHY', 'SAMSUNG': '005930.KS', 'BYD': 'BYDDY', 'INFOSYS': 'INFY',
     'PDD': 'PDD', 'JD': 'JD', 'NIO': 'NIO', 'XPEV': 'XPEV', 'SE': 'SE', 'MELI': 'MELI',
+    'NTES': 'NTES', 'BIDU': 'BIDU', 'LI': 'LI', 'BILI': 'BILI',
+    'GRAB': 'GRAB', 'CPNG': 'CPNG', 'TCOM': 'TCOM', 'UMC': 'UMC', 'WIT': 'WIT',
+    # ASIA FINANCE & CONSUMER ADRs
+    'SMFG': 'SMFG', 'MUFG': 'MUFG', 'IBN': 'IBN', 'KB': 'KB',
+    'HMC': 'HMC', 'YUMC': 'YUMC',
 
     # US HEALTHCARE
     'JNJ': 'JNJ', 'UNH': 'UNH', 'PFE': 'PFE', 'LLY': 'LLY',
@@ -191,6 +196,13 @@ FULL_ASSET_MAP = {
     # AI-themed tokens. WLD (Worldcoin, Sam Altman's project) is the one asset that
     # reprices on OpenAI news 24/7, which the equity proxies above cannot do.
     'FET': 'FET-USD', 'RENDER': 'RENDER-USD', 'WLD': 'WLD-USD',
+    # Additional liquid Binance + Yahoo pairs for deeper crypto cross-section
+    'INJ': 'INJ-USD', 'SEI': 'SEI-USD', 'RUNE': 'RUNE-USD', 'LDO': 'LDO-USD',
+    'GRT': 'GRT6719-USD', 'IMX': 'IMX10603-USD', 'STX': 'STX4847-USD',
+    'VET': 'VET-USD', 'ALGO': 'ALGO-USD', 'CRV': 'CRV-USD', 'SNX': 'SNX-USD',
+    'ENS': 'ENS-USD', 'PENDLE': 'PENDLE-USD', 'JUP': 'JUP29210-USD',
+    'ONDO': 'ONDO-USD', 'ENA': 'ENA-USD', 'PAXG': 'PAXG-USD',
+    'CAKE': 'CAKE-USD', 'CFX': 'CFX-USD',
 
     # RU MARKET - Blue chips
     'IMOEX': 'IMOEX', 'SBER': 'SBER', 'GAZP': 'GAZP', 'LKOH': 'LKOH',
@@ -244,9 +256,9 @@ FULL_ASSET_MAP = {
     # US TREASURY YIELDS - the rest of the curve beside TNX
     'FVX': '^FVX', 'IRX': '^IRX', 'TYX': '^TYX',
 
-    # VOLATILITY INDICES - equity, oil and gold implied vol
-    'GVZ': '^GVZ', 'OVX': '^OVX', 'VVIX': '^VVIX', 'VXD': '^VXD',
-    'VXN': '^VXN',
+    # VOLATILITY INDICES - equity, bond, oil and gold implied vol
+    'GVZ': '^GVZ', 'MOVE': '^MOVE', 'OVX': '^OVX', 'VIX3M': '^VIX3M',
+    'VIX9D': '^VIX9D', 'VVIX': '^VVIX', 'VXD': '^VXD', 'VXN': '^VXN',
 
     # WORLD INDICES (extra)
     'ATX': '^ATX', 'BEL20': '^BFX', 'DJT': '^DJT', 'DJU': '^DJU',
@@ -440,7 +452,10 @@ ASSET_TYPES = {
                "ADA", "AVAX", "DOT", "LINK", "SHIB", "ATOM", "UNI", "NEAR",
                "LTC", "BCH", "TRX", "XLM", "ETC", "HBAR", "ICP", "FIL", "AAVE",
                "POL", "OP", "APT", "ARB", "SUI", "PEPE",
-               "TAO", "FET", "RENDER", "WLD"],
+               "TAO", "FET", "RENDER", "WLD",
+               "INJ", "SEI", "RUNE", "LDO", "GRT", "IMX", "STX", "VET",
+               "ALGO", "CRV", "SNX", "ENS", "PENDLE", "JUP", "ONDO", "ENA",
+               "PAXG", "CAKE", "CFX"],
     "COMMODITIES": ["GOLD", "SILVER", "OIL", "GAS", "BRENT", "COPPER", "PLATINUM",
                     "PALLADIUM", "WHEAT", "CORN", "SOYBEAN", "COFFEE", "SUGAR", "COCOA"],
     "INDICES & MACRO": ["SP500", "NASDAQ", "DOW", "RUSSELL", "IMOEX", "VIX", "DXY", "TNX",
@@ -449,13 +464,16 @@ ASSET_TYPES = {
     "US TECH": ["NVDA", "TSLA", "AAPL", "MSFT", "GOOGL", "AMZN", "META", "AMD", "PLTR", "COIN", "MSTR", "SONY", "TSMC", "ALIBABA",
                 "CRWV", "NBIS", "ARM", "ANET", "DELL",
                 "DXYZ", "SOFTBANK", "ARKVX",
-                "TENCENT", "SAMSUNG", "BYD", "INFOSYS", "PDD", "JD", "NIO", "XPEV", "SE", "MELI"],
+                "TENCENT", "SAMSUNG", "BYD", "INFOSYS", "PDD", "JD", "NIO", "XPEV", "SE", "MELI",
+                "NTES", "BIDU", "LI", "BILI", "GRAB", "CPNG", "TCOM", "UMC", "WIT"],
     "US HEALTHCARE": ["JNJ", "UNH", "PFE", "LLY", "ABBV", "MRK",
                       "TMO", "ABT", "AMGN", "GILD", "BMY", "ISRG", "VRTX"],
     "US FINANCE": ["JPM", "BAC", "GS", "V", "MA", "WFC", "AMEX",
-                   "MS", "CITI", "BLK", "SCHW", "HOOD", "SPGI", "HDFC"],
+                   "MS", "CITI", "BLK", "SCHW", "HOOD", "SPGI", "HDFC",
+                   "SMFG", "MUFG", "IBN", "KB"],
     "US CONSUMER": ["WMT", "KO", "PEP", "MCD", "NKE", "DIS", "NFLX", "SBUX", "COST", "HD", "PG", "COLG", "ESTEE", "FORD", "GM", "FERRARI", "STELLANTIS", "TOYOTA", "SPOTIFY",
-                    "ABNB", "BKNG", "LULU", "CMG", "TGT", "LOW", "MO", "MDLZ"],
+                    "ABNB", "BKNG", "LULU", "CMG", "TGT", "LOW", "MO", "MDLZ",
+                    "HMC", "YUMC"],
     "US INDUSTRIAL": ["BA", "CAT", "XOM", "CVX", "COP",
                       "GE", "HON", "LMT", "RTX", "UNP", "DE", "SLB", "OXY",
                       "VRT", "CEG", "VST", "TLN", "NEE", "OKLO", "GEV"],
@@ -489,7 +507,7 @@ ASSET_TYPES = {
     "RATES": [
         "FVX", "IRX", "TYX"],
     "VOLATILITY": [
-        "GVZ", "OVX", "VVIX", "VXD", "VXN"],
+        "GVZ", "MOVE", "OVX", "VIX3M", "VIX9D", "VVIX", "VXD", "VXN"],
     "WORLD INDICES": [
         "ATX", "BEL20", "DJT", "DJU", "EGX30", "EURONEXT100", "JAKARTA",
         "KLCI", "MERVAL", "MEXBOL", "MSCIWORLD", "NASDAQ100", "NYSE", "NZ50",

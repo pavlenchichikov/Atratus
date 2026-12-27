@@ -10,7 +10,7 @@
 
 [**English**](README.md) | [Русский](README.ru.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
-**Multi-asset quantitative signal and execution-policy engine.** Covers **846 instruments across 35 market groups and 21 sectors** (US, European, and Russian equities, crypto, forex, commodities, global indices, rates, volatility, and ETFs) with cross-sectional session models, statistically validated technical analysis, continuous-action reinforcement learning, volatility-regime and tail-risk controls, and a bilingual (EN/RU) FastAPI dashboard. Signals and risk analytics only — execution remains manual.
+**Multi-asset quantitative signal and execution-policy engine.** Covers **883 instruments across 35 market groups and 21 sectors** (US, European, and Russian equities, crypto, forex, commodities, global indices, rates, volatility, and ETFs) with cross-sectional session models, statistically validated technical analysis, continuous-action reinforcement learning, volatility-regime and tail-risk controls, and a bilingual (EN/RU) FastAPI dashboard. Signals and risk analytics only — execution remains manual.
 
 > **Disclaimer.** Atratus is a research and educational project. Its outputs are statistical model estimates, **not financial advice or a recommendation to buy or sell any security**. Markets involve substantial risk of loss. See [License & Disclaimer](#license--disclaimer).
 

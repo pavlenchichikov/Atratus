@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS crypto_perp (
     open_interest REAL,
     oi_value_usd REAL,
     taker_buy_ratio REAL,
+    top_ls_ratio REAL,
+    global_ls_ratio REAL,
     PRIMARY KEY (date, asset)
 )
 """
@@ -43,8 +45,17 @@ CREATE TABLE IF NOT EXISTS crypto_perp (
 BINANCE_FUNDING = "https://fapi.binance.com/fapi/v1/fundingRate"
 BINANCE_OI = "https://fapi.binance.com/futures/data/openInterestHist"
 BINANCE_TAKER = "https://fapi.binance.com/futures/data/takerlongshortRatio"
+BINANCE_TOP_LS = "https://fapi.binance.com/futures/data/topLongShortAccountRatio"
+BINANCE_GLOBAL_LS = "https://fapi.binance.com/futures/data/globalLongShortAccountRatio"
 BYBIT_FUNDING = "https://api.bybit.com/v5/market/funding/history"
 BYBIT_OI = "https://api.bybit.com/v5/market/open-interest"
+
+
+def _ensure_columns(con: sqlite3.Connection) -> None:
+    cols = {r[1] for r in con.execute(f"PRAGMA table_info({TABLE})").fetchall()}
+    for col in ("top_ls_ratio", "global_ls_ratio"):
+        if col not in cols:
+            con.execute(f"ALTER TABLE {TABLE} ADD COLUMN {col} REAL")
 
 
 def _table_exists(con: sqlite3.Connection, name: str) -> bool:
@@ -59,11 +70,10 @@ def crypto_symbols() -> dict[str, str]:
     from config import FULL_ASSET_MAP, radar_category
 
     out: dict[str, str] = {}
-    for name, sym in FULL_ASSET_MAP.items():
+    for name in FULL_ASSET_MAP:
         if radar_category(name) != "crypto":
             continue
-        base = sym.split("-")[0].upper() if "-" in sym else name.upper()
-        base = base.replace("USD", "") if base.endswith("USD") and len(base) > 3 else base
+        base = name.upper().strip()
         if base:
             out[name] = f"{base}USDT"
     return out
@@ -119,6 +129,20 @@ def _fetch_binance(symbol: str, days: int) -> dict[str, dict]:
                     rec["taker_buy_ratio"] = float(row["buySellRatio"])
                 except Exception:
                     continue
+
+    # 4. Top Trader & Global Long/Short Account Ratios (smart-money vs retail crowding)
+    for ep, field in ((BINANCE_TOP_LS, "top_ls_ratio"), (BINANCE_GLOBAL_LS, "global_ls_ratio")):
+        r_ls = net.http_get(f"{ep}?symbol={symbol}&period=1d&limit={lim_day}", route="auto", retries=1, timeout=(5, 10))
+        if getattr(r_ls, "status_code", 0) == 200:
+            data = r_ls.json()
+            if isinstance(data, list):
+                for row in data:
+                    try:
+                        d_str = dt.datetime.fromtimestamp(int(row["timestamp"]) / 1000.0, tz=dt.UTC).strftime("%Y-%m-%d")
+                        rec = by_day.setdefault(d_str, {})
+                        rec[field] = float(row["longShortRatio"])
+                    except Exception:
+                        continue
 
     return by_day
 
@@ -177,12 +201,14 @@ def _fetch_one(asset: str, symbol: str, days: int) -> list[tuple]:
             rec.get("open_interest"),
             rec.get("oi_value_usd"),
             rec.get("taker_buy_ratio"),
+            rec.get("top_ls_ratio"),
+            rec.get("global_ls_ratio"),
         ))
     return rows
 
 
 def update(days: int = 90, db_path: str | None = None, workers: int = 8, log=print) -> int:
-    """Fetch perpetual futures funding, OI, and taker ratio for CRYPTO assets."""
+    """Fetch perpetual futures funding, OI, taker ratio, and top/global L/S for CRYPTO assets."""
     target_db = db_path or DB_PATH
     syms = crypto_symbols()
     all_rows: list[tuple] = []
@@ -198,11 +224,12 @@ def update(days: int = 90, db_path: str | None = None, workers: int = 8, log=pri
 
     with closing(sqlite3.connect(target_db, timeout=30.0)) as con:
         con.execute(DDL)
+        _ensure_columns(con)
         if all_rows:
             con.executemany(
                 f"INSERT OR REPLACE INTO {TABLE} "
-                "(date, asset, funding_rate, funding_8h_sum, open_interest, oi_value_usd, taker_buy_ratio) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "(date, asset, funding_rate, funding_8h_sum, open_interest, oi_value_usd, taker_buy_ratio, top_ls_ratio, global_ls_ratio) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 all_rows,
             )
             con.commit()
@@ -218,8 +245,14 @@ def latest_crypto_perp(db_path: str | None = None) -> dict[str, dict]:
         with closing(sqlite3.connect(f"file:{target_db}?mode=ro", uri=True, timeout=10.0)) as con:
             if not _table_exists(con, TABLE):
                 return {}
+            cols = {r[1] for r in con.execute(f"PRAGMA table_info({TABLE})").fetchall()}
+            ls_sel = (
+                ", top_ls_ratio, global_ls_ratio"
+                if {"top_ls_ratio", "global_ls_ratio"} <= cols
+                else ""
+            )
             df = pd.read_sql(
-                f"SELECT date, asset, funding_rate, funding_8h_sum, open_interest, taker_buy_ratio "
+                f"SELECT date, asset, funding_rate, funding_8h_sum, open_interest, taker_buy_ratio{ls_sel} "
                 f"FROM {TABLE} ORDER BY asset, date",
                 con,
             )
@@ -235,6 +268,8 @@ def latest_crypto_perp(db_path: str | None = None) -> dict[str, dict]:
         fr = pd.to_numeric(g["funding_8h_sum"], errors="coerce")
         oi = pd.to_numeric(g["open_interest"], errors="coerce")
         tk = pd.to_numeric(g["taker_buy_ratio"], errors="coerce")
+        top_ls = pd.to_numeric(g["top_ls_ratio"], errors="coerce") if "top_ls_ratio" in g.columns else pd.Series(dtype=float)
+        glob_ls = pd.to_numeric(g["global_ls_ratio"], errors="coerce") if "global_ls_ratio" in g.columns else pd.Series(dtype=float)
 
         fr_last = float(fr.iloc[-1]) if pd.notna(fr.iloc[-1]) else None
         fr_mean = fr.rolling(30, min_periods=7).mean().iloc[-1]
@@ -250,6 +285,9 @@ def latest_crypto_perp(db_path: str | None = None) -> dict[str, dict]:
             else 0.0
         )
         tk_last = float(tk.iloc[-1]) if pd.notna(tk.iloc[-1]) else None
+        top_last = float(top_ls.iloc[-1]) if (len(top_ls) and pd.notna(top_ls.iloc[-1])) else None
+        glob_last = float(glob_ls.iloc[-1]) if (len(glob_ls) and pd.notna(glob_ls.iloc[-1])) else None
+        ls_div = round(top_last - glob_last, 3) if (top_last is not None and glob_last is not None) else None
 
         crowding = "NEUTRAL"
         if fr_last is not None and (fr_last >= 0.0012 or fr_z >= 2.0):
@@ -263,6 +301,9 @@ def latest_crypto_perp(db_path: str | None = None) -> dict[str, dict]:
             "funding_z30": round(fr_z, 2),
             "oi_chg5_pct": round(oi_chg5 * 100.0, 2),
             "taker_buy_ratio": round(tk_last, 3) if tk_last is not None else None,
+            "top_ls_ratio": round(top_last, 3) if top_last is not None else None,
+            "global_ls_ratio": round(glob_last, 3) if glob_last is not None else None,
+            "smart_retail_ls_div": ls_div,
             "crowding": crowding,
         }
     return out

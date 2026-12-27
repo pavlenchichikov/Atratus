@@ -238,8 +238,93 @@ def _fetch_moex_rusfar(since: str = "2019-01-01") -> list[tuple[str, str, float]
     return rows
 
 
+FRED_SERIES: dict[str, str] = {
+    "FRED_HY_OAS": "BAMLH0A0HYM2",   # ICE BofA US High Yield Option-Adjusted Spread (%)
+    "FRED_T10Y2Y": "T10Y2Y",         # 10Y-2Y Treasury yield curve spread (%)
+    "FRED_DGS2": "DGS2",             # 2Y Treasury constant maturity yield (%)
+    "FRED_DGS10": "DGS10",           # 10Y Treasury constant maturity yield (%)
+    "FRED_WALCL": "WALCL",           # Fed Total Assets ($M)
+    "FRED_TGA": "WTREGEN",           # US Treasury General Account ($M)
+    "FRED_RRP": "RRPONTSYD",         # Overnight Reverse Repo ($B)
+}
+
+DERIBIT_DVOL_CURRENCIES: tuple[str, ...] = ("BTC", "ETH")
+_PLAIN_UA = {"User-Agent": "AtratusResearch/1.0 (personal research tool)"}
+
+
+def _fetch_fred_csv(name: str, fred_id: str, cosd: str = "2015-01-01") -> list[tuple[str, str, float]]:
+    """Fetch daily/weekly macro series from public FRED CSV endpoint (no API key)."""
+    import net
+
+    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={fred_id}&cosd={cosd}"
+    try:
+        r = net.http_get(url, headers=_PLAIN_UA, route="auto", retries=2, timeout=(6, 15))
+        if getattr(r, "status_code", 0) != 200 or not r.text:
+            return []
+    except Exception:
+        return []
+
+    rows: list[tuple[str, str, float]] = []
+    reader = csv.reader(io.StringIO(r.text))
+    next(reader, None)  # header
+    for rec in reader:
+        if len(rec) < 2:
+            continue
+        d_str = rec[0].strip()[:10]
+        raw_v = rec[1].strip()
+        if not d_str or not raw_v or raw_v == ".":
+            continue
+        try:
+            val = float(raw_v)
+            if np.isfinite(val):
+                rows.append((d_str, name, val))
+        except ValueError:
+            continue
+    return rows
+
+
+def _fetch_deribit_dvol(currency: str, days: int = 365) -> list[tuple[str, str, float]]:
+    """Fetch Deribit options-implied volatility index (DVOL) using 12h resolution in 60d chunks."""
+    import time
+
+    import net
+
+    now_ms = int(time.time() * 1000)
+    total_days = max(30, int(days))
+    chunk_days = 60
+    by_day: dict[str, float] = {}
+    cur = currency.upper()
+    for offset in range(0, total_days, chunk_days):
+        end_ms = now_ms - offset * 86400 * 1000
+        span = min(chunk_days, total_days - offset)
+        start_ms = end_ms - span * 86400 * 1000
+        url = (
+            f"https://www.deribit.com/api/v2/public/get_volatility_index_data"
+            f"?currency={cur}&start_timestamp={start_ms}&end_timestamp={end_ms}&resolution=43200"
+        )
+        try:
+            r = net.http_get(url, headers=_PLAIN_UA, route="auto", retries=2, timeout=(6, 15))
+            if getattr(r, "status_code", 0) != 200:
+                continue
+            data = ((r.json() or {}).get("result") or {}).get("data") or []
+        except Exception:
+            continue
+        for item in data:
+            if not isinstance(item, list) or len(item) < 5:
+                continue
+            try:
+                d_str = dt.datetime.fromtimestamp(int(item[0]) / 1000.0, tz=dt.UTC).strftime("%Y-%m-%d")
+                cl = float(item[4])
+                if np.isfinite(cl) and cl > 0:
+                    by_day[d_str] = cl
+            except Exception:
+                continue
+    series_name = f"DERIBIT_DVOL_{cur}"
+    return [(d, series_name, v) for d, v in sorted(by_day.items())]
+
+
 def update(range_str: str = "15y", db_path: str | None = None, workers: int = 10, log=print) -> int:
-    """Fetch multi-year volatility surface, credit/yield stress, crypto liquidity, and MOEX RUSFAR."""
+    """Fetch multi-year volatility surface, credit/yield stress, FRED liquidity, Deribit DVOL & MOEX RUSFAR."""
     target_db = db_path or DB_PATH
     all_rows: list[tuple[str, str, float]] = []
     fng_limit = 90 if range_str in ("3mo", "6mo", "1y") else 0
@@ -248,6 +333,12 @@ def update(range_str: str = "15y", db_path: str | None = None, workers: int = 10
         if range_str in ("3mo", "6mo", "1y")
         else "2019-01-01"
     )
+    fred_cosd = (
+        (dt.date.today() - dt.timedelta(days=400)).isoformat()
+        if range_str in ("3mo", "6mo", "1y")
+        else "2015-01-01"
+    )
+    dvol_days = 180 if range_str in ("3mo", "6mo", "1y") else 730
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
         futs = []
@@ -257,6 +348,10 @@ def update(range_str: str = "15y", db_path: str | None = None, workers: int = 10
                 futs.append(ex.submit(_fetch_cboe_csv, name, url))
         for name, sym in SERIES.items():
             futs.append(ex.submit(_fetch_series, name, sym, range_str))
+        for name, fred_id in FRED_SERIES.items():
+            futs.append(ex.submit(_fetch_fred_csv, name, fred_id, fred_cosd))
+        for cur in DERIBIT_DVOL_CURRENCIES:
+            futs.append(ex.submit(_fetch_deribit_dvol, cur, dvol_days))
         futs.append(ex.submit(_fetch_crypto_fng, fng_limit))
         futs.append(ex.submit(_fetch_stablecoins))
         futs.append(ex.submit(_fetch_moex_rusfar, rusfar_since))
@@ -391,11 +486,63 @@ def macro_stress_frame(db_path: str | None = None) -> pd.DataFrame:
         out["moex_rusfar"] = np.nan
         out["moex_rusfar_d20"] = np.nan
 
+    if "FRED_HY_OAS" in wide.columns:
+        hy = wide["FRED_HY_OAS"]
+        out["fred_hy_oas"] = hy
+        out["fred_hy_oas_z60"] = (hy - hy.rolling(60, min_periods=20).mean()) / (
+            hy.rolling(60, min_periods=20).std() + 1e-6
+        )
+    else:
+        out["fred_hy_oas"] = np.nan
+        out["fred_hy_oas_z60"] = np.nan
+
+    if "FRED_T10Y2Y" in wide.columns:
+        t102 = wide["FRED_T10Y2Y"]
+        out["fred_t10y2y"] = t102
+        out["fred_t10y2y_d20"] = t102 - t102.shift(20)
+    else:
+        out["fred_t10y2y"] = np.nan
+        out["fred_t10y2y_d20"] = np.nan
+
+    if {"FRED_WALCL", "FRED_TGA", "FRED_RRP"} <= set(wide.columns):
+        # WALCL and TGA are weekly Wednesday releases ($M), RRP is daily ($B) -> Fed Net Liquidity in $B
+        walcl = wide["FRED_WALCL"].ffill(limit=14)
+        tga = wide["FRED_TGA"].ffill(limit=14)
+        rrp = wide["FRED_RRP"].ffill(limit=14)
+        net_liq = (walcl - tga) / 1000.0 - rrp
+        net_liq = net_liq.where(net_liq > 0)
+        out["fred_net_liq"] = net_liq
+        out["fred_net_liq_r20"] = np.log(net_liq / net_liq.shift(20))
+    else:
+        out["fred_net_liq"] = np.nan
+        out["fred_net_liq_r20"] = np.nan
+
+    if "DERIBIT_DVOL_BTC" in wide.columns:
+        dv = wide["DERIBIT_DVOL_BTC"]
+        out["deribit_dvol_btc"] = dv
+        out["deribit_dvol_btc_z20"] = (dv - dv.rolling(20, min_periods=7).mean()) / (
+            dv.rolling(20, min_periods=7).std() + 1e-6
+        )
+    else:
+        out["deribit_dvol_btc"] = np.nan
+        out["deribit_dvol_btc_z20"] = np.nan
+
+    if "DERIBIT_DVOL_ETH" in wide.columns:
+        out["deribit_dvol_eth"] = wide["DERIBIT_DVOL_ETH"]
+    else:
+        out["deribit_dvol_eth"] = np.nan
+
     # Composite leading stress score in [0, 1]
     term_c = ((out["vix_term_ratio"] - 0.85) / 0.30).clip(0.0, 1.0).fillna(0.35)
     cred_c = ((-out["credit_spread_20d"] - 0.005) / 0.030).clip(0.0, 1.0).fillna(0.35)
     vvix_c = ((out["vvix_z60"] - 0.5) / 2.5).clip(0.0, 1.0).fillna(0.35)
-    out["stress_score"] = (0.50 * term_c + 0.35 * cred_c + 0.15 * vvix_c).clip(0.0, 1.0)
+    hy_oas_c = ((out["fred_hy_oas_z60"] - 0.5) / 2.5).clip(0.0, 1.0)
+    base_stress = 0.50 * term_c + 0.35 * cred_c + 0.15 * vvix_c
+    out["stress_score"] = np.where(
+        hy_oas_c.notna(),
+        0.85 * base_stress + 0.15 * hy_oas_c.fillna(0.35),
+        base_stress,
+    ).clip(0.0, 1.0)
     return out
 
 
@@ -436,6 +583,10 @@ def latest_macro_stress(db_path: str | None = None) -> dict:
         "crypto_fng": round(float(last["crypto_fng"]), 1) if pd.notna(last["crypto_fng"]) else None,
         "stablecoin_r30_pct": round(float(last["stablecoin_r30"]) * 100.0, 2) if pd.notna(last["stablecoin_r30"]) else None,
         "moex_rusfar": round(float(last["moex_rusfar"]), 2) if pd.notna(last["moex_rusfar"]) else None,
+        "fred_hy_oas": round(float(last["fred_hy_oas"]), 2) if pd.notna(last["fred_hy_oas"]) else None,
+        "fred_t10y2y": round(float(last["fred_t10y2y"]), 2) if pd.notna(last["fred_t10y2y"]) else None,
+        "fred_net_liq_b": round(float(last["fred_net_liq"]), 1) if pd.notna(last["fred_net_liq"]) else None,
+        "deribit_dvol_btc": round(float(last["deribit_dvol_btc"]), 1) if pd.notna(last["deribit_dvol_btc"]) else None,
         "backwardation": backw,
     }
 
