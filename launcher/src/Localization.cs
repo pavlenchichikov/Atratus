@@ -210,6 +210,13 @@ namespace Atratus.Launcher
                 : string.Format("\n>>> [ЗАВЕРШЕНО] {0} (Код возврата: {1})\n", name, exitCode);
         }
 
+        public static string StatusStopped(string name)
+        {
+            return CurrentLanguage == AppLanguage.EN
+                ? string.Format("\n>>> [FINISHED] {0} (Stopped by user)\n", name)
+                : string.Format("\n>>> [ЗАВЕРШЕНО] {0} (Остановлено пользователем)\n", name);
+        }
+
         public static string StatusStart(string name, string cmd, string py)
         {
             return CurrentLanguage == AppLanguage.EN

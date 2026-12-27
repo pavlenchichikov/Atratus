@@ -1823,6 +1823,7 @@ namespace Atratus.Launcher
                 session.IsRunning = false;
                 session.ExitCode = -1;
                 session.Watch.Stop();
+                AppendTaskHeader(session, Loc.StatusStopped(session.Item.Name), AccentAmber);
                 session.StatusText = Loc.CurrentLanguage == AppLanguage.RU ? "Остановлено: " + session.Item.Name : "Stopped: " + session.Item.Name;
                 session.StatusColor = TextMuted;
                 session.FinalPctText = "";
