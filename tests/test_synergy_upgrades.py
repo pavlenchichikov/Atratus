@@ -74,7 +74,10 @@ def test_crypto_perp_crowding_and_session_frames(tmp_path):
         rows.append((d.strftime("%Y-%m-%d"), "BTC", fr / 3.0, fr, 100000.0 + i * 500.0, 5e9, 1.15))
     with closing(sqlite3.connect(db)) as con:
         con.executemany(
-            "INSERT INTO crypto_perp VALUES (?, ?, ?, ?, ?, ?, ?)", rows
+            "INSERT INTO crypto_perp "
+            "(date, asset, funding_rate, funding_8h_sum, open_interest, oi_value_usd, taker_buy_ratio) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rows,
         )
         con.commit()
 
