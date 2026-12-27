@@ -548,8 +548,18 @@ function flashEl(el) {
   el.classList.remove('flash-text'); void el.offsetWidth; el.classList.add('flash-text');
 }
 function updateBreadth(sigs) {
+  const hasPolicy = sigs.some(s => s.action_badge && (s.action_badge.includes('LONG') || s.action_badge.includes('SHORT')));
   const c = { BUY: 0, SELL: 0, WAIT: 0 };
-  for (const s of sigs) { if (c[s.signal] !== undefined) c[s.signal]++; }
+  for (const s of sigs) {
+    if (hasPolicy) {
+      const b = s.action_badge || '';
+      if (b === 'ENTER LONG' || b === 'HOLD LONG') c.BUY++;
+      else if (b === 'ENTER SHORT' || b === 'HOLD SHORT') c.SELL++;
+      else c.WAIT++;
+    } else if (c[s.signal] !== undefined) {
+      c[s.signal]++;
+    }
+  }
   const tot = sigs.length || 1;
   [['breadth-buy', c.BUY], ['breadth-sell', c.SELL], ['breadth-wait', c.WAIT]].forEach(([id, v]) => {
     const el = document.getElementById(id);
@@ -560,7 +570,7 @@ function updateBreadth(sigs) {
   setW('.breadth-bar .bb-sell', c.SELL);
   setW('.breadth-bar .bb-wait', c.WAIT);
   const sub = document.getElementById('breadth-sub');
-  if (sub) sub.textContent = (c.BUY + c.SELL) + ' actionable of ' + sigs.length;
+  if (sub) sub.textContent = (c.BUY + c.SELL) + (hasPolicy ? ' active positions of ' : ' actionable of ') + sigs.length;
 }
 
 async function refresh() {

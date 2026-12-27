@@ -1391,13 +1391,16 @@ def radar(request: Request):
     cards = session_split_info.get("cards", [])
     if cards:
         c0 = cards[0]
-        tot = c0.get("total") or len(signals) or 1
+        n_long = c0.get("LONG", 0)
+        n_short = c0.get("SHORT", 0)
+        tot = len(signals) or c0.get("total") or 1
+        n_flat = max(0, tot - n_long - n_short)
         breadth = {
-            "BUY": c0.get("LONG", 0),
-            "SELL": c0.get("SHORT", 0),
-            "WAIT": c0.get("FLAT", 0),
+            "BUY": n_long,
+            "SELL": n_short,
+            "WAIT": n_flat,
             "total": tot,
-            "actionable": c0.get("LONG", 0) + c0.get("SHORT", 0),
+            "actionable": n_long + n_short,
         }
     else:
         breadth = dashboard.market_breadth()

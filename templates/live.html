@@ -252,8 +252,8 @@
     <span class="dim mono" id="live-row-count">{{ board.rows|length }} active streams</span>
   </div>
 
-  <div style="overflow-x:auto;">
-    <table class="grid mono" id="live-board-table" style="font-size:0.88em;">
+  <div class="live-table-wrap">
+    <table class="grid mono" id="live-board-table">
       <thead>
         <tr>
           <th>Asset</th>
@@ -357,8 +357,8 @@
   </div>
 
   <!-- Per-Market Trust-Region RL Policy State -->
-  <div style="overflow-x:auto; margin-bottom:16px;">
-    <table class="grid mono" id="online-rl-table" style="font-size:0.85em;">
+  <div class="live-table-wrap" style="margin-bottom:16px;">
+    <table class="grid mono" id="online-rl-table">
       <thead>
         <tr>
           <th>Scope</th>
@@ -433,8 +433,8 @@
     </div>
   </div>
 
-  <div style="overflow-x:auto;">
-    <table class="grid mono" id="live-journal-table" style="font-size:0.86em;">
+  <div class="live-table-wrap">
+    <table class="grid mono" id="live-journal-table">
       <thead>
         <tr>
           <th>Recorded (UTC)</th>
@@ -489,8 +489,8 @@
   <!-- Persistent Bandit Arm Choice & Transition Log -->
   <details class="live-drawer" style="margin-top:14px;" open>
     <summary class="mono" style="cursor:pointer; font-weight:600; font-size:0.9em;">Bandit Decision &amp; Movement Log (persisted in intraday.db)</summary>
-    <div style="overflow-x:auto; margin-top:8px;">
-      <table class="grid mono" id="live-bandit-table" style="font-size:0.84em;">
+    <div class="live-table-wrap" style="margin-top:8px;">
+      <table class="grid mono" id="live-bandit-table">
         <thead>
           <tr>
             <th>Time (UTC)</th>
@@ -587,6 +587,93 @@
     cursor: pointer;
   }
   .live-pin-chip .pin-x:hover { color: #ef4444; }
+
+  /* Full-width no-horizontal-scroll layout (matches Radar on Desktop & WebUI) */
+  main {
+    max-width: min(98vw, 1780px);
+    padding: 18px 14px 36px;
+  }
+  .live-table-wrap {
+    overflow-x: hidden;
+    width: 100%;
+  }
+  #live-board-table,
+  #online-rl-table,
+  #live-journal-table,
+  #live-bandit-table {
+    width: 100%;
+    table-layout: auto;
+    font-size: 11.5px;
+  }
+  #live-board-table th,
+  #online-rl-table th,
+  #live-journal-table th,
+  #live-bandit-table th {
+    font-size: 10.5px;
+    letter-spacing: 0.3px;
+    padding: 6px 4px;
+    line-height: 1.15;
+    white-space: normal;
+  }
+  #live-board-table td,
+  #online-rl-table td,
+  #live-journal-table td,
+  #live-bandit-table td {
+    padding: 5px 4px;
+    font-size: 11.5px;
+    vertical-align: middle;
+    white-space: nowrap;
+  }
+  #live-board-table .chip,
+  #online-rl-table .chip,
+  #live-journal-table .chip,
+  #live-bandit-table .chip {
+    font-size: 10px;
+    padding: 2px 5px;
+    white-space: nowrap;
+  }
+  #live-bandit-table td:last-child {
+    white-space: normal;
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @media (max-width: 1460px) {
+    #live-board-table th,
+    #live-board-table td {
+      padding: 4px 3px;
+      font-size: 11px;
+    }
+    /* Hide Feed and Bid/Ask on medium laptop screens so all core execution columns fit without scroll */
+    #live-board-table th:nth-child(8),
+    #live-board-table td:nth-child(8),
+    #live-board-table th:nth-child(15),
+    #live-board-table td:nth-child(15) {
+      display: none;
+    }
+  }
+  @media (max-width: 1240px) {
+    /* Hide Entry Zone and Bandit Arm on narrower desktop windows */
+    #live-board-table th:nth-child(5),
+    #live-board-table td:nth-child(5),
+    #live-board-table th:nth-child(12),
+    #live-board-table td:nth-child(12) {
+      display: none;
+    }
+    #online-rl-table th:nth-child(10),
+    #online-rl-table td:nth-child(10),
+    #live-journal-table th:nth-child(7),
+    #live-journal-table td:nth-child(7),
+    #live-journal-table th:nth-child(9),
+    #live-journal-table td:nth-child(9) {
+      display: none;
+    }
+  }
+  @media (max-width: 960px) {
+    .live-table-wrap {
+      overflow-x: auto;
+    }
+  }
 </style>
 
 <script src="/static/echarts.min.js"></script>
