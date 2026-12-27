@@ -284,8 +284,8 @@ namespace Atratus.Launcher
         public static string ActiveTasksBadge(int count)
         {
             return CurrentLanguage == AppLanguage.EN
-                ? count + " tasks"
-                : "Задач: " + count;
+                ? count + " running"
+                : "Активно: " + count;
         }
 
         public static void OpenBrowser(string url)

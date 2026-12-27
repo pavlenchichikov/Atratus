@@ -1343,11 +1343,11 @@ namespace Atratus.Launcher
         {
             if (btnHeroTasks == null) return;
             int running = CountRunningTasks();
-            bool show = running > 1 || tasks.Count > 1;
+            bool show = running > 1 || (running == 1 && (activeTask == null || !activeTask.IsRunning));
             btnHeroTasks.Visible = show;
             if (show)
             {
-                btnHeroTasks.Text = Loc.ActiveTasksBadge(running > 0 ? running : tasks.Count);
+                btnHeroTasks.Text = Loc.ActiveTasksBadge(running);
                 btnHeroTasks.Invalidate();
             }
             LayoutHeroCard();
@@ -1648,6 +1648,11 @@ namespace Atratus.Launcher
                             session.StatusColor = code == 0 ? AccentEmerald : AccentAmber;
 
                             if (CountRunningTasks() == 0) progressTimer.Stop();
+                            if (session.Group == TaskResourceGroup.UiService && code == 0)
+                            {
+                                RemoveFinishedTask(session);
+                                return;
+                            }
                             if (activeTask == session) SyncHeroToActiveTask();
                             RefreshTaskTabLabels();
                             UpdateHeroTasksBadge();

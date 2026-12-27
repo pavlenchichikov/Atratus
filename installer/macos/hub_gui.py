@@ -1721,10 +1721,9 @@ class AtratusMacHub(tk.Tk):
 
     def _update_hero_tasks_badge(self) -> None:
         running = self._count_running()
-        show = running > 1 or len(self.tasks) > 1
+        show = running > 1 or (running == 1 and (self.active_task is None or not self.active_task.is_running))
         if show:
-            cnt = running if running > 0 else len(self.tasks)
-            self.btn_hero_tasks.configure_style(text=self._t(f"{cnt} tasks", f"Задач: {cnt}"))
+            self.btn_hero_tasks.configure_style(text=self._t(f"{running} running", f"Активно: {running}"))
             if not self.btn_hero_tasks.winfo_ismapped():
                 self.btn_hero_tasks.pack(side=tk.RIGHT, padx=(6, 0))
         else:
@@ -1986,6 +1985,10 @@ class AtratusMacHub(tk.Tk):
             except tk.TclError:
                 pass
             self.anim_after_id = None
+
+        if session.group == "ui_service" and rc == 0:
+            self._remove_finished_task(session)
+            return
 
         if self.active_task is session:
             self._sync_hero_to_active_task()
