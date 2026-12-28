@@ -128,7 +128,7 @@
             <span>Target Precision</span>
             <select id="set-target-prec" class="fbtn mono">
               <option value="90">90% (Ultra Sniper)</option>
-              <option value="85">85% (High Precision)</option>
+              <option value="85" selected>85% (High Precision)</option>
               <option value="80">80% (Balanced)</option>
               <option value="75">75% (High Volume)</option>
             </select>
@@ -679,7 +679,7 @@
 <script src="/static/echarts.min.js"></script>
 <script>
 (function() {
-  const SETTINGS_KEY = 'atratus_live_settings_v1';
+  const SETTINGS_KEY = 'atratus_live_settings_v2';
   const PINNED_KEY = 'atratus_live_pinned_v1';
   const ALL_ASSETS_SET = new Set(Array.from(document.querySelectorAll('#live-all-assets option')).map(o => o.value.toUpperCase()));
 
@@ -687,11 +687,11 @@
     intervalMs: 5000,
     tf: '1m',
     bars: 180,
-    limit: 45,
-    workers: 16,
+    limit: 120,
+    workers: 20,
     maxSpreadBp: 45,
     onlineRl: true,
-    targetPrecision: 90,
+    targetPrecision: 85,
     showVwap: true,
     showEma: true,
     showBandit: true,
@@ -1210,11 +1210,11 @@
       const qs = new URLSearchParams({
         market: mkt,
         refresh: '1',
-        limit: String(settings.limit || 45),
-        workers: String(settings.workers || 16),
+        limit: String(settings.limit || 120),
+        workers: String(settings.workers || 20),
         max_spread_bp: String(settings.maxSpreadBp || 45),
         online_rl: settings.onlineRl ? '1' : '0',
-        target_precision: String(settings.targetPrecision || 90)
+        target_precision: String(settings.targetPrecision || 85)
       });
       if (pinnedAssets.length) qs.set('assets', pinnedAssets.join(','));
       const resp = await fetch('/api/live/board?' + qs.toString());
@@ -1411,7 +1411,7 @@
       bootBtn.disabled = true;
       if (stEl) stEl.textContent = 'Running 1m Experience Replay training...';
       try {
-        const resp = await fetch(`/api/live/bootstrap_rl?target_precision=${encodeURIComponent(settings.targetPrecision || 90)}`, { method: 'POST' });
+        const resp = await fetch(`/api/live/bootstrap_rl?target_precision=${encodeURIComponent(settings.targetPrecision || 85)}`, { method: 'POST' });
         if (resp.ok) {
           const data = await resp.json();
           if (stEl) stEl.textContent = `Replay trained: ${data.generated || 0} transitions (${data.assets || 0} assets)`;
@@ -1437,7 +1437,7 @@
       recBtn.disabled = true;
       if (stEl) stEl.textContent = 'Reconciling & stepping Online RL...';
       try {
-        const resp = await fetch(`/api/live/reconcile?target_precision=${encodeURIComponent(settings.targetPrecision || 90)}`, { method: 'POST' });
+        const resp = await fetch(`/api/live/reconcile?target_precision=${encodeURIComponent(settings.targetPrecision || 85)}`, { method: 'POST' });
         if (resp.ok) {
           const data = await resp.json();
           if (stEl) stEl.textContent = `Reconciled: ${data.reconciled || 0}`;
@@ -1562,7 +1562,7 @@
   const tpEl = document.getElementById('set-target-prec');
   if (tpEl) {
     tpEl.addEventListener('change', async function() {
-      settings.targetPrecision = parseInt(this.value, 10) || 90;
+      settings.targetPrecision = parseInt(this.value, 10) || 85;
       saveSettings();
       const stEl = document.getElementById('live-reconcile-state');
       if (stEl) stEl.textContent = `Recalibrating Online RL (target ${settings.targetPrecision}%)...`;
@@ -1589,10 +1589,10 @@
       const mkt = document.getElementById('live-market-select').value || 'ALL';
       const qs = new URLSearchParams({
         market: mkt,
-        limit: String(settings.limit || 45),
+        limit: String(settings.limit || 120),
         max_spread_bp: String(settings.maxSpreadBp || 45),
         online_rl: settings.onlineRl ? '1' : '0',
-        target_precision: String(settings.targetPrecision || 90),
+        target_precision: String(settings.targetPrecision || 85),
         force: force ? '1' : '0'
       });
       if (pinnedAssets.length) qs.set('assets', pinnedAssets.join(','));

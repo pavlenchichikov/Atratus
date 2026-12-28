@@ -1793,10 +1793,11 @@ def live_monitor_page(request: Request, market: str = "ALL", asset: str = ""):
     # fresh live quotes asynchronously right after first paint via /api/live/board.
     board = live_trading.build_live_board(
         market=None if market.upper() == "ALL" else market.upper(),
-        limit=45,
+        limit=120,
         refresh_feeds=False,
         db_path=track_record.DB_PATH,
         pinned_assets=pinned,
+        target_precision=_get_live_target_precision(),
         fast_snapshot=True,
     )
     return templates.TemplateResponse(request, "live.html", {
@@ -1828,19 +1829,19 @@ def _get_live_target_precision(intraday_db: str | None = None) -> float:
             return tp
     except Exception:
         pass
-    return 90.0
+    return 85.0
 
 
 @app.get("/api/live/board")
 def api_live_board(
     market: str = "ALL",
     refresh: int = 1,
-    limit: int = 45,
+    limit: int = 120,
     assets: str = "",
     max_spread_bp: float = 45.0,
     online_rl: int = 1,
-    target_precision: float = 90.0,
-    workers: int = 16,
+    target_precision: float = 85.0,
+    workers: int = 20,
 ):
     from core import live_trading
     in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))

@@ -39,7 +39,7 @@ RIDGE_LAMBDA = 10.0
 HARD_NEG_WEIGHT = 2.5
 MIN_FIT_SAMPLES = 6
 MIN_VER_SWITCH_SAMPLES = 25
-DEFAULT_TARGET_PRECISION_PCT = 90.0
+DEFAULT_TARGET_PRECISION_PCT = 85.0
 
 # Per-market one-way friction estimate (bp) used when scoring net online RL reward
 MARKET_FRICTION_BP = {
@@ -354,8 +354,17 @@ def _derive_bounded_params(
         row["hit_rate_pct"] = round(float(np.mean(hits) * 100.0), 1)
         row["mean_net_bp"] = round(float(np.mean(y_net_bp)), 2)
         row["n_mistakes"] = int(np.sum(hits < 0.5))
+    # Calibrate target precision thresholds on the actionable execution tier so synthetic
+    # negative counter-examples (`score 42..57`) never double-throttle `min_score_thr / min_ofi_thr`.
+    exec_mask = sc_arr >= 72.0
+    if int(np.sum(exec_mask)) >= 8:
+        cal_sc, cal_of, cal_h = sc_arr[exec_mask], of_arr[exec_mask], hits[exec_mask]
+    elif int(np.sum(cand_all)) >= 4:
+        cal_sc, cal_of, cal_h = sc_arr[cand_all], of_arr[cand_all], hits[cand_all]
+    else:
+        cal_sc, cal_of, cal_h = sc_arr, of_arr, hits
     min_s, min_o, cal_hit = _calibrate_target_thresholds(
-        sc_arr, of_arr, hits, target_hit_pct=target_hit_pct, market=market
+        cal_sc, cal_of, cal_h, target_hit_pct=target_hit_pct, market=market
     )
     row["min_score_thr"] = round(float(min_s), 1)
     row["min_ofi_thr"] = round(float(min_o), 3)
@@ -647,7 +656,6 @@ def _load_ml_bias_map(intraday_db: str) -> dict[tuple[str, str], int]:
         uri = Path(mkt_db).resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as con:
             tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-            has_modern = False
             if "session_timing_log" in tbls:
                 for dt, a, pos, act in con.execute(
                     "SELECT date, asset, pos, action FROM session_timing_log "
@@ -656,34 +664,31 @@ def _load_ml_bias_map(intraday_db: str) -> dict[tuple[str, str], int]:
                     w = 2 if str(act or "").startswith("ENTER") else 1
                     k = (str(a).upper(), str(dt)[:10])
                     votes[k] = votes.get(k, 0) + (w if int(pos) > 0 else -w)
-                    has_modern = True
             if "session_split_all" in tbls:
                 cols = {r[1] for r in con.execute("PRAGMA table_info(session_split_all)").fetchall()}
                 if "strong" in cols:
-                    for dt, a, sd in con.execute(
-                        "SELECT date, asset, side FROM session_split_all "
-                        "WHERE target = 'day' AND strong = 1 AND side IN ('BUY', 'SELL')"
+                    for dt, a, sd, st in con.execute(
+                        "SELECT date, asset, side, strong FROM session_split_all "
+                        "WHERE target = 'day' AND side IN ('BUY', 'SELL')"
                     ):
                         k = (str(a).upper(), str(dt)[:10])
-                        votes[k] = votes.get(k, 0) + (2 if str(sd).upper() == "BUY" else -2)
-                        has_modern = True
+                        w = 2 if int(st or 0) == 1 else 1
+                        votes[k] = votes.get(k, 0) + (w if str(sd).upper() == "BUY" else -w)
             if "hourly_recommendations_log" in tbls:
                 for dt, a, sd, cons in con.execute(
                     "SELECT date, asset, side, consensus FROM hourly_recommendations_log WHERE side != 0"
                 ):
-                    if "RL " in str(cons or "") or "STRONG" in str(cons or ""):
-                        k = (str(a).upper(), str(dt)[:10])
-                        votes[k] = votes.get(k, 0) + (2 if int(sd) > 0 else -2)
-                        has_modern = True
-            if not has_modern and "prediction_log" in tbls:
+                    w = 2 if ("RL " in str(cons or "") or "STRONG" in str(cons or "")) else 1
+                    k = (str(a).upper(), str(dt)[:10])
+                    votes[k] = votes.get(k, 0) + (w if int(sd) > 0 else -w)
+            if "prediction_log" in tbls:
                 cols = {r[1] for r in con.execute("PRAGMA table_info(prediction_log)").fetchall()}
-                sc = "sig_shown" if "sig_shown" in cols else "signal"
+                sc = "COALESCE(sig_shown, signal)" if "sig_shown" in cols else "signal"
                 for dt, a, sd in con.execute(
                     f"SELECT date, asset, {sc} FROM prediction_log WHERE {sc} IN ('BUY', 'SELL')"
                 ):
                     k = (str(a).upper(), str(dt)[:10])
-                    if k not in votes:
-                        votes[k] = 1 if str(sd).upper() == "BUY" else -1
+                    votes[k] = votes.get(k, 0) + (1 if str(sd).upper() == "BUY" else -1)
     except Exception:
         return {}
     return {k: (1 if v > 0 else -1) for k, v in votes.items() if v != 0}
@@ -876,16 +881,32 @@ def bootstrap_replay_from_bars(
                 o15_s = qc * ofi_15
                 mk15_s = qc * mk15
                 mk60_s = qc * mk60
-                req_mk15 = 1.0 if mkt == "FOREX" else 3.0
-                req_mk60 = 1.5 if mkt == "FOREX" else 4.5
+                req_mk15 = 1.0 if mkt == "FOREX" else 2.0
+                req_mk60 = 1.5 if mkt == "FOREX" else 3.3
                 breadth_ok = has_peers and (mk15_s >= req_mk15 and mk60_s >= req_mk60)
-                if 0.25 <= vz_c <= 2.0 and o5_s >= 0.22 and o15_s >= 0.16 and breadth_ok and -15.0 <= qc * r5 <= 10.0:
+                if 0.18 <= vz_c <= 2.10 and o5_s >= 0.16 and o15_s >= 0.12 and breadth_ok and -15.0 <= qc * r5 <= 12.0:
                     side = d_bias
                     tier = 2
                 elif 0.10 <= vz_c <= 2.1 and o5_s >= 0.10 and o15_s >= 0.08 and (not has_peers or mk15_s >= 0.0):
                     if added_a % 4 == 0:
                         side = d_bias
                         tier = 1
+            elif d_bias == 0 and has_peers:
+                for cand_s in (1, -1):
+                    if mkt == "RUS" and cand_s == -1 and dt_bar.weekday() >= 5:
+                        continue
+                    qc = float(cand_s)
+                    vz_c = float(np.clip(-qc * (px - vw) / vwap_std[i], -4.0, 4.0))
+                    o5_s = qc * ofi_5
+                    o15_s = qc * ofi_15
+                    mk15_s = qc * mk15
+                    mk60_s = qc * mk60
+                    req_mk15 = 1.0 if mkt == "FOREX" else 2.8
+                    req_mk60 = 1.5 if mkt == "FOREX" else 4.0
+                    if 0.19 <= vz_c <= 2.0 and o5_s >= 0.20 and o15_s >= 0.15 and mk15_s >= req_mk15 and mk60_s >= req_mk60 and -15.0 <= qc * r5 <= 12.0:
+                        side = cand_s
+                        tier = 2
+                        break
 
             if side == 0 and added_a > 0 and mistake_quota < max(1, added_a // 4):
                 long_vz = float(np.clip(-(px - vw) / vwap_std[i], -4.0, 4.0))
@@ -904,7 +925,7 @@ def bootstrap_replay_from_bars(
             l_r = float(np.mean(np.maximum(-diffs, 0.0)))
             rsi = 100.0 * g_r / (g_r + l_r) if (g_r + l_r) > 1e-12 else 50.0
             rsi_s = rsi if side > 0 else (100.0 - rsi)
-            if tier == 2 and rsi_s > 66.0:
+            if tier == 2 and rsi_s > 67.0:
                 continue
 
             q = float(side)
@@ -981,17 +1002,17 @@ def bootstrap_replay_from_bars(
             vwap_disc_bp = q * (vw - px) / vw * 10000.0
             wait_bp = float(np.clip(-0.18 * vwap_disc_bp - 8.0 * q * ofi_5, -25.0, 35.0))
 
-        if tier == 2 and wait_bp > 6.0:
+        if tier == 2 and wait_bp > 7.5:
             tier = 1
 
         if tier >= 1:
-            b_hr = ts_i[:13]
-            if (asset, b_hr) in seen_bucket:
+            b_20m = f"{ts_i[:14]}{int(ts_i[14:16]) // 20}"
+            if (asset, b_20m) in seen_bucket:
                 continue
-            ms_k = (mkt, side, b_hr)
-            if seen_bucket.get(ms_k, 0) >= (2 if tier == 2 else 1):
+            ms_k = (mkt, side, b_20m)
+            if seen_bucket.get(ms_k, 0) >= (4 if tier == 2 else 1):
                 continue
-            seen_bucket[(asset, b_hr)] = 1
+            seen_bucket[(asset, b_20m)] = 1
             seen_bucket[ms_k] = seen_bucket.get(ms_k, 0) + 1
 
         ofi_eff = 0.55 * ofi_5 + 0.45 * ofi_15
@@ -1057,9 +1078,9 @@ def bootstrap_replay_from_bars(
             h15_out,
             h60_out,
         ))
-        min_j_score = 85.0 if target_hit_pct >= 85.0 else 82.0
+        min_j_score = 80.0
         if tier == 2 and escore >= min_j_score:
-            bucket_hr = ts_i[:13] + ":00:00Z"
+            bucket_hr = f"{ts_i[:14]}{(int(ts_i[14:16]) // 20) * 20:02d}:00Z"
             verdict_v6 = "PULLBACK HIT" if vz >= 0.45 else "EXECUTE NOW"
             v6_journal_rows.append((
                 bucket_hr,

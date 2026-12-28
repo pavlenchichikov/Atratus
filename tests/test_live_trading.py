@@ -792,14 +792,21 @@ def test_v6_precision_guards_limit_lock_breadth_and_cluster_cap(tmp_path):
     assert sl60 < 3.16e-6 < tp60
     assert elo60 <= ehi60
 
-    # 5. Per-(market, side, bucket) cluster cap limits simultaneous correlated entries to <= 2 per hour
+    # 5. Per-(market, side, 20m sub-bucket) cluster cap limits simultaneous correlated entries to <= 4 per 20m
     db = str(tmp_path / "cluster_cap.db")
     batch = [
         {"asset": sym, "market": "CRYPTO", "side": -1, "live_verdict": "EXECUTE NOW", "exec_score": 92.0 - idx, "price": 10.0, "vwap": 10.1, "ofi": -0.35}
-        for idx, sym in enumerate(["DOT", "ADA", "NEAR", "XLM", "WLD"])
+        for idx, sym in enumerate(["DOT", "ADA", "NEAR", "XLM", "WLD", "ATOM"])
     ]
     n_ins = lt.record_live_signals(batch, intraday_db=db)
-    assert n_ins == lt.MAX_SIGNALS_PER_MARKET_SIDE_HOUR == 2
+    assert n_ins == lt.MAX_SIGNALS_PER_MARKET_SIDE_HOUR == 4
+
+    # 5b. Live watch-funnel caps passive HOLD POSITION rows to <= max(4, limit // 8) and auto-fills open liquid core
+    b_unclog = lt.build_live_board(limit=60, refresh_feeds=False, db_path=db, intraday_db=db)
+    hold_rows = [r for r in b_unclog["rows"] if r.get("live_verdict") == "HOLD POSITION"]
+    assert len(hold_rows) <= max(4, 60 // 8)
+    assert len(b_unclog["rows"]) > 0
+    assert any(r.get("_auto_core") for r in b_unclog["rows"])
 
     # 6. Target precision controller reaches >= 85% threshold on high-OFI / high-score tier
     scores = np.r_[np.linspace(62.0, 79.5, 40), np.linspace(83.0, 94.0, 30)]

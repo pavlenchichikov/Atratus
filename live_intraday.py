@@ -2026,10 +2026,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--learn", action="store_true", help="Reconcile outcomes and update Trust-Region Online RL")
     parser.add_argument("--bootstrap-rl", action="store_true", help="Fast 100x accelerated Online RL training via causal 1m Experience Replay")
     parser.add_argument("--autolearn", action="store_true", help="Run autonomous local 24/7 feed + mistake-driven RL self-learning loop")
-    parser.add_argument("--target-precision", type=float, default=90.0, help="Target OOS precision pct for adaptive RL controller (default 90.0)")
+    parser.add_argument("--target-precision", type=float, default=85.0, help="Target OOS precision pct for adaptive RL controller (default 85.0)")
     parser.add_argument("--market", default="ALL", help="Filter by market (ALL, CRYPTO, RUS, US, EU, FOREX, COMMOD)")
     parser.add_argument("--interval", type=float, default=5.0, help="Refresh interval in seconds for --monitor / --autolearn")
-    parser.add_argument("--limit", type=int, default=30, help="Max active assets to stream simultaneously")
+    parser.add_argument("--limit", type=int, default=120, help="Max active assets to stream simultaneously")
     parser.add_argument("--telegram", action="store_true", help="Send fresh actionable Live RL signals to Telegram")
     args = parser.parse_args(argv)
 

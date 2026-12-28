@@ -56,8 +56,28 @@ SESSION_MINUTES = {
     "INDICES": 390.0,
 }
 
-LIVE_ENGINE_VER = 6
-MAX_SIGNALS_PER_MARKET_SIDE_HOUR = 2
+LIVE_ENGINE_VER = 7
+MAX_SIGNALS_PER_MARKET_SIDE_HOUR = 4
+
+# High-liquidity Tier-1 leaders scanned automatically when daily signal funnel has free slots
+LIQUID_CORE_UNIVERSE: tuple[str, ...] = (
+    # CRYPTO
+    "BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "LINK", "DOT",
+    "NEAR", "LTC", "BCH", "UNI", "APT", "SUI", "ARB", "OP", "FET", "RENDER",
+    "INJ", "TIA", "WLD", "PEPE", "TRX", "TON", "ATOM", "FIL", "XLM", "AAVE",
+    # RUS (MOEX)
+    "SBER", "YNDX", "LKOH", "GAZP", "T", "ROSN", "NVTK", "GMKN", "TATN", "PLZL",
+    "CHMF", "NLMK", "SNGS", "ALRS", "MOEX", "OZON", "VTBR", "AFLT", "MTSS", "MGNT",
+    # US
+    "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AMD", "NFLX", "AVGO",
+    "JPM", "V", "XOM", "LLY", "COIN", "MSTR", "PLTR", "UBER", "CRM", "ORCL",
+    # COMMOD / FOREX / ETFS / EU
+    "GOLD", "SILVER", "BRENT", "NATGAS", "COPPER",
+    "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD",
+    "SPY", "QQQ", "IWM", "GLD", "TLT",
+    "SAP", "ASML", "LVMH", "SIEMENS",
+)
+LIQUID_CORE_SET = frozenset(LIQUID_CORE_UNIVERSE)
 
 _LIVE_MARKET_FRICTION_BP = {
     "CRYPTO": 4.0,
@@ -532,6 +552,7 @@ def decide_live_execution(
     mkt_ret_60m_bp: float | None = None,
     target_precision: float = 85.0,
     now_utc: datetime | None = None,
+    pure_intraday_flow: bool = False,
 ) -> tuple[str, float, str]:
     """Synthesize sub-hourly Snell `live_wait_bp`, `VWAP`, `OFI`, `Sniper80` levels, and Online RL.
 
@@ -666,8 +687,16 @@ def decide_live_execution(
     if enforce_session_hours and mkt_ret_15m_bp is not None and mkt_ret_60m_bp is not None:
         mk15_s = q * float(mkt_ret_15m_bp)
         mk60_s = q * float(mkt_ret_60m_bp)
-        req_mk15 = (3.0 if mkt_up != "FOREX" else 1.0) if target_precision >= 84.0 else (1.5 if target_precision >= 80.0 else 0.0)
-        req_mk60 = (4.5 if mkt_up != "FOREX" else 1.5) if target_precision >= 84.0 else (2.0 if target_precision >= 80.0 else 0.0)
+        req_mk15 = (
+            (1.0 if mkt_up == "FOREX" else (2.8 if pure_intraday_flow else 2.0))
+            if target_precision >= 84.0
+            else (1.0 if target_precision >= 80.0 else 0.0)
+        )
+        req_mk60 = (
+            (1.5 if mkt_up == "FOREX" else (4.0 if pure_intraday_flow else 3.3))
+            if target_precision >= 84.0
+            else (1.8 if target_precision >= 80.0 else 0.0)
+        )
         if mk15_s < req_mk15 or mk60_s < req_mk60:
             return (
                 "WAIT PULLBACK",
@@ -696,18 +725,24 @@ def decide_live_execution(
 
     # Adaptive Target Precision Controller thresholds from Online RL
     rl_min_score = float((online_policy or {}).get("min_score_thr") or 60.0) if (online_policy and online_policy.get("n_eval", 0) >= 6) else 60.0
+    if online_policy and float(online_policy.get("oos_hit_pct") or 0.0) >= float(target_precision):
+        rl_min_score = min(rl_min_score, 78.0)
     rl_min_ofi = float((online_policy or {}).get("min_ofi_thr") or 0.02) if (online_policy and online_policy.get("n_eval", 0) >= 6) else 0.02
-    base_ofi_floor = 0.18 if (enforce_session_hours and target_precision >= 84.0 and not zero_vol_feed) else (0.14 if (enforce_session_hours and target_precision >= 80.0 and not zero_vol_feed) else 0.02)
+    base_ofi_floor = (
+        (0.15 if pure_intraday_flow else 0.12)
+        if (enforce_session_hours and target_precision >= 84.0 and not zero_vol_feed)
+        else (0.09 if (enforce_session_hours and target_precision >= 80.0 and not zero_vol_feed) else 0.02)
+    )
     eff_min_score = max(60.0 + caution_score, rl_min_score)
     eff_min_ofi = max(base_ofi_floor, rl_min_ofi)
 
     # Case 1: 1H said WAIT PULLBACK — never bypass into premature EXECUTE NOW; wait until VWAP pullback arrives!
     if base_1h_decision == "WAIT PULLBACK":
         if (
-            (in_zone or vwap_z >= 0.25)
+            (in_zone or vwap_z >= 0.18)
             and -0.05 <= vwap_z <= 2.20
-            and ofi_signed >= max(0.02, 0.7 * eff_min_ofi)
-            and (ofi_5m_raw is None or zero_vol_feed or ofi_5m_signed >= 0.04)
+            and ofi_signed >= max(0.02, 0.65 * eff_min_ofi)
+            and (ofi_5m_raw is None or zero_vol_feed or ofi_5m_signed >= 0.05)
             and live_wait_bp <= max(14.0, snell_thr + 2.0)
             and not ((side > 0 and rsi > 72.0) or (side < 0 and rsi < 28.0))
         ):
@@ -719,16 +754,20 @@ def decide_live_execution(
         )
 
     # Case 2: High-precision immediate execution:
-    min_vz_exec = 0.25 if (enforce_session_hours and target_precision >= 84.0) else (0.15 if (enforce_session_hours and target_precision >= 80.0) else 0.0)
+    min_vz_exec = 0.18 if (enforce_session_hours and target_precision >= 84.0) else (0.12 if (enforce_session_hours and target_precision >= 80.0) else 0.0)
     vwap_ok = (
         (vwap_z >= min_vz_exec)
-        or (in_zone and vwap_z >= (-0.15 if min_vz_exec == 0.0 else 0.20) and ofi_signed >= max(0.08, eff_min_ofi))
+        or (in_zone and vwap_z >= (-0.15 if min_vz_exec == 0.0 else 0.10) and ofi_signed >= max(0.08, eff_min_ofi))
         or (min_vz_exec == 0.0 and vwap_z >= -0.25 and ofi_signed >= max(0.18, eff_min_ofi) and ret_5m_signed > 0.0 and ret_15m_signed > 0.0)
     )
     flow_5m_ok = (
         ofi_5m_raw is None
         or zero_vol_feed
-        or ofi_5m_signed >= (max(0.18, 0.90 * eff_min_ofi) if (enforce_session_hours and target_precision >= 84.0) else (0.12 if enforce_session_hours else 0.02))
+        or ofi_5m_signed >= (
+            max(0.19 if pure_intraday_flow else 0.16, 0.85 * eff_min_ofi)
+            if (enforce_session_hours and target_precision >= 84.0)
+            else (0.10 if enforce_session_hours else 0.02)
+        )
     )
     flow_ok = (
         ((ofi_signed >= eff_min_ofi) and flow_5m_ok)
@@ -736,10 +775,10 @@ def decide_live_execution(
         or (not enforce_session_hours and in_zone and vwap_z >= 0.20 and ofi_signed >= -0.02 and live_wait_bp <= snell_thr)
     )
     confluence_ok = (confluence >= 2) or (in_zone and vwap_z >= 0.35 and ofi_signed >= max(0.05, eff_min_ofi))
-    max_chase_5m = (18.0 if in_zone else 10.0) if (enforce_session_hours and target_precision >= 82.0) else 40.0
+    max_chase_5m = (18.0 if in_zone else 12.0) if (enforce_session_hours and target_precision >= 82.0) else 40.0
     no_chase_ok = (-15.0 <= ret_5m_signed <= max_chase_5m) if (enforce_session_hours and target_precision >= 82.0) else not (ret_5m_signed > 40.0 and vwap_z < 0.25)
-    rsi_cap = 66.0 if (enforce_session_hours and target_precision >= 84.0) else (68.0 if enforce_session_hours else 75.0)
-    eff_snell_cap = min(snell_thr, 6.0 if target_precision >= 85.0 else 10.0) if (enforce_session_hours and target_precision >= 82.0) else snell_thr
+    rsi_cap = 67.0 if (enforce_session_hours and target_precision >= 84.0) else (69.0 if enforce_session_hours else 75.0)
+    eff_snell_cap = min(snell_thr, 7.5 if target_precision >= 85.0 else 10.0) if (enforce_session_hours and target_precision >= 82.0) else snell_thr
     if (
         vwap_ok
         and flow_ok
@@ -788,7 +827,7 @@ def _resolve_intraday_db(db_path: str | None = None, intraday_db: str | None = N
     return li.INTRADAY_DB
 
 
-def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, intraday_db: str | None = None) -> dict:
+def build_active_intraday_signals(db_path: str | None = None, limit: int = 220, intraday_db: str | None = None) -> dict:
     """Collect all CURRENT actionable intraday setups across RL, Session Timing, and Levels.
 
     Solves the "where do I see active intraday signals?" gap by unifying:
@@ -943,7 +982,9 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
             conf += 1
         mkt_open = is_market_open_utc(mkt)
 
-        # Priority rank: open markets + EXECUTE NOW + high confluence first
+        # Priority rank: open markets + active entry candidates + Tier-1 liquid leaders first
+        q_age = _feed_age_minutes(q_live.get("ts") if q_live else None)
+        liq_rank = 0 if (asset in LIQUID_CORE_SET or (q_age is not None and q_age <= 30.0)) else 1
         prio = 0 if verdict == "EXECUTE NOW" else (1 if verdict == "WAIT PULLBACK" else 2)
         sig_strength = abs(float(r.get("prob") or 0.5) - 0.5) * 2.0
         if is_strong_sess:
@@ -972,13 +1013,25 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
             "session_action": tm_act or (ss_side or "-"),
             "sig_strength": round(sig_strength, 3),
             "_prio": prio,
+            "_liq": liq_rank,
         })
 
-    items.sort(key=lambda x: (0 if x["market_open"] else 1, -x["confluence"], x["_prio"], -x["sig_strength"], x["asset"]))
+    items.sort(
+        key=lambda x: (
+            0 if x["market_open"] else 1,
+            0 if x["_prio"] < 2 else 1,
+            x["_liq"],
+            x["_prio"],
+            -x["confluence"],
+            -x["sig_strength"],
+            x["asset"],
+        )
+    )
     counts["total"] = len(items)
     trimmed = items[:limit]
     for it in trimmed:
         it.pop("_prio", None)
+        it.pop("_liq", None)
     result = {
         "counts": counts,
         "rows": trimmed,
@@ -990,15 +1043,17 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 120, 
 
 
 def record_live_signals(rows: list[dict], intraday_db: str | None = None) -> int:
-    """Journal actionable `EXECUTE NOW` / `PULLBACK HIT` live signals once per 60m bucket.
+    """Journal actionable `EXECUTE NOW` / `PULLBACK HIT` live signals once per 20m sub-bucket.
 
-    Using a 60-minute bucket matches the primary `+60m` evaluation horizon and enforces
-    a per-(market, side, bucket) cluster cap (`MAX_SIGNALS_PER_MARKET_SIDE_HOUR = 2`)
-    so correlated altcoin/equity moves never spam 8 duplicate beta bets in one hour.
+    Using a 20-minute sub-bucket with a per-asset 20m cooldown allows up to
+    `MAX_SIGNALS_PER_MARKET_SIDE_HOUR` (4) distinct setups per market-side every 20 minutes
+    (up to 12/hour) while preventing duplicate beta spam on the exact same ticker.
     """
     li.ensure_live_schema(intraday_db)
     now = datetime.now(UTC)
-    bucket_ts = now.replace(minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+    b_min = (now.minute // 20) * 20
+    bucket_ts = now.replace(minute=b_min, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cutoff_20m = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
     now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     actionable = [
@@ -1024,6 +1079,12 @@ def record_live_signals(rows: list[dict], intraday_db: str | None = None) -> int
                 existing_assets.add(str(a_ex or "").upper())
                 mk_k = (str(m_ex or "US").upper(), int(s_ex or 1))
                 existing_ms[mk_k] = existing_ms.get(mk_k, 0) + 1
+            for (a_recent,) in con_r.execute(
+                "SELECT DISTINCT UPPER(asset) FROM live_signals_log WHERE recorded_at >= ?",
+                (cutoff_20m,),
+            ):
+                if a_recent:
+                    existing_assets.add(str(a_recent))
         except sqlite3.Error:
             pass
 
@@ -1588,7 +1649,7 @@ def _save_live_board_disk(board: dict, db_path: str | None = None) -> None:
 
 def build_live_board(
     market: str | None = None,
-    limit: int = 45,
+    limit: int = 120,
     refresh_feeds: bool = True,
     min_refresh_gap_s: float = 2.5,
     db_path: str | None = None,
@@ -1597,8 +1658,8 @@ def build_live_board(
     pinned_assets: list[str] | None = None,
     max_spread_bp: float = 45.0,
     use_online_rl: bool = True,
-    target_precision: float = 90.0,
-    workers: int = 16,
+    target_precision: float = 85.0,
+    workers: int = 20,
     fast_snapshot: bool = False,
 ) -> dict:
     """Build real-time `1m` / `1s` Live Trading Monitor state for the active watch-universe."""
@@ -1682,6 +1743,18 @@ def build_live_board(
                 "pinned": True,
             })
 
+    # Cap passive multi-day HOLD POSITION rows so >= 87% of live stream slots go to active entry setups
+    max_holds = max(4, limit // 8)
+    hold_cnt = 0
+
+    def _can_take_cand(cand: dict) -> bool:
+        nonlocal hold_cnt
+        if cand.get("live_verdict") == "HOLD POSITION":
+            if hold_cnt >= max_holds:
+                return False
+            hold_cnt += 1
+        return True
+
     # Balanced round-robin across open markets when market == ALL so active sessions
     # (CRYPTO, MOEX, FOREX, EU, US, COMMOD) are never crowded out by a single closed market
     if not market or market.upper() == "ALL":
@@ -1701,7 +1774,7 @@ def build_live_board(
                     lst = by_mkt[m]
                     if idx < len(lst):
                         cand = lst[idx]
-                        if cand["asset"] not in seen:
+                        if cand["asset"] not in seen and _can_take_cand(cand):
                             seen.add(cand["asset"])
                             watch_rows.append(by_asset[cand["asset"]])
                             progressed = True
@@ -1712,9 +1785,49 @@ def build_live_board(
         for c in candidates:
             if len(watch_rows) >= limit:
                 break
-            if c["asset"] not in seen:
+            if c["asset"] not in seen and _can_take_cand(c):
                 seen.add(c["asset"])
                 watch_rows.append(by_asset[c["asset"]])
+
+    # Auto-fill remaining live stream slots with open-market Tier-1 liquid leaders
+    if len(watch_rows) < limit:
+        from config import FULL_ASSET_MAP
+
+        m_filter = market.upper() if (market and market.upper() != "ALL") else None
+        for ca in LIQUID_CORE_UNIVERSE:
+            if len(watch_rows) >= limit:
+                break
+            if ca in seen or ca not in FULL_ASSET_MAP:
+                continue
+            _, _, cmkt = li.classify_feed(ca)
+            if m_filter and cmkt.upper() != m_filter:
+                continue
+            if not m_filter and not is_liquid_session_utc(cmkt):
+                continue
+            seen.add(ca)
+            watch_rows.append({
+                "asset": ca,
+                "market": cmkt,
+                "cat": cmkt.lower(),
+                "side": 1,
+                "side_label": "WATCH",
+                "consensus": "WATCH",
+                "decision_1h": "WATCH",
+                "live_verdict": "WATCH",
+                "price": 0.0,
+                "last_ts": "",
+                "wait_adv_bp": 0.0,
+                "entry_low": None,
+                "entry_high": None,
+                "stop": None,
+                "target": None,
+                "dpg_action": "-",
+                "iql_action": "-",
+                "session_action": "-",
+                "sig_strength": 0.0,
+                "pinned": False,
+                "_auto_core": True,
+            })
 
     watch_assets = [r["asset"] for r in watch_rows]
 
@@ -1777,10 +1890,16 @@ def build_live_board(
         q_row = quotes_map.get(asset)
 
         is_pinned_live = (r.get("side_label") == "WATCH")
+        is_auto_core = bool(r.get("_auto_core"))
         if is_pinned_live:
             pre_micro = compute_microstructure(b1m, b1s, q_row, side=1)
             synth = _synthesize_pinned_signal(asset, r["market"], b1m, pre_micro, db_path=db_path)
-            if synth["side"] != 0:
+            activate_synth = synth["side"] != 0 and (
+                not is_auto_core
+                or synth.get("source_tag") != "LIVE FLOW"
+                or int(synth.get("confluence") or 0) >= 2
+            )
+            if activate_synth:
                 r = {
                     **r,
                     "side": synth["side"],
@@ -1864,6 +1983,7 @@ def build_live_board(
                 mkt_ret_60m_bp=mkt_med_60m.get(mkt_u),
                 target_precision=float(target_precision),
                 now_utc=now_board_utc,
+                pure_intraday_flow=(r.get("consensus") == "LIVE FLOW"),
             )
 
         if r["live_verdict"] == "HOLD POSITION" and verdict == "WAIT PULLBACK":
@@ -1977,7 +2097,7 @@ def build_live_board(
         _LIVE_BOARD_CACHE["ts"] = time.time()
         _LIVE_BOARD_CACHE["market"] = cache_key
         _LIVE_BOARD_CACHE["board"] = board
-    if not market and not pinned_clean and limit <= 60:
+    if not market and not pinned_clean and limit <= 160:
         _save_live_board_disk(board, db_path=db_path)
     return board
 
