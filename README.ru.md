@@ -87,17 +87,48 @@ python desktop_app.py
 
 ## Скриншоты
 
-**Радар сигналов** — рыночный режим, ширина рынка и сигналы с максимальной уверенностью:
+<details>
+<summary>Показать скриншоты WebUI (9 экранов: Радар, Live RL, План на день, Карточка актива, Universal RL, Уровни Sniper, Секторы, Точность, Мастер настройки)</summary>
+
+<br>
+
+**Радар сигналов (`/radar`)** — рыночный режим, сентимент, ширина рынка, точность сессий и лучшие возможности:
 
 ![Signal radar](assets/screenshot-radar.png)
 
-**Карточка актива** — свечной график, консенсус моделей, настроенные пороги и торговые уровни:
+**Живой Live RL монитор (`/live`)** — потоки 1m и 1s, VWAP, OFI, субчасовой скоринг Снелла и журнал живых сделок:
+
+![Live intraday monitor](assets/screenshot-live.png)
+
+**Лист действий на день (`/today`)** — приоритетные сигналы с уровнями входа, стопа, цели и R:R:
+
+![Today action sheet](assets/screenshot-today.png)
+
+**Карточка актива (`/asset/AAPL`)** — направление политики тайминга, калькулятор позиции, HAR-диапазон, RL и теханализ:
 
 ![Per-asset detail](assets/screenshot-asset.png)
 
-**История сигналов на цене** — реализованные сигналы BUY / SELL на графике котировок:
+**1H Universal RL (`/rl`)** — кросс-рыночный консенсус Stateful DPG, Offline Double-IQL и Intraday 1H Stopping:
 
-![Signals on the price](assets/screenshot-signals.png)
+![Universal RL](assets/screenshot-rl.png)
+
+**Торговые уровни Sniper (`/levels`)** — ATR-зоны входа, трейлинг-стопы, цели тейк-профита и сверка `level_log`:
+
+![Sniper price levels](assets/screenshot-levels.png)
+
+**Тепловая карта секторов (`/sectors`)** — хронологическая недельная ротация секторов (выравнивание по пятницам):
+
+![Sector heatmap](assets/screenshot-sectors.png)
+
+**Точность и статистика (`/performance`)** — кривые реализованной точности и аудит истории прогнозов:
+
+![Performance and accuracy](assets/screenshot-signals.png)
+
+**Мастер первичной настройки (`/setup`)** — проверка GPU/диска, профили Lite/Full/Live, чеклист этапов и живой лог:
+
+![First-time setup wizard](assets/screenshot-setup.png)
+
+</details>
 
 ---
 

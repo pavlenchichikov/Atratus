@@ -87,17 +87,48 @@ Toutes les vues exposent des points de terminaison JSON correspondants sous `/ap
 
 ## Captures d'écran
 
-**Radar de signaux** — régime de marché, largeur et appels à plus forte conviction :
+<details>
+<summary>Afficher les captures WebUI (9 vues : Radar, Live RL, Aujourd'hui, Détail actif, Universal RL, Niveaux Sniper, Secteurs, Performance, Assistant d'installation)</summary>
+
+<br>
+
+**Radar de signaux (`/radar`)** — régime de marché, sentiment, largeur, précision des sessions et meilleures opportunités :
 
 ![Signal radar](assets/screenshot-radar.png)
 
-**Détail par actif** — graphique en chandeliers, consensus des modèles, seuils ajustés et niveaux de trading :
+**Moniteur Live Intraday RL (`/live`)** — flux 1m & 1s, VWAP, OFI, exécution Snell infra-horaire et journal en direct :
+
+![Live intraday monitor](assets/screenshot-live.png)
+
+**Feuille d'actions du jour (`/today`)** — signaux prioritaires avec entrée, stop, objectif et R:R :
+
+![Today action sheet](assets/screenshot-today.png)
+
+**Détail par actif (`/asset/AAPL`)** — direction du timing, calculateur de taille, amplitude HAR, consensus RL et analyse technique :
 
 ![Per-asset detail](assets/screenshot-asset.png)
 
-**Historique des signaux sur le prix** — signaux BUY / SELL réalisés tracés sur l'historique :
+**1H Universal RL (`/rl`)** — consensus multi-marchés Stateful DPG, Offline Double-IQL et Intraday 1H Stopping :
 
-![Signals on the price](assets/screenshot-signals.png)
+![Universal RL](assets/screenshot-rl.png)
+
+**Niveaux de trading Sniper (`/levels`)** — zones d'entrée ATR, stops suiveurs, objectifs de profit et suivi `level_log` :
+
+![Sniper price levels](assets/screenshot-levels.png)
+
+**Carte thermique des secteurs (`/sectors`)** — rendements hebdomadaires alignés au vendredi et rotation sectorielle :
+
+![Sector heatmap](assets/screenshot-sectors.png)
+
+**Performance et précision (`/performance`)** — courbes de précision réalisée et audit de l'historique :
+
+![Performance and accuracy](assets/screenshot-signals.png)
+
+**Assistant de configuration (`/setup`)** — vérification GPU/disque, profils Lite/Full/Live, liste d'étapes et journal en direct :
+
+![First-time setup wizard](assets/screenshot-setup.png)
+
+</details>
 
 ---
 

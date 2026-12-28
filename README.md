@@ -87,17 +87,48 @@ All dashboard views expose matching JSON endpoints under `/api/...`, auto-refres
 
 ## Screenshots
 
-**Signal Radar** — live regime, breadth, and top-conviction calls:
+<details>
+<summary>Show WebUI Screenshots (9 views: Radar, Live RL, Today, Asset Detail, Universal RL, Sniper Levels, Sectors, Performance, Setup Wizard)</summary>
+
+<br>
+
+**Signal Radar (`/radar`)** — live market regime, sentiment, breadth, session accuracy, and top-conviction calls:
 
 ![Signal radar](assets/screenshot-radar.png)
 
-**Per-Asset Detail** — candlestick chart, model consensus, tuned thresholds, and trade levels:
+**Live Intraday RL Monitor (`/live`)** — 1m & 1s streams, VWAP, OFI, sub-hourly Snell execution, and live forward journal:
+
+![Live intraday monitor](assets/screenshot-live.png)
+
+**Daily Action Sheet (`/today`)** — actionable signals sorted by priority with Entry, Stop, Target, and R:R:
+
+![Today action sheet](assets/screenshot-today.png)
+
+**Per-Asset Detail (`/asset/AAPL`)** — timing direction, position size calculator, HAR range, RL consensus, and technical analysis:
 
 ![Per-asset detail](assets/screenshot-asset.png)
 
-**Historical Calls on Price** — realized BUY / SELL signals plotted over price history:
+**1H Universal RL (`/rl`)** — cross-market Stateful DPG, Offline Double-IQL, and Intraday 1H Stopping consensus:
 
-![Signals on the price](assets/screenshot-signals.png)
+![Universal RL](assets/screenshot-rl.png)
+
+**Sniper Price Levels (`/levels`)** — ATR entry zones, trailing stops, take-profit targets, and live `level_log` tracking:
+
+![Sniper price levels](assets/screenshot-levels.png)
+
+**Chronological Sector Heatmap (`/sectors`)** — Friday-aligned weekly sector returns and rotation momentum:
+
+![Sector heatmap](assets/screenshot-sectors.png)
+
+**Performance & Accuracy (`/performance`)** — realized accuracy curves and track-record audit:
+
+![Performance and accuracy](assets/screenshot-signals.png)
+
+**First-Time Setup Wizard (`/setup`)** — pre-flight GPU/disk checks, Lite/Full/Live profiles, step checklist, and live log:
+
+![First-time setup wizard](assets/screenshot-setup.png)
+
+</details>
 
 ---
 

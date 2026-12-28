@@ -87,17 +87,48 @@ Alle Ansichten bieten passende JSON-Endpunkte unter `/api/...`, automatische Akt
 
 ## Screenshots
 
-**Signal-Radar** — Marktregime, Marktbreite und Signale mit höchster Überzeugung:
+<details>
+<summary>WebUI-Screenshots anzeigen (9 Ansichten: Radar, Live RL, Heute, Asset-Detail, Universal RL, Sniper-Levels, Sektoren, Performance, Setup-Assistent)</summary>
+
+<br>
+
+**Signal-Radar (`/radar`)** — Marktregime, Sentiment, Marktbreite, Session-Genauigkeit und Top-Chancen:
 
 ![Signal radar](assets/screenshot-radar.png)
 
-**Asset-Detailansicht** — Kerzenchart, Modellkonsens, kalibrierte Schwellenwerte und Handelslevels:
+**Live Intraday RL Monitor (`/live`)** — 1m- & 1s-Streams, VWAP, OFI, Sub-Hourly Snell und Live-Forward-Journal:
+
+![Live intraday monitor](assets/screenshot-live.png)
+
+**Tages-Aktionsliste (`/today`)** — priorisierte Handelssignale mit Entry, Stop, Target und R:R:
+
+![Today action sheet](assets/screenshot-today.png)
+
+**Asset-Detailansicht (`/asset/AAPL`)** — Timing-Richtung, Positionsgrößenrechner, HAR-Spanne, RL-Konsens und TA:
 
 ![Per-asset detail](assets/screenshot-asset.png)
 
-**Historische Signale im Kursverlauf** — realisierte BUY- / SELL-Signale auf der Preisreihe:
+**1H Universal RL (`/rl`)** — marktübergreifender Konsens aus Stateful DPG, Offline Double-IQL und Intraday 1H Stopping:
 
-![Signals on the price](assets/screenshot-signals.png)
+![Universal RL](assets/screenshot-rl.png)
+
+**Sniper-Handelslevels (`/levels`)** — ATR-Einstiegszonen, Trailing-Stops, Take-Profit-Ziele und Live-`level_log`:
+
+![Sniper price levels](assets/screenshot-levels.png)
+
+**Chronologische Sektor-Heatmap (`/sectors`)** — freitagsausgerichtete Wochenrenditen und Sektorrotation:
+
+![Sector heatmap](assets/screenshot-sectors.png)
+
+**Performance & Genauigkeit (`/performance`)** — realisierte Trefferquoten und Track-Record-Audit:
+
+![Performance and accuracy](assets/screenshot-signals.png)
+
+**Einrichtungsassistent (`/setup`)** — GPU-/Speicherprüfung, Lite/Full/Live-Profile, Checkliste und Live-Log:
+
+![First-time setup wizard](assets/screenshot-setup.png)
+
+</details>
 
 ---
 
