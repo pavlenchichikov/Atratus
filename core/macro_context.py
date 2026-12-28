@@ -25,6 +25,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -67,9 +68,9 @@ class MacroContextStore:
         cut_daily: str | None = None
         cut_cot: str | None = None
         if self._lookback_days is not None:
-            now_d = pd.Timestamp.utcnow().tz_localize(None)
-            cut_daily = (now_d - pd.Timedelta(days=self._lookback_days)).strftime("%Y-%m-%d")
-            cut_cot = (now_d - pd.Timedelta(days=max(self._lookback_days, 420))).strftime("%Y-%m-%d")
+            now_d = datetime.now(UTC)
+            cut_daily = (now_d - timedelta(days=int(self._lookback_days))).strftime("%Y-%m-%d")
+            cut_cot = (now_d - timedelta(days=max(int(self._lookback_days), 420))).strftime("%Y-%m-%d")
 
         try:
             import macro_stress_fetch

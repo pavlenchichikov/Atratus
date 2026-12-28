@@ -1731,20 +1731,31 @@ def _synthesize_pinned_signal(
     vwap = micro.get("vwap")
     vw_z_long = float(micro.get("vwap_z") or 0.0)
 
-    if side == 0 and px > 0 and len(b1m) >= 10:
+    if side == 0 and px > 0 and len(b1m) >= 5:
         best_flow = None
-        for cand_s in (1, -1):
-            qc = float(cand_s)
-            vz_c = qc * vw_z_long if vwap else 0.0
-            o5_s = qc * ofi_5m
-            o15_s = qc * ofi_1m
-            o3_s = qc * ofi_3m
-            r5_s = qc * r5
-            if -0.05 <= vz_c <= 2.25 and o5_s >= 0.07 and o15_s >= 0.04 and -16.0 <= r5_s <= 15.0:
-                qual = o5_s + 0.6 * o15_s + 0.25 * max(0.0, vz_c)
-                if best_flow is None or qual > best_flow[0]:
-                    is_strong_flow = (vz_c >= 0.12) or (o5_s >= 0.14) or (o3_s >= 0.15)
-                    best_flow = (qual, cand_s, 2 if is_strong_flow else 1, min(0.80, 0.52 + 0.4 * o5_s + 0.10 * max(0.0, vz_c)))
+        if len(b1m) >= 10:
+            for cand_s in (1, -1):
+                qc = float(cand_s)
+                vz_c = qc * vw_z_long if vwap else 0.0
+                o5_s = qc * ofi_5m
+                o15_s = qc * ofi_1m
+                o3_s = qc * ofi_3m
+                r5_s = qc * r5
+                if -0.05 <= vz_c <= 2.25 and o5_s >= 0.07 and o15_s >= 0.04 and -16.0 <= r5_s <= 15.0:
+                    qual = o5_s + 0.6 * o15_s + 0.25 * max(0.0, vz_c)
+                    if best_flow is None or qual > best_flow[0]:
+                        is_strong_flow = (vz_c >= 0.12) or (o5_s >= 0.14) or (o3_s >= 0.15)
+                        best_flow = (qual, cand_s, 2 if is_strong_flow else 1, min(0.80, 0.52 + 0.4 * o5_s + 0.10 * max(0.0, vz_c)))
+        if best_flow is None:
+            for cand_s in (1, -1):
+                qc = float(cand_s)
+                o5_s = qc * ofi_5m
+                o15_s = qc * ofi_1m
+                r5_s = qc * r5
+                if o5_s >= 0.05 and o15_s >= 0.04 and r5_s >= 1.5 and qc * r15 >= -2.0:
+                    qual = o5_s + 0.5 * o15_s + 0.02 * min(30.0, r5_s)
+                    if best_flow is None or qual > best_flow[0]:
+                        best_flow = (qual, cand_s, 1, min(0.75, 0.50 + 0.30 * o5_s))
         if best_flow is not None:
             _, side, confluence, sig_strength = best_flow
             source_tag = "LIVE FLOW"

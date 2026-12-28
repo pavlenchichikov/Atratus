@@ -363,7 +363,14 @@ def test_fx_counter_trend_guard_and_bandit_logging_and_chart_overlays(tmp_path):
     )
     assert logged == 1
 
-    payload = lt.asset_live_chart_payload("YNDX", timeframe="1m", refresh=False, intraday_db=db, bars_limit=60)
+    payload = lt.asset_live_chart_payload(
+        "YNDX",
+        timeframe="1m",
+        refresh=False,
+        db_path=str(tmp_path / "missing_market.db"),
+        intraday_db=db,
+        bars_limit=60,
+    )
     assert len(payload["vwap_upper"]) == 25
     assert len(payload["vwap_lower"]) == 25
     assert len(payload["ema20"]) == 25
@@ -372,6 +379,7 @@ def test_fx_counter_trend_guard_and_bandit_logging_and_chart_overlays(tmp_path):
     # Intraday ATR levels should be synthesized when daily levels are absent
     assert payload["levels"]["stop"] is not None
     assert payload["levels"]["target"] is not None
+    assert payload["levels"]["stop"] < payload["micro"]["price"] < payload["levels"]["target"]
 
 
 def test_mistake_driven_rl_blocks_losing_side_and_serial_asset_and_afterhours(tmp_path):
