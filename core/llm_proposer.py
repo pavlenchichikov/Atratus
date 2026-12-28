@@ -601,6 +601,7 @@ _NON_TRAINING_GPU_APPS = (
     "explorer",
     "dwm",
     "searchhost",
+    "shellhost",
     "shellexperiencehost",
     "startmenuexperiencehost",
     "textinputhost",
@@ -613,6 +614,19 @@ _NON_TRAINING_GPU_APPS = (
     "code",
 )
 
+_NON_TRAINING_GPU_DIRS = (
+    "c:/windows/system32/",
+    "c:/windows/systemapps/",
+    "c:/windows/immersivecontrolpanel/",
+)
+
+
+def _is_non_training_gpu_app(path):
+    norm = path.replace("\\", "/").lower()
+    if norm.startswith(_NON_TRAINING_GPU_DIRS):
+        return True
+    return os.path.basename(norm).startswith(_NON_TRAINING_GPU_APPS)
+
 
 def _card_in_training():
     """True when anything other than Ollama or desktop/browser UI computes on
@@ -621,12 +635,7 @@ def _card_in_training():
     apps = _gpu_compute_apps()
     if apps is None:
         return True
-    return any(
-        not os.path.basename(a.replace("\\", "/")).lower().startswith(
-            _NON_TRAINING_GPU_APPS
-        )
-        for a in apps
-    )
+    return any(not _is_non_training_gpu_app(a) for a in apps)
 
 
 def _ollama_ps(base):

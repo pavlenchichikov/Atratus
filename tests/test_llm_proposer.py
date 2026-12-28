@@ -1059,7 +1059,8 @@ def test_card_in_training_means_anyone_but_ollama(monkeypatch):
     assert lp._card_in_training() is False
     monkeypatch.setattr(lp, "_gpu_compute_apps", lambda: [
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\WindowsApps\Microsoft.Edge.GameAssist_1.0\EdgeGameAssist.exe"])
+        r"C:\Program Files\WindowsApps\Microsoft.Edge.GameAssist_1.0\EdgeGameAssist.exe",
+        r"C:\Windows\System32\ShellHost.exe"])
     assert lp._card_in_training() is False
     monkeypatch.setattr(lp, "_gpu_compute_apps", lambda: [
         r"C:\Users\User\anaconda3\envs\jackpot_gpu\python.exe"])
