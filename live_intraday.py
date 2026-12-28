@@ -1677,7 +1677,7 @@ def store_live_batch(
 def fetch_live_asset(
     asset: str,
     include_1s: bool = True,
-    limit_1m: int = 180,
+    limit_1m: int = 360,
     limit_1s: int = 120,
     http=None,
 ) -> tuple[list[dict], list[dict], dict | None]:
@@ -2029,7 +2029,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--target-precision", type=float, default=85.0, help="Target OOS precision pct for adaptive RL controller (default 85.0)")
     parser.add_argument("--market", default="ALL", help="Filter by market (ALL, CRYPTO, RUS, US, EU, FOREX, COMMOD)")
     parser.add_argument("--interval", type=float, default=5.0, help="Refresh interval in seconds for --monitor / --autolearn")
-    parser.add_argument("--limit", type=int, default=120, help="Max active assets to stream simultaneously")
+    parser.add_argument("--limit", type=int, default=180, help="Max active assets to stream simultaneously")
     parser.add_argument("--telegram", action="store_true", help="Send fresh actionable Live RL signals to Telegram")
     args = parser.parse_args(argv)
 

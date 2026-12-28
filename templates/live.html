@@ -99,8 +99,11 @@
               <option value="80">80 assets</option>
               <option value="120">120 assets</option>
               <option value="160">160 assets</option>
+              <option value="180" selected>180 assets</option>
               <option value="200">200 assets</option>
+              <option value="240">240 assets</option>
               <option value="300">300 assets</option>
+              <option value="360">360 assets</option>
             </select>
           </label>
           <label class="live-set-item">
@@ -679,7 +682,7 @@
 <script src="/static/echarts.min.js"></script>
 <script>
 (function() {
-  const SETTINGS_KEY = 'atratus_live_settings_v2';
+  const SETTINGS_KEY = 'atratus_live_settings_v3';
   const PINNED_KEY = 'atratus_live_pinned_v1';
   const ALL_ASSETS_SET = new Set(Array.from(document.querySelectorAll('#live-all-assets option')).map(o => o.value.toUpperCase()));
 
@@ -687,8 +690,8 @@
     intervalMs: 5000,
     tf: '1m',
     bars: 180,
-    limit: 120,
-    workers: 20,
+    limit: 180,
+    workers: 24,
     maxSpreadBp: 45,
     onlineRl: true,
     targetPrecision: 85,
@@ -1210,8 +1213,8 @@
       const qs = new URLSearchParams({
         market: mkt,
         refresh: '1',
-        limit: String(settings.limit || 120),
-        workers: String(settings.workers || 20),
+        limit: String(settings.limit || 180),
+        workers: String(settings.workers || 24),
         max_spread_bp: String(settings.maxSpreadBp || 45),
         online_rl: settings.onlineRl ? '1' : '0',
         target_precision: String(settings.targetPrecision || 85)
@@ -1535,14 +1538,14 @@
     if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
   });
   document.getElementById('set-limit').addEventListener('change', function() {
-    settings.limit = parseInt(this.value, 10) || 45;
+    settings.limit = parseInt(this.value, 10) || 180;
     saveSettings();
     refreshBoard();
   });
   const setWorkersEl = document.getElementById('set-workers');
   if (setWorkersEl) {
     setWorkersEl.addEventListener('change', function() {
-      settings.workers = Math.max(2, Math.min(32, parseInt(this.value, 10) || 16));
+      settings.workers = Math.max(2, Math.min(32, parseInt(this.value, 10) || 24));
       saveSettings();
       refreshBoard();
     });
@@ -1589,7 +1592,7 @@
       const mkt = document.getElementById('live-market-select').value || 'ALL';
       const qs = new URLSearchParams({
         market: mkt,
-        limit: String(settings.limit || 120),
+        limit: String(settings.limit || 180),
         max_spread_bp: String(settings.maxSpreadBp || 45),
         online_rl: settings.onlineRl ? '1' : '0',
         target_precision: String(settings.targetPrecision || 85),

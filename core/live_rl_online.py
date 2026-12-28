@@ -260,6 +260,12 @@ def _fit_ridge_trust_region(
         theta = np.linalg.solve(A, b)
     except np.linalg.LinAlgError:
         theta = np.zeros(d, dtype=float)
+    # Enforce domain-consistent slope signs so collinear noise never penalizes favorable
+    # VWAP discount, positive order flow, or smaller Snell wait estimates.
+    if d >= 4:
+        theta[1] = min(0.0, float(theta[1]))
+        theta[2] = max(0.0, float(theta[2]))
+        theta[3] = max(0.0, float(theta[3]))
     # Re-center intercept so hard-negative loss weighting shapes feature slopes without biasing q_bp negative
     if d > 0:
         pred_mean = float(np.sum(w_base * (X @ theta)) / w_base_sum)
@@ -274,7 +280,7 @@ def _calibrate_target_thresholds(
     target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
     market: str = "_GLOBAL",
 ) -> tuple[float, float, float]:
-    """Bayesian-smoothed Target Precision Controller across full `[60..92]` score & `[0.02..0.24]` OFI grid."""
+    """Bayesian-smoothed Target Precision Controller across score & OFI grid."""
     n = len(hits)
     if n < 4:
         return 64.0, 0.04, round(float(np.mean(hits) * 100.0), 1) if n else 0.0
@@ -284,8 +290,8 @@ def _calibrate_target_thresholds(
         return 62.0, 0.03, round(cur_hit, 1)
 
     mkt_up = str(market or "_GLOBAL").upper()
-    ofi_cap = 0.08 if mkt_up == "FOREX" else 0.20
-    ofi_grid = tuple(o for o in (0.02, 0.04, 0.06, 0.08, 0.12, 0.16, 0.20) if o <= ofi_cap)
+    ofi_cap = 0.08 if mkt_up == "FOREX" else 0.12
+    ofi_grid = tuple(o for o in (0.02, 0.04, 0.06, 0.08, 0.12) if o <= ofi_cap)
     score_grid = (60.0, 64.0, 68.0, 72.0, 76.0, 80.0, 82.0, 85.0)
 
     best_target = None  # (count, bayes_pct, raw_pct, s_thr, o_thr)
@@ -644,8 +650,12 @@ def _compute_mistake_guards(
     return guard_rows, n_blk_assets, n_blk_sides
 
 
-def _load_ml_bias_map(intraday_db: str) -> dict[tuple[str, str], int]:
-    """Load causal `(asset, YYYY-MM-DD) -> +1|-1` multi-model consensus bias from sibling `market.db`."""
+def _load_conviction_map(intraday_db: str) -> dict[tuple[str, str], int]:
+    """Load signed causal `(asset, YYYY-MM-DD) -> int` conviction from modern calibrated models.
+
+    Uses `session_timing_log`, `session_split_all`, and `hourly_recommendations_log` when present;
+    falls back to `prediction_log` only if neither modern session table exists.
+    """
     votes: dict[tuple[str, str], int] = {}
     mkt_db = os.path.join(os.path.dirname(os.path.abspath(intraday_db)), "market.db")
     if not os.path.exists(mkt_db):
@@ -656,23 +666,26 @@ def _load_ml_bias_map(intraday_db: str) -> dict[tuple[str, str], int]:
         uri = Path(mkt_db).resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as con:
             tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            has_modern = False
             if "session_timing_log" in tbls:
+                has_modern = True
                 for dt, a, pos, act in con.execute(
                     "SELECT date, asset, pos, action FROM session_timing_log "
                     "WHERE pos != 0 AND (action LIKE 'ENTER%' OR action = 'HOLD')"
                 ):
-                    w = 2 if str(act or "").startswith("ENTER") else 1
+                    w = 3 if str(act or "").startswith("ENTER") else 2
                     k = (str(a).upper(), str(dt)[:10])
                     votes[k] = votes.get(k, 0) + (w if int(pos) > 0 else -w)
             if "session_split_all" in tbls:
                 cols = {r[1] for r in con.execute("PRAGMA table_info(session_split_all)").fetchall()}
                 if "strong" in cols:
+                    has_modern = True
                     for dt, a, sd, st in con.execute(
                         "SELECT date, asset, side, strong FROM session_split_all "
-                        "WHERE target = 'day' AND side IN ('BUY', 'SELL')"
+                        "WHERE target IN ('day', 'intraday', 'overnight') AND side IN ('BUY', 'SELL')"
                     ):
                         k = (str(a).upper(), str(dt)[:10])
-                        w = 2 if int(st or 0) == 1 else 1
+                        w = 3 if int(st or 0) == 1 else 1
                         votes[k] = votes.get(k, 0) + (w if str(sd).upper() == "BUY" else -w)
             if "hourly_recommendations_log" in tbls:
                 for dt, a, sd, cons in con.execute(
@@ -681,7 +694,7 @@ def _load_ml_bias_map(intraday_db: str) -> dict[tuple[str, str], int]:
                     w = 2 if ("RL " in str(cons or "") or "STRONG" in str(cons or "")) else 1
                     k = (str(a).upper(), str(dt)[:10])
                     votes[k] = votes.get(k, 0) + (w if int(sd) > 0 else -w)
-            if "prediction_log" in tbls:
+            if not has_modern and "prediction_log" in tbls:
                 cols = {r[1] for r in con.execute("PRAGMA table_info(prediction_log)").fetchall()}
                 sc = "COALESCE(sig_shown, signal)" if "sig_shown" in cols else "signal"
                 for dt, a, sd in con.execute(
@@ -691,7 +704,13 @@ def _load_ml_bias_map(intraday_db: str) -> dict[tuple[str, str], int]:
                     votes[k] = votes.get(k, 0) + (1 if str(sd).upper() == "BUY" else -1)
     except Exception:
         return {}
-    return {k: (1 if v > 0 else -1) for k, v in votes.items() if v != 0}
+    return {k: v for k, v in votes.items() if v != 0}
+
+
+def _load_ml_bias_map(intraday_db: str) -> dict[tuple[str, str], int]:
+    """Load causal `(asset, YYYY-MM-DD) -> +1|-1` multi-model consensus bias from sibling `market.db`."""
+    conv = _load_conviction_map(intraday_db)
+    return {k: (1 if v > 0 else -1) for k, v in conv.items() if v != 0}
 
 
 def _build_causal_bias_index(ml_bias: dict[tuple[str, str], int]) -> dict[str, list[tuple[str, int]]]:
@@ -703,8 +722,8 @@ def _build_causal_bias_index(ml_bias: dict[tuple[str, str], int]) -> dict[str, l
     return by_a
 
 
-def _lookup_causal_bias(by_a: dict[str, list[tuple[str, int]]], asset_up: str, day_str: str) -> int:
-    """Strictly causal as-of lookup: prefer prior closed session `d < day_str` within 4 days."""
+def _lookup_causal_conviction(by_a: dict[str, list[tuple[str, int]]], asset_up: str, day_str: str) -> int:
+    """Strictly causal as-of signed conviction lookup: prefer prior closed session `d < day_str` within 4 days."""
     import bisect
 
     arr = by_a.get(asset_up)
@@ -713,18 +732,384 @@ def _lookup_causal_bias(by_a: dict[str, list[tuple[str, int]]], asset_up: str, d
     dates = [x[0] for x in arr]
     idx = bisect.bisect_left(dates, day_str) - 1
     if idx < 0:
-        # Fallback for synthetic single-day tests where signal is stamped on `day_str`
         idx_eq = bisect.bisect_right(dates, day_str) - 1
         if idx_eq >= 0 and dates[idx_eq] == day_str:
-            return arr[idx_eq][1]
+            return int(arr[idx_eq][1])
         return 0
-    d_sig, side = arr[idx]
+    d_sig, val = arr[idx]
     try:
         if (datetime.fromisoformat(day_str) - datetime.fromisoformat(d_sig)).days > 4:
             return 0
     except ValueError:
         return 0
-    return side
+    return int(val)
+
+
+def _lookup_causal_bias(by_a: dict[str, list[tuple[str, int]]], asset_up: str, day_str: str) -> int:
+    """Strictly causal as-of directional sign lookup (`+1`, `-1`, or `0`)."""
+    v = _lookup_causal_conviction(by_a, asset_up, day_str)
+    return 1 if v > 0 else (-1 if v < 0 else 0)
+
+
+# ---------------------------------------------------------------------------
+# Calibrated Microstructure Execution Probability Ensemble (LIVE_ENGINE_VER=8)
+# ---------------------------------------------------------------------------
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIVE_EXEC_PROB_DIR = os.path.join(BASE_DIR, "models", "rl")
+LIVE_EXEC_CB_PATH = os.path.join(LIVE_EXEC_PROB_DIR, "live_exec_prob.cbm")
+LIVE_EXEC_LR_PATH = os.path.join(LIVE_EXEC_PROB_DIR, "live_exec_lr.json")
+
+MKT_ID_MAP = {
+    "CRYPTO": 0,
+    "US": 1,
+    "RUS": 2,
+    "COMMOD": 3,
+    "FOREX": 4,
+    "ETFS": 5,
+    "EU": 6,
+    "INDICES": 7,
+}
+
+_EXEC_PROB_CACHE: dict[str, object] = {"sig": None, "cb": None, "lr": None}
+
+
+def exec_prob_threshold(
+    market: str,
+    target_precision: float = DEFAULT_TARGET_PRECISION_PCT,
+    meta: dict | None = None,
+    is_weekend: bool = False,
+) -> float:
+    """Resolve calibrated probability threshold for `market` and `target_precision`."""
+    tp = float(target_precision)
+    if meta and isinstance(meta.get("calibrated_thresholds"), dict):
+        ct = meta["calibrated_thresholds"]
+        key_exact = str(round(tp))
+        if key_exact in ct:
+            base_thr = float(ct[key_exact])
+        else:
+            pts = sorted((float(k), float(v)) for k, v in ct.items())
+            base_thr = float(np.interp(tp, [p[0] for p in pts], [p[1] for p in pts]))
+    else:
+        anchors_tp = [75.0, 80.0, 85.0, 90.0]
+        anchors_th = [0.770, 0.795, 0.815, 0.855]
+        base_thr = float(np.interp(tp, anchors_tp, anchors_th))
+
+    mkt_up = str(market or "US").upper()
+    if mkt_up in ("RUS", "EU"):
+        base_thr += 0.020
+    if mkt_up == "RUS" and is_weekend:
+        base_thr += 0.035
+    return round(float(np.clip(base_thr, 0.65, 0.94)), 4)
+
+
+def build_live_exec_feature_vec(
+    market: str,
+    side: int,
+    vz: float,
+    o3: float,
+    o5: float,
+    o15: float,
+    o30: float,
+    bar_clv: float,
+    r2_bp: float,
+    r5_bp: float,
+    r15_bp: float,
+    r60_bp: float,
+    rsi_14m: float,
+    path_eff: float,
+    loc_in_day: float,
+    mk5_bp: float,
+    mk15_bp: float,
+    mk60_bp: float,
+    br15: float,
+    br60: float,
+    conv: int,
+    raw_sw_bp: float,
+    wait_bp: float,
+) -> list[float]:
+    """Build 23-element float feature vector (`[mkt_id, ...22 directional features...]`)."""
+    q = 1.0 if int(side) >= 0 else -1.0
+    mkt_up = str(market or "US").upper()
+    fric = MARKET_FRICTION_BP.get(mkt_up, 3.0)
+    rsi_s = float(rsi_14m) if q > 0 else (100.0 - float(rsi_14m))
+    q_loc = float(loc_in_day) if q > 0 else (1.0 - float(loc_in_day))
+    return [
+        float(MKT_ID_MAP.get(mkt_up, 1)),
+        float(np.clip(vz, -4.0, 4.0)),
+        float(np.clip(q * o3, -1.0, 1.0)),
+        float(np.clip(q * o5, -1.0, 1.0)),
+        float(np.clip(q * o15, -1.0, 1.0)),
+        float(np.clip(q * o30, -1.0, 1.0)),
+        float(np.clip(q * bar_clv, -1.0, 1.0)),
+        float(np.clip(q * r2_bp, -120.0, 120.0)),
+        float(np.clip(q * r5_bp, -180.0, 180.0)),
+        float(np.clip(q * r15_bp, -300.0, 300.0)),
+        float(np.clip(q * r60_bp, -600.0, 600.0)),
+        float(np.clip(rsi_s, 0.0, 100.0)),
+        float(np.clip(path_eff, 0.0, 1.0)),
+        float(np.clip(q_loc, 0.0, 1.0)),
+        float(np.clip(q * mk5_bp, -150.0, 150.0)),
+        float(np.clip(q * mk15_bp, -250.0, 250.0)),
+        float(np.clip(q * mk60_bp, -450.0, 450.0)),
+        float(np.clip(q * br15, -1.0, 1.0)),
+        float(np.clip(q * br60, -1.0, 1.0)),
+        float(np.clip(q * float(conv), -15.0, 15.0)),
+        float(min(abs(int(conv)), 15)),
+        float(np.clip(float(raw_sw_bp) / max(fric, 1.0), 0.0, 40.0)),
+        float(np.clip(float(wait_bp), -80.0, 80.0)),
+    ]
+
+
+def _predict_lr_from_meta(X_all: np.ndarray, lr_meta: dict) -> np.ndarray:
+    """Pure-NumPy inference for standardized L2 logistic regression on columns `1..22`."""
+    X_sub = np.nan_to_num(np.asarray(X_all[:, 1:], dtype=np.float64), nan=0.0)
+    mu = np.asarray(lr_meta["scaler_mean"], dtype=np.float64)
+    sc = np.asarray(lr_meta["scaler_scale"], dtype=np.float64)
+    sc = np.where(sc > 1e-12, sc, 1.0)
+    coef = np.asarray(lr_meta["coef"], dtype=np.float64)
+    intercept = float(lr_meta["intercept"])
+    z = np.clip((X_sub - mu) / sc @ coef + intercept, -30.0, 30.0)
+    return 1.0 / (1.0 + np.exp(-z))
+
+
+def _load_exec_prob_bundle():
+    """Load cached `(CatBoostClassifier, lr_meta_dict)` or `(None, None)` if artifacts are absent."""
+    if not (os.path.exists(LIVE_EXEC_CB_PATH) and os.path.exists(LIVE_EXEC_LR_PATH)):
+        return None, None
+    sig = (os.path.getmtime(LIVE_EXEC_CB_PATH), os.path.getmtime(LIVE_EXEC_LR_PATH))
+    if _EXEC_PROB_CACHE["sig"] == sig and _EXEC_PROB_CACHE["cb"] is not None:
+        return _EXEC_PROB_CACHE["cb"], _EXEC_PROB_CACHE["lr"]
+    try:
+        from catboost import CatBoostClassifier
+
+        with open(LIVE_EXEC_LR_PATH, encoding="utf-8") as fh:
+            lr_meta = json.load(fh)
+        cb = CatBoostClassifier()
+        cb.load_model(LIVE_EXEC_CB_PATH)
+        _EXEC_PROB_CACHE["sig"] = sig
+        _EXEC_PROB_CACHE["cb"] = cb
+        _EXEC_PROB_CACHE["lr"] = lr_meta
+        return cb, lr_meta
+    except Exception:
+        return None, None
+
+
+def score_live_exec_prob(feat_vec: list[float]) -> tuple[float | None, dict | None]:
+    """Score one 23-element feature vector with the cached LR+CatBoost execution probability ensemble."""
+    cb, lr_meta = _load_exec_prob_bundle()
+    if cb is None or lr_meta is None:
+        return None, None
+    try:
+        X = np.asarray([feat_vec], dtype=np.float32)
+        w_lr = float(lr_meta.get("blend_w_lr", 0.45))
+        w_cb = float(lr_meta.get("blend_w_cb", 0.55))
+        p_lr = float(_predict_lr_from_meta(X, lr_meta)[0])
+        p_cb = float(cb.predict_proba(X)[0, 1])
+        return float(np.clip(w_lr * p_lr + w_cb * p_cb, 0.0, 1.0)), lr_meta
+    except Exception:
+        return None, None
+
+
+def _calibrate_prob_cutoff_on_oos(
+    p_va: np.ndarray,
+    y_va: np.ndarray,
+    ts_va: list[str],
+    assets_va: list[str],
+    mkts_va: list[str],
+    sides_va: list[int],
+    target_pct: float,
+) -> tuple[float, float, int]:
+    """Select the lowest cutoff that reaches `target_pct` OOS hit rate on 12m-deduplicated trades."""
+    base_floor = {75.0: 0.75, 80.0: 0.78, 85.0: 0.805, 90.0: 0.845}.get(round(target_pct), 0.80)
+    best_found = None
+    best_fallback = (-1.0, 0.815, 0)
+    for thr in np.arange(0.74, 0.925, 0.005):
+        seen_a: dict[str, tuple[str, int]] = {}
+        seen_ms: dict[tuple[str, int, tuple[str, int]], int] = {}
+        hits = 0
+        cnt = 0
+        for idx in range(len(y_va)):
+            m_k = mkts_va[idx]
+            m_thr = thr + (0.020 if m_k in ("RUS", "EU") else 0.0)
+            if p_va[idx] < m_thr:
+                continue
+            ts_i = ts_va[idx]
+            b_idx = int(ts_i[11:13]) * 60 + int(ts_i[14:16])
+            bk = (ts_i[:10], b_idx // 12)
+            a_u = assets_va[idx]
+            if seen_a.get(a_u) == bk:
+                continue
+            ms_k = (m_k, sides_va[idx], bk)
+            if seen_ms.get(ms_k, 0) >= 8:
+                continue
+            seen_a[a_u] = bk
+            seen_ms[ms_k] = seen_ms.get(ms_k, 0) + 1
+            cnt += 1
+            hits += int(y_va[idx])
+        if cnt < 20:
+            continue
+        hr = 100.0 * hits / cnt
+        if hr > best_fallback[0]:
+            best_fallback = (hr, float(round(thr, 3)), cnt)
+        if hr >= target_pct and thr >= base_floor - 0.025:
+            best_found = (float(round(thr, 3)), round(hr, 2), cnt)
+            break
+    if best_found is not None:
+        return best_found
+    return best_fallback[1], round(best_fallback[0], 2), best_fallback[2]
+
+
+def fit_live_exec_prob_model(
+    X_feat: np.ndarray,
+    y_hit: np.ndarray,
+    ts_list: list[str],
+    assets_list: list[str],
+    mkts_list: list[str],
+    sides_list: list[int],
+    save: bool = True,
+    target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
+) -> tuple[np.ndarray, dict]:
+    """Chronologically validate and fit the 45% L2-LogisticRegression + 55% CatBoostClassifier ensemble."""
+    from catboost import CatBoostClassifier
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.preprocessing import StandardScaler
+
+    n = len(y_hit)
+    split = max(80, min(n - 40, int(n * 0.70)))
+    X_clean = np.nan_to_num(X_feat, nan=0.0).astype(np.float32)
+
+    # 1. Walk-forward validation on chronological newest 30%
+    sc_va = StandardScaler()
+    X_tr_lr = sc_va.fit_transform(X_clean[:split, 1:])
+    X_va_lr = sc_va.transform(X_clean[split:, 1:])
+    lr_va = LogisticRegression(C=0.05, max_iter=500)
+    lr_va.fit(X_tr_lr, y_hit[:split])
+    p_lr_va = lr_va.predict_proba(X_va_lr)[:, 1]
+
+    cb_va = CatBoostClassifier(
+        iterations=240,
+        depth=4,
+        learning_rate=0.035,
+        l2_leaf_reg=14.0,
+        random_seed=42,
+        verbose=0,
+    )
+    cb_va.fit(X_clean[:split], y_hit[:split])
+    p_cb_va = cb_va.predict_proba(X_clean[split:])[:, 1]
+    p_va = 0.45 * p_lr_va + 0.55 * p_cb_va
+
+    cal_thrs: dict[str, float] = {}
+    oos_stats: dict[str, dict] = {}
+    for tp in (75.0, 80.0, 85.0, 90.0):
+        thr_tp, hr_tp, cnt_tp = _calibrate_prob_cutoff_on_oos(
+            p_va,
+            y_hit[split:],
+            ts_list[split:],
+            assets_list[split:],
+            mkts_list[split:],
+            sides_list[split:],
+            target_pct=tp,
+        )
+        cal_thrs[str(int(tp))] = thr_tp
+        oos_stats[str(int(tp))] = {"oos_hit_pct": hr_tp, "oos_n": cnt_tp}
+
+    # Build strict out-of-sample probabilities on the validation tail and in-sample on the train head
+    p_lr_tr = lr_va.predict_proba(X_tr_lr)[:, 1]
+    p_cb_tr = cb_va.predict_proba(X_clean[:split])[:, 1]
+    p_walk = np.concatenate([0.45 * p_lr_tr + 0.55 * p_cb_tr, p_va])
+
+    # 2. Fit final serving model on full verified sample
+    sc_full = StandardScaler()
+    X_full_lr = sc_full.fit_transform(X_clean[:, 1:])
+    lr_full = LogisticRegression(C=0.05, max_iter=500)
+    lr_full.fit(X_full_lr, y_hit)
+    cb_full = CatBoostClassifier(
+        iterations=240,
+        depth=4,
+        learning_rate=0.035,
+        l2_leaf_reg=14.0,
+        random_seed=42,
+        verbose=0,
+    )
+    cb_full.fit(X_clean, y_hit)
+
+    tp_key = str(round(target_hit_pct))
+    tp_stat = oos_stats.get(tp_key) or oos_stats["85"]
+    meta = {
+        "trained_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "n_samples": int(n),
+        "n_train": int(split),
+        "n_oos": int(n - split),
+        "blend_w_lr": 0.45,
+        "blend_w_cb": 0.55,
+        "coef": [round(float(v), 6) for v in lr_full.coef_[0]],
+        "intercept": round(float(lr_full.intercept_[0]), 6),
+        "scaler_mean": [round(float(v), 6) for v in sc_full.mean_],
+        "scaler_scale": [round(float(v), 6) for v in sc_full.scale_],
+        "calibrated_thresholds": cal_thrs,
+        "oos_by_target": oos_stats,
+        "oos_hit_pct": tp_stat["oos_hit_pct"],
+        "oos_n": tp_stat["oos_n"],
+    }
+
+    if save:
+        os.makedirs(LIVE_EXEC_PROB_DIR, exist_ok=True)
+        cb_tmp = LIVE_EXEC_CB_PATH + ".tmp"
+        lr_tmp = LIVE_EXEC_LR_PATH + ".tmp"
+        cb_full.save_model(cb_tmp)
+        os.replace(cb_tmp, LIVE_EXEC_CB_PATH)
+        with open(lr_tmp, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh, indent=2)
+        os.replace(lr_tmp, LIVE_EXEC_LR_PATH)
+        _EXEC_PROB_CACHE["sig"] = None
+
+    return p_walk, meta
+
+
+def _rus_liquid_assets(by_asset_rows: dict[str, list[tuple]]) -> set[str]:
+    """Identify liquid MOEX (`RUS`) tickers using weekday 1m turnover and flat-bar share."""
+    from core.live_trading import LIQUID_CORE_SET
+
+    out: set[str] = set()
+    for asset, rows in by_asset_rows.items():
+        _, _, mkt = li.classify_feed(asset)
+        if mkt != "RUS":
+            continue
+        a_up = asset.upper()
+        if a_up in LIQUID_CORE_SET:
+            out.add(a_up)
+            continue
+        wd_rows = []
+        for r in rows:
+            try:
+                if datetime.fromisoformat(str(r[1])).weekday() < 5:
+                    wd_rows.append(r)
+            except ValueError:
+                continue
+        if len(wd_rows) < 20:
+            continue
+        med_turn = float(np.median([float(r[5]) * float(r[6] or 0.0) for r in wd_rows]))
+        flat_sh = float(np.mean([1.0 if float(r[3]) == float(r[4]) else 0.0 for r in wd_rows]))
+        if med_turn >= 80000.0 and flat_sh <= 0.42:
+            out.add(a_up)
+    return out
+
+
+def _is_regular_session_utc(mkt: str, dt_bar: datetime) -> bool:
+    """Strict liquid regular-session UTC filter used for training/replay."""
+    if mkt == "CRYPTO":
+        return True
+    if dt_bar.weekday() >= 5:
+        return False
+    hhmm = dt_bar.hour * 60 + dt_bar.minute
+    if mkt == "RUS":
+        return 7 * 60 + 5 <= hhmm <= 18 * 60 + 30
+    if mkt == "EU":
+        return 8 * 60 + 5 <= hhmm <= 16 * 60 + 25
+    if mkt in ("FOREX", "COMMOD"):
+        return 6 * 60 <= hhmm <= 21 * 60
+    return 14 * 60 + 35 <= hhmm <= 20 * 60 + 50
 
 
 def bootstrap_replay_from_bars(
@@ -733,12 +1118,14 @@ def bootstrap_replay_from_bars(
     max_per_asset: int = 240,
     target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
     rebuild_live_log: bool = False,
+    fit_prob_model: bool | None = None,
 ) -> dict:
-    """Vectorized local Experience Replay aligned 1-to-1 with `LIVE_ENGINE_VER = 6` execution & barriers.
+    """Vectorized local Experience Replay aligned 1-to-1 with `LIVE_ENGINE_VER = 8`.
 
-    Incorporates causal `< day` ML/RL consensus, cross-sectional 15m/60m market breadth,
-    trained 24-feature `IntradayStoppingPolicy` Snell wait advantage, dual `5m/15m` OFI,
-    `0.54x / 1.95x` ATR 60m barriers, and contrast mistake examples.
+    Incorporates modern causal `< day` multi-model conviction, USD-oriented FX basket
+    breadth, TWAP/bar-body flow for zero-volume feeds, trained 24-feature
+    `IntradayStoppingPolicy` Snell wait advantage, calibrated LR+CatBoost execution
+    probability ensemble, and 12m sub-bucket deduplication.
     """
     target = intraday_db or li.INTRADAY_DB
     if not os.path.exists(target):
@@ -757,35 +1144,55 @@ def bootstrap_replay_from_bars(
 
     from core import intraday_exec_rl as ier
     from core.live_trading import (
+        LIVE_BUCKET_MINUTES,
+        LIVE_ENGINE_VER,
+        MAX_SIGNALS_PER_MARKET_SIDE_HOUR,
         SESSION_MINUTES,
         _load_intraday_policy_fast,
         _round_live_px,
-        is_liquid_session_utc,
     )
 
-    ml_bias = _load_ml_bias_map(target)
-    bias_idx = _build_causal_bias_index(ml_bias)
+    conv_map = _load_conviction_map(target)
+    conv_idx = _build_causal_bias_index(conv_map)
     snell_pol = _load_intraday_policy_fast()
 
     by_asset_rows: dict[str, list[tuple]] = {}
     for r in all_rows:
         by_asset_rows.setdefault(str(r[0]), []).append(r)
 
-    # Precompute causal cross-sectional 15m and 60m market peer returns per 10m bucket
+    rus_liquid = _rus_liquid_assets(by_asset_rows)
+
+    # Precompute causal cross-sectional 5m/15m/60m market peer medians and breadth per 10m bucket
+    mkt_bkt_5: dict[tuple[str, str], list[float]] = {}
     mkt_bkt_15: dict[tuple[str, str], list[float]] = {}
     mkt_bkt_60: dict[tuple[str, str], list[float]] = {}
     for asset, rows in by_asset_rows.items():
         if len(rows) < 70:
             continue
         _, _, mkt = li.classify_feed(asset)
+        a_up = asset.upper()
+        if mkt == "RUS" and a_up not in rus_liquid:
+            continue
+        fx_sign = -1.0 if (mkt == "FOREX" and not a_up.startswith("USD")) else 1.0
         cl_m = np.array([float(x[5]) for x in rows], dtype=float)
         for idx_m in range(60, len(rows)):
-            if cl_m[idx_m - 15] > 0 and cl_m[idx_m - 60] > 0:
+            if cl_m[idx_m - 5] > 0 and cl_m[idx_m - 15] > 0 and cl_m[idx_m - 60] > 0:
                 bk = (mkt, str(rows[idx_m][1])[:15])
-                mkt_bkt_15.setdefault(bk, []).append((cl_m[idx_m] / cl_m[idx_m - 15] - 1.0) * 10000.0)
-                mkt_bkt_60.setdefault(bk, []).append((cl_m[idx_m] / cl_m[idx_m - 60] - 1.0) * 10000.0)
+                mkt_bkt_5.setdefault(bk, []).append(fx_sign * (cl_m[idx_m] / cl_m[idx_m - 5] - 1.0) * 10000.0)
+                mkt_bkt_15.setdefault(bk, []).append(fx_sign * (cl_m[idx_m] / cl_m[idx_m - 15] - 1.0) * 10000.0)
+                mkt_bkt_60.setdefault(bk, []).append(fx_sign * (cl_m[idx_m] / cl_m[idx_m - 60] - 1.0) * 10000.0)
+
+    mkt_med_5 = {k: float(np.median(v)) for k, v in mkt_bkt_5.items() if len(v) >= 3}
     mkt_med_15 = {k: float(np.median(v)) for k, v in mkt_bkt_15.items() if len(v) >= 3}
     mkt_med_60 = {k: float(np.median(v)) for k, v in mkt_bkt_60.items() if len(v) >= 3}
+    mkt_br_15 = {
+        k: float(np.mean([1.0 if x > 0 else (-1.0 if x < 0 else 0.0) for x in v]))
+        for k, v in mkt_bkt_15.items() if len(v) >= 3
+    }
+    mkt_br_60 = {
+        k: float(np.mean([1.0 if x > 0 else (-1.0 if x < 0 else 0.0) for x in v]))
+        for k, v in mkt_bkt_60.items() if len(v) >= 3
+    }
 
     step_n = max(2, int(step_bars))
     cand_X: list[list[float]] = []
@@ -797,7 +1204,10 @@ def bootstrap_replay_from_bars(
             continue
         _, _, mkt = li.classify_feed(asset)
         a_up = asset.upper()
+        if mkt == "RUS" and a_up not in rus_liquid:
+            continue
         ts_arr = [str(r[1]) for r in rows]
+        op = np.array([float(r[2] or r[5]) for r in rows], dtype=float)
         hi = np.array([float(r[3]) for r in rows], dtype=float)
         lo = np.array([float(r[4]) for r in rows], dtype=float)
         cl = np.array([float(r[5]) for r in rows], dtype=float)
@@ -814,30 +1224,38 @@ def bootstrap_replay_from_bars(
         s_hi = np.empty(n_b, dtype=float)
         s_lo = np.empty(n_b, dtype=float)
         s_cnt = np.empty(n_b, dtype=float)
+        min_std_frac = 0.0006 if mkt == "FOREX" else 0.0015
         for d_idx in range(len(day_starts)):
             s0 = int(day_starts[d_idx])
             s1 = int(day_starts[d_idx + 1]) if d_idx + 1 < len(day_starts) else n_b
             cv = np.cumsum(vol[s0:s1])
             cpv = np.cumsum(pv_arr[s0:s1])
             cp2v = np.cumsum((tp_arr[s0:s1] ** 2) * vol[s0:s1])
-            vw_s = np.where(cv > 0.0, cpv / np.maximum(cv, 1e-12), tp_arr[s0:s1])
-            var_s = np.maximum(0.0, np.where(cv > 0.0, cp2v / np.maximum(cv, 1e-12) - vw_s * vw_s, 0.0))
+            cnt_s = np.arange(1, s1 - s0 + 1, dtype=float)
+            tw_s = np.cumsum(tp_arr[s0:s1]) / cnt_s
+            tvar_s = np.maximum(0.0, np.cumsum(tp_arr[s0:s1] ** 2) / cnt_s - tw_s * tw_s)
+            vw_s = np.where(cv > 0.0, cpv / np.maximum(cv, 1e-12), tw_s)
+            var_s = np.maximum(0.0, np.where(cv > 0.0, cp2v / np.maximum(cv, 1e-12) - vw_s * vw_s, tvar_s))
             vwap_arr[s0:s1] = vw_s
-            vwap_std[s0:s1] = np.maximum(np.sqrt(var_s), cl[s0:s1] * 0.0015)
+            vwap_std[s0:s1] = np.maximum(np.sqrt(var_s), cl[s0:s1] * min_std_frac)
             s_open[s0:s1] = float(rows[s0][2] or rows[s0][5])
             s_hi[s0:s1] = np.maximum.accumulate(hi[s0:s1])
             s_lo[s0:s1] = np.minimum.accumulate(lo[s0:s1])
-            s_cnt[s0:s1] = np.arange(1, s1 - s0 + 1, dtype=float)
+            s_cnt[s0:s1] = cnt_s
 
         rng = np.maximum(hi - lo, 1e-12)
         clv = (2.0 * cl - hi - lo) / rng
-        signed_vol = np.where(bvol >= 0.0, 2.0 * bvol - vol, clv * np.maximum(vol, 1.0))
+        pa_flow = np.clip((cl - op) / rng, -1.0, 1.0)
+        # Use bar-body pressure when volume == 0 (FOREX / INDICES)
+        signed_vol = np.where((vol > 0.0) & (bvol >= 0.0), 2.0 * bvol - vol, pa_flow * np.maximum(vol, 1.0))
         denom_vol = np.where(vol > 0.0, vol, 1.0)
         cs_sv = np.r_[0.0, np.cumsum(signed_vol)]
         cs_dv = np.r_[0.0, np.cumsum(denom_vol)]
         cs_rng = np.r_[0.0, np.cumsum(hi - lo)]
         sess_tot = SESSION_MINUTES.get(mkt, 390.0)
-        min_sw_bp = 6.0 if mkt == "FOREX" else 16.0
+        min_sw_bp = 4.0 if mkt == "FOREX" else (7.5 if mkt in ("ETFS", "INDICES") else (9.5 if mkt in ("US", "EU") else 12.5))
+        min_sw_fl = 0.0007 if mkt == "FOREX" else 0.0015
+        fx_sign = -1.0 if (mkt == "FOREX" and not a_up.startswith("USD")) else 1.0
 
         added_a = 0
         mistake_quota = 0
@@ -845,9 +1263,9 @@ def bootstrap_replay_from_bars(
         for i in range(start_i, n_b - 61, step_n):
             try:
                 dt_bar = datetime.fromisoformat(ts_arr[i])
-                if mkt != "CRYPTO" and not is_liquid_session_utc(mkt, now_utc=dt_bar):
+                if not _is_regular_session_utc(mkt, dt_bar):
                     continue
-                if (dt_bar - datetime.fromisoformat(ts_arr[i - 12])).total_seconds() / 60.0 > 20.0:
+                if (dt_bar - datetime.fromisoformat(ts_arr[i - 10])).total_seconds() / 60.0 > 18.0:
                     continue
             except ValueError:
                 continue
@@ -857,79 +1275,33 @@ def bootstrap_replay_from_bars(
             if px <= 0.0 or vw <= 0.0:
                 continue
             atr_1m = float((cs_rng[i + 1] - cs_rng[i - 14]) / 15.0)
-            swing = max(atr_1m * 3.87, px * 0.0015)
+            raw_sw_bp = atr_1m * 3.87 / px * 10000.0
+            if raw_sw_bp < min_sw_bp:
+                continue
+            swing = max(atr_1m * 3.87, px * min_sw_fl)
             swing_bp = swing / px * 10000.0
-            if swing_bp < min_sw_bp:
-                continue
 
-            ofi_5 = float(np.clip((cs_sv[i + 1] - cs_sv[i - 4]) / max(cs_dv[i + 1] - cs_dv[i - 4], 1e-9), -1.0, 1.0))
-            ofi_15 = float(np.clip((cs_sv[i + 1] - cs_sv[i - 14]) / max(cs_dv[i + 1] - cs_dv[i - 14], 1e-9), -1.0, 1.0))
+            o3 = float(np.clip((cs_sv[i + 1] - cs_sv[i - 2]) / max(cs_dv[i + 1] - cs_dv[i - 2], 1e-9), -1.0, 1.0))
+            o5 = float(np.clip((cs_sv[i + 1] - cs_sv[i - 4]) / max(cs_dv[i + 1] - cs_dv[i - 4], 1e-9), -1.0, 1.0))
+            o15 = float(np.clip((cs_sv[i + 1] - cs_sv[i - 14]) / max(cs_dv[i + 1] - cs_dv[i - 14], 1e-9), -1.0, 1.0))
+            o30 = float(np.clip((cs_sv[i + 1] - cs_sv[i - 29]) / max(cs_dv[i + 1] - cs_dv[i - 29], 1e-9), -1.0, 1.0))
+            r2 = (px / max(cl[i - 2], 1e-9) - 1.0) * 10000.0
             r5 = (px / max(cl[i - 5], 1e-9) - 1.0) * 10000.0
+            r15 = (px / max(cl[i - 15], 1e-9) - 1.0) * 10000.0
             r60 = (px / max(cl[i - 60], 1e-9) - 1.0) * 10000.0
-            bk = (mkt, ts_arr[i][:15])
-            has_peers = bk in mkt_med_15
-            mk15 = mkt_med_15.get(bk, 0.0)
-            mk60 = mkt_med_60.get(bk, 0.0)
-            d_bias = _lookup_causal_bias(bias_idx, a_up, ts_arr[i][:10])
-
-            side = 0
-            tier = 0  # 2 = high-precision v6 tier, 1 = moderate tier, 0 = mistake counter-example
-            if d_bias != 0 and not (mkt == "RUS" and d_bias == -1 and dt_bar.weekday() >= 5):
-                qc = float(d_bias)
-                vz_c = float(np.clip(-qc * (px - vw) / vwap_std[i], -4.0, 4.0))
-                o5_s = qc * ofi_5
-                o15_s = qc * ofi_15
-                mk15_s = qc * mk15
-                mk60_s = qc * mk60
-                req_mk15 = 1.0 if mkt == "FOREX" else 2.0
-                req_mk60 = 1.5 if mkt == "FOREX" else 3.3
-                breadth_ok = has_peers and (mk15_s >= req_mk15 and mk60_s >= req_mk60)
-                if 0.18 <= vz_c <= 2.10 and o5_s >= 0.16 and o15_s >= 0.12 and breadth_ok and -15.0 <= qc * r5 <= 12.0:
-                    side = d_bias
-                    tier = 2
-                elif 0.10 <= vz_c <= 2.1 and o5_s >= 0.10 and o15_s >= 0.08 and (not has_peers or mk15_s >= 0.0):
-                    if added_a % 4 == 0:
-                        side = d_bias
-                        tier = 1
-            elif d_bias == 0 and has_peers:
-                for cand_s in (1, -1):
-                    if mkt == "RUS" and cand_s == -1 and dt_bar.weekday() >= 5:
-                        continue
-                    qc = float(cand_s)
-                    vz_c = float(np.clip(-qc * (px - vw) / vwap_std[i], -4.0, 4.0))
-                    o5_s = qc * ofi_5
-                    o15_s = qc * ofi_15
-                    mk15_s = qc * mk15
-                    mk60_s = qc * mk60
-                    req_mk15 = 1.0 if mkt == "FOREX" else 2.8
-                    req_mk60 = 1.5 if mkt == "FOREX" else 4.0
-                    if 0.19 <= vz_c <= 2.0 and o5_s >= 0.20 and o15_s >= 0.15 and mk15_s >= req_mk15 and mk60_s >= req_mk60 and -15.0 <= qc * r5 <= 12.0:
-                        side = cand_s
-                        tier = 2
-                        break
-
-            if side == 0 and added_a > 0 and mistake_quota < max(1, added_a // 4):
-                long_vz = float(np.clip(-(px - vw) / vwap_std[i], -4.0, 4.0))
-                if long_vz <= -0.8 and ofi_5 <= -0.05 and r5 > 8.0:
-                    side = 1
-                    tier = 0
-                elif (-long_vz) <= -0.8 and ofi_5 >= 0.05 and r5 < -8.0:
-                    side = -1
-                    tier = 0
-
-            if side == 0:
-                continue
-
             diffs = np.diff(cl[i - 14 : i + 1])
             g_r = float(np.mean(np.maximum(diffs, 0.0)))
             l_r = float(np.mean(np.maximum(-diffs, 0.0)))
             rsi = 100.0 * g_r / (g_r + l_r) if (g_r + l_r) > 1e-12 else 50.0
-            rsi_s = rsi if side > 0 else (100.0 - rsi)
-            if tier == 2 and rsi_s > 67.0:
-                continue
+            bk = (mkt, ts_arr[i][:15])
+            has_peers = bk in mkt_med_15
+            mk5 = fx_sign * mkt_med_5.get(bk, 0.0)
+            mk15 = fx_sign * mkt_med_15.get(bk, 0.0)
+            mk60 = fx_sign * mkt_med_60.get(bk, 0.0)
+            br15 = fx_sign * mkt_br_15.get(bk, 0.0)
+            br60 = fx_sign * mkt_br_60.get(bk, 0.0)
+            conv = _lookup_causal_conviction(conv_idx, a_up, ts_arr[i][:10])
 
-            q = float(side)
-            vz = float(np.clip(-q * (px - vw) / vwap_std[i], -4.0, 4.0))
             rets_1m = np.diff(np.log(np.maximum(cl[max(0, i - 90) : i + 1], 1e-12)))
             sig_h = float(np.clip(np.std(rets_1m) * math.sqrt(60.0), 0.0015, 0.12))
             el_m = s_cnt[i]
@@ -940,41 +1312,98 @@ def bootstrap_replay_from_bars(
             r180 = (px / max(cl[max(0, i - 180)], 1e-9) - 1.0) * 10000.0
             r3h_n = (r180 / 10000.0) / sig_h
             rop_n = (px / max(s_open[i], 1e-9) - 1.0) / sig_h
-            cand_X.append([
-                1.0 if el_m <= 45.0 else 0.0,
-                f_pos,
-                1.0 - f_pos,
-                max(0.0, (sess_tot - el_m) / 600.0),
-                float(np.clip(q * r1h_n, -6.0, 6.0)),
-                float(np.clip(q * r3h_n, -8.0, 8.0)),
-                float(np.clip(q * r3h_n * 1.2, -10.0, 10.0)),
-                float(np.clip(q * rop_n, -10.0, 10.0)),
-                0.0,
-                loc if q > 0 else (1.0 - loc),
-                float(np.clip(q * r1h_n, -6.0, 6.0)),
-                float(np.clip(q * r3h_n * 0.5, -6.0, 6.0)),
-                float(np.clip(-q * rop_n, -10.0, 10.0)),
-                1.0,
-                1.0,
-                peff,
-                1.0,
-                float(min(4, dt_bar.weekday())) / 4.0,
-                0.75 if tier == 2 else 0.45,
-                q,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-            ])
-            cand_meta.append((
-                ts_arr[i], asset, mkt, side, tier, px, vw, vz, ofi_5, ofi_15,
-                q * mk15, sig_h, swing, swing_bp,
-                cl[i + 15], cl[i + 60], hi[i + 1 : i + 61], lo[i + 1 : i + 61],
-            ))
-            if tier == 0:
-                mistake_quota += 1
-            else:
-                added_a += 1
+
+            picked_any = False
+            for cand_s in (1, -1):
+                if mkt in ("RUS", "EU") and conv != 0 and (conv > 0) != (cand_s > 0):
+                    continue
+                qc = float(cand_s)
+                vz_c = float(np.clip(-qc * (px - vw) / vwap_std[i], -4.0, 4.0))
+                rsi_s = rsi if cand_s > 0 else (100.0 - rsi)
+                if -0.05 <= vz_c <= 2.35 and qc * o5 >= 0.05 and qc * o15 >= 0.03 and rsi_s <= 68.0 and -16.0 <= qc * r5 <= 15.0:
+                    tier = 2 if (has_peers or abs(conv) >= 2) else 1
+                    cand_X.append([
+                        1.0 if el_m <= 45.0 else 0.0,
+                        f_pos,
+                        1.0 - f_pos,
+                        max(0.0, (sess_tot - el_m) / 600.0),
+                        float(np.clip(qc * r1h_n, -6.0, 6.0)),
+                        float(np.clip(qc * r3h_n, -8.0, 8.0)),
+                        float(np.clip(qc * r3h_n * 1.2, -10.0, 10.0)),
+                        float(np.clip(qc * rop_n, -10.0, 10.0)),
+                        0.0,
+                        loc if qc > 0 else (1.0 - loc),
+                        float(np.clip(qc * r1h_n, -6.0, 6.0)),
+                        float(np.clip(qc * r3h_n * 0.5, -6.0, 6.0)),
+                        float(np.clip(-qc * rop_n, -10.0, 10.0)),
+                        1.0,
+                        1.0,
+                        peff,
+                        1.0,
+                        float(min(4, dt_bar.weekday())) / 4.0,
+                        0.75 if abs(conv) >= 2 else 0.45,
+                        qc,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    ])
+                    cand_meta.append((
+                        ts_arr[i], asset, mkt, cand_s, tier, px, vw, vz_c,
+                        o3, o5, o15, o30, float(clv[i]),
+                        r2, r5, r15, r60, rsi, peff, loc,
+                        mk5, mk15, mk60, br15, br60, conv,
+                        sig_h, swing, raw_sw_bp, swing_bp,
+                        cl[i + 15], cl[i + 60], hi[i + 1 : i + 61], lo[i + 1 : i + 61],
+                    ))
+                    added_a += 1
+                    picked_any = True
+
+            if (not picked_any) and added_a > 0 and mistake_quota < max(1, added_a // 6):
+                long_vz = float(np.clip(-(px - vw) / vwap_std[i], -4.0, 4.0))
+                m_side = 0
+                if long_vz <= -0.8 and o5 <= -0.05 and r5 > 8.0:
+                    m_side = 1
+                elif (-long_vz) <= -0.8 and o5 >= 0.05 and r5 < -8.0:
+                    m_side = -1
+                if m_side != 0:
+                    qc = float(m_side)
+                    vz_c = float(np.clip(-qc * (px - vw) / vwap_std[i], -4.0, 4.0))
+                    cand_X.append([
+                        1.0 if el_m <= 45.0 else 0.0,
+                        f_pos,
+                        1.0 - f_pos,
+                        max(0.0, (sess_tot - el_m) / 600.0),
+                        float(np.clip(qc * r1h_n, -6.0, 6.0)),
+                        float(np.clip(qc * r3h_n, -8.0, 8.0)),
+                        float(np.clip(qc * r3h_n * 1.2, -10.0, 10.0)),
+                        float(np.clip(qc * rop_n, -10.0, 10.0)),
+                        0.0,
+                        loc if qc > 0 else (1.0 - loc),
+                        float(np.clip(qc * r1h_n, -6.0, 6.0)),
+                        float(np.clip(qc * r3h_n * 0.5, -6.0, 6.0)),
+                        float(np.clip(-qc * rop_n, -10.0, 10.0)),
+                        1.0,
+                        1.0,
+                        peff,
+                        1.0,
+                        float(min(4, dt_bar.weekday())) / 4.0,
+                        0.30,
+                        qc,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    ])
+                    cand_meta.append((
+                        ts_arr[i], asset, mkt, m_side, 0, px, vw, vz_c,
+                        o3, o5, o15, o30, float(clv[i]),
+                        r2, r5, r15, r60, rsi, peff, loc,
+                        mk5, mk15, mk60, br15, br60, conv,
+                        sig_h, swing, raw_sw_bp, swing_bp,
+                        cl[i + 15], cl[i + 60], hi[i + 1 : i + 61], lo[i + 1 : i + 61],
+                    ))
+                    mistake_quota += 1
 
     if cand_X and snell_pol is not None and getattr(snell_pol, "model", None) is not None:
         X_in = ier._slice_exec_X(snell_pol.model, np.asarray(cand_X, dtype=np.float32))
@@ -982,57 +1411,47 @@ def bootstrap_replay_from_bars(
     else:
         w_preds = np.zeros(len(cand_meta), dtype=float)
 
-    # Sort chronologically and enforce live cluster deduplication (max 2 per market-side-hour on tier>=1)
     indexed_meta = sorted(range(len(cand_meta)), key=lambda k_i: cand_meta[k_i][0])
-    seen_bucket: dict[tuple, int] = {}
-    replay_rows: list[tuple] = []
-    v6_journal_rows: list[tuple] = []
-    used_assets_set: set[str] = set()
-    now_eval_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Pre-evaluate 60m barrier outcomes & 23-element feature vectors for the ensemble
+    pos_indices: list[int] = []
+    pos_feats: list[list[float]] = []
+    pos_hits: list[int] = []
+    pos_ts: list[str] = []
+    pos_assets: list[str] = []
+    pos_mkts: list[str] = []
+    pos_sides: list[int] = []
+    wait_bp_map: dict[int, float] = {}
+    outcome_map: dict[int, tuple[float, int, float, int, float, float, float]] = {}
 
     for idx_c in indexed_meta:
         (
-            ts_i, asset, mkt, side, tier, px, vw, vz, ofi_5, ofi_15,
-            mk15_s, sig_h, swing, swing_bp, cl15, cl60, hi_w, lo_w,
+            ts_i, asset, mkt, side, tier, px, vw, vz,
+            o3, o5, o15, o30, bar_clv,
+            r2, r5, r15, r60, rsi, peff, loc,
+            mk5, mk15, mk60, br15, br60, conv,
+            sig_h, swing, raw_sw_bp, _swing_bp,
+            cl15, cl60, hi_w, lo_w,
         ) = cand_meta[idx_c]
         q = float(side)
         if cand_X and snell_pol is not None and getattr(snell_pol, "model", None) is not None:
             wait_bp = float(w_preds[idx_c]) * sig_h * 10000.0
         else:
             vwap_disc_bp = q * (vw - px) / vw * 10000.0
-            wait_bp = float(np.clip(-0.18 * vwap_disc_bp - 8.0 * q * ofi_5, -25.0, 35.0))
-
-        if tier == 2 and wait_bp > 7.5:
-            tier = 1
-
-        if tier >= 1:
-            b_20m = f"{ts_i[:14]}{int(ts_i[14:16]) // 20}"
-            if (asset, b_20m) in seen_bucket:
-                continue
-            ms_k = (mkt, side, b_20m)
-            if seen_bucket.get(ms_k, 0) >= (4 if tier == 2 else 1):
-                continue
-            seen_bucket[(asset, b_20m)] = 1
-            seen_bucket[ms_k] = seen_bucket.get(ms_k, 0) + 1
-
-        ofi_eff = 0.55 * ofi_5 + 0.45 * ofi_15
-        if tier == 2:
-            escore = float(np.clip(80.0 + 12.0 * (q * ofi_eff) + 3.5 * min(vz, 1.8) + 0.25 * min(mk15_s, 15.0) - max(0.0, wait_bp) * 0.3, 82.0, 95.0))
-        elif tier == 1:
-            escore = float(np.clip(64.0 + 10.0 * (q * ofi_eff) + 2.5 * min(vz, 1.5), 62.0, 77.0))
-        else:
-            escore = float(np.clip(48.0 + 8.0 * (q * ofi_eff) + 2.0 * vz, 42.0, 57.0))
+            wait_bp = float(np.clip(-0.18 * vwap_disc_bp - 8.0 * q * o5, -25.0, 35.0))
+        wait_bp_map[idx_c] = wait_bp
 
         raw_r60 = round(q * (cl60 / px - 1.0) * 10000.0, 2)
         if abs(raw_r60) < 0.5:
             continue
-
         r15_out = round(q * (cl15 / px - 1.0) * 10000.0, 2)
         h15_out = 1 if r15_out > 0 else 0
 
         fric_bp = MARKET_FRICTION_BP.get(mkt, 3.0)
-        tp_d = float(np.clip(0.50 * swing / px, max(fric_bp * 1.6, 6.5) / 10000.0, 0.014))
-        sl_d = float(np.clip(2.05 * swing / px, 0.0035, 0.035))
+        min_tp_floor = 4.0 if mkt == "FOREX" else 6.5
+        min_sl_floor = 0.0018 if mkt == "FOREX" else 0.0035
+        tp_d = float(np.clip(0.50 * swing / px, max(fric_bp * 1.6, min_tp_floor) / 10000.0, 0.014))
+        sl_d = float(np.clip(2.05 * swing / px, min_sl_floor, 0.035))
         stop_px = px * (1.0 - q * sl_d)
         targ_px = px * (1.0 + q * tp_d)
 
@@ -1042,7 +1461,6 @@ def bootstrap_replay_from_bars(
         else:
             sl_hits = hi_w >= stop_px
             tp_hits = lo_w <= targ_px
-
         has_sl = bool(np.any(sl_hits))
         has_tp = bool(np.any(tp_hits))
         idx_sl = int(np.argmax(sl_hits)) if has_sl else 999
@@ -1061,6 +1479,106 @@ def bootstrap_replay_from_bars(
             r60_out = raw_r60
             h60_out = 1 if r60_out > 0 else 0
 
+        outcome_map[idx_c] = (r15_out, h15_out, r60_out, h60_out, p60_out, stop_px, targ_px)
+
+        if tier >= 1:
+            pos_indices.append(idx_c)
+            pos_feats.append(build_live_exec_feature_vec(
+                mkt, side, vz, o3, o5, o15, o30, bar_clv,
+                r2, r5, r15, r60, rsi, peff, loc,
+                mk5, mk15, mk60, br15, br60, conv, raw_sw_bp, wait_bp,
+            ))
+            pos_hits.append(h60_out)
+            pos_ts.append(ts_i)
+            pos_assets.append(asset.upper())
+            pos_mkts.append(mkt)
+            pos_sides.append(side)
+
+    # Fit calibrated LR+CatBoost execution probability ensemble when enough real 1m samples exist
+    is_main_db = os.path.abspath(target) == os.path.abspath(li.INTRADAY_DB)
+    should_fit = (
+        fit_prob_model
+        if fit_prob_model is not None
+        else (not os.getenv("PYTEST_CURRENT_TEST") and is_main_db)
+    )
+    prob_map: dict[int, float] = {}
+    prob_meta: dict | None = None
+    if len(pos_feats) >= 200 and should_fit:
+        p_walk, prob_meta = fit_live_exec_prob_model(
+            np.asarray(pos_feats, dtype=np.float32),
+            np.asarray(pos_hits, dtype=np.int32),
+            pos_ts,
+            pos_assets,
+            pos_mkts,
+            pos_sides,
+            save=(is_main_db and not os.getenv("PYTEST_CURRENT_TEST")),
+            target_hit_pct=target_hit_pct,
+        )
+        for i_p, idx_c in enumerate(pos_indices):
+            prob_map[idx_c] = float(p_walk[i_p])
+    elif len(pos_feats) > 0:
+        cb, lr_m = _load_exec_prob_bundle()
+        if cb is not None and lr_m is not None:
+            X_p = np.asarray(pos_feats, dtype=np.float32)
+            w_lr = float(lr_m.get("blend_w_lr", 0.45))
+            w_cb = float(lr_m.get("blend_w_cb", 0.55))
+            p_all = w_lr * _predict_lr_from_meta(X_p, lr_m) + w_cb * cb.predict_proba(X_p)[:, 1]
+            prob_meta = lr_m
+            for i_p, idx_c in enumerate(pos_indices):
+                prob_map[idx_c] = float(p_all[i_p])
+
+    seen_bucket: dict[tuple, int] = {}
+    replay_rows: list[tuple] = []
+    v8_journal_rows: list[tuple] = []
+    used_assets_set: set[str] = set()
+    now_eval_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    b_min = max(5, int(LIVE_BUCKET_MINUTES))
+
+    for idx_c in indexed_meta:
+        if idx_c not in outcome_map:
+            continue
+        (
+            ts_i, asset, mkt, side, tier, px, vw, vz,
+            _o3, o5, o15, _o30, _bar_clv,
+            _r2, _r5, _r15, _r60, _rsi, _peff, _loc,
+            _mk5, mk15, _mk60, _br15, _br60, _conv,
+            _sig_h, _swing, _raw_sw_bp, _swing_bp,
+            cl15, _cl60, _hi_w, _lo_w,
+        ) = cand_meta[idx_c]
+        r15_out, h15_out, r60_out, h60_out, p60_out, stop_px, targ_px = outcome_map[idx_c]
+        wait_bp = wait_bp_map[idx_c]
+        q = float(side)
+        ofi_eff = 0.55 * o5 + 0.45 * o15
+
+        p_exec = prob_map.get(idx_c)
+        m_thr = exec_prob_threshold(mkt, target_hit_pct, meta=prob_meta)
+        is_journal_hit = False
+        if tier >= 1 and p_exec is not None:
+            is_journal_hit = p_exec >= m_thr
+            escore = float(np.clip(78.0 + (p_exec - m_thr) * 95.0, 80.0, 96.0)) if is_journal_hit else float(np.clip(62.0 + (p_exec - 0.50) * 40.0, 60.0, 77.0))
+        elif tier == 2:
+            is_journal_hit = (wait_bp <= 7.5 and vz >= 0.18 and q * o5 >= 0.14 and q * o15 >= 0.10 and q * mk15 >= 1.5)
+            escore = float(np.clip(80.0 + 12.0 * (q * ofi_eff) + 3.5 * min(vz, 1.8), 82.0, 95.0)) if is_journal_hit else 70.0
+        elif tier == 1:
+            escore = float(np.clip(64.0 + 10.0 * (q * ofi_eff) + 2.5 * min(vz, 1.5), 62.0, 77.0))
+        else:
+            escore = float(np.clip(48.0 + 8.0 * (q * ofi_eff) + 2.0 * vz, 42.0, 57.0))
+
+        b_idx = int(ts_i[11:13]) * 60 + int(ts_i[14:16])
+        b_slot = (ts_i[:10], b_idx // b_min)
+        if is_journal_hit:
+            if (asset, b_slot) in seen_bucket:
+                continue
+            ms_k = (mkt, side, b_slot)
+            if seen_bucket.get(ms_k, 0) >= MAX_SIGNALS_PER_MARKET_SIDE_HOUR:
+                continue
+            seen_bucket[(asset, b_slot)] = 1
+            seen_bucket[ms_k] = seen_bucket.get(ms_k, 0) + 1
+        elif tier >= 1:
+            # Keep compact non-journal counter-examples for Online RL without crowding journal slots
+            if (idx_c % 5) != 0:
+                continue
+
         epx_r = _round_live_px(px)
         vw_r = _round_live_px(vw)
         replay_rows.append((
@@ -1078,17 +1596,18 @@ def bootstrap_replay_from_bars(
             h15_out,
             h60_out,
         ))
-        min_j_score = 80.0
-        if tier == 2 and escore >= min_j_score:
-            bucket_hr = f"{ts_i[:14]}{(int(ts_i[14:16]) // 20) * 20:02d}:00Z"
-            verdict_v6 = "PULLBACK HIT" if vz >= 0.45 else "EXECUTE NOW"
-            v6_journal_rows.append((
-                bucket_hr,
+        if is_journal_hit:
+            hh = int(ts_i[11:13])
+            mm = (int(ts_i[14:16]) // b_min) * b_min
+            bucket_ts = f"{ts_i[:11]}{hh:02d}:{mm:02d}:00Z"
+            verdict_v8 = "PULLBACK HIT" if vz >= 0.45 else "EXECUTE NOW"
+            v8_journal_rows.append((
+                bucket_ts,
                 ts_i,
                 asset,
                 mkt,
                 side,
-                verdict_v6,
+                verdict_v8,
                 round(escore, 1),
                 epx_r,
                 vw_r,
@@ -1107,7 +1626,6 @@ def bootstrap_replay_from_bars(
         used_assets_set.add(asset)
 
     used_assets = len(used_assets_set)
-    from core.live_trading import LIVE_ENGINE_VER
 
     with li._WRITE_LOCK, closing(li.connect_intraday(target, ro=False)) as con:
         con.execute("DELETE FROM live_rl_replay")
@@ -1121,7 +1639,7 @@ def bootstrap_replay_from_bars(
             )
         if rebuild_live_log and _has_table(con, "live_signals_log"):
             con.execute("DELETE FROM live_signals_log")
-            if v6_journal_rows:
+            if v8_journal_rows:
                 con.executemany(
                     "INSERT OR IGNORE INTO live_signals_log "
                     "(bucket_ts, recorded_at, asset, market, side, verdict, exec_score, "
@@ -1129,15 +1647,16 @@ def bootstrap_replay_from_bars(
                     "price_15m, ret_15m_bp, hit_15m, price_60m, ret_60m_bp, hit_60m, "
                     "evaluated_at, engine_ver) "
                     f"VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,{int(LIVE_ENGINE_VER)})",
-                    v6_journal_rows,
+                    v8_journal_rows,
                 )
         con.commit()
 
     rl_res = update_online_rl_policies(intraday_db=target, target_hit_pct=target_hit_pct)
     return {
         "generated": len(replay_rows),
-        "journal_rebuilt": len(v6_journal_rows) if rebuild_live_log else 0,
+        "journal_rebuilt": len(v8_journal_rows) if rebuild_live_log else 0,
         "assets": used_assets,
+        "prob_model": prob_meta,
         "online_rl": rl_res,
     }
 

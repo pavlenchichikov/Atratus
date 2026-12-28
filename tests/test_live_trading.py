@@ -792,14 +792,14 @@ def test_v6_precision_guards_limit_lock_breadth_and_cluster_cap(tmp_path):
     assert sl60 < 3.16e-6 < tp60
     assert elo60 <= ehi60
 
-    # 5. Per-(market, side, 20m sub-bucket) cluster cap limits simultaneous correlated entries to <= 4 per 20m
+    # 5. Per-(market, side, 12m sub-bucket) cluster cap limits simultaneous correlated entries to <= 8 per 12m
     db = str(tmp_path / "cluster_cap.db")
     batch = [
         {"asset": sym, "market": "CRYPTO", "side": -1, "live_verdict": "EXECUTE NOW", "exec_score": 92.0 - idx, "price": 10.0, "vwap": 10.1, "ofi": -0.35}
-        for idx, sym in enumerate(["DOT", "ADA", "NEAR", "XLM", "WLD", "ATOM"])
+        for idx, sym in enumerate(["DOT", "ADA", "NEAR", "XLM", "WLD", "ATOM", "SOL", "ETH", "BTC", "AVAX"])
     ]
     n_ins = lt.record_live_signals(batch, intraday_db=db)
-    assert n_ins == lt.MAX_SIGNALS_PER_MARKET_SIDE_HOUR == 4
+    assert n_ins == lt.MAX_SIGNALS_PER_MARKET_SIDE_HOUR == 8
 
     # 5b. Live watch-funnel caps passive HOLD POSITION rows to <= max(4, limit // 8) and auto-fills open liquid core
     b_unclog = lt.build_live_board(limit=60, refresh_feeds=False, db_path=db, intraday_db=db)
@@ -816,3 +816,71 @@ def test_v6_precision_guards_limit_lock_breadth_and_cluster_cap(tmp_path):
     assert s_t >= 80.0
     assert o_t >= 0.02
     assert cal_h >= 85.0
+
+
+def test_v8_exec_prob_ensemble_pinned_flow_and_universe_rotation(tmp_path):
+    import numpy as np
+
+    from core import live_rl_online as lro
+
+    # 1. _synthesize_pinned_signal produces confluence >= 2 on favorable VWAP pullback + positive OFI
+    bars_pullback = [
+        {
+            "ts": f"2026-12-28T15:{i:02d}:00Z",
+            "open": 102.0 - 0.10 * i,
+            "high": 102.3 - 0.10 * i,
+            "low": 101.7 - 0.10 * i,
+            "close": (101.9 - 0.10 * i) if i < 15 else (100.4 + 0.04 * (i - 15)),
+            "volume": 100.0,
+            "buy_volume": 35.0 if i < 14 else 80.0,
+            "trades": 10,
+        }
+        for i in range(20)
+    ]
+    micro_pb = lt.compute_microstructure(bars_pullback, [], {"market": "US", "last": bars_pullback[-1]["close"]}, side=1)
+    assert micro_pb["vwap_z"] > 0.15
+    assert micro_pb["ofi_5m"] > 0.10
+    synth = lt._synthesize_pinned_signal("UNSEEN_TICKER_XYZ", "US", bars_pullback, micro_pb, db_path=str(tmp_path / "missing.db"))
+    assert synth["side"] == 1
+    assert synth["source_tag"] == "LIVE FLOW"
+    assert synth["confluence"] >= 2
+
+    # 2. _fit_ridge_trust_region enforces economically monotone slopes
+    rng = np.random.default_rng(7)
+    X_noise = np.column_stack([np.ones(40), rng.normal(size=(40, 4))])
+    y_flip = 5.0 * X_noise[:, 1] - 6.0 * X_noise[:, 2] - 8.0 * X_noise[:, 3]
+    theta = lro._fit_ridge_trust_region(X_noise, y_flip)
+    assert theta[1] <= 0.0
+    assert theta[2] >= 0.0
+    assert theta[3] >= 0.0
+
+    # 3. FOREX zero-volume bars produce non-zero bar-body OFI and valid TWAP z-discount
+    fx_bars = [
+        {
+            "ts": f"2026-12-28T10:{i:02d}:00Z",
+            "open": 1.1000 + (0.0001 if i >= 14 else -0.0002) * (i % 4),
+            "high": 1.1005 + (0.0001 if i >= 14 else -0.0002) * (i % 4),
+            "low": 1.0998 + (0.0001 if i >= 14 else -0.0002) * (i % 4),
+            "close": 1.1003 + (0.0001 if i >= 14 else -0.0002) * (i % 4),
+            "volume": 0.0,
+            "buy_volume": 0.0,
+            "trades": 0,
+        }
+        for i in range(20)
+    ]
+    micro_fx = lt.compute_microstructure(fx_bars, [], {"market": "FOREX", "last": fx_bars[-1]["close"]}, side=1)
+    assert micro_fx["zero_vol_feed"] is True
+    assert micro_fx["ofi_5m"] != 0.0
+    assert micro_fx["vwap"] is not None
+
+    # 4. Rotating discovery in build_live_board cycles across distinct tickers across consecutive calls
+    db_rot = str(tmp_path / "rot.db")
+    li.ensure_live_schema(db_rot)
+    b1 = lt.build_live_board(market="CRYPTO", limit=60, refresh_feeds=False, db_path=db_rot, intraday_db=db_rot)
+    b2 = lt.build_live_board(market="CRYPTO", limit=60, refresh_feeds=False, db_path=db_rot, intraday_db=db_rot)
+    assert len(b1["rows"]) > 0 and len(b2["rows"]) > 0
+    # Feature vector shape & threshold ordering sanity
+    fv = lro.build_live_exec_feature_vec("US", 1, 0.5, 0.2, 0.2, 0.15, 0.1, 0.4, 2.0, 3.0, 5.0, 10.0, 52.0, 0.5, 0.4, 1.0, 2.0, 4.0, 0.4, 0.5, 3, 18.0, 2.0)
+    assert len(fv) == 23
+    assert lro.exec_prob_threshold("RUS", 85.0) > lro.exec_prob_threshold("US", 85.0)
+    assert lro.exec_prob_threshold("US", 90.0) > lro.exec_prob_threshold("US", 80.0)

@@ -56,26 +56,54 @@ SESSION_MINUTES = {
     "INDICES": 390.0,
 }
 
-LIVE_ENGINE_VER = 7
-MAX_SIGNALS_PER_MARKET_SIDE_HOUR = 4
+LIVE_ENGINE_VER = 8
+LIVE_BUCKET_MINUTES = 12
+MAX_SIGNALS_PER_MARKET_SIDE_HOUR = 8
 
-# High-liquidity Tier-1 leaders scanned automatically when daily signal funnel has free slots
+_ROTATION_CURSOR: dict[str, int] = {}
+
+# High-liquidity Tier-1/2 leaders scanned automatically across all 8 markets
 LIQUID_CORE_UNIVERSE: tuple[str, ...] = (
     # CRYPTO
     "BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "LINK", "DOT",
     "NEAR", "LTC", "BCH", "UNI", "APT", "SUI", "ARB", "OP", "FET", "RENDER",
     "INJ", "TIA", "WLD", "PEPE", "TRX", "TON", "ATOM", "FIL", "XLM", "AAVE",
-    # RUS (MOEX)
-    "SBER", "YNDX", "LKOH", "GAZP", "T", "ROSN", "NVTK", "GMKN", "TATN", "PLZL",
-    "CHMF", "NLMK", "SNGS", "ALRS", "MOEX", "OZON", "VTBR", "AFLT", "MTSS", "MGNT",
+    "ETC", "HBAR", "ICP", "IMX", "KAS", "LDO", "MATIC", "POL", "MKR", "ONDO",
+    "PENDLE", "RUNE", "SEI", "SHIB", "STX", "TAO", "THETA", "VET", "ALGO",
+    "SAND", "MANA", "GRT", "CRV", "BONK", "FLOKI", "JUP", "ENA", "EIGEN",
+    # RUS (MOEX liquid Tier-1/2 only)
+    "SBER", "SBERP", "GAZP", "LKOH", "YNDX", "ROSN", "NVTK", "GMKN", "TATN", "TATNP",
+    "PLZL", "T", "CHMF", "NLMK", "SNGS", "SNGSP", "ALRS", "MOEX", "OZON", "VTBR",
+    "AFLT", "MTSS", "MGNT", "IRAO", "PHOR", "RUAL", "MAGN", "PIKK", "VKCO", "POSI",
+    "ASTR", "SOFL", "HEAD", "YDEX", "TRNFP", "BSPB", "FLOT", "SVCB", "AFKS", "FEES",
+    "HYDR", "TRMK", "SMLT", "WUSH", "RNFT",
     # US
     "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AMD", "NFLX", "AVGO",
-    "JPM", "V", "XOM", "LLY", "COIN", "MSTR", "PLTR", "UBER", "CRM", "ORCL",
-    # COMMOD / FOREX / ETFS / EU
-    "GOLD", "SILVER", "BRENT", "NATGAS", "COPPER",
-    "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD",
-    "SPY", "QQQ", "IWM", "GLD", "TLT",
-    "SAP", "ASML", "LVMH", "SIEMENS",
+    "JPM", "V", "MA", "XOM", "CVX", "LLY", "UNH", "JNJ", "WMT", "COST",
+    "HD", "PG", "BAC", "WFC", "GS", "MS", "C", "COIN", "MSTR", "PLTR",
+    "UBER", "ABNB", "CRM", "ORCL", "ADBE", "NOW", "INTU", "PANW", "CRWD", "ZS",
+    "SNOW", "DDOG", "NET", "MU", "QCOM", "INTC", "AMAT", "LRCX", "KLAC", "MRVL",
+    "ARM", "SMCI", "DELL", "ANET", "GEV", "VST", "CEG", "CAT", "DE", "GE",
+    "BA", "RTX", "LMT", "DIS", "NKE", "SBUX", "MCD", "KO", "PEP", "PFE",
+    "MRK", "ABBV", "AMGN", "GILD", "TMO", "ISRG", "VRT", "ENPH", "FSLR", "BE",
+    "NBIS", "CRWV", "GFS", "ADI", "GLW",
+    # ETFS
+    "SPY", "QQQ", "IWM", "DIA", "GLD", "SLV", "TLT", "IEF", "HYG", "LQD",
+    "XLF", "XLK", "XLE", "XLV", "XLI", "XLP", "XLU", "XLY", "XLB", "SMH",
+    "SOXX", "ARKK", "EEM", "FXI", "GDX", "USO", "TQQQ", "SQQQ", "UPRO",
+    # FOREX
+    "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "NZDUSD",
+    "EURGBP", "EURJPY", "GBPJPY", "AUDJPY", "EURCHF", "EURAUD", "EURCAD",
+    "GBPAUD", "GBPCAD", "CHFJPY", "CADJPY", "USDMXN", "USDZAR",
+    # COMMOD
+    "GOLD", "SILVER", "BRENT", "WTI", "CRUDE", "NATGAS", "COPPER", "PLATINUM",
+    "PALLADIUM", "WHEAT", "CORN", "SOYBEANS", "SOYOIL", "COFFEE", "SUGAR",
+    "COTTON", "COCOA", "ALUMINIUM",
+    # EU
+    "SAP", "ASML", "LVMH", "SIEMENS", "ALLIANZ", "TOTALENERGIES", "SANOFI",
+    "AIRBUS", "BNP", "SCHNEIDER", "AIRLIQUIDE", "MERCEDES", "BMW", "VW",
+    "ADIDAS", "DEUTSCHETELEKOM", "BAYER", "INFINEON", "ADYEN", "ING", "SHELL",
+    "ASTRAZENECA", "HSBC", "BP", "UNILEVER", "RIO", "GSK", "ZURICH", "UBS", "NOVO",
 )
 LIQUID_CORE_SET = frozenset(LIQUID_CORE_UNIVERSE)
 
@@ -113,8 +141,8 @@ def is_liquid_session_utc(market: str, now_utc: datetime | None = None) -> bool:
     if m in ("FOREX", "COMMOD"):
         # London + NY liquid sessions: 06:00..21:00 UTC (avoids thin rollover)
         return 6 * 60 <= hhmm <= 21 * 60
-    # US / ETFS / INDICES: active pre-market + regular session 12:00..20:55 UTC (no dead night after-hours)
-    return 12 * 60 <= hhmm <= 20 * 60 + 55
+    # US / ETFS / INDICES: regular liquid session 14:35..20:55 UTC (avoids pre-market open gap)
+    return 14 * 60 + 35 <= hhmm <= 20 * 60 + 55
 
 
 def is_market_open_utc(market: str, now_utc: datetime | None = None) -> bool:
@@ -190,15 +218,25 @@ def compute_microstructure(
             "vwap": None,
             "vwap_z": 0.0,
             "ofi_1m": 0.0,
+            "ofi_3m": 0.0,
+            "ofi_5m": 0.0,
+            "ofi_30m": 0.0,
             "ofi_1s": None,
             "ofi": 0.0,
             "obi": None,
+            "zero_vol_feed": False,
+            "bar_clv": 0.0,
+            "med_1m_turnover": 0.0,
+            "flat_1m_share": 0.0,
             "spread_bp": float(quote.get("spread_bp") or 0.0) if quote else 0.0,
             "bid": quote.get("bid") if quote else None,
             "ask": quote.get("ask") if quote else None,
             "rsi_14m": 50.0,
+            "ret_2m_bp": 0.0,
             "ret_5m_bp": 0.0,
             "ret_15m_bp": 0.0,
+            "ret_60m_bp": 0.0,
+            "ret_180m_bp": 0.0,
             "ret_session_bp": 0.0,
             "sigma_h": 0.008,
             "session_pos": 0.5,
@@ -222,9 +260,13 @@ def compute_microstructure(
     # 1. Intraday Session VWAP and signed VWAP Z-discount
     vwap = None
     vwap_z = 0.0
+    tot_v = 0.0
+    med_1m_turnover = 0.0
     sess_open = price
     sess_hi = price
     sess_lo = price
+    is_fx_mkt = bool(quote and str(quote.get("market") or "").upper() == "FOREX")
+    min_std_frac = 0.0006 if is_fx_mkt else 0.0015
     if sess_bars:
         sess_open = float(sess_bars[0]["open"] or sess_bars[0]["close"])
         tp_arr = np.array([(b["high"] + b["low"] + b["close"]) / 3.0 for b in sess_bars], dtype=float)
@@ -235,45 +277,52 @@ def compute_microstructure(
         if tot_v > 0:
             vwap = float(np.sum(tp_arr * vol_arr) / tot_v)
             var_vwap = float(np.sum(vol_arr * (tp_arr - vwap) ** 2) / tot_v)
-            std_vwap = max(math.sqrt(max(var_vwap, 0.0)), price * 0.0015)
+            std_vwap = max(math.sqrt(max(var_vwap, 0.0)), price * min_std_frac)
+            med_1m_turnover = float(np.median(tp_arr * vol_arr))
         else:
             vwap = float(np.mean(tp_arr))
-            std_vwap = max(float(np.std(tp_arr)), price * 0.0015)
+            std_vwap = max(float(np.std(tp_arr)), price * min_std_frac)
         # Positive `vwap_z` means favorable discount (buying below VWAP or shorting above VWAP)
         vwap_z = float(np.clip(-q_dir * (price - vwap) / std_vwap, -4.0, 4.0))
     elif quote and quote.get("waprice"):
         vwap = float(quote["waprice"])
 
-    # 2. Order Flow Imbalance (OFI) over trailing 15 minutes (`1m`), 5 minutes (`5m`), and 60 seconds (`1s`)
+    # 2. Order Flow Imbalance (OFI) over trailing 3m, 5m, 15m (`ofi_1m`), 30m, and 60s (`ofi_1s`)
+    def _window_ofi(win_bars: list[dict]) -> float:
+        if not win_bars:
+            return 0.0
+        vs = sum(max(0.0, float(b.get("volume") or 0.0)) for b in win_bars)
+        bvs = sum(max(0.0, float(b.get("buy_volume") or 0.0)) for b in win_bars)
+        if vs > 0:
+            return float(np.clip((2.0 * bvs - vs) / vs, -1.0, 1.0))
+        num = sum((float(b["close"]) - float(b["open"])) for b in win_bars)
+        den = sum(max(float(b["high"]) - float(b["low"]), 1e-12) for b in win_bars)
+        return float(np.clip(num / max(den, 1e-12), -1.0, 1.0))
+
     ofi_1m = 0.0
+    ofi_3m = 0.0
     ofi_5m = 0.0
+    ofi_30m = 0.0
+    bar_clv = 0.0
+    flat_1m_share = 0.0
     swing_bp = None
     bars_30m_count = None
     if bars_1m:
         win1m = bars_1m[-15:]
-        v_sum = sum(max(0.0, float(b.get("volume") or 0.0)) for b in win1m)
-        bv_sum = sum(max(0.0, float(b.get("buy_volume") or 0.0)) for b in win1m)
-        if v_sum > 0:
-            ofi_1m = float(np.clip((2.0 * bv_sum - v_sum) / v_sum, -1.0, 1.0))
-        else:
-            # Fallback price-action pressure when instrument reports zero volume (e.g. FX/Indices)
-            num = sum((b["close"] - b["open"]) for b in win1m)
-            den = sum(max(b["high"] - b["low"], 1e-12) for b in win1m)
-            ofi_1m = float(np.clip(num / max(den, 1e-12), -1.0, 1.0))
+        ofi_3m = _window_ofi(bars_1m[-3:])
+        ofi_5m = _window_ofi(bars_1m[-5:])
+        ofi_1m = _window_ofi(win1m)
+        ofi_30m = _window_ofi(bars_1m[-30:])
 
-        win5m = bars_1m[-5:]
-        v5_sum = sum(max(0.0, float(b.get("volume") or 0.0)) for b in win5m)
-        bv5_sum = sum(max(0.0, float(b.get("buy_volume") or 0.0)) for b in win5m)
-        if v5_sum > 0:
-            ofi_5m = float(np.clip((2.0 * bv5_sum - v5_sum) / v5_sum, -1.0, 1.0))
-        else:
-            num5 = sum((b["close"] - b["open"]) for b in win5m)
-            den5 = sum(max(b["high"] - b["low"], 1e-12) for b in win5m)
-            ofi_5m = float(np.clip(num5 / max(den5, 1e-12), -1.0, 1.0))
+        lb = bars_1m[-1]
+        lb_rng = max(float(lb["high"]) - float(lb["low"]), 1e-12)
+        bar_clv = float(np.clip((2.0 * float(lb["close"]) - float(lb["high"]) - float(lb["low"])) / lb_rng, -1.0, 1.0))
+        w30 = bars_1m[-30:]
+        flat_1m_share = float(np.mean([1.0 if float(b["high"]) == float(b["low"]) else 0.0 for b in w30]))
 
         if price > 0 and len(win1m) >= 5:
             atr_1m = float(np.mean([max(float(b["high"]) - float(b["low"]), 0.0) for b in win1m]))
-            swing_bp = round(max(atr_1m * 3.87 / price * 10000.0, 8.0), 1)
+            swing_bp = round(max(atr_1m * 3.87 / price * 10000.0, 4.0 if is_fx_mkt else 8.0), 1)
 
         try:
             dt_last_1m = datetime.fromisoformat(str(bars_1m[-1]["ts"]))
@@ -324,6 +373,7 @@ def compute_microstructure(
             return float((price / closes[-1 - lag] - 1.0) * 10000.0)
         return 0.0
 
+    ret_2m_bp = _ret_bp(2)
     ret_5m_bp = _ret_bp(5)
     ret_15m_bp = _ret_bp(15)
     ret_60m_bp = _ret_bp(min(60, max(1, len(closes) - 1)))
@@ -358,15 +408,22 @@ def compute_microstructure(
         "vwap": vwap,
         "vwap_z": round(vwap_z, 2),
         "ofi_1m": round(ofi_1m, 3),
+        "ofi_3m": round(ofi_3m, 3),
         "ofi_5m": round(ofi_5m, 3),
+        "ofi_30m": round(ofi_30m, 3),
         "ofi_1s": round(ofi_1s, 3) if ofi_1s is not None else None,
         "ofi": round(ofi_blend, 3),
         "obi": round(obi, 3) if obi is not None else None,
+        "zero_vol_feed": bool(tot_v <= 0.0),
+        "bar_clv": round(bar_clv, 3),
+        "med_1m_turnover": round(med_1m_turnover, 1),
+        "flat_1m_share": round(flat_1m_share, 3),
         "one_sided_book": one_sided_book,
         "spread_bp": float(quote.get("spread_bp") or 0.0) if quote else 0.0,
         "bid": quote.get("bid") if quote else None,
         "ask": quote.get("ask") if quote else None,
         "rsi_14m": rsi_14m,
+        "ret_2m_bp": round(ret_2m_bp, 1),
         "ret_5m_bp": round(ret_5m_bp, 1),
         "ret_15m_bp": round(ret_15m_bp, 1),
         "ret_60m_bp": round(ret_60m_bp, 1),
@@ -553,6 +610,11 @@ def decide_live_execution(
     target_precision: float = 85.0,
     now_utc: datetime | None = None,
     pure_intraday_flow: bool = False,
+    mkt_ret_5m_bp: float | None = None,
+    mkt_breadth_15m: float | None = None,
+    mkt_breadth_60m: float | None = None,
+    conviction_votes: int = 0,
+    asset: str | None = None,
 ) -> tuple[str, float, str]:
     """Synthesize sub-hourly Snell `live_wait_bp`, `VWAP`, `OFI`, `Sniper80` levels, and Online RL.
 
@@ -572,7 +634,7 @@ def decide_live_execution(
     ret_15m_signed = q * float(micro.get("ret_15m_bp") or 0.0)
     ret_sess_signed = q * float(micro.get("ret_session_bp") or 0.0)
     mkt_up = str(market or "").upper()
-    zero_vol_feed = abs(ofi_raw) < 1e-4
+    zero_vol_feed = bool(micro.get("zero_vol_feed")) if "zero_vol_feed" in micro else (abs(ofi_raw) < 1e-4)
 
     # Trust-Region Online RL parameters (identity defaults when ANCHOR / cold-start)
     snell_thr = float((online_policy or {}).get("snell_thr_bp") or 14.0)
@@ -653,13 +715,26 @@ def decide_live_execution(
     if feed_age_min is not None and feed_age_min > 35.0:
         return "WAIT PULLBACK", min(score, 48.0), f"Market closed or stale feed ({feed_age_min:.0f}m old)"
     if enforce_session_hours:
-        if bar_1m_age_min is not None and bar_1m_age_min > 15.0:
+        if bar_1m_age_min is not None and bar_1m_age_min > 16.0:
             return "WAIT PULLBACK", min(score, 50.0), f"Illiquid or stale 1m trade tape ({bar_1m_age_min:.0f}m since last trade)"
         nb30 = micro.get("bars_30m_count")
-        if nb30 is not None and int(nb30) < 10 and mkt_up != "FOREX":
+        min_b30 = 6 if mkt_up == "RUS" else 10
+        if nb30 is not None and int(nb30) < min_b30 and mkt_up not in ("FOREX", "INDICES"):
             return "WAIT PULLBACK", min(score, 52.0), f"Thin 1m liquidity ({int(nb30)}/30m active bars)"
+        if mkt_up == "RUS" and asset and asset.upper() not in LIQUID_CORE_SET:
+            med_turn = float(micro.get("med_1m_turnover") or 0.0)
+            flat_sh = float(micro.get("flat_1m_share") or 0.0)
+            if (med_turn > 0.0 and med_turn < 60000.0) or flat_sh > 0.48:
+                return "WAIT PULLBACK", min(score, 51.0), f"Thin MOEX 1m turnover ({med_turn:.0f} RUB/m, flat {flat_sh*100:.0f}%)"
         sw_bp_val = micro.get("swing_bp")
-        min_sw_bp = 6.0 if mkt_up == "FOREX" else (16.0 if target_precision >= 84.0 else 12.0)
+        if mkt_up == "FOREX":
+            min_sw_bp = 4.0 if target_precision >= 84.0 else 3.0
+        elif mkt_up in ("ETFS", "INDICES"):
+            min_sw_bp = 7.5 if target_precision >= 84.0 else 5.5
+        elif mkt_up in ("US", "EU"):
+            min_sw_bp = 9.5 if target_precision >= 84.0 else 7.0
+        else:
+            min_sw_bp = 12.5 if target_precision >= 84.0 else 9.0
         if sw_bp_val is not None and float(sw_bp_val) < min_sw_bp:
             return "WAIT PULLBACK", min(score, 56.0), f"Low intraday volatility ({float(sw_bp_val):.0f} bp < {min_sw_bp:.0f} bp)"
 
@@ -679,25 +754,18 @@ def decide_live_execution(
     if guard_pen > 0 and not high_conviction_recovery:
         score = round(float(np.clip(score - min(guard_pen, 10.0), 5.0, 96.0)), 1)
 
-    # Online RL negative-expectancy veto (active when OOS-gated ADOPTED and delta_q < -4 bp)
-    if rl_adopted and online_q_bp < -4.0:
+    # Online RL negative-expectancy veto (active when OOS-gated ADOPTED and delta_q < -4.5 bp)
+    if rl_adopted and online_q_bp < -4.5:
         return "WAIT PULLBACK", min(score, 62.0), f"Online RL filter: unfavorable microstructure ({online_q_bp:+.1f} bp)"
 
-    # Cross-sectional market breadth alignment (active when >= 3 market peers report live 1m bars)
+    # Opposing cross-sectional market breadth guard (blocks fighting an active market wave,
+    # while allowing calm/flat markets when the execution probability ensemble is confident)
     if enforce_session_hours and mkt_ret_15m_bp is not None and mkt_ret_60m_bp is not None:
         mk15_s = q * float(mkt_ret_15m_bp)
         mk60_s = q * float(mkt_ret_60m_bp)
-        req_mk15 = (
-            (1.0 if mkt_up == "FOREX" else (2.8 if pure_intraday_flow else 2.0))
-            if target_precision >= 84.0
-            else (1.0 if target_precision >= 80.0 else 0.0)
-        )
-        req_mk60 = (
-            (1.5 if mkt_up == "FOREX" else (4.0 if pure_intraday_flow else 3.3))
-            if target_precision >= 84.0
-            else (1.8 if target_precision >= 80.0 else 0.0)
-        )
-        if mk15_s < req_mk15 or mk60_s < req_mk60:
+        opp_15 = -0.5 if pure_intraday_flow else -2.5
+        opp_60 = -1.0 if pure_intraday_flow else -4.0
+        if mk15_s < opp_15 or mk60_s < opp_60:
             return (
                 "WAIT PULLBACK",
                 min(score, 63.0),
@@ -720,8 +788,76 @@ def decide_live_execution(
             else f"counter-trend intraday momentum (15m {ret_15m_signed:+.0f} bp)"
         )
         return "WAIT PULLBACK", min(score, 62.0), why
-    if vwap_z > 2.25:
+    if vwap_z > 2.35:
         return "WAIT PULLBACK", min(score, 61.0), f"Overextended vs VWAP ({vwap_z:+.1f}z climax exhaustion guard)"
+
+    # Calibrated v8 LR+CatBoost execution probability frontier (live session scoring)
+    if enforce_session_hours:
+        try:
+            from core import live_rl_online as lro
+
+            rsi_s = rsi if side > 0 else (100.0 - rsi)
+            o3_val = float(micro.get("ofi_3m") if micro.get("ofi_3m") is not None else ofi_5m_raw or ofi_raw)
+            o5_val = float(ofi_5m_raw if ofi_5m_raw is not None else ofi_raw)
+            o15_val = float(micro.get("ofi_1m") if micro.get("ofi_1m") is not None else ofi_raw)
+            o30_val = float(micro.get("ofi_30m") if micro.get("ofi_30m") is not None else o15_val)
+            raw_sw_v = float(micro.get("swing_bp") or (6.0 if mkt_up == "FOREX" else 14.0))
+            feat_v = lro.build_live_exec_feature_vec(
+                market=mkt_up or "US",
+                side=side,
+                vz=vwap_z,
+                o3=o3_val,
+                o5=o5_val,
+                o15=o15_val,
+                o30=o30_val,
+                bar_clv=float(micro.get("bar_clv") or 0.0),
+                r2_bp=float(micro.get("ret_2m_bp") or micro.get("ret_5m_bp") or 0.0),
+                r5_bp=float(micro.get("ret_5m_bp") or 0.0),
+                r15_bp=float(micro.get("ret_15m_bp") or 0.0),
+                r60_bp=float(micro.get("ret_60m_bp") or micro.get("ret_15m_bp") or 0.0),
+                rsi_14m=rsi,
+                path_eff=float(micro.get("path_eff") or 0.5),
+                loc_in_day=float(micro.get("loc_in_day") or 0.5),
+                mk5_bp=float(mkt_ret_5m_bp if mkt_ret_5m_bp is not None else (mkt_ret_15m_bp or 0.0) * 0.4),
+                mk15_bp=float(mkt_ret_15m_bp or 0.0),
+                mk60_bp=float(mkt_ret_60m_bp or 0.0),
+                br15=float(mkt_breadth_15m if mkt_breadth_15m is not None else 0.0),
+                br60=float(mkt_breadth_60m if mkt_breadth_60m is not None else 0.0),
+                conv=int(conviction_votes),
+                raw_sw_bp=raw_sw_v,
+                wait_bp=float(live_wait_bp),
+            )
+            p_exec, p_meta = lro.score_live_exec_prob(feat_v)
+        except Exception:
+            p_exec, p_meta = None, None
+        if p_exec is not None:
+            m_thr = lro.exec_prob_threshold(
+                mkt_up or "US",
+                target_precision=target_precision,
+                meta=p_meta,
+                is_weekend=(cur_dt.weekday() >= 5),
+            )
+            min_vz_p = 0.16 if base_1h_decision == "WAIT PULLBACK" else -0.05
+            sanity_ok = (
+                (in_zone or vwap_z >= min_vz_p)
+                and (ofi_signed >= (0.04 if not zero_vol_feed else -0.01))
+                and (ofi_5m_signed >= (0.05 if not zero_vol_feed else -0.01))
+                and (-16.0 <= ret_5m_signed <= (18.0 if in_zone else 15.0))
+                and (rsi_s <= 68.0)
+            )
+            if p_exec >= m_thr and sanity_ok:
+                ml_score = round(float(np.clip(79.0 + (p_exec - m_thr) * 95.0 - caution_score, 78.0, 96.0)), 1)
+                verdict_v8 = "PULLBACK HIT" if (base_1h_decision == "WAIT PULLBACK" or vwap_z >= 0.45) else "EXECUTE NOW"
+                return (
+                    verdict_v8,
+                    max(score, ml_score),
+                    f"Calibrated v8 exec prob {p_exec*100:.1f}% >= {m_thr*100:.1f}% (VWAP {vwap_z:+.2f}z, OFI {ofi_signed:+.2f})",
+                )
+            return (
+                "WAIT PULLBACK",
+                min(score, 66.0),
+                f"Exec prob {p_exec*100:.1f}% < {m_thr*100:.1f}% target ({mkt_up} VWAP {vwap_z:+.2f}z, OFI5 {ofi_5m_signed:+.2f})",
+            )
 
     # Adaptive Target Precision Controller thresholds from Online RL
     rl_min_score = float((online_policy or {}).get("min_score_thr") or 60.0) if (online_policy and online_policy.get("n_eval", 0) >= 6) else 60.0
@@ -753,8 +889,8 @@ def decide_live_execution(
             f"1H Snell awaiting VWAP pullback & 5m flow turn (VWAP {vwap_z:+.2f}z, OFI5 {ofi_5m_signed:+.2f})",
         )
 
-    # Case 2: High-precision immediate execution:
-    min_vz_exec = 0.18 if (enforce_session_hours and target_precision >= 84.0) else (0.12 if (enforce_session_hours and target_precision >= 80.0) else 0.0)
+    # Case 2: High-precision immediate execution (fallback when v8 prob model is unavailable):
+    min_vz_exec = 0.14 if (enforce_session_hours and target_precision >= 84.0) else (0.10 if (enforce_session_hours and target_precision >= 80.0) else 0.0)
     vwap_ok = (
         (vwap_z >= min_vz_exec)
         or (in_zone and vwap_z >= (-0.15 if min_vz_exec == 0.0 else 0.10) and ofi_signed >= max(0.08, eff_min_ofi))
@@ -764,7 +900,7 @@ def decide_live_execution(
         ofi_5m_raw is None
         or zero_vol_feed
         or ofi_5m_signed >= (
-            max(0.19 if pure_intraday_flow else 0.16, 0.85 * eff_min_ofi)
+            max(0.14 if pure_intraday_flow else 0.12, 0.85 * eff_min_ofi)
             if (enforce_session_hours and target_precision >= 84.0)
             else (0.10 if enforce_session_hours else 0.02)
         )
@@ -778,7 +914,7 @@ def decide_live_execution(
     max_chase_5m = (18.0 if in_zone else 12.0) if (enforce_session_hours and target_precision >= 82.0) else 40.0
     no_chase_ok = (-15.0 <= ret_5m_signed <= max_chase_5m) if (enforce_session_hours and target_precision >= 82.0) else not (ret_5m_signed > 40.0 and vwap_z < 0.25)
     rsi_cap = 67.0 if (enforce_session_hours and target_precision >= 84.0) else (69.0 if enforce_session_hours else 75.0)
-    eff_snell_cap = min(snell_thr, 7.5 if target_precision >= 85.0 else 10.0) if (enforce_session_hours and target_precision >= 82.0) else snell_thr
+    eff_snell_cap = min(snell_thr, 10.5 if target_precision >= 85.0 else 13.0) if (enforce_session_hours and target_precision >= 82.0) else snell_thr
     if (
         vwap_ok
         and flow_ok
@@ -947,25 +1083,6 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 220, 
             base_px, side, entry_lo, entry_hi, stop_px, target_px
         )
 
-        wait_bp = float(intra.get("wait_adv_bp") or 0.0)
-        if dec_1h == "EXECUTE NOW":
-            verdict = "EXECUTE NOW"
-        elif dec_1h == "WAIT PULLBACK":
-            verdict = "WAIT PULLBACK"
-        elif tm_is_enter or is_strong_sess:
-            verdict = "EXECUTE NOW" if wait_bp <= 15.0 else "WAIT PULLBACK"
-        elif is_ord_sess:
-            verdict = "EXECUTE NOW" if wait_bp <= 10.0 else "WAIT PULLBACK"
-        else:
-            verdict = "HOLD POSITION"
-
-        if verdict == "EXECUTE NOW":
-            counts["execute_now"] += 1
-        elif verdict == "WAIT PULLBACK":
-            counts["wait_pullback"] += 1
-        else:
-            counts["hold"] += 1
-
         # Multi-engine directional confluence score (0..5 independent agreeing engines)
         dpg_act = str((r.get("dpg") or {}).get("action") or "")
         iql_act = str((r.get("iql") or {}).get("action") or "")
@@ -980,11 +1097,40 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 220, 
             conf += 1
         if lv and ((side > 0 and lv.get("side") == "BUY") or (side < 0 and lv.get("side") == "SELL")):
             conf += 1
+
+        wait_bp = float(intra.get("wait_adv_bp") or 0.0)
+        if dec_1h == "EXECUTE NOW":
+            verdict = "EXECUTE NOW"
+        elif dec_1h == "WAIT PULLBACK":
+            verdict = "WAIT PULLBACK"
+        elif tm_is_enter or is_strong_sess:
+            verdict = "EXECUTE NOW" if wait_bp <= 15.0 else "WAIT PULLBACK"
+        elif is_ord_sess:
+            verdict = "EXECUTE NOW" if wait_bp <= 10.0 else "WAIT PULLBACK"
+        elif conf >= 2 and (is_tm_active or "LONG" in dpg_act or "SHORT" in dpg_act or "LONG" in iql_act or "SHORT" in iql_act):
+            verdict = "WAIT PULLBACK"
+        else:
+            verdict = "HOLD POSITION"
+
+        if verdict == "EXECUTE NOW":
+            counts["execute_now"] += 1
+        elif verdict == "WAIT PULLBACK":
+            counts["wait_pullback"] += 1
+        else:
+            counts["hold"] += 1
+
         mkt_open = is_market_open_utc(mkt)
 
-        # Priority rank: open markets + active entry candidates + Tier-1 liquid leaders first
+        # Priority rank: liquid leaders first; demote wide-spread / one-sided illiquid quotes
         q_age = _feed_age_minutes(q_live.get("ts") if q_live else None)
-        liq_rank = 0 if (asset in LIQUID_CORE_SET or (q_age is not None and q_age <= 30.0)) else 1
+        q_sp = float(q_live.get("spread_bp") or 0.0) if q_live else 0.0
+        wide_sp = (q_sp > 50.0) or bool(q_live and q_live.get("bid") and not q_live.get("ask"))
+        if wide_sp:
+            liq_rank = 2
+        elif asset in LIQUID_CORE_SET or (mkt != "RUS" and q_age is not None and q_age <= 30.0):
+            liq_rank = 0
+        else:
+            liq_rank = 1
         prio = 0 if verdict == "EXECUTE NOW" else (1 if verdict == "WAIT PULLBACK" else 2)
         sig_strength = abs(float(r.get("prob") or 0.5) - 0.5) * 2.0
         if is_strong_sess:
@@ -1043,17 +1189,18 @@ def build_active_intraday_signals(db_path: str | None = None, limit: int = 220, 
 
 
 def record_live_signals(rows: list[dict], intraday_db: str | None = None) -> int:
-    """Journal actionable `EXECUTE NOW` / `PULLBACK HIT` live signals once per 20m sub-bucket.
+    """Journal actionable `EXECUTE NOW` / `PULLBACK HIT` live signals once per 12m sub-bucket.
 
-    Using a 20-minute sub-bucket with a per-asset 20m cooldown allows up to
-    `MAX_SIGNALS_PER_MARKET_SIDE_HOUR` (4) distinct setups per market-side every 20 minutes
-    (up to 12/hour) while preventing duplicate beta spam on the exact same ticker.
+    Using a 12-minute sub-bucket with a per-asset 12m cooldown allows up to
+    `MAX_SIGNALS_PER_MARKET_SIDE_HOUR` (8) distinct setups per market-side every 12 minutes
+    while preventing duplicate beta spam on the exact same ticker.
     """
     li.ensure_live_schema(intraday_db)
+    b_step = max(5, int(LIVE_BUCKET_MINUTES))
     now = datetime.now(UTC)
-    b_min = (now.minute // 20) * 20
+    b_min = (now.minute // b_step) * b_step
     bucket_ts = now.replace(minute=b_min, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
-    cutoff_20m = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cutoff_cool = (now - timedelta(minutes=b_step)).strftime("%Y-%m-%dT%H:%M:%SZ")
     now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     actionable = [
@@ -1081,7 +1228,7 @@ def record_live_signals(rows: list[dict], intraday_db: str | None = None) -> int
                 existing_ms[mk_k] = existing_ms.get(mk_k, 0) + 1
             for (a_recent,) in con_r.execute(
                 "SELECT DISTINCT UPPER(asset) FROM live_signals_log WHERE recorded_at >= ?",
-                (cutoff_20m,),
+                (cutoff_cool,),
             ):
                 if a_recent:
                     existing_assets.add(str(a_recent))
@@ -1357,16 +1504,21 @@ def _compute_live_60m_barriers(
     if px <= 0.0:
         return 0.0, 0.0, 0.0, 0.0
     s_dir = 1 if int(side) >= 0 else -1
+    mkt_up = str(market or "US").upper()
+    is_fx = mkt_up == "FOREX"
     if len(bars_1m) >= 5:
         win = bars_1m[-15:]
         atr_1m = float(np.mean([max(float(b["high"]) - float(b["low"]), 0.0) for b in win]))
     else:
-        atr_1m = px * 0.0005
-    swing = max(atr_1m * 3.87, px * 0.0015)
-    fric_bp = _LIVE_MARKET_FRICTION_BP.get(str(market or "US").upper(), 3.0)
-    min_tp_d = max(fric_bp * 1.6, 6.5) / 10000.0
+        atr_1m = px * (0.00025 if is_fx else 0.0005)
+    min_sw_fl = 0.0007 if is_fx else 0.0015
+    swing = max(atr_1m * 3.87, px * min_sw_fl)
+    fric_bp = _LIVE_MARKET_FRICTION_BP.get(mkt_up, 3.0)
+    min_tp_floor = 4.0 if is_fx else 6.5
+    min_tp_d = max(fric_bp * 1.6, min_tp_floor) / 10000.0
+    min_sl_d = 0.0018 if is_fx else 0.0035
     tp_d = float(np.clip(0.50 * swing / px, min_tp_d, 0.014))
-    sl_d = float(np.clip(2.05 * swing / px, 0.0035, 0.035))
+    sl_d = float(np.clip(2.05 * swing / px, min_sl_d, 0.035))
 
     sl = _round_live_px(px * (1.0 - s_dir * sl_d))
     tp = _round_live_px(px * (1.0 + s_dir * tp_d))
@@ -1510,7 +1662,7 @@ def _synthesize_pinned_signal(
     except Exception:
         lv = {}
 
-    # 1. Check latest daily prediction_log or levels directional bias
+    # 1. Check latest calibrated Sessions signal (timing + session_split) before legacy prediction_log
     if lv.get("side") in ("BUY", "SELL"):
         side = 1 if lv["side"] == "BUY" else -1
         confluence = 2
@@ -1520,58 +1672,86 @@ def _synthesize_pinned_signal(
         try:
             mdb = db_path or li.MARKET_DB
             if os.path.exists(mdb):
-                with closing(sqlite3.connect(f"file:{mdb}?mode=ro", uri=True, timeout=5)) as con:
-                    row = con.execute(
-                        "SELECT signal, probability FROM prediction_log "
-                        "WHERE asset = ? ORDER BY date DESC LIMIT 1",
-                        (asset,),
-                    ).fetchone()
-                    if row:
-                        sig_s, prob = str(row[0] or ""), float(row[1] or 0.5)
-                        if sig_s == "BUY":
-                            side, confluence, sig_strength, source_tag = 1, 2, max(0.55, prob), "DAILY"
-                        elif sig_s == "SELL":
-                            side, confluence, sig_strength, source_tag = -1, 2, max(0.55, 1.0 - prob), "DAILY"
-                        elif prob >= 0.54:
-                            side, confluence, sig_strength, source_tag = 1, 1, prob, "PROB+"
-                        elif prob <= 0.46:
-                            side, confluence, sig_strength, source_tag = -1, 1, 1.0 - prob, "PROB-"
+                from pathlib import Path
+
+                uri = Path(mdb).resolve().as_uri() + "?mode=ro"
+                with closing(sqlite3.connect(uri, uri=True, timeout=5)) as con:
+                    tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "session_timing_log" in tbls:
+                        st_r = con.execute(
+                            "SELECT pos, action FROM session_timing_log "
+                            "WHERE asset = ? AND pos != 0 AND (action LIKE 'ENTER%' OR action = 'HOLD') "
+                            "ORDER BY date DESC LIMIT 1",
+                            (asset,),
+                        ).fetchone()
+                        if st_r:
+                            side = 1 if int(st_r[0]) > 0 else -1
+                            is_ent = str(st_r[1] or "").startswith("ENTER")
+                            confluence = 3 if is_ent else 2
+                            sig_strength = 0.72 if is_ent else 0.60
+                            source_tag = "SESSIONS"
+                    if side == 0 and "session_split_all" in tbls:
+                        ss_r = con.execute(
+                            "SELECT side, strong FROM session_split_all "
+                            "WHERE asset = ? AND target = 'day' AND side IN ('BUY', 'SELL') "
+                            "ORDER BY date DESC LIMIT 1",
+                            (asset,),
+                        ).fetchone()
+                        if ss_r:
+                            side = 1 if str(ss_r[0]).upper() == "BUY" else -1
+                            is_st = int(ss_r[1] or 0) == 1
+                            confluence = 3 if is_st else 2
+                            sig_strength = 0.75 if is_st else 0.58
+                            source_tag = "SESSIONS"
+                    if side == 0 and "prediction_log" in tbls:
+                        row = con.execute(
+                            "SELECT signal, probability FROM prediction_log "
+                            "WHERE asset = ? ORDER BY date DESC LIMIT 1",
+                            (asset,),
+                        ).fetchone()
+                        if row:
+                            sig_s, prob = str(row[0] or ""), float(row[1] or 0.5)
+                            if sig_s == "BUY":
+                                side, confluence, sig_strength, source_tag = 1, 2, max(0.55, prob), "DAILY"
+                            elif sig_s == "SELL":
+                                side, confluence, sig_strength, source_tag = -1, 2, max(0.55, 1.0 - prob), "DAILY"
+                            elif prob >= 0.54:
+                                side, confluence, sig_strength, source_tag = 1, 1, prob, "PROB+"
+                            elif prob <= 0.46:
+                                side, confluence, sig_strength, source_tag = -1, 1, 1.0 - prob, "PROB-"
         except Exception:
             pass
 
-    # 2. Intraday live microstructure bias (OFI + 5m/15m momentum + VWAP slope)
-    ofi = float(micro.get("ofi") or 0.0)
+    # 2. Intraday live microstructure bias (VWAP pullback discount + aligned 3m/5m/15m flow)
+    ofi_1m = float(micro.get("ofi_1m") if micro.get("ofi_1m") is not None else (micro.get("ofi") or 0.0))
+    ofi_3m = float(micro.get("ofi_3m") if micro.get("ofi_3m") is not None else ofi_1m)
+    ofi_5m = float(micro.get("ofi_5m") if micro.get("ofi_5m") is not None else ofi_1m)
     r5 = float(micro.get("ret_5m_bp") or 0.0)
     r15 = float(micro.get("ret_15m_bp") or 0.0)
     vwap = micro.get("vwap")
-    micro_bias = 0.0
-    if ofi >= 0.05:
-        micro_bias += 1.0
-    elif ofi <= -0.05:
-        micro_bias -= 1.0
-    if r5 > 2.0 and r15 >= 0.0:
-        micro_bias += 1.0
-    elif r5 < -2.0 and r15 <= 0.0:
-        micro_bias -= 1.0
-    if vwap and px > 0:
-        if px > float(vwap):
-            micro_bias += 0.5
-        elif px < float(vwap):
-            micro_bias -= 0.5
+    vw_z_long = float(micro.get("vwap_z") or 0.0)
 
-    if side == 0 and px > 0 and len(b1m) >= 5:
-        if micro_bias >= 1.0:
-            side = 1
-            confluence = 2 if micro_bias >= 2.0 else 1
-            sig_strength = min(0.75, 0.48 + 0.10 * micro_bias)
+    if side == 0 and px > 0 and len(b1m) >= 10:
+        best_flow = None
+        for cand_s in (1, -1):
+            qc = float(cand_s)
+            vz_c = qc * vw_z_long if vwap else 0.0
+            o5_s = qc * ofi_5m
+            o15_s = qc * ofi_1m
+            o3_s = qc * ofi_3m
+            r5_s = qc * r5
+            if -0.05 <= vz_c <= 2.25 and o5_s >= 0.07 and o15_s >= 0.04 and -16.0 <= r5_s <= 15.0:
+                qual = o5_s + 0.6 * o15_s + 0.25 * max(0.0, vz_c)
+                if best_flow is None or qual > best_flow[0]:
+                    is_strong_flow = (vz_c >= 0.12) or (o5_s >= 0.14) or (o3_s >= 0.15)
+                    best_flow = (qual, cand_s, 2 if is_strong_flow else 1, min(0.80, 0.52 + 0.4 * o5_s + 0.10 * max(0.0, vz_c)))
+        if best_flow is not None:
+            _, side, confluence, sig_strength = best_flow
             source_tag = "LIVE FLOW"
-        elif micro_bias <= -1.0:
-            side = -1
-            confluence = 2 if micro_bias <= -2.0 else 1
-            sig_strength = min(0.75, 0.48 + 0.10 * abs(micro_bias))
-            source_tag = "LIVE FLOW"
-    elif side != 0 and ((side > 0 and micro_bias >= 1.0) or (side < 0 and micro_bias <= -1.0)):
-        confluence = max(confluence, 2)
+    elif side != 0:
+        qc = float(side)
+        if qc * ofi_5m >= 0.06 and qc * r15 >= -5.0:
+            confluence = max(confluence, 2)
 
     if side > 0:
         side_label = "LONG"
@@ -1649,7 +1829,7 @@ def _save_live_board_disk(board: dict, db_path: str | None = None) -> None:
 
 def build_live_board(
     market: str | None = None,
-    limit: int = 120,
+    limit: int = 180,
     refresh_feeds: bool = True,
     min_refresh_gap_s: float = 2.5,
     db_path: str | None = None,
@@ -1659,11 +1839,11 @@ def build_live_board(
     max_spread_bp: float = 45.0,
     use_online_rl: bool = True,
     target_precision: float = 85.0,
-    workers: int = 20,
+    workers: int = 24,
     fast_snapshot: bool = False,
 ) -> dict:
     """Build real-time `1m` / `1s` Live Trading Monitor state for the active watch-universe."""
-    limit = max(1, min(300, int(limit)))
+    limit = max(1, min(360, int(limit)))
     workers = max(2, min(32, int(workers)))
     pinned_clean = [a.strip().upper() for a in (pinned_assets or []) if a and a.strip()]
     cache_key = (
@@ -1789,7 +1969,7 @@ def build_live_board(
                 seen.add(c["asset"])
                 watch_rows.append(by_asset[c["asset"]])
 
-    # Auto-fill remaining live stream slots with open-market Tier-1 liquid leaders
+    # Auto-fill remaining live stream slots with open-market Tier-1/2 liquid leaders
     if len(watch_rows) < limit:
         from config import FULL_ASSET_MAP
 
@@ -1829,6 +2009,60 @@ def build_live_board(
                 "_auto_core": True,
             })
 
+    # Rotating discovery across remaining open-market liquid assets in the full universe
+    if len(watch_rows) < limit:
+        from config import FULL_ASSET_MAP
+
+        m_filter = market.upper() if (market and market.upper() != "ALL") else None
+        quotes_rot = li.load_live_quotes(db_path=target_intra)
+        rot_pool = []
+        for ua in sorted(FULL_ASSET_MAP.keys()):
+            if ua in seen:
+                continue
+            _, _, umkt = li.classify_feed(ua)
+            if m_filter and umkt.upper() != m_filter:
+                continue
+            if not m_filter and not is_liquid_session_utc(umkt):
+                continue
+            q_u = quotes_rot.get(ua)
+            if q_u and float(q_u.get("spread_bp") or 0.0) > float(max_spread_bp):
+                continue
+            if umkt == "RUS" and ua not in LIQUID_CORE_SET and (not q_u or float(q_u.get("day_vol") or 0.0) <= 0.0):
+                continue
+            rot_pool.append((ua, umkt))
+        if rot_pool:
+            cur_key = m_filter or "ALL"
+            with _CACHE_LOCK:
+                start_idx = _ROTATION_CURSOR.get(cur_key, 0) % len(rot_pool)
+                take_n = min(len(rot_pool), limit - len(watch_rows))
+                _ROTATION_CURSOR[cur_key] = (start_idx + take_n) % len(rot_pool)
+            for off in range(take_n):
+                ua, umkt = rot_pool[(start_idx + off) % len(rot_pool)]
+                seen.add(ua)
+                watch_rows.append({
+                    "asset": ua,
+                    "market": umkt,
+                    "cat": umkt.lower(),
+                    "side": 1,
+                    "side_label": "WATCH",
+                    "consensus": "WATCH",
+                    "decision_1h": "WATCH",
+                    "live_verdict": "WATCH",
+                    "price": 0.0,
+                    "last_ts": "",
+                    "wait_adv_bp": 0.0,
+                    "entry_low": None,
+                    "entry_high": None,
+                    "stop": None,
+                    "target": None,
+                    "dpg_action": "-",
+                    "iql_action": "-",
+                    "session_action": "-",
+                    "sig_strength": 0.0,
+                    "pinned": False,
+                    "_auto_core": True,
+                })
+
     watch_assets = [r["asset"] for r in watch_rows]
 
     feed_stats = {"bars_1m": 0, "bars_1s": 0, "quotes": 0}
@@ -1853,17 +2087,21 @@ def build_live_board(
     online_policies = lro.load_online_rl_policies(intraday_db=target_intra)
     mistake_guards = lro.load_mistake_guards(intraday_db=target_intra) if use_online_rl else {"assets": {}, "sides": {}, "blocked_list": []}
     quotes_map = li.load_live_quotes(db_path=target_intra)
+    conv_map_live = lro._load_conviction_map(target_intra)
+    conv_idx_live = lro._build_causal_bias_index(conv_map_live)
 
-    # Preload 1m/1s bars once and compute causal cross-sectional 15m/60m market breadth across active peers
+    # Preload 1m/1s bars once and compute causal USD-oriented cross-sectional 5m/15m/60m market breadth
     bars_1m_cache: dict[str, list[dict]] = {}
     bars_1s_cache: dict[str, list[dict]] = {}
+    mkt_peers_5m: dict[str, list[float]] = {}
     mkt_peers_15m: dict[str, list[float]] = {}
     mkt_peers_60m: dict[str, list[float]] = {}
     now_board_utc = datetime.now(UTC)
     for wr in watch_rows:
         wa = wr["asset"]
         wm = str(wr.get("market") or "US").upper()
-        b1m_w = li.load_bars(wa, timeframe="1m", limit=180, db_path=target_intra)
+        fx_sign_w = -1.0 if (wm == "FOREX" and not wa.upper().startswith("USD")) else 1.0
+        b1m_w = li.load_bars(wa, timeframe="1m", limit=220, db_path=target_intra)
         b1s_w = li.load_bars(wa, timeframe="1s", limit=120, db_path=target_intra)
         bars_1m_cache[wa] = b1m_w
         bars_1s_cache[wa] = b1s_w
@@ -1871,14 +2109,25 @@ def build_live_board(
             age_1m_w = _feed_age_minutes(b1m_w[-1]["ts"], now_utc=now_board_utc)
             if age_1m_w is not None and age_1m_w <= 20.0:
                 c_now = float(b1m_w[-1]["close"])
+                c_5 = float(b1m_w[-6]["close"])
                 c_15 = float(b1m_w[-16]["close"])
                 c_60 = float(b1m_w[-61]["close"])
-                if c_now > 0 and c_15 > 0 and c_60 > 0:
-                    mkt_peers_15m.setdefault(wm, []).append((c_now / c_15 - 1.0) * 10000.0)
-                    mkt_peers_60m.setdefault(wm, []).append((c_now / c_60 - 1.0) * 10000.0)
+                if c_now > 0 and c_5 > 0 and c_15 > 0 and c_60 > 0:
+                    mkt_peers_5m.setdefault(wm, []).append(fx_sign_w * (c_now / c_5 - 1.0) * 10000.0)
+                    mkt_peers_15m.setdefault(wm, []).append(fx_sign_w * (c_now / c_15 - 1.0) * 10000.0)
+                    mkt_peers_60m.setdefault(wm, []).append(fx_sign_w * (c_now / c_60 - 1.0) * 10000.0)
 
+    mkt_med_5m = {m: float(np.median(v)) for m, v in mkt_peers_5m.items() if len(v) >= 3}
     mkt_med_15m = {m: float(np.median(v)) for m, v in mkt_peers_15m.items() if len(v) >= 3}
     mkt_med_60m = {m: float(np.median(v)) for m, v in mkt_peers_60m.items() if len(v) >= 3}
+    mkt_br_15m = {
+        m: float(np.mean([1.0 if x > 0 else (-1.0 if x < 0 else 0.0) for x in v]))
+        for m, v in mkt_peers_15m.items() if len(v) >= 3
+    }
+    mkt_br_60m = {
+        m: float(np.mean([1.0 if x > 0 else (-1.0 if x < 0 else 0.0) for x in v]))
+        for m, v in mkt_peers_60m.items() if len(v) >= 3
+    }
 
     enriched = []
     counts = {"execute_now": 0, "pullback_hit": 0, "wait_pullback": 0, "hold": 0, "alerts": 0}
@@ -1957,9 +2206,11 @@ def build_live_board(
             verdict, exec_score, reason = "WATCH", 50.0, "Pinned ticker awaiting live directional flow or 1m bars"
         else:
             mkt_u = str(r["market"]).upper()
+            fx_sign_r = -1.0 if (mkt_u == "FOREX" and not asset.upper().startswith("USD")) else 1.0
             s_lbl_g = "LONG" if int(r["side"]) > 0 else "SHORT"
             a_guard = (mistake_guards.get("assets") or {}).get(asset) if use_online_rl else None
             s_guard = (mistake_guards.get("sides") or {}).get(f"{mkt_u}:{s_lbl_g}") if use_online_rl else None
+            conv_v = lro._lookup_causal_conviction(conv_idx_live, asset.upper(), now_board_utc.strftime("%Y-%m-%d"))
             verdict, exec_score, reason = decide_live_execution(
                 side=r["side"],
                 base_1h_decision=r["decision_1h"],
@@ -1979,11 +2230,16 @@ def build_live_board(
                 side_guard=s_guard,
                 enforce_session_hours=True,
                 bar_1m_age_min=_feed_age_minutes(micro.get("bar_1m_ts"), now_utc=now_board_utc) if b1m else None,
-                mkt_ret_15m_bp=mkt_med_15m.get(mkt_u),
-                mkt_ret_60m_bp=mkt_med_60m.get(mkt_u),
+                mkt_ret_15m_bp=(fx_sign_r * mkt_med_15m[mkt_u]) if mkt_u in mkt_med_15m else None,
+                mkt_ret_60m_bp=(fx_sign_r * mkt_med_60m[mkt_u]) if mkt_u in mkt_med_60m else None,
                 target_precision=float(target_precision),
                 now_utc=now_board_utc,
                 pure_intraday_flow=(r.get("consensus") == "LIVE FLOW"),
+                mkt_ret_5m_bp=(fx_sign_r * mkt_med_5m[mkt_u]) if mkt_u in mkt_med_5m else None,
+                mkt_breadth_15m=(fx_sign_r * mkt_br_15m[mkt_u]) if mkt_u in mkt_br_15m else None,
+                mkt_breadth_60m=(fx_sign_r * mkt_br_60m[mkt_u]) if mkt_u in mkt_br_60m else None,
+                conviction_votes=conv_v,
+                asset=asset,
             )
 
         if r["live_verdict"] == "HOLD POSITION" and verdict == "WAIT PULLBACK":

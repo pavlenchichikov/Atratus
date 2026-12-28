@@ -758,6 +758,27 @@ def main(argv=None):
         prev_meta["actionable"] = _eval_daily_holdout(act_sides, val_set)
     if args.algo in ("all", "intraday"):
         prev_meta["intraday"] = train_step_intraday(combined_daily)
+        if not os.getenv("PYTEST_CURRENT_TEST") and os.path.exists(os.path.join(ROOT, "intraday.db")):
+            try:
+                from core import live_rl_online as lro
+
+                rep_res = lro.bootstrap_replay_from_bars(target_hit_pct=85.0)
+                pm = rep_res.get("prob_model") or {}
+                if pm:
+                    prev_meta["live_exec_prob"] = {
+                        "n_samples": pm.get("n_samples"),
+                        "oos_hit_pct": pm.get("oos_hit_pct"),
+                        "oos_n": pm.get("oos_n"),
+                        "calibrated_thresholds": pm.get("calibrated_thresholds"),
+                        "trained_at": pm.get("trained_at"),
+                    }
+                    print(
+                        f"[train_rl]   Live v8 exec ensemble done: n={pm.get('n_samples')} "
+                        f"OOS={pm.get('oos_hit_pct')}% ({pm.get('oos_n')} trades)",
+                        flush=True,
+                    )
+            except Exception as exc:
+                print(f"[train_rl]   Live v8 exec ensemble skipped: {exc}", flush=True)
 
     prev_meta.update({
         "trained_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),

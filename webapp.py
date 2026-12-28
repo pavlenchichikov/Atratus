@@ -1793,7 +1793,7 @@ def live_monitor_page(request: Request, market: str = "ALL", asset: str = ""):
     # fresh live quotes asynchronously right after first paint via /api/live/board.
     board = live_trading.build_live_board(
         market=None if market.upper() == "ALL" else market.upper(),
-        limit=120,
+        limit=180,
         refresh_feeds=False,
         db_path=track_record.DB_PATH,
         pinned_assets=pinned,
@@ -1836,12 +1836,12 @@ def _get_live_target_precision(intraday_db: str | None = None) -> float:
 def api_live_board(
     market: str = "ALL",
     refresh: int = 1,
-    limit: int = 120,
+    limit: int = 180,
     assets: str = "",
     max_spread_bp: float = 45.0,
     online_rl: int = 1,
     target_precision: float = 85.0,
-    workers: int = 20,
+    workers: int = 24,
 ):
     from core import live_trading
     in_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
@@ -1853,7 +1853,7 @@ def api_live_board(
     ][:15]
     return live_trading.build_live_board(
         market=None if market.upper() == "ALL" else market.upper(),
-        limit=max(1, min(300, int(limit))),
+        limit=max(1, min(360, int(limit))),
         refresh_feeds=(bool(refresh) and not in_pytest),
         db_path=track_record.DB_PATH,
         pinned_assets=pinned,
@@ -1867,11 +1867,11 @@ def api_live_board(
 @app.post("/api/live/telegram/send")
 def api_live_telegram_send(
     market: str = "ALL",
-    limit: int = 60,
+    limit: int = 180,
     assets: str = "",
     max_spread_bp: float = 45.0,
     online_rl: int = 1,
-    target_precision: float = 90.0,
+    target_precision: float = 85.0,
     min_score: float = 60.0,
     force: int = 0,
 ):
@@ -1884,7 +1884,7 @@ def api_live_telegram_send(
     ][:15]
     board = live_trading.build_live_board(
         market=None if market.upper() == "ALL" else market.upper(),
-        limit=max(1, min(300, int(limit))),
+        limit=max(1, min(360, int(limit))),
         refresh_feeds=False,
         db_path=track_record.DB_PATH,
         pinned_assets=pinned,
@@ -1919,7 +1919,7 @@ def api_live_chart(asset: str, tf: str = "1m", refresh: int = 1, bars: int = 180
 
 
 @app.post("/api/live/bootstrap_rl")
-def api_live_bootstrap_rl(target_precision: float = 90.0):
+def api_live_bootstrap_rl(target_precision: float = 85.0):
     from core import live_rl_online, live_trading
     target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
     tp = _set_live_target_precision(target_precision)
@@ -1939,7 +1939,7 @@ def api_live_bootstrap_rl(target_precision: float = 90.0):
 
 
 @app.post("/api/live/reconcile")
-def api_live_reconcile(target_precision: float = 90.0):
+def api_live_reconcile(target_precision: float = 85.0):
     from core import live_rl_online, live_trading
     target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
     tp = _set_live_target_precision(target_precision)
@@ -1987,7 +1987,7 @@ def api_live_online_rl():
 
 
 def _start_live_rl_autolearn_daemon() -> None:
-    """Zero-cost local background loop that reconciles live outcomes & retrains Online RL every 90s."""
+    """Background loop that rotates open-market 1m scans, reconciles outcomes, and updates Online RL every 75s."""
     if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("ATRATUS_NO_LIVE_DAEMON") == "1":
         return
 
@@ -1997,12 +1997,21 @@ def _start_live_rl_autolearn_daemon() -> None:
 
         while True:
             try:
-                time.sleep(90.0)
+                time.sleep(75.0)
                 target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
                 if not os.path.exists(target_intra):
                     continue
-                li.refresh_pending_signal_assets(db_path=target_intra, max_assets=8)
                 tp_cur = _get_live_target_precision(target_intra)
+                idle_s = time.time() - float(live_trading._LIVE_BOARD_CACHE.get("ts") or 0.0)
+                if idle_s >= 55.0:
+                    live_trading.build_live_board(
+                        limit=150,
+                        refresh_feeds=True,
+                        db_path=track_record.DB_PATH,
+                        target_precision=tp_cur,
+                        workers=16,
+                    )
+                li.refresh_pending_signal_assets(db_path=target_intra, max_assets=8)
                 rec = live_trading.reconcile_live_signals(intraday_db=target_intra, target_hit_pct=tp_cur)
                 if rec > 0:
                     live_rl_online.update_online_rl_policies(intraday_db=target_intra, target_hit_pct=tp_cur)
