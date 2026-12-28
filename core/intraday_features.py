@@ -92,8 +92,35 @@ def build_frame(df):
     fr["f_d_prev_hi"] = np.log(fr["close"] / fr["prev_hi"]) / sh
     fr["f_d_prev_lo"] = np.log(fr["close"] / fr["prev_lo"]) / sh
 
-    vm = fr.groupby("bar_idx")["volume"].transform(
-        lambda v: v.shift(1).rolling(5, min_periods=1).mean())
+    # Exact vectorized equivalent of:
+    #   fr.groupby("bar_idx")["volume"].transform(lambda v: v.shift(1).rolling(5, min_periods=1).mean())
+    arr_idx = fr["bar_idx"].to_numpy()
+    arr_vol = fr["volume"].to_numpy(dtype=np.float64)
+    vm_arr = np.full(len(arr_vol), np.nan, dtype=np.float64)
+    if len(arr_vol) > 1:
+        order = np.argsort(arr_idx, kind="mergesort")
+        s_idx = arr_idx[order]
+        s_vol = arr_vol[order]
+        splits = np.flatnonzero(np.diff(s_idx)) + 1
+        starts = np.concatenate(([0], splits))
+        ends = np.concatenate((splits, [len(s_idx)]))
+        for st, en in zip(starts, ends, strict=False):
+            seg = s_vol[st:en]
+            m = len(seg)
+            if m <= 1:
+                continue
+            sh = np.empty(m, dtype=np.float64)
+            sh[0] = np.nan
+            sh[1:] = seg[:-1]
+            valid = ~np.isnan(sh)
+            vals = np.where(valid, sh, 0.0)
+            cs_v = np.concatenate(([0.0], np.cumsum(vals)))
+            cs_c = np.concatenate(([0], np.cumsum(valid.astype(np.int64))))
+            hi = np.arange(1, m + 1)
+            lo = np.maximum(0, hi - 5)
+            cnt = cs_c[hi] - cs_c[lo]
+            vm_arr[order[st:en]] = np.where(cnt > 0, (cs_v[hi] - cs_v[lo]) / np.maximum(cnt, 1), np.nan)
+    vm = pd.Series(vm_arr, index=fr.index)
     fr["f_vol_rel"] = (fr["volume"] / vm).mask(vm == 0, 0.0)
     fr["f_trend5"] = fr["trend5"] / sd
     return fr

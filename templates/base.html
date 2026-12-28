@@ -172,11 +172,29 @@
   });
   (function () {
     const prefetched = new Set();
+    let hoverTimer = null;
+    let inFlight = false;
     document.addEventListener("mouseenter", function (e) {
       const a = e.target && e.target.closest && e.target.closest('a[href^="/asset/"], nav a[href^="/"]');
-      if (!a || prefetched.has(a.pathname)) return;
-      prefetched.add(a.pathname);
-      fetch(a.pathname, { credentials: "same-origin" }).catch(function () {});
+      if (!a || prefetched.has(a.pathname) || inFlight) return;
+      if (hoverTimer) clearTimeout(hoverTimer);
+      const targetPath = a.pathname;
+      const delay = targetPath.startsWith("/asset/") ? 180 : 90;
+      hoverTimer = setTimeout(function () {
+        hoverTimer = null;
+        if (prefetched.has(targetPath) || inFlight) return;
+        prefetched.add(targetPath);
+        inFlight = true;
+        fetch(targetPath, { credentials: "same-origin", priority: "low" })
+          .catch(function () {})
+          .finally(function () { inFlight = false; });
+      }, delay);
+    }, true);
+    document.addEventListener("mouseleave", function (e) {
+      if (hoverTimer && e.target && e.target.closest && e.target.closest('a[href^="/asset/"], nav a[href^="/"]')) {
+        clearTimeout(hoverTimer);
+        hoverTimer = null;
+      }
     }, true);
   })();
   (function () {

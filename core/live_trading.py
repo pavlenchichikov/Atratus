@@ -22,6 +22,7 @@ onto continuous 1-minute (`1m`) and 1-second (`1s`) market streams:
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import sqlite3
@@ -1542,6 +1543,49 @@ def _synthesize_pinned_signal(
     }
 
 
+def _live_board_disk_path(db_path: str | None = None) -> str:
+    base_dir = os.path.dirname(os.path.abspath(db_path or li.MARKET_DB))
+    return os.path.join(base_dir, "_live_board_cache.json")
+
+
+def _load_live_board_disk(
+    db_path: str | None = None,
+    max_age_s: float = 1800.0,
+) -> dict | None:
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return None
+    path = _live_board_disk_path(db_path)
+    try:
+        if not os.path.exists(path):
+            return None
+        if (time.time() - os.path.getmtime(path)) > max_age_s:
+            return None
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict) and isinstance(data.get("rows"), list):
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def _save_live_board_disk(board: dict, db_path: str | None = None) -> None:
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    path = _live_board_disk_path(db_path)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(board, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+
+
 def build_live_board(
     market: str | None = None,
     limit: int = 45,
@@ -1555,6 +1599,7 @@ def build_live_board(
     use_online_rl: bool = True,
     target_precision: float = 90.0,
     workers: int = 16,
+    fast_snapshot: bool = False,
 ) -> dict:
     """Build real-time `1m` / `1s` Live Trading Monitor state for the active watch-universe."""
     limit = max(1, min(300, int(limit)))
@@ -1575,7 +1620,7 @@ def build_live_board(
             not refresh_feeds
             and _LIVE_BOARD_CACHE["board"] is not None
             and _LIVE_BOARD_CACHE["market"] == cache_key
-            and (now_t - float(_LIVE_BOARD_CACHE["ts"])) < 15.0
+            and (now_t - float(_LIVE_BOARD_CACHE["ts"])) < 60.0
         ):
             return _LIVE_BOARD_CACHE["board"]  # type: ignore[return-value]
         if (
@@ -1585,6 +1630,15 @@ def build_live_board(
             and (now_t - float(_LIVE_BOARD_CACHE["ts"])) < min_refresh_gap_s
         ):
             return _LIVE_BOARD_CACHE["board"]  # type: ignore[return-value]
+
+    if not refresh_feeds and fast_snapshot and not market and not pinned_clean:
+        disk_board = _load_live_board_disk(db_path=db_path)
+        if disk_board is not None:
+            with _CACHE_LOCK:
+                _LIVE_BOARD_CACHE["ts"] = time.time()
+                _LIVE_BOARD_CACHE["market"] = cache_key
+                _LIVE_BOARD_CACHE["board"] = disk_board
+            return disk_board
 
     target_intra = _resolve_intraday_db(db_path, intraday_db)
     base = build_active_intraday_signals(db_path=db_path, limit=max(320, limit + 60), intraday_db=target_intra)
@@ -1923,6 +1977,8 @@ def build_live_board(
         _LIVE_BOARD_CACHE["ts"] = time.time()
         _LIVE_BOARD_CACHE["market"] = cache_key
         _LIVE_BOARD_CACHE["board"] = board
+    if not market and not pinned_clean and limit <= 60:
+        _save_live_board_disk(board, db_path=db_path)
     return board
 
 

@@ -277,12 +277,15 @@ def _sqlite_table_count(db_path: Path) -> int:
         return 0
 
 
-def _sqlite_row_count(db_path: Path, table: str) -> int:
+def _sqlite_row_count(db_path: Path, table: str, cap: int = 500) -> int:
     if not db_path.exists() or db_path.stat().st_size < 4096:
         return 0
     try:
         with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0) as con:
-            row = con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()
+            row = con.execute(
+                f'SELECT COUNT(*) FROM (SELECT 1 FROM "{table}" LIMIT ?)',
+                (int(cap),),
+            ).fetchone()
             return int(row[0]) if row else 0
     except Exception:
         return 0
@@ -373,9 +376,66 @@ def inspect_readiness(base_dir: Path | str | None = None) -> dict:
     }
 
 
-def preflight_check(base_dir: Path | str | None = None) -> dict:
+_PREFLIGHT_CACHE: dict[str, dict] = {}
+
+
+def _detect_cuda_gpu_fast(has_torch: bool) -> tuple[bool, str | None]:
+    """Detect CUDA GPU without importing PyTorch (saves ~10s and ~450 MB RAM in WebUI)."""
+    if not has_torch:
+        return False, None
+    nvsmi = shutil.which("nvidia-smi")
+    if nvsmi:
+        try:
+            proc = subprocess.run(
+                [nvsmi, "--query-gpu=name", "--format=csv,noheader"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+            )
+            if proc.returncode == 0:
+                names = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+                if names:
+                    return True, names[0]
+        except Exception:
+            pass
+    if os.environ.get("ATRATUS_NO_TORCH") == "1":
+        return False, None
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return True, torch.cuda.get_device_name(0)
+    except Exception:
+        pass
+    return False, None
+
+
+def preflight_check(base_dir: Path | str | None = None, *, use_cache: bool = True) -> dict:
     """Inspect runtime environment (Python, packages, GPU/CPU, disk space)."""
     root = Path(base_dir) if base_dir is not None else BASE_DIR
+    cache_key = str(root.resolve())
+    cached = _PREFLIGHT_CACHE.get(cache_key) if use_cache else None
+
+    if cached is not None:
+        disk_free_gb = cached["disk_free_gb"]
+        try:
+            disk_free_gb = round(shutil.disk_usage(root).free / (1024 ** 3), 2)
+        except Exception:
+            pass
+        missing_configs = [
+            dst for src, dst in EXAMPLE_CONFIG_PAIRS
+            if (root / src).exists() and not (root / dst).exists()
+        ]
+        disk_ok = disk_free_gb >= MIN_DISK_GB
+        return {
+            **cached,
+            "disk_free_gb": disk_free_gb,
+            "disk_ok": disk_ok,
+            "ok": cached["python_ok"] and not cached["missing_packages"] and disk_ok,
+            "missing_configs": missing_configs,
+        }
+
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     py_ok = sys.version_info >= (3, 10)
 
@@ -383,17 +443,7 @@ def preflight_check(base_dir: Path | str | None = None) -> dict:
         pkg for pkg in REQUIRED_PACKAGES if importlib.util.find_spec(pkg) is None
     ]
 
-    gpu_available = False
-    gpu_name = None
-    if "torch" not in missing_pkgs:
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                gpu_available = True
-                gpu_name = torch.cuda.get_device_name(0)
-        except Exception:
-            pass
+    gpu_available, gpu_name = _detect_cuda_gpu_fast("torch" not in missing_pkgs)
 
     disk_free_gb = 0.0
     try:
@@ -408,7 +458,7 @@ def preflight_check(base_dir: Path | str | None = None) -> dict:
         if (root / src).exists() and not (root / dst).exists()
     ]
 
-    return {
+    result = {
         "ok": py_ok and not missing_pkgs and disk_ok,
         "python_version": py_ver,
         "python_ok": py_ok,
@@ -421,6 +471,9 @@ def preflight_check(base_dir: Path | str | None = None) -> dict:
         "disk_ok": disk_ok,
         "missing_configs": missing_configs,
     }
+    if use_cache:
+        _PREFLIGHT_CACHE[cache_key] = result
+    return result
 
 
 def estimate_profile_minutes(

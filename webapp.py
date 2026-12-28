@@ -116,6 +116,7 @@ def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
         dashboard.leaderboard_chance,
         lambda: dashboard.rl_recommendations(track_record.DB_PATH),
         lambda: dashboard.rl_accuracy(track_record.DB_PATH),
+        lambda: dashboard.levels_by_asset(db_path=track_record.DB_PATH),
     ]
     for fn in tier1:
         safe_call(fn)
@@ -1796,6 +1797,7 @@ def live_monitor_page(request: Request, market: str = "ALL", asset: str = ""):
         refresh_feeds=False,
         db_path=track_record.DB_PATH,
         pinned_assets=pinned,
+        fast_snapshot=True,
     )
     return templates.TemplateResponse(request, "live.html", {
         "board": board,
