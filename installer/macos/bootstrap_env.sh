@@ -20,7 +20,6 @@ seed_config() {
 }
 
 seed_config ".env.example" ".env"
-seed_config "auto_trader_config.example.json" "auto_trader_config.json"
 seed_config "scheduler_config.example.json" "scheduler_config.json"
 seed_config "macro_calendar.example.json" "macro_calendar.json"
 seed_config "watchlist.example.json" "watchlist.json"

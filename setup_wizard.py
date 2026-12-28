@@ -34,11 +34,9 @@ LOG_FILE = "_setup_wizard.log"
 
 EXAMPLE_CONFIG_PAIRS: tuple[tuple[str, str], ...] = (
     (".env.example", ".env"),
-    ("auto_trader_config.example.json", "auto_trader_config.json"),
     ("macro_calendar.example.json", "macro_calendar.json"),
     ("scheduler_config.example.json", "scheduler_config.json"),
     ("watchlist.example.json", "watchlist.json"),
-    ("adopted_genome.example.json", "adopted_genome.json"),
 )
 
 REQUIRED_PACKAGES: tuple[str, ...] = (

@@ -1518,15 +1518,25 @@ def main():
 # 2026-09-05, which under a rate objective is a bar nothing can ever clear.
 
 
-def bh_rows(rows, alpha=0.05):
-    """Benjamini-Hochberg adjusted p-values, one per candidate.
+def _benjamini_hochberg(pvals, alpha=0.05):
+    """Benjamini-Hochberg step-up FDR returning a bool mask in original order."""
+    m = len(pvals)
+    if m == 0:
+        return []
+    order = sorted(range(m), key=lambda i: pvals[i])
+    thresh_rank = 0
+    for rank, i in enumerate(order, start=1):
+        if pvals[i] <= (rank / m) * alpha:
+            thresh_rank = rank
+    if thresh_rank == 0:
+        return [False] * m
+    cutoff = pvals[order[thresh_rank - 1]]
+    return [pvals[i] <= cutoff for i in range(m)]
 
-    Reuses auto_research's implementation rather than a second copy: six
-    iteration counts are six chances to look good once, and the correction for
-    that is a solved problem this repository already solved.
-    """
-    from auto_research import benjamini_hochberg
-    flags = benjamini_hochberg([r["p"] for r in rows], alpha=alpha)
+
+def bh_rows(rows, alpha=0.05):
+    """Benjamini-Hochberg adjusted p-values, one per candidate."""
+    flags = _benjamini_hochberg([r["p"] for r in rows], alpha=alpha)
     m = len(rows)
     order = sorted(range(m), key=lambda i: rows[i]["p"])
     out = [dict(r) for r in rows]
