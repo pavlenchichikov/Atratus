@@ -1167,6 +1167,11 @@ namespace Atratus.Launcher
             cardsContainer.Controls.Clear();
 
             int cardW = ComputeCardWidth();
+            if (string.IsNullOrEmpty(searchFilter) && !IsSystemInitialized())
+            {
+                Panel banner = CreateOnboardingBanner(Math.Max(cardW, cardsContainer.ClientSize.Width - 36));
+                cardsContainer.Controls.Add(banner);
+            }
             List<CommandItem> all = CommandRegistry.GetCommands();
             List<CommandItem> filtered = new List<CommandItem>();
 
@@ -1193,6 +1198,80 @@ namespace Atratus.Launcher
             }
 
             cardsContainer.ResumeLayout();
+        }
+
+        private bool IsSystemInitialized()
+        {
+            try
+            {
+                string marketDb = Path.Combine(this.rootDir, "market.db");
+                string ssMeta = Path.Combine(this.rootDir, "models", "session_split", "meta.json");
+                return File.Exists(marketDb) && File.Exists(ssMeta);
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        private Panel CreateOnboardingBanner(int width)
+        {
+            bool ru = Loc.CurrentLanguage == AppLanguage.RU;
+            SmoothPanel banner = new SmoothPanel
+            {
+                Width = Math.Max(420, width),
+                Height = 84,
+                Margin = new Padding(0, 0, 0, 12),
+                BackColor = BgCanvas
+            };
+            banner.Paint += delegate(object s, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                PaintRoundedSurface(e.Graphics, banner, BgCanvas, Color.FromArgb(24, 34, 28), Color.FromArgb(16, 185, 129), 10, 1.5f);
+            };
+
+            Label lblHead = new Label
+            {
+                Text = ru ? "Первичная настройка Atratus — требуется инициализация" : "First-Time Setup — Atratus Needs Initialization",
+                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+                ForeColor = AccentEmerald,
+                AutoSize = true,
+                Location = new Point(16, 14),
+                BackColor = Color.Transparent
+            };
+
+            Label lblBody = new Label
+            {
+                Text = ru
+                    ? "База данных market.db или базовые модели ещё не созданы. Запустите мастер, чтобы скачать историю и обучить модели."
+                    : "market.db or core models are not created yet. Launch the guided wizard to download history and train models.",
+                Font = new Font("Segoe UI", 8.75f, FontStyle.Regular),
+                ForeColor = TextSecondary,
+                Location = new Point(16, 38),
+                Size = new Size(Math.Max(220, banner.Width - 210), 34),
+                BackColor = Color.Transparent
+            };
+
+            Button btnGo = CreatePillButton(
+                ru ? "Запустить мастер →" : "Start Setup Wizard →",
+                168, 34, Color.FromArgb(24, 34, 28),
+                () => AccentEmerald,
+                () => Color.FromArgb(52, 211, 153),
+                () => AccentEmerald,
+                () => Color.FromArgb(6, 33, 24),
+                8, new Font("Segoe UI", 9f, FontStyle.Bold));
+            btnGo.Location = new Point(banner.Width - 184, 25);
+            btnGo.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnGo.Click += delegate
+            {
+                CommandItem setupCmd = CommandRegistry.Find("SETUP");
+                if (setupCmd != null) LaunchCommand(setupCmd);
+            };
+
+            banner.Controls.Add(lblHead);
+            banner.Controls.Add(lblBody);
+            banner.Controls.Add(btnGo);
+            return banner;
         }
 
         private Color CategoryAccent(string cat)

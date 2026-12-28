@@ -1420,6 +1420,11 @@ def radar(request: Request):
         levels_map = dashboard.levels_by_asset(db_path=track_record.DB_PATH) or {}
     except Exception:
         levels_map = {}
+    try:
+        import setup_wizard
+        setup_readiness = setup_wizard.inspect_readiness()
+    except Exception:
+        setup_readiness = None
     return templates.TemplateResponse(request, "radar.html", {
         "groups": _grouped_signals(signals),
         "summary": _summary(signals, stale),
@@ -1439,6 +1444,7 @@ def radar(request: Request):
         "timing_total": timing_total,
         "rl_acc": rl_acc,
         "levels_map": levels_map,
+        "setup_readiness": setup_readiness,
         "config": RISK_CONFIG,
     })
 
@@ -3210,6 +3216,124 @@ async def api_reconcile():
         return await run_in_threadpool(_reconcile_all)
     except Exception as exc:
         return {"error": "Reconcile failed: " + str(exc)[:140]}
+
+
+_SETUP_LOCK = threading.Lock()
+_SETUP_PROC = None
+
+
+def _setup_is_running() -> tuple[bool, int | None]:
+    global _SETUP_PROC
+    with _SETUP_LOCK:
+        if _SETUP_PROC is not None:
+            if _SETUP_PROC.poll() is None:
+                return True, _SETUP_PROC.pid
+            _SETUP_PROC = None
+        return False, None
+
+
+def _spawn_setup_process(profile: str, force: bool, lang: str) -> dict:
+    global _SETUP_PROC
+    import subprocess
+    import sys
+
+    import setup_wizard
+
+    with _SETUP_LOCK:
+        if _SETUP_PROC is not None and _SETUP_PROC.poll() is None:
+            return {"started": False, "running": True, "pid": _SETUP_PROC.pid}
+        log_path = setup_wizard.BASE_DIR / setup_wizard.LOG_FILE
+        cmd = [sys.executable, str(setup_wizard.BASE_DIR / "setup_wizard.py"), "--profile", profile, "--lang", lang]
+        if force:
+            cmd.append("--force")
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        with open(log_path, "w", encoding="utf-8") as log_fh:
+            _SETUP_PROC = subprocess.Popen(
+                cmd,
+                cwd=str(setup_wizard.BASE_DIR),
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                env=env,
+            )
+        return {"started": True, "running": True, "pid": _SETUP_PROC.pid, "profile": profile}
+
+
+def _read_setup_log_tail(max_lines: int = 80) -> str:
+    import setup_wizard
+
+    log_path = setup_wizard.BASE_DIR / setup_wizard.LOG_FILE
+    if not log_path.exists():
+        return ""
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return "\n".join(lines[-max_lines:])
+    except Exception:
+        return ""
+
+
+@app.get("/setup", response_class=HTMLResponse)
+def setup_page(request: Request):
+    import setup_wizard
+
+    payload = setup_wizard.build_status_payload()
+    running, pid = _setup_is_running()
+    payload["running"] = running
+    payload["pid"] = pid
+    payload["log_tail"] = _read_setup_log_tail()
+    return templates.TemplateResponse(request, "setup.html", {"status": payload})
+
+
+@app.get("/api/setup/status")
+def api_setup_status():
+    import setup_wizard
+
+    payload = setup_wizard.build_status_payload()
+    running, pid = _setup_is_running()
+    payload["running"] = running
+    payload["pid"] = pid
+    payload["log_tail"] = _read_setup_log_tail()
+    return payload
+
+
+@app.post("/api/setup/start")
+async def api_setup_start(request: Request):
+    import setup_wizard
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    profile = str(body.get("profile") or "lite").strip().lower()
+    if profile not in setup_wizard.PROFILES:
+        raise HTTPException(400, f"Invalid setup profile: {profile}")
+    force = bool(body.get("force", False))
+    lang = "ru" if str(body.get("lang") or "en").lower().startswith("ru") else "en"
+    return _spawn_setup_process(profile, force, lang)
+
+
+@app.post("/api/setup/stop")
+def api_setup_stop():
+    global _SETUP_PROC
+    import setup_wizard
+
+    with _SETUP_LOCK:
+        if _SETUP_PROC is not None and _SETUP_PROC.poll() is None:
+            try:
+                _SETUP_PROC.terminate()
+                _SETUP_PROC.wait(timeout=5)
+            except Exception:
+                try:
+                    _SETUP_PROC.kill()
+                except Exception:
+                    pass
+            _SETUP_PROC = None
+            st = setup_wizard.load_state()
+            st["status"] = "stopped"
+            setup_wizard.save_state(st)
+            return {"stopped": True}
+    return {"stopped": False}
 
 
 @app.get("/api/guru")

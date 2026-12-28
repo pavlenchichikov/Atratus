@@ -108,7 +108,7 @@ namespace Atratus.Launcher
     {
         private static readonly HashSet<string> ConfigurableIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "3", "RL", "LIVE", "AL",
+            "SETUP", "3", "RL", "LIVE", "AL",
             "HY", "VR", "SS", "PF", "W5",
             "ANR", "ANA", "ANI", "ANM", "ANH", "ANS",
             "TA",
@@ -179,7 +179,27 @@ namespace Atratus.Launcher
             string id = (commandId ?? "").ToUpperInvariant();
             List<CommandOption> opts = new List<CommandOption>();
 
-            if (id == "ANR")
+            if (id == "SETUP")
+            {
+                CommandOption prof = new CommandOption("profile", "Setup Profile", "Профиль настройки", OptionKind.Choice, "lite",
+                    "Lite (~15-20 min): daily Radar & Levels; Full: all models + 1H RL; Live: 1m/1s monitor only",
+                    "Lite (~15-20 мин): радар и уровни; Full: все модели + 1H RL; Live: только 1m/1s монитор");
+                prof.Choices.Add(new OptionChoice("lite", "Quick Start (Lite, ~15-20 min)", "Быстрый старт (Lite, ~15-20 мин)"));
+                prof.Choices.Add(new OptionChoice("full", "Full Setup (All Models + 1H RL)", "Полная установка (все модели + 1H RL)"));
+                prof.Choices.Add(new OptionChoice("live", "Live Intraday RL Only (~5 min)", "Только Live RL (1m/1s интрадей, ~5 мин)"));
+                opts.Add(prof);
+
+                opts.Add(new CommandOption("check_only", "Readiness check only (--check)", "Только проверка готовности (--check)",
+                    OptionKind.Bool, "false",
+                    "Inspect Python, GPU, disk space, databases and trained models without modifying anything",
+                    "Проверить Python, GPU, диск, базы данных и обученные модели без запуска обучения"));
+
+                opts.Add(new CommandOption("force", "Re-run completed steps (--force)", "Перезапустить готовые шаги (--force)",
+                    OptionKind.Bool, "false",
+                    "Force re-downloading / retraining even if artifacts already exist",
+                    "Принудительно переобучить и пересчитать уже готовые этапы"));
+            }
+            else if (id == "ANR")
             {
                 opts.Add(new CommandOption("assets", "Assets (comma-separated)", "Активы (через запятую)", OptionKind.Text, "",
                     "Blank = watchlist + earnings today (e.g. SBER,NVDA,BTC)",
@@ -735,6 +755,16 @@ namespace Atratus.Launcher
                 else if (act == "off" && !string.IsNullOrEmpty(sname)) spec.Arguments = "analyst.py sources --off " + QuoteIfNeeded(sname);
                 else if (act == "on" && !string.IsNullOrEmpty(sname)) spec.Arguments = "analyst.py sources --on " + QuoteIfNeeded(sname);
                 else spec.Arguments = "analyst.py sources";
+            }
+            else if (id == "SETUP")
+            {
+                string prof = Val(values, "profile", "lite");
+                string lang = Loc.CurrentLanguage == AppLanguage.RU ? "ru" : "en";
+                StringBuilder sb = new StringBuilder("setup_wizard.py --profile " + prof + " --lang " + lang);
+                if (IsTrue(values, "check_only")) sb.Append(" --check");
+                if (IsTrue(values, "force")) sb.Append(" --force");
+                spec.Arguments = sb.ToString();
+                spec.Env = "base";
             }
             else if (id == "HY")
             {

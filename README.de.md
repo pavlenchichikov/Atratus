@@ -119,9 +119,30 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-### Ersteinrichtung (Historiendaten & Ersttraining)
+### Ersteinrichtung (Geführter Assistent & Ersttraining)
 
-Trainierte Modellgewichte (`models/`) und SQLite-Datenbanken (`market.db`, `intraday.db`) sind nicht im Git-Repository oder den Installern enthalten. Laden Sie vor dem ersten Aufruf von `predict.py` einmalig die vollständige Historie aller Datenquellen herunter (Kurse, Marktbreite, FINRA US+ETF, MOEX Makro/Mikro, CBOE/Kredit/Liquidität, CFTC Disagg/TFF + EZB, Binance OFI/Perps, Event-/Dividendenkalender und 1H-Kerzen) und trainieren Sie die Basismodelle (auch über `AtratusHub.exe` oder den macOS Control Hub verfügbar):
+Trainierte Modellgewichte (`models/`) und SQLite-Datenbanken (`market.db`, `intraday.db`) sind nicht im Git-Repository oder den Installern enthalten. Nutzen Sie für den ersten Start den geführten **Einrichtungsassistenten (`setup_wizard.py`)** — er prüft die Umgebung (Python, Pakete, CUDA GPU/CPU, freien Speicherplatz), erstellt fehlende `.env`- und JSON-Konfigurationen, lädt die Historie, trainiert die Modelle und führt die erste Radar-Prognose in einem Schritt aus. Der Fortschritt wird in `_setup_state.json` gespeichert, sodass unterbrochene Läufe automatisch am letzten offenen Schritt fortgesetzt werden:
+
+```bash
+# Umgebung (Python, GPU/CPU, Speicherplatz) und aktuellen Bereitschaftsstatus prüfen
+python setup_wizard.py --check
+
+# Option A — Schnellstart (Lite, ~15–20 Min.): Tageshistorie, Session Split v4, Vol Regime, Sniper Levels & erste Prognose
+python setup_wizard.py --profile lite
+
+# Option B — Vollinstallation (Full): gesamter Stack inkl. 1H-Kerzen, OOF-Kalibrierung, Hybrid Rank, Session Timing & 1H Universal RL
+python setup_wizard.py --profile full
+
+# Option C — Nur Live Intraday RL (~5 Min.): schneller Start für den 24/7 /live 1m/1s-Monitor
+python setup_wizard.py --profile live
+```
+
+Derselbe Assistent steht auch grafisch zur Verfügung:
+- **Desktop-Hub (`AtratusHub.exe`)**: zeigt bei einer noch nicht initialisierten Installation automatisch ein **Ersteinrichtungs-Banner** sowie die Karte **`[SETUP]` First-Time Setup Wizard** ganz oben in *Daily Operations*.
+- **Web-UI (`/setup`)**: `uvicorn webapp:app --port 8000` (oder `python desktop_app.py`) starten und `/setup` öffnen (auf `/radar` erscheint ebenfalls automatisch ein Einrichtungs-Banner, bis die Basismodelle bereit sind).
+
+<details>
+<summary>Manuelle schrittweise Einrichtung (für Fortgeschrittene)</summary>
 
 ```bash
 # 1. Initialen Tages-/Wochen-Verlauf & mehrjährige Zusatzdaten laden
@@ -147,6 +168,8 @@ python train_levels.py
 python train_timing.py --signal session --by-market
 python train_rl.py
 ```
+
+</details>
 
 ### Täglichen Workflow ausführen
 

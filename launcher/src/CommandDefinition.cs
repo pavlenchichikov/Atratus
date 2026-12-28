@@ -68,6 +68,12 @@ namespace Atratus.Launcher
             return new List<CommandItem>
             {
                 // DAILY OPERATIONS
+                new CommandItem("daily", "Daily Operations", "Главные операции", "SETUP",
+                    "First-Time Setup Wizard", "Мастер первичной настройки",
+                    "Check GPU/disk/packages, create default configs, download market history, train core models & run first prediction (resumable)",
+                    "Проверка ПК и GPU, создание конфигов, загрузка истории, обучение базовых моделей и первый прогноз (с автопродолжением)",
+                    "setup_wizard.py --profile lite", "SETUP", false, "base"),
+
                 new CommandItem("daily", "Daily Operations", "Главные операции", "WU",
                     "Web UI (FastAPI Radar)", "Веб-интерфейс (WebUI Radar)",
                     "Interactive web dashboard at http://127.0.0.1:8000: 840+ asset cards, radar, price levels & status",

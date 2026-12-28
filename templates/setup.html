@@ -1,0 +1,479 @@
+{% extends "base.html" %}
+{% block title %}Setup Wizard - Atratus{% endblock %}
+{% block body_class %}page-setup{% endblock %}
+{% block topright %}onboarding{% endblock %}
+{% block content %}
+<style>
+.setup-wrap {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 18px 16px 48px;
+}
+.setup-hero {
+  background: var(--panel, #111827);
+  border: 1px solid var(--border, #1f2937);
+  border-radius: 12px;
+  padding: 22px 24px;
+  margin-bottom: 18px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+.setup-hero h1 {
+  margin: 0 0 6px;
+  font-size: 24px;
+  letter-spacing: 0.02em;
+}
+.setup-hero p {
+  margin: 0;
+  color: var(--muted, #94a3b8);
+  max-width: 660px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.setup-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border, #1f2937);
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+}
+.setup-status-badge.pending {
+  background: rgba(245, 158, 11, 0.14);
+  color: #f59e0b;
+}
+.setup-status-badge.running {
+  background: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+}
+.setup-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.setup-stat {
+  background: var(--panel, #111827);
+  border: 1px solid var(--border, #1f2937);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.setup-stat-lbl {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted, #94a3b8);
+  margin-bottom: 6px;
+}
+.setup-stat-val {
+  font-size: 15px;
+  font-weight: 600;
+  font-family: var(--mono, monospace);
+}
+.setup-profiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.prof-card {
+  background: var(--panel, #111827);
+  border: 2px solid var(--border, #1f2937);
+  border-radius: 12px;
+  padding: 16px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+  text-align: left;
+  color: inherit;
+}
+.prof-card:hover {
+  border-color: rgba(16, 185, 129, 0.55);
+}
+.prof-card.selected {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.06);
+}
+.prof-title {
+  font-size: 15px;
+  font-weight: 700;
+  margin-bottom: 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.prof-eta {
+  font-size: 11px;
+  font-family: var(--mono, monospace);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.15);
+  color: var(--fg, #e2e8f0);
+}
+.prof-desc {
+  font-size: 12.5px;
+  color: var(--muted, #94a3b8);
+  line-height: 1.45;
+}
+.setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.btn-setup {
+  border: none;
+  border-radius: 8px;
+  padding: 10px 18px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+.btn-setup:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.btn-setup-primary {
+  background: #10b981;
+  color: #062118;
+}
+.btn-setup-danger {
+  background: #ef4444;
+  color: #ffffff;
+}
+.btn-setup-secondary {
+  background: transparent;
+  color: var(--fg, #e2e8f0);
+  border: 1px solid var(--border, #334155);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+.setup-check-panel {
+  background: var(--panel, #111827);
+  border: 1px solid var(--border, #1f2937);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-bottom: 18px;
+}
+.setup-progress-bar {
+  height: 8px;
+  background: rgba(148, 163, 184, 0.15);
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 10px 0 16px;
+}
+.setup-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #10b981, #34d399);
+  width: 0%;
+  transition: width 0.3s ease;
+}
+.step-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border, #1f2937);
+}
+.step-row:first-of-type {
+  border-top: none;
+}
+.step-left {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.step-icon {
+  font-family: var(--mono, monospace);
+  font-size: 13px;
+  font-weight: 700;
+  width: 24px;
+  text-align: center;
+  margin-top: 1px;
+}
+.step-icon.done { color: #10b981; }
+.step-icon.running { color: #60a5fa; }
+.step-icon.failed { color: #ef4444; }
+.step-icon.pending { color: var(--muted, #64748b); }
+.step-name {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.step-desc {
+  font-size: 12px;
+  color: var(--muted, #94a3b8);
+  margin-top: 2px;
+}
+.step-meta {
+  font-family: var(--mono, monospace);
+  font-size: 11.5px;
+  color: var(--muted, #94a3b8);
+  white-space: nowrap;
+}
+.setup-log {
+  background: #0b101b;
+  color: #cbd5e1;
+  border: 1px solid var(--border, #1f2937);
+  border-radius: 10px;
+  padding: 14px;
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 300px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+html[data-theme="light"] .setup-log {
+  background: #f8fafc;
+  color: #1e293b;
+}
+</style>
+
+<div class="setup-wrap">
+  <section class="setup-hero">
+    <div>
+      <h1 id="sw-title">First-Time Setup Wizard</h1>
+      <p id="sw-subtitle">Prepare market databases, train core models, and generate your first Radar signals in one click. Interrupted runs automatically resume from the last completed step.</p>
+    </div>
+    <div id="sw-badge" class="setup-status-badge {% if not status.readiness.is_initialized %}pending{% endif %}">
+      {% if status.readiness.is_initialized %}READY{% else %}SETUP REQUIRED{% endif %}
+    </div>
+  </section>
+
+  <section class="setup-grid">
+    <div class="setup-stat">
+      <div class="setup-stat-lbl" data-i18n-en="Hardware" data-i18n-ru="Оборудование">Hardware</div>
+      <div class="setup-stat-val" id="sw-hw">
+        {% if status.preflight.gpu_available %}CUDA: {{ status.preflight.gpu_name }}{% else %}CPU Mode{% endif %}
+      </div>
+    </div>
+    <div class="setup-stat">
+      <div class="setup-stat-lbl" data-i18n-en="Python / Packages" data-i18n-ru="Python / Пакеты">Python / Packages</div>
+      <div class="setup-stat-val" id="sw-py">
+        {{ status.preflight.python_version }} &middot; {% if status.preflight.missing_packages %}Missing {{ status.preflight.missing_packages|length }}{% else %}OK{% endif %}
+      </div>
+    </div>
+    <div class="setup-stat">
+      <div class="setup-stat-lbl" data-i18n-en="Free Disk Space" data-i18n-ru="Свободно на диске">Free Disk Space</div>
+      <div class="setup-stat-val" id="sw-disk">{{ status.preflight.disk_free_gb }} GB</div>
+    </div>
+    <div class="setup-stat">
+      <div class="setup-stat-lbl" data-i18n-en="Readiness (Lite / Full)" data-i18n-ru="Готовность (Lite / Full)">Readiness (Lite / Full)</div>
+      <div class="setup-stat-val" id="sw-ready">
+        {{ status.readiness.lite_done }}/{{ status.readiness.lite_total }} &middot; {{ status.readiness.full_done }}/{{ status.readiness.full_total }}
+      </div>
+    </div>
+  </section>
+
+  <section class="setup-profiles" id="sw-profiles"></section>
+
+  <div class="setup-actions">
+    <button type="button" id="sw-start-btn" class="btn-setup btn-setup-primary">Start Setup</button>
+    <button type="button" id="sw-stop-btn" class="btn-setup btn-setup-danger" style="display:none;">Stop</button>
+    <label style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; color:var(--muted, #94a3b8); cursor:pointer;">
+      <input type="checkbox" id="sw-force">
+      <span id="sw-force-lbl">Force re-run completed steps</span>
+    </label>
+    <a href="/radar" id="sw-radar-link" class="btn-setup btn-setup-secondary" style="margin-left:auto;">Open Radar &rarr;</a>
+  </div>
+
+  <section class="setup-check-panel">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+      <strong id="sw-steps-hdr">Setup Steps</strong>
+      <span id="sw-progress-txt" class="step-meta">0%</span>
+    </div>
+    <div class="setup-progress-bar"><div class="setup-progress-fill" id="sw-progress-fill"></div></div>
+    <div id="sw-steps-list"></div>
+  </section>
+
+  <section class="setup-check-panel">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+      <strong id="sw-log-hdr">Live Output Log</strong>
+      <span id="sw-run-meta" class="step-meta">idle</span>
+    </div>
+    <pre class="setup-log" id="sw-log">Waiting to start...</pre>
+  </section>
+</div>
+
+<script>
+(function() {
+  let selectedProfile = "lite";
+  let lastData = {{ status | tojson }};
+  let pollTimer = null;
+
+  function isRu() {
+    return (document.documentElement.lang || "en").toLowerCase().startsWith("ru");
+  }
+
+  function renderUI(data) {
+    lastData = data;
+    const ru = isRu();
+    const pf = data.preflight || {};
+    const rd = data.readiness || {};
+    const running = Boolean(data.running);
+
+    document.getElementById("sw-title").textContent = ru ? "Мастер первичной настройки Atratus" : "First-Time Setup Wizard";
+    document.getElementById("sw-subtitle").textContent = ru
+      ? "Загрузка истории котировок, обучение моделей и первый расчёт сигналов радара в один клик. При прерывании мастер продолжит с последнего незавершённого шага."
+      : "Prepare market databases, train core models, and generate your first Radar signals in one click. Interrupted runs automatically resume from the last completed step.";
+    document.getElementById("sw-force-lbl").textContent = ru ? "Перезапустить уже готовые шаги" : "Force re-run completed steps";
+    document.getElementById("sw-steps-hdr").textContent = ru ? "Этапы настройки" : "Setup Steps";
+    document.getElementById("sw-log-hdr").textContent = ru ? "Журнал выполнения" : "Live Output Log";
+    document.getElementById("sw-radar-link").textContent = ru ? "Открыть Радар →" : "Open Radar →";
+
+    document.querySelectorAll("[data-i18n-en]").forEach(el => {
+      el.textContent = ru ? el.dataset.i18nRu : el.dataset.i18nEn;
+    });
+
+    const badge = document.getElementById("sw-badge");
+    badge.className = "setup-status-badge " + (running ? "running" : (rd.is_initialized ? "" : "pending"));
+    badge.textContent = running
+      ? (ru ? "ВЫПОЛНЯЕТСЯ..." : "RUNNING...")
+      : (rd.is_initialized ? (ru ? "ГОТОВО К РАБОТЕ" : "READY") : (ru ? "ТРЕБУЕТСЯ НАСТРОЙКА" : "SETUP REQUIRED"));
+
+    document.getElementById("sw-hw").textContent = pf.gpu_available
+      ? ("CUDA: " + pf.gpu_name)
+      : (ru ? "CPU (без CUDA)" : "CPU Mode");
+    document.getElementById("sw-py").textContent = pf.python_version + " · " + (
+      (pf.missing_packages && pf.missing_packages.length)
+        ? ((ru ? "Нет пакетов: " : "Missing: ") + pf.missing_packages.join(", "))
+        : "OK"
+    );
+    document.getElementById("sw-disk").textContent = (pf.disk_free_gb ?? 0) + " GB";
+    document.getElementById("sw-ready").textContent =
+      (rd.lite_done ?? 0) + "/" + (rd.lite_total ?? 0) + " · " + (rd.full_done ?? 0) + "/" + (rd.full_total ?? 0);
+
+    const profWrap = document.getElementById("sw-profiles");
+    const profiles = data.profiles || {};
+    profWrap.innerHTML = "";
+    ["lite", "full", "live"].forEach(pid => {
+      const p = profiles[pid];
+      if (!p) return;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "prof-card" + (selectedProfile === pid ? " selected" : "");
+      btn.disabled = running;
+      const etaTxt = p.est_remaining_min <= 0
+        ? (ru ? "Готово" : "Ready")
+        : ("~" + Math.ceil(p.est_remaining_min) + (ru ? " мин" : " min"));
+      btn.innerHTML =
+        '<div class="prof-title"><span>' + (ru ? p.name_ru : p.name_en) + '</span><span class="prof-eta">' + etaTxt + '</span></div>' +
+        '<div class="prof-desc">' + (ru ? p.desc_ru : p.desc_en) + '</div>';
+      btn.addEventListener("click", () => {
+        selectedProfile = pid;
+        renderUI(lastData);
+      });
+      profWrap.appendChild(btn);
+    });
+
+    const curProf = profiles[selectedProfile] || profiles.lite;
+    const steps = (curProf && curProf.steps) ? curProf.steps : [];
+    const doneCnt = steps.filter(s => s.ready || s.run_status === "done").length;
+    const pct = steps.length ? Math.round((doneCnt / steps.length) * 100) : 0;
+    document.getElementById("sw-progress-txt").textContent = doneCnt + "/" + steps.length + " (" + pct + "%)";
+    document.getElementById("sw-progress-fill").style.width = pct + "%";
+
+    const listEl = document.getElementById("sw-steps-list");
+    listEl.innerHTML = "";
+    steps.forEach((st, idx) => {
+      const status = st.run_status === "running"
+        ? "running"
+        : (st.run_status === "failed" ? "failed" : (st.ready || st.run_status === "done" ? "done" : "pending"));
+      const icon = status === "done" ? "✓" : (status === "running" ? "●" : (status === "failed" ? "✕" : (idx + 1)));
+      const meta = status === "done"
+        ? (st.duration_s ? (st.duration_s + "s") : (ru ? "готово" : "ready"))
+        : (status === "running" ? (ru ? "в процессе..." : "running...") : ("~" + st.est_min + (ru ? " мин" : " min")));
+      const row = document.createElement("div");
+      row.className = "step-row";
+      row.innerHTML =
+        '<div class="step-left">' +
+          '<div class="step-icon ' + status + '">' + icon + '</div>' +
+          '<div>' +
+            '<div class="step-name">' + (ru ? st.title_ru : st.title_en) + '</div>' +
+            '<div class="step-desc">' + (ru ? st.desc_ru : st.desc_en) + (st.error ? (' — <span style="color:#ef4444;">' + st.error + '</span>') : '') + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="step-meta">' + meta + '</div>';
+      listEl.appendChild(row);
+    });
+
+    const startBtn = document.getElementById("sw-start-btn");
+    const stopBtn = document.getElementById("sw-stop-btn");
+    startBtn.disabled = running || !pf.ok;
+    startBtn.textContent = running
+      ? (ru ? "Выполняется настройка..." : "Setup Running...")
+      : (ru ? "Запустить настройку" : "Start Setup");
+    stopBtn.style.display = running ? "inline-flex" : "none";
+    stopBtn.textContent = ru ? "Остановить" : "Stop";
+
+    document.getElementById("sw-run-meta").textContent = running
+      ? ((ru ? "процесс PID " : "running PID ") + (data.pid || ""))
+      : ((data.state && data.state.status) || "idle");
+
+    if (typeof data.log_tail === "string" && data.log_tail.trim()) {
+      const logEl = document.getElementById("sw-log");
+      logEl.textContent = data.log_tail;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+
+  async function pollStatus() {
+    try {
+      const res = await fetch("/api/setup/status");
+      if (res.ok) {
+        const data = await res.json();
+        renderUI(data);
+        if (!data.running && pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }
+    } catch (e) {}
+  }
+
+  document.getElementById("sw-start-btn").addEventListener("click", async () => {
+    const force = document.getElementById("sw-force").checked;
+    const res = await fetch("/api/setup/start", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        profile: selectedProfile,
+        force: force,
+        lang: isRu() ? "ru" : "en"
+      })
+    });
+    if (res.ok) {
+      await pollStatus();
+      if (!pollTimer) pollTimer = setInterval(pollStatus, 2500);
+    }
+  });
+
+  document.getElementById("sw-stop-btn").addEventListener("click", async () => {
+    await fetch("/api/setup/stop", {method: "POST"});
+    await pollStatus();
+  });
+
+  const langBtn = document.getElementById("lang-btn");
+  if (langBtn) {
+    langBtn.addEventListener("click", () => setTimeout(() => renderUI(lastData), 40));
+  }
+
+  renderUI(lastData);
+  pollStatus();
+  pollTimer = setInterval(pollStatus, 3000);
+})();
+</script>
+{% endblock %}

@@ -119,9 +119,30 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-### First-Time Setup (Initial Data & Model Training)
+### First-Time Setup (Guided Wizard & Initial Model Training)
 
-Trained model weights (`models/`) and SQLite databases (`market.db`, `intraday.db`) are not bundled in Git or the desktop installers. Before running `predict.py` for the first time, download the full historical dataset across all data sources (quotes, breadth, FINRA US+ETF short volume, MOEX macro & TQBR microstructure, CBOE/credit/liquidity stress, CFTC Disaggregated/TFF + ECB yields, Binance OFI/perps, event/dividend calendar, and 1H bars) and train the base models once (all steps are also available from `AtratusHub.exe` on Windows or the macOS Control Hub):
+Trained model weights (`models/`) and SQLite databases (`market.db`, `intraday.db`) are not bundled in Git or the desktop installers. Use the guided **First-Time Setup Wizard** to check your environment (Python, packages, CUDA GPU/CPU, free disk space), initialize default `.env` and JSON configs, download historical data, train models, and run the initial Radar forecast in one command — with automatic checkpointing (`_setup_state.json`) and resume on interruption:
+
+```bash
+# Inspect environment (Python, GPU/CPU, disk space) and current readiness
+python setup_wizard.py --check
+
+# Option A — Quick Start (Lite, ~15–20 min): daily history, Session Split v4, Vol Regime, Sniper Levels & first Radar forecast
+python setup_wizard.py --profile lite
+
+# Option B — Full Setup: complete stack including 1H history, OOF calibration, Hybrid Rank, Session Timing & 1H Universal RL
+python setup_wizard.py --profile full
+
+# Option C — Live Intraday RL only (~5 min): fast bootstrap for the 24/7 /live 1m/1s monitor
+python setup_wizard.py --profile live
+```
+
+You can also run the same wizard visually:
+- **Desktop Hub (`AtratusHub.exe`)**: automatically displays a **First-Time Setup** banner on an uninitialized workspace and provides the **`[SETUP]` First-Time Setup Wizard** card at the top of *Daily Operations*.
+- **Web UI (`/setup`)**: launch `uvicorn webapp:app --port 8000` (or `python desktop_app.py`) and open `/setup` (an onboarding banner also appears automatically on `/radar` until initialization completes).
+
+<details>
+<summary>Manual step-by-step setup (advanced)</summary>
 
 ```bash
 # 1. Fetch all initial daily/weekly quotes & multi-year auxiliary datasets
@@ -147,6 +168,8 @@ python train_levels.py
 python train_timing.py --signal session --by-market
 python train_rl.py
 ```
+
+</details>
 
 ### Run the Daily Workflow
 
