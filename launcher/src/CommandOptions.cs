@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Text;
 
 namespace Atratus.Launcher
@@ -110,7 +111,7 @@ namespace Atratus.Launcher
         {
             "SETUP", "3", "RL", "LIVE", "AL",
             "HY", "VR", "SS", "PF", "W5",
-            "ANR", "ANA", "ANI", "ANM", "ANH", "ANS",
+            "ANR", "ANA", "ANI", "ANM", "ANH", "ANS", "ANSK",
             "TA",
             "TP", "TB", "TL", "SZ", "DR", "PS", "TR",
             "F"
@@ -155,6 +156,54 @@ namespace Atratus.Launcher
                 new OptionChoice("full", "full (standard dossier)", "full (полный разбор)"),
                 new OptionChoice("deep", "deep (full + critic pass)", "deep (полный + критик)")
             };
+        }
+
+        private static List<OptionChoice> SkillChoices(bool includeAuto)
+        {
+            List<OptionChoice> list = new List<OptionChoice>();
+            if (includeAuto)
+            {
+                list.Add(new OptionChoice("", "Auto (by market & triggers)", "Авто (по рынку и триггерам)"));
+            }
+
+            List<string> found = new List<string>();
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string skillsDir = Path.Combine(baseDir, "analyst_skills");
+                if (!Directory.Exists(skillsDir))
+                {
+                    string parentDir = Directory.GetParent(baseDir.TrimEnd('\\', '/')) != null
+                        ? Directory.GetParent(baseDir.TrimEnd('\\', '/')).FullName
+                        : baseDir;
+                    string alt = Path.Combine(parentDir, "analyst_skills");
+                    if (Directory.Exists(alt)) skillsDir = alt;
+                }
+                if (Directory.Exists(skillsDir))
+                {
+                    string[] dirs = Directory.GetDirectories(skillsDir);
+                    Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+                    foreach (string d in dirs)
+                    {
+                        if (File.Exists(Path.Combine(d, "SKILL.md")))
+                        {
+                            found.Add(Path.GetFileName(d));
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (found.Count == 0)
+            {
+                found.AddRange(new string[] { "moex-equities", "us-earnings", "crypto-perps", "macro-rate-day", "tail-risk-veto" });
+            }
+
+            foreach (string slug in found)
+            {
+                list.Add(new OptionChoice(slug, slug, slug));
+            }
+            return list;
         }
 
         private static List<OptionChoice> RoleChoices()
@@ -230,6 +279,12 @@ namespace Atratus.Launcher
                 CommandOption depth = new CommandOption("depth", "Depth", "Глубина анализа", OptionKind.Choice, "");
                 depth.Choices = DepthChoices();
                 opts.Add(depth);
+
+                CommandOption sk = new CommandOption("skill", "Domain Skill (Playbook)", "Скилл / Playbook", OptionKind.Choice, "",
+                    "Auto selects up to 2 matching playbooks by market & triggers, or force a specific skill",
+                    "Авто подбирает до 2 скиллов по рынку и триггерам, либо можно выбрать конкретный скилл");
+                sk.Choices = SkillChoices(true);
+                opts.Add(sk);
 
                 opts.Add(new CommandOption("revise", "Replace held long calls (--revise)", "Пересмотреть удержанные прогнозы (--revise)",
                     OptionKind.Bool, "false"));
@@ -385,6 +440,23 @@ namespace Atratus.Launcher
                 CommandOption sname = new CommandOption("source_name", "Source Name", "Имя источника", OptionKind.Text, "");
                 sname.VisibleWhenKey = "action";
                 sname.VisibleWhenValues = new string[] { "off", "on" };
+                opts.Add(sname);
+            }
+            else if (id == "ANSK")
+            {
+                CommandOption act = new CommandOption("action", "Skills Action", "Действие со скиллами", OptionKind.Choice, "list");
+                act.Choices = new List<OptionChoice>
+                {
+                    new OptionChoice("list", "List installed skills", "Показать установленные скиллы"),
+                    new OptionChoice("enable", "Enable a skill (--enable)", "Включить скилл (--enable)"),
+                    new OptionChoice("disable", "Disable a skill (--disable)", "Отключить скилл (--disable)")
+                };
+                opts.Add(act);
+
+                CommandOption sname = new CommandOption("skill_name", "Skill", "Скилл", OptionKind.Choice, "");
+                sname.Choices = SkillChoices(false);
+                sname.VisibleWhenKey = "action";
+                sname.VisibleWhenValues = new string[] { "enable", "disable" };
                 opts.Add(sname);
             }
             else if (id == "HY")
@@ -668,6 +740,8 @@ namespace Atratus.Launcher
                 if (!string.IsNullOrEmpty(mode)) sb.Append(" --mode ").Append(mode);
                 string depth = Val(values, "depth");
                 if (!string.IsNullOrEmpty(depth)) sb.Append(" --depth ").Append(depth);
+                string sk = Val(values, "skill");
+                if (!string.IsNullOrEmpty(sk)) sb.Append(" --skill ").Append(QuoteIfNeeded(sk));
                 if (IsTrue(values, "revise")) sb.Append(" --revise");
                 spec.Arguments = sb.ToString();
             }
@@ -755,6 +829,14 @@ namespace Atratus.Launcher
                 else if (act == "off" && !string.IsNullOrEmpty(sname)) spec.Arguments = "analyst.py sources --off " + QuoteIfNeeded(sname);
                 else if (act == "on" && !string.IsNullOrEmpty(sname)) spec.Arguments = "analyst.py sources --on " + QuoteIfNeeded(sname);
                 else spec.Arguments = "analyst.py sources";
+            }
+            else if (id == "ANSK")
+            {
+                string act = Val(values, "action", "list");
+                string sname = Val(values, "skill_name");
+                if (act == "enable" && !string.IsNullOrEmpty(sname)) spec.Arguments = "analyst.py skills --enable " + QuoteIfNeeded(sname);
+                else if (act == "disable" && !string.IsNullOrEmpty(sname)) spec.Arguments = "analyst.py skills --disable " + QuoteIfNeeded(sname);
+                else spec.Arguments = "analyst.py skills";
             }
             else if (id == "SETUP")
             {

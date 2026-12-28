@@ -249,10 +249,10 @@ namespace Atratus.Launcher
                     "train_payoff.py", "FIT", false, "base"),
 
                 new CommandItem("analyst", "Analyst (LLM)", "Аналитик (LLM)", "ANR",
-                    "Analyst Run (All Eligible)", "Запуск аналитика (Run)",
-                    "Run one LLM judgment per eligible asset plus earnings scan (uses configured LLM)",
-                    "Запуск оценки по каждому подходящему активу и скана отчётности (использует настроенный LLM)",
-                    "analyst.py run", "LLM", false, "base"),
+                    "Analyst Run (LLM)", "Запуск аналитика (LLM)",
+                    "Run one LLM judgment per eligible asset plus earnings scan (auto or chosen skill playbook)",
+                    "Запуск оценки активов на LLM с автоподбором или выбором доменного скилла (playbook)",
+                    "analyst.py run", "LLM", false, "base", true),
 
                 new CommandItem("analyst", "Analyst (LLM)", "Аналитик (LLM)", "ANA",
                     "Analyst Auto Scout + Report", "Авто-аналитик и отчёт (Auto)",
@@ -301,6 +301,12 @@ namespace Atratus.Launcher
                     "Inspect and configure LLM providers/models per analyst role (local, Ollama, Claude, OpenAI)",
                     "Просмотр и настройка моделей и провайдеров LLM для каждой роли аналитика",
                     "analyst.py brains", "CONFIG", false, "base"),
+
+                new CommandItem("analyst", "Analyst (LLM)", "Аналитик (LLM)", "ANSK",
+                    "Analyst Skills (Playbooks)", "Скиллы аналитика (Playbooks)",
+                    "List, enable or disable Markdown domain playbooks in analyst_skills/",
+                    "Просмотр, включение и отключение доменных скиллов из analyst_skills/",
+                    "analyst.py skills", "CONFIG", false, "base"),
 
                 // TA SCANS
                 new CommandItem("research", "TA & Scans", "Теханализ и Сканы", "TA",

@@ -203,12 +203,23 @@ ACTIONS: tuple[ActionItem, ...] = (
     ActionItem(
         "analyst",
         "AN",
-        "Analyst Pass",
-        "Запуск аналитика",
-        "Run analyst dossier scoring pass and update outcomes.",
-        "Запуск цикла оценки досье аналитика и обновление исходов.",
-        ("analyst.py",),
-        "RUN",
+        "Analyst Run (LLM)",
+        "Запуск аналитика (LLM)",
+        "Run analyst dossier evaluation with automatic domain skill playbooks.",
+        "Запуск оценки активов на LLM с автоподбором доменных скиллов (playbooks).",
+        ("analyst.py", "run"),
+        "LLM",
+        True,
+    ),
+    ActionItem(
+        "analyst",
+        "ANSK",
+        "Analyst Skills (Playbooks)",
+        "Скиллы аналитика (Playbooks)",
+        "List installed Markdown domain playbooks in analyst_skills/.",
+        "Просмотр установленных доменных скиллов из analyst_skills/.",
+        ("analyst.py", "skills"),
+        "CONFIG",
     ),
     ActionItem(
         "rl",
@@ -565,13 +576,16 @@ class AtratusMacHub(tk.Tk):
             pass
         return False
 
-    def _mode_btn_label(self) -> str:
-        if self.lang == "ru":
-            return "Профи" if self.pro_mode else "Базовый"
-        return "Pro" if self.pro_mode else "Simple"
+    def _mode_simple_label(self) -> str:
+        return "Базовый" if self.lang == "ru" else "Simple"
 
-    def _toggle_ui_mode(self) -> None:
-        self.pro_mode = not self.pro_mode
+    def _mode_adv_label(self) -> str:
+        return "Расширенный" if self.lang == "ru" else "Advanced"
+
+    def _set_ui_mode(self, pro: bool) -> None:
+        if self.pro_mode == pro:
+            return
+        self.pro_mode = pro
         try:
             self.mode_file.write_text("pro" if self.pro_mode else "simple", encoding="utf-8")
         except OSError:
@@ -579,12 +593,19 @@ class AtratusMacHub(tk.Tk):
         self._apply_ui_mode()
 
     def _apply_ui_mode(self) -> None:
-        self.btn_mode.configure_style(
-            text=self._mode_btn_label(),
-            fill="#312E81" if self.pro_mode else "#103E2E",
-            hover_fill=ACCENT_INDIGO if self.pro_mode else "#14523C",
-            border=ACCENT_INDIGO if self.pro_mode else ACCENT_EMERALD,
-            fg=TEXT_PRIMARY if self.pro_mode else ACCENT_EMERALD,
+        self.btn_mode_simple.configure_style(
+            text=self._mode_simple_label(),
+            fill="#103E2E" if not self.pro_mode else BG_CARD,
+            hover_fill="#14523C" if not self.pro_mode else BG_CARD_HOVER,
+            border=ACCENT_EMERALD if not self.pro_mode else BG_CARD,
+            fg=ACCENT_EMERALD if not self.pro_mode else TEXT_SECONDARY,
+        )
+        self.btn_mode_adv.configure_style(
+            text=self._mode_adv_label(),
+            fill="#312E81" if self.pro_mode else BG_CARD,
+            hover_fill=ACCENT_INDIGO if self.pro_mode else BG_CARD_HOVER,
+            border=ACCENT_INDIGO if self.pro_mode else BG_CARD,
+            fg=TEXT_PRIMARY if self.pro_mode else TEXT_SECONDARY,
         )
         if self.pro_mode:
             if not self.sidebar.winfo_ismapped():
@@ -680,21 +701,47 @@ class AtratusMacHub(tk.Tk):
         )
         self.btn_console.pack(side=tk.LEFT, padx=(0, 8))
 
-        self.btn_mode = RoundedButton(
+        mode_box = tk.Frame(
             right_box,
-            self._mode_btn_label(),
-            84,
-            30,
-            BG_SIDEBAR,
-            "#312E81" if self.pro_mode else "#103E2E",
-            ACCENT_INDIGO if self.pro_mode else "#14523C",
-            ACCENT_INDIGO if self.pro_mode else ACCENT_EMERALD,
-            TEXT_PRIMARY if self.pro_mode else ACCENT_EMERALD,
-            self._toggle_ui_mode,
-            radius=8,
-            font=("Helvetica", 10, "bold"),
+            bg=BG_CARD,
+            highlightthickness=1,
+            highlightbackground=BORDER_COL,
+            padx=2,
+            pady=2,
         )
-        self.btn_mode.pack(side=tk.LEFT, padx=(0, 8))
+        mode_box.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.btn_mode_simple = RoundedButton(
+            mode_box,
+            self._mode_simple_label(),
+            74,
+            24,
+            BG_CARD,
+            "#103E2E" if not self.pro_mode else BG_CARD,
+            "#14523C" if not self.pro_mode else BG_CARD_HOVER,
+            ACCENT_EMERALD if not self.pro_mode else BG_CARD,
+            ACCENT_EMERALD if not self.pro_mode else TEXT_SECONDARY,
+            lambda: self._set_ui_mode(False),
+            radius=6,
+            font=("Helvetica", 9, "bold"),
+        )
+        self.btn_mode_simple.pack(side=tk.LEFT, padx=(0, 2))
+
+        self.btn_mode_adv = RoundedButton(
+            mode_box,
+            self._mode_adv_label(),
+            96,
+            24,
+            BG_CARD,
+            "#312E81" if self.pro_mode else BG_CARD,
+            ACCENT_INDIGO if self.pro_mode else BG_CARD_HOVER,
+            ACCENT_INDIGO if self.pro_mode else BG_CARD,
+            TEXT_PRIMARY if self.pro_mode else TEXT_SECONDARY,
+            lambda: self._set_ui_mode(True),
+            radius=6,
+            font=("Helvetica", 9, "bold"),
+        )
+        self.btn_mode_adv.pack(side=tk.LEFT)
 
         self.btn_lang = RoundedButton(
             right_box,
@@ -1715,7 +1762,8 @@ class AtratusMacHub(tk.Tk):
             )
         )
         self.btn_lang.configure_style(text="RU / EN" if self.lang == "ru" else "EN / RU")
-        self.btn_mode.configure_style(text=self._mode_btn_label())
+        self.btn_mode_simple.configure_style(text=self._mode_simple_label())
+        self.btn_mode_adv.configure_style(text=self._mode_adv_label())
         self._style_update_btn()
         self.btn_console.configure_style(
             text=self._t("Console ▾" if self.console_open else "Console ▸", "Лог ▾" if self.console_open else "Лог ▸")

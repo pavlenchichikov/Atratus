@@ -74,13 +74,21 @@ namespace Atratus.Launcher
             SetUiMode(!IsProMode);
         }
 
+        public static string ModeSimpleLabel
+        {
+            get { return CurrentLanguage == AppLanguage.RU ? "Базовый" : "Simple"; }
+        }
+
+        public static string ModeAdvancedLabel
+        {
+            get { return CurrentLanguage == AppLanguage.RU ? "Расширенный" : "Advanced"; }
+        }
+
         public static string ModeToggleBtn
         {
             get
             {
-                if (CurrentLanguage == AppLanguage.RU)
-                    return IsProMode ? "Профи" : "Базовый";
-                return IsProMode ? "Pro" : "Simple";
+                return IsProMode ? ModeAdvancedLabel : ModeSimpleLabel;
             }
         }
 

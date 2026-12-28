@@ -81,7 +81,10 @@ namespace Atratus.Launcher
         private Button btnHeroOpenWeb;
         private Button btnUpdate;
         private Button btnLang;
-        private Button btnMode;
+        private Panel modeSwitchPanel;
+        private Button btnModeSimple;
+        private Button btnModeAdvanced;
+        private ToolTip uiToolTip;
         private Button btnToggleConsole;
         private Button btnStop;
         private Button btnCopy;
@@ -348,7 +351,7 @@ namespace Atratus.Launcher
             topRightPanel = new Panel
             {
                 Dock = DockStyle.Right,
-                Width = 582,
+                Width = 678,
                 BackColor = BgSidebar
             };
 
@@ -400,25 +403,63 @@ namespace Atratus.Launcher
             btnToggleConsole.Location = new Point(278, 16);
             btnToggleConsole.Click += delegate { ToggleConsoleDrawer(); };
 
-            btnMode = CreatePillButton(
-                Loc.ModeToggleBtn, 86, 30, BgSidebar,
-                () => Loc.IsProMode ? Color.FromArgb(49, 46, 129) : Color.FromArgb(16, 62, 46),
-                () => Loc.IsProMode ? AccentIndigo : Color.FromArgb(20, 82, 60),
-                () => Loc.IsProMode ? AccentIndigo : AccentEmerald,
-                () => Loc.IsProMode ? TextPrimary : AccentEmerald,
-                8, new Font("Segoe UI", 8.25f, FontStyle.Bold));
-            btnMode.Location = new Point(390, 16);
-            btnMode.Click += delegate
+            uiToolTip = new ToolTip { InitialDelay = 300, AutoPopDelay = 6000 };
+
+            modeSwitchPanel = new Panel
             {
-                Loc.ToggleUiMode();
-                ApplyUiMode();
+                Size = new Size(190, 30),
+                Location = new Point(390, 16),
+                BackColor = BgSidebar
             };
+            modeSwitchPanel.Paint += delegate(object s, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                PaintRoundedSurface(e.Graphics, modeSwitchPanel, BgSidebar, BgCard, BorderCol, 9, 1f);
+            };
+
+            btnModeSimple = CreatePillButton(
+                Loc.ModeSimpleLabel, 82, 24, BgCard,
+                () => !Loc.IsProMode ? Color.FromArgb(16, 62, 46) : BgCard,
+                () => !Loc.IsProMode ? Color.FromArgb(20, 82, 60) : BgCardHover,
+                () => !Loc.IsProMode ? AccentEmerald : Color.Transparent,
+                () => !Loc.IsProMode ? AccentEmerald : TextSecondary,
+                6, new Font("Segoe UI", 8.0f, FontStyle.Bold));
+            btnModeSimple.Location = new Point(3, 3);
+            btnModeSimple.Click += delegate
+            {
+                if (Loc.IsProMode)
+                {
+                    Loc.SetUiMode(false);
+                    ApplyUiMode();
+                }
+            };
+
+            btnModeAdvanced = CreatePillButton(
+                Loc.ModeAdvancedLabel, 100, 24, BgCard,
+                () => Loc.IsProMode ? Color.FromArgb(49, 46, 129) : BgCard,
+                () => Loc.IsProMode ? AccentIndigo : BgCardHover,
+                () => Loc.IsProMode ? AccentIndigo : Color.Transparent,
+                () => Loc.IsProMode ? TextPrimary : TextSecondary,
+                6, new Font("Segoe UI", 8.0f, FontStyle.Bold));
+            btnModeAdvanced.Location = new Point(87, 3);
+            btnModeAdvanced.Click += delegate
+            {
+                if (!Loc.IsProMode)
+                {
+                    Loc.SetUiMode(true);
+                    ApplyUiMode();
+                }
+            };
+
+            modeSwitchPanel.Controls.Add(btnModeSimple);
+            modeSwitchPanel.Controls.Add(btnModeAdvanced);
+            UpdateModeTooltips();
 
             btnLang = CreatePillButton(
                 Loc.LangToggleBtn, 82, 30, BgSidebar,
                 () => BgCard, () => BgCardHover, () => BorderCol, () => TextSecondary,
                 8, new Font("Segoe UI", 8.25f, FontStyle.Bold));
-            btnLang.Location = new Point(484, 16);
+            btnLang.Location = new Point(588, 16);
             btnLang.Click += delegate
             {
                 Loc.ToggleLanguage();
@@ -428,7 +469,7 @@ namespace Atratus.Launcher
             topRightPanel.Controls.Add(lblWebPill);
             topRightPanel.Controls.Add(btnUpdate);
             topRightPanel.Controls.Add(btnToggleConsole);
-            topRightPanel.Controls.Add(btnMode);
+            topRightPanel.Controls.Add(modeSwitchPanel);
             topRightPanel.Controls.Add(btnLang);
 
             topPanel.Controls.Add(logoMark);
@@ -1028,10 +1069,13 @@ namespace Atratus.Launcher
             lblSubtitle.Text = Loc.AppSubtitle;
             lblCatHeader.Text = Loc.SectionHeader;
             btnLang.Text = Loc.LangToggleBtn;
-            if (btnMode != null)
+            if (btnModeSimple != null && btnModeAdvanced != null)
             {
-                btnMode.Text = Loc.ModeToggleBtn;
-                btnMode.Invalidate();
+                btnModeSimple.Text = Loc.ModeSimpleLabel;
+                btnModeAdvanced.Text = Loc.ModeAdvancedLabel;
+                btnModeSimple.Invalidate();
+                btnModeAdvanced.Invalidate();
+                UpdateModeTooltips();
             }
             if (btnUpdate != null)
             {
@@ -1167,13 +1211,25 @@ namespace Atratus.Launcher
             }
         }
 
+        private void UpdateModeTooltips()
+        {
+            if (uiToolTip == null || btnModeSimple == null || btnModeAdvanced == null) return;
+            bool ru = Loc.CurrentLanguage == AppLanguage.RU;
+            uiToolTip.SetToolTip(btnModeSimple,
+                ru ? "Базовый режим: только главные ежедневные действия" : "Simple mode: essential daily actions");
+            uiToolTip.SetToolTip(btnModeAdvanced,
+                ru ? "Расширенный режим: все вкладки, обучение, исследования и настройки" : "Advanced mode: all tabs, training, research & settings");
+        }
+
         private void ApplyUiMode()
         {
             bool pro = Loc.IsProMode;
-            if (btnMode != null)
+            if (btnModeSimple != null && btnModeAdvanced != null)
             {
-                btnMode.Text = Loc.ModeToggleBtn;
-                btnMode.Invalidate();
+                btnModeSimple.Text = Loc.ModeSimpleLabel;
+                btnModeAdvanced.Text = Loc.ModeAdvancedLabel;
+                btnModeSimple.Invalidate();
+                btnModeAdvanced.Invalidate();
             }
             if (sidebarPanel != null) sidebarPanel.Visible = pro;
             if (!pro)
