@@ -264,6 +264,9 @@ def _launch_app_mode_fallback(url: str, width: int, height: int, keep_alive: boo
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-sync",
+        "--disk-cache-size=16777216",
+        "--renderer-process-limit=1",
+        "--process-per-site",
     ]
     print(f"[Atratus Desktop] Launching lightweight app window via {Path(exe).name} -> {url}")
     proc = subprocess.Popen(cmd)
@@ -293,8 +296,10 @@ def launch_desktop(
         os.environ.setdefault("ATRATUS_LOW_RAM", "1")
         os.environ.setdefault(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--js-flags=--max-old-space-size=256 --renderer-process-limit=2 "
-            "--disable-gpu-shader-disk-cache --disable-background-networking",
+            "--js-flags=--max-old-space-size=128 --renderer-process-limit=1 --process-per-site "
+            "--disable-gpu-shader-disk-cache --disable-background-networking "
+            "--disable-features=BackForwardCache,Prerender2,Translate,msSmartScreenProtection "
+            "--disk-cache-size=16777216 --media-cache-size=1048576",
         )
 
     norm_path = path if path.startswith("/") else f"/{path}"

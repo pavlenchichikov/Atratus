@@ -26,6 +26,58 @@ _SWR_QUEUE: queue.SimpleQueue = queue.SimpleQueue()
 _SWR_WORKER_STARTED = False
 _SWR_WORKER_LOCK = threading.Lock()
 _SWR_ENABLED = os.environ.get("GTRADE_NO_SWR", "").strip().lower() not in ("1", "true", "yes")
+_LAST_TRIM_TS = 0.0
+_TIER1_PINNED_FNS = frozenset({
+    "latest_signals", "session_split", "resolved_signals", "global_regime",
+    "market_breadth", "market_sentiment", "price_sparks", "stale_assets",
+    "range_index", "tail_index", "top_leaderboard", "leaderboard_chance",
+    "rl_recommendations", "rl_accuracy", "levels_by_asset",
+})
+_HEAVY_SWR_FNS = frozenset({
+    "session_split", "hybrid_rank", "vol_regime", "rel_strength",
+    "rel_model", "rl_accuracy",
+})
+_LOW_RAM_CACHE_MAX = 28
+
+
+def trim_process_memory(min_gap_s: float = 45.0) -> None:
+    """Collect cyclic garbage and, in low-RAM mode on Windows, release idle working-set pages."""
+    import gc
+
+    global _LAST_TRIM_TS
+    gc.collect()
+    if os.environ.get("ATRATUS_LOW_RAM") != "1" or "PYTEST_CURRENT_TEST" in os.environ:
+        return
+    now_m = time.monotonic()
+    if (now_m - _LAST_TRIM_TS) < min_gap_s:
+        return
+    _LAST_TRIM_TS = now_m
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.SetProcessWorkingSetSize(
+                kernel32.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1)
+            )
+        except Exception:
+            pass
+
+
+def _evict_low_ram_cache(max_entries: int = _LOW_RAM_CACHE_MAX) -> None:
+    """Evict oldest non-pinned `_CACHE` entries so on-demand heavy tabs cannot grow without bound."""
+    if len(_CACHE) <= max_entries:
+        return
+    evictable = [
+        (v[0], k) for k, v in _CACHE.items()
+        if k and k[0] not in _TIER1_PINNED_FNS
+    ]
+    if not evictable:
+        return
+    evictable.sort(key=lambda item: item[0])
+    drop_n = min(len(evictable), max(1, len(_CACHE) - max_entries))
+    for _, k in evictable[:drop_n]:
+        _CACHE.pop(k, None)
 
 
 def set_swr_enabled(enabled: bool):
@@ -171,6 +223,8 @@ def ttl_cache(ttl_seconds, stale_ok=False, db_keyed=False):
                     for old_k in [k for k in _CACHE if k[:3] == base and k != key]:
                         _CACHE.pop(old_k, None)
                 _CACHE[key] = (time.time(), value)
+                if os.environ.get("ATRATUS_LOW_RAM") == "1" and "PYTEST_CURRENT_TEST" not in os.environ:
+                    _evict_low_ram_cache()
             return value
         return wrapper
     return deco
@@ -313,6 +367,18 @@ def _load_disk_cache(cache_file, db_path, *, sig=None, refresh_fn=None, fn_name=
             eff_fn = lambda: raw_fn(*c_args, **c_kwargs)
 
         if eff_fn is not None and _SWR_ENABLED:
+            # In low-RAM desktop mode, avoid spawning full bars_memo() SWR rebuilds on minor
+            # DB writes (e.g. RSS news) when the cached snapshot is younger than 30 minutes.
+            if (
+                os.environ.get("ATRATUS_LOW_RAM") == "1"
+                and "PYTEST_CURRENT_TEST" not in os.environ
+                and eff_name in _HEAVY_SWR_FNS
+            ):
+                try:
+                    if (time.time() - os.path.getmtime(cache_file)) < 1800.0:
+                        return data["payload"]
+                except OSError:
+                    pass
             norm = os.path.normcase(os.path.abspath(cache_file))
             with _DISK_REFRESH_LOCK:
                 should_start = norm not in _DISK_REFRESHING
@@ -343,6 +409,7 @@ def _load_disk_cache(cache_file, db_path, *, sig=None, refresh_fn=None, fn_name=
                     finally:
                         with _DISK_REFRESH_LOCK:
                             _DISK_REFRESHING.discard(norm)
+                        trim_process_memory(min_gap_s=15.0)
                 _submit_swr(_bg)
             return data["payload"]
     except Exception:

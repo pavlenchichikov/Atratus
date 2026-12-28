@@ -377,14 +377,21 @@ def update(range_str: str = "15y", db_path: str | None = None, workers: int = 10
     return len(all_rows)
 
 
-def macro_stress_frame(db_path: str | None = None) -> pd.DataFrame:
+def macro_stress_frame(db_path: str | None = None, since_date: str | None = None) -> pd.DataFrame:
     """Read-only daily DataFrame of causal volatility surface, credit/yield stress, crypto liquidity & RUSFAR."""
     target_db = db_path or DB_PATH
     try:
         with closing(sqlite3.connect(f"file:{target_db}?mode=ro", uri=True, timeout=10.0)) as con:
             if not _table_exists(con, TABLE):
                 return pd.DataFrame()
-            raw = pd.read_sql(f"SELECT date, series, close FROM {TABLE}", con)
+            if since_date:
+                raw = pd.read_sql(
+                    f"SELECT date, series, close FROM {TABLE} WHERE date >= ?",
+                    con,
+                    params=(str(since_date)[:10],),
+                )
+            else:
+                raw = pd.read_sql(f"SELECT date, series, close FROM {TABLE}", con)
     except Exception:
         return pd.DataFrame()
 

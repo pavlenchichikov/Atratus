@@ -190,7 +190,8 @@ def connect_intraday(db_path: str | None = None, ro: bool = False) -> sqlite3.Co
             con.execute("PRAGMA journal_mode = WAL")
             con.execute("PRAGMA synchronous = NORMAL")
             con.execute("PRAGMA temp_store = MEMORY")
-            con.execute("PRAGMA cache_size = -32000")
+            cache_kb = -4000 if os.environ.get("ATRATUS_LOW_RAM") == "1" else -32000
+            con.execute(f"PRAGMA cache_size = {cache_kb}")
         except sqlite3.Error:
             pass
     return con

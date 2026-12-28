@@ -120,3 +120,41 @@ def test_macro_context_store_incorporates_fred_dvol_and_ls(tmp_path):
                 assert np.all((arr >= 0.0) & (arr <= 1.0))
             else:
                 assert np.all((arr >= -1.0) & (arr <= 1.0))
+
+
+def test_macro_context_low_ram_lookback_and_dashboard_lru_eviction(tmp_path):
+    from core import dashboard
+
+    db = str(tmp_path / "ctx_lowram.db")
+    _seed_macro_and_perp(db)
+    dates = pd.bdate_range("2026-03-01", periods=10)
+
+    # Full-store vs bounded lookback window produce identical shapes and finite bounded signals
+    df_since = msf.macro_stress_frame(db, since_date="2026-01-01")
+    assert not df_since.empty
+    assert str(df_since.index.min().date()) >= "2026-01-01"
+
+    store_lr = MacroContextStore(db, lookback_days=160)
+    feats = store_lr.features_for_dates("BTC", "CRYPTO", dates)
+    assert tuple(feats.keys()) == CONTEXT_NAMES
+    for arr in feats.values():
+        assert len(arr) == len(dates)
+        assert np.all(np.isfinite(arr))
+    assert len(store_lr._macro) <= 30
+
+    # Low-RAM LRU eviction keeps pinned Tier-1 entries while trimming older non-pinned keys
+    saved_cache = dict(dashboard._CACHE)
+    try:
+        dashboard._CACHE.clear()
+        dashboard._CACHE[("latest_signals", (), (), None)] = (1.0, "pinned")
+        for i in range(35):
+            dashboard._CACHE[("correlation_heatmap", (i,), (), None)] = (float(10 + i), i)
+        dashboard._evict_low_ram_cache(max_entries=28)
+        assert ("latest_signals", (), (), None) in dashboard._CACHE
+        assert len(dashboard._CACHE) == 28
+        assert ("correlation_heatmap", (0,), (), None) not in dashboard._CACHE
+        assert ("correlation_heatmap", (34,), (), None) in dashboard._CACHE
+        dashboard.trim_process_memory(min_gap_s=0.0)
+    finally:
+        dashboard._CACHE.clear()
+        dashboard._CACHE.update(saved_cache)

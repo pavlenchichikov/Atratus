@@ -706,12 +706,15 @@ def test_micro_price_barrier_sanitization_and_reconcile(tmp_path):
     assert h60 == 0
 
 
-def test_v6_precision_guards_limit_lock_breadth_and_cluster_cap(tmp_path):
+def test_v6_precision_guards_limit_lock_breadth_and_cluster_cap(tmp_path, monkeypatch):
     from datetime import UTC, datetime
 
     import numpy as np
 
     from core import live_rl_online as lro
+
+    # Keep analytical guard checks deterministic whether or not live_exec_prob.cbm is trained on disk
+    monkeypatch.setattr(lro, "score_live_exec_prob", lambda _feat: (None, None))
 
     # 1. One-sided order book (e.g. MOEX upper price limit lock with bid > 0 and ask = None) -> WAIT SPREAD
     bars_1m = [

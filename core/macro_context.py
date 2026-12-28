@@ -45,8 +45,14 @@ def _table_exists(con: sqlite3.Connection, name: str) -> bool:
 class MacroContextStore:
     """In-memory cached daily context store for fast vectorized lookup across 846 assets."""
 
-    def __init__(self, db_path: str | None = None):
+    def __init__(self, db_path: str | None = None, lookback_days: int | None = None):
         self.db_path = db_path or DB_PATH
+        low_ram = (lookback_days is not None) or (
+            os.environ.get("ATRATUS_LOW_RAM") == "1" and "PYTEST_CURRENT_TEST" not in os.environ
+        )
+        self._lookback_days: int | None = (
+            int(lookback_days) if lookback_days is not None else (160 if low_ram else None)
+        )
         self._macro = pd.DataFrame()
         self._moex = pd.DataFrame()
         self._finra: dict[str, pd.Series] = {}
@@ -58,9 +64,16 @@ class MacroContextStore:
         self._load()
 
     def _load(self) -> None:
+        cut_daily: str | None = None
+        cut_cot: str | None = None
+        if self._lookback_days is not None:
+            now_d = pd.Timestamp.utcnow().tz_localize(None)
+            cut_daily = (now_d - pd.Timedelta(days=self._lookback_days)).strftime("%Y-%m-%d")
+            cut_cot = (now_d - pd.Timedelta(days=max(self._lookback_days, 420))).strftime("%Y-%m-%d")
+
         try:
             import macro_stress_fetch
-            self._macro = macro_stress_fetch.macro_stress_frame(self.db_path)
+            self._macro = macro_stress_fetch.macro_stress_frame(self.db_path, since_date=cut_daily)
         except Exception:
             self._macro = pd.DataFrame()
 
@@ -70,10 +83,18 @@ class MacroContextStore:
         try:
             with closing(sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=10.0)) as con:
                 if _table_exists(con, "moex_macro"):
-                    raw = pd.read_sql(
-                        "SELECT date, series, close FROM moex_macro WHERE series IN ('RVI', 'RGBI')",
-                        con,
-                    )
+                    if cut_daily:
+                        raw = pd.read_sql(
+                            "SELECT date, series, close FROM moex_macro "
+                            "WHERE series IN ('RVI', 'RGBI') AND date >= ?",
+                            con,
+                            params=(cut_daily,),
+                        )
+                    else:
+                        raw = pd.read_sql(
+                            "SELECT date, series, close FROM moex_macro WHERE series IN ('RVI', 'RGBI')",
+                            con,
+                        )
                     if not raw.empty:
                         w = raw.pivot_table(index="date", columns="series", values="close", aggfunc="last").sort_index()
                         w.index = pd.to_datetime(w.index)
@@ -89,7 +110,15 @@ class MacroContextStore:
                         self._moex = df_m
 
                 if _table_exists(con, "finra_shvol"):
-                    raw = pd.read_sql("SELECT date, asset, short, total FROM finra_shvol ORDER BY asset, date", con)
+                    if cut_daily:
+                        raw = pd.read_sql(
+                            "SELECT date, asset, short, total FROM finra_shvol "
+                            "WHERE date >= ? ORDER BY asset, date",
+                            con,
+                            params=(cut_daily,),
+                        )
+                    else:
+                        raw = pd.read_sql("SELECT date, asset, short, total FROM finra_shvol ORDER BY asset, date", con)
                     if not raw.empty:
                         raw["sr"] = pd.to_numeric(raw["short"], errors="coerce") / pd.to_numeric(
                             raw["total"], errors="coerce"
@@ -103,10 +132,18 @@ class MacroContextStore:
                                 self._finra[str(asset).upper()] = ((s - mu) / sd).clip(-3.0, 3.0) / 3.0
 
                 if _table_exists(con, "cot"):
-                    raw = pd.read_sql(
-                        "SELECT asset, available_date, open_interest, noncomm_long, noncomm_short FROM cot",
-                        con,
-                    )
+                    if cut_cot:
+                        raw = pd.read_sql(
+                            "SELECT asset, available_date, open_interest, noncomm_long, noncomm_short "
+                            "FROM cot WHERE available_date >= ?",
+                            con,
+                            params=(cut_cot,),
+                        )
+                    else:
+                        raw = pd.read_sql(
+                            "SELECT asset, available_date, open_interest, noncomm_long, noncomm_short FROM cot",
+                            con,
+                        )
                     if not raw.empty:
                         raw["avail"] = pd.to_datetime(raw["available_date"]) + pd.Timedelta(days=1)
                         for asset, g in raw.groupby("asset"):
@@ -121,7 +158,15 @@ class MacroContextStore:
                             self._cot[str(asset).upper()] = ((net - mu) / sd).clip(-3.0, 3.0) / 3.0
 
                 if _table_exists(con, "cot_pro"):
-                    raw = pd.read_sql("SELECT asset, available_date, smart_net, fast_net FROM cot_pro", con)
+                    if cut_cot:
+                        raw = pd.read_sql(
+                            "SELECT asset, available_date, smart_net, fast_net FROM cot_pro "
+                            "WHERE available_date >= ?",
+                            con,
+                            params=(cut_cot,),
+                        )
+                    else:
+                        raw = pd.read_sql("SELECT asset, available_date, smart_net, fast_net FROM cot_pro", con)
                     if not raw.empty:
                         raw["avail"] = pd.to_datetime(raw["available_date"]) + pd.Timedelta(days=1)
                         for asset, g in raw.groupby("asset"):
@@ -132,7 +177,15 @@ class MacroContextStore:
                             self._cot[str(asset).upper()] = ((div - mu) / sd).clip(-3.0, 3.0) / 3.0
 
                 if _table_exists(con, "moex_micro"):
-                    raw = pd.read_sql("SELECT date, asset, numtrades, value FROM moex_micro ORDER BY asset, date", con)
+                    if cut_daily:
+                        raw = pd.read_sql(
+                            "SELECT date, asset, numtrades, value FROM moex_micro "
+                            "WHERE date >= ? ORDER BY asset, date",
+                            con,
+                            params=(cut_daily,),
+                        )
+                    else:
+                        raw = pd.read_sql("SELECT date, asset, numtrades, value FROM moex_micro ORDER BY asset, date", con)
                     if not raw.empty:
                         nt = pd.to_numeric(raw["numtrades"], errors="coerce").where(lambda x: x > 0)
                         val = pd.to_numeric(raw["value"], errors="coerce").where(lambda x: x > 0)
@@ -146,7 +199,15 @@ class MacroContextStore:
                                 self._moex_micro[str(asset).upper()] = ((s - mu) / sd).clip(-3.0, 3.0) / 3.0
 
                 if _table_exists(con, "crypto_ofi"):
-                    raw = pd.read_sql("SELECT date, asset, total_vol, taker_buy_vol FROM crypto_ofi ORDER BY asset, date", con)
+                    if cut_daily:
+                        raw = pd.read_sql(
+                            "SELECT date, asset, total_vol, taker_buy_vol FROM crypto_ofi "
+                            "WHERE date >= ? ORDER BY asset, date",
+                            con,
+                            params=(cut_daily,),
+                        )
+                    else:
+                        raw = pd.read_sql("SELECT date, asset, total_vol, taker_buy_vol FROM crypto_ofi ORDER BY asset, date", con)
                     if not raw.empty:
                         tv = pd.to_numeric(raw["total_vol"], errors="coerce").replace(0, np.nan)
                         tb = pd.to_numeric(raw["taker_buy_vol"], errors="coerce")
@@ -161,7 +222,14 @@ class MacroContextStore:
                     pcols = {r[1] for r in con.execute("PRAGMA table_info(crypto_perp)").fetchall()}
                     has_ls = {"top_ls_ratio", "global_ls_ratio"} <= pcols
                     sel = "date, asset, funding_8h_sum" + (", top_ls_ratio, global_ls_ratio" if has_ls else "")
-                    raw = pd.read_sql(f"SELECT {sel} FROM crypto_perp ORDER BY asset, date", con)
+                    if cut_daily:
+                        raw = pd.read_sql(
+                            f"SELECT {sel} FROM crypto_perp WHERE date >= ? ORDER BY asset, date",
+                            con,
+                            params=(cut_daily,),
+                        )
+                    else:
+                        raw = pd.read_sql(f"SELECT {sel} FROM crypto_perp ORDER BY asset, date", con)
                     if not raw.empty:
                         raw["date"] = pd.to_datetime(raw["date"])
                         for asset, g in raw.groupby("asset"):
@@ -198,6 +266,19 @@ class MacroContextStore:
                     except Exception:
                         continue
                 self._events_by_key = {k: np.array(sorted(set(v)), dtype=np.int64) for k, v in by_k.items()}
+
+            # Retain only the trailing window in low-RAM serving mode after rolling z-scores are built
+            if self._lookback_days is not None:
+                import gc
+
+                if not self._macro.empty:
+                    self._macro = self._macro.tail(30).copy()
+                if not self._moex.empty:
+                    self._moex = self._moex.tail(30).copy()
+                for mapping in (self._finra, self._cot, self._perp, self._moex_micro, self._crypto_ofi):
+                    for k in list(mapping.keys()):
+                        mapping[k] = mapping[k].tail(30).copy()
+                gc.collect()
         except Exception:
             pass
 
@@ -319,14 +400,15 @@ class MacroContextStore:
         }
 
 
-_DEFAULT_STORE: dict[str, MacroContextStore] = {}
+_DEFAULT_STORE: dict[tuple[str, bool], MacroContextStore] = {}
 
 
 def get_store(db_path: str | None = None) -> MacroContextStore:
-    key = os.path.abspath(db_path or DB_PATH)
+    low_ram = os.environ.get("ATRATUS_LOW_RAM") == "1" and "PYTEST_CURRENT_TEST" not in os.environ
+    key = (os.path.abspath(db_path or DB_PATH), low_ram)
     st = _DEFAULT_STORE.get(key)
     if st is None:
-        st = MacroContextStore(key)
+        st = MacroContextStore(key[0])
         _DEFAULT_STORE[key] = st
     return st
 

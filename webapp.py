@@ -7,7 +7,6 @@ Run:
     uvicorn webapp:app --host 0.0.0.0 --port 8000
 """
 
-import gc
 import gzip
 import json
 import os
@@ -135,7 +134,7 @@ def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
     # (correlations, 12 asset cards, TA panels) are loaded on demand instead of holding 600+ MB.
     if os.environ.get("ATRATUS_LOW_RAM") == "1":
         safe_call(_warm_live_board)
-        gc.collect()
+        dashboard.trim_process_memory(min_gap_s=0.0)
         return
 
     # Tier 2: Pre-warm remaining tabs while yielding whenever the user is clicking around
@@ -220,7 +219,7 @@ async def _warm_html_on_loop(tier1_flag: threading.Event, all_done_flag: threadi
             await _wait_http_idle_async()
         await _render_path(path)
     if low_ram:
-        gc.collect()
+        dashboard.trim_process_memory(min_gap_s=0.0)
         return
 
     while not all_done_flag.is_set():
@@ -235,7 +234,10 @@ async def _warm_html_on_loop(tier1_flag: threading.Event, all_done_flag: threadi
         await _render_path(path)
 
 
-_ASSET_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="asset-panel")
+_ASSET_POOL = ThreadPoolExecutor(
+    max_workers=(2 if os.environ.get("ATRATUS_LOW_RAM") == "1" else 4),
+    thread_name_prefix="asset-panel",
+)
 
 
 def _safe_future(fut, default=None):
@@ -412,7 +414,8 @@ async def _html_page_cache_middleware(request: Request, call_next):
                     media_type="text/html; charset=utf-8",
                     headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
                 )
-            return HTMLResponse(content=hit[2], media_type="text/html; charset=utf-8")
+            raw_html = hit[2] if hit[2] is not None else gzip.decompress(hit[3])
+            return HTMLResponse(content=raw_html, media_type="text/html; charset=utf-8")
         resp = await call_next(request)
         has_encoding = any(k.lower() == "content-encoding" for k in resp.headers)
         if (
@@ -424,11 +427,15 @@ async def _html_page_cache_middleware(request: Request, call_next):
             async for chunk in resp.body_iterator:
                 body += chunk
             skip_cache = path == "/news" and b'class="empty"' in body
+            low_ram_mode = os.environ.get("ATRATUS_LOW_RAM") == "1"
             gz_body = gzip.compress(body, compresslevel=4) if len(body) >= 2048 else None
             if not skip_cache:
-                _HTML_CACHE[key] = (time.time(), sig, body, gz_body)
-                if len(_HTML_CACHE) > 160:
-                    oldest = sorted(_HTML_CACHE.items(), key=lambda kv: kv[1][0])[:32]
+                raw_to_keep = None if (low_ram_mode and gz_body is not None) else body
+                _HTML_CACHE[key] = (time.time(), sig, raw_to_keep, gz_body)
+                cap = 20 if low_ram_mode else 160
+                drop_n = 6 if low_ram_mode else 32
+                if len(_HTML_CACHE) > cap:
+                    oldest = sorted(_HTML_CACHE.items(), key=lambda kv: kv[1][0])[:drop_n]
                     for k, _ in oldest:
                         _HTML_CACHE.pop(k, None)
             headers = {k: v for k, v in resp.headers.items() if k.lower() != "content-length"}
@@ -2004,18 +2011,20 @@ def _start_live_rl_autolearn_daemon() -> None:
                 tp_cur = _get_live_target_precision(target_intra)
                 idle_s = time.time() - float(live_trading._LIVE_BOARD_CACHE.get("ts") or 0.0)
                 if idle_s >= 55.0:
+                    is_low_ram = os.environ.get("ATRATUS_LOW_RAM") == "1"
                     live_trading.build_live_board(
-                        limit=150,
+                        limit=(100 if is_low_ram else 150),
                         refresh_feeds=True,
                         db_path=track_record.DB_PATH,
                         target_precision=tp_cur,
-                        workers=16,
+                        workers=(10 if is_low_ram else 16),
                     )
                 li.refresh_pending_signal_assets(db_path=target_intra, max_assets=8)
                 rec = live_trading.reconcile_live_signals(intraday_db=target_intra, target_hit_pct=tp_cur)
                 if rec > 0:
                     live_rl_online.update_online_rl_policies(intraday_db=target_intra, target_hit_pct=tp_cur)
                 li.prune_old_intraday_data(db_path=target_intra)
+                dashboard.trim_process_memory(min_gap_s=60.0)
             except Exception:
                 pass
 
