@@ -46,7 +46,9 @@ Atratus separates directional forecasting from trade filtering, entry timing, an
 - **Universal Reinforcement Learning (`train_rl.py`, `core/timing_dpg.py`, `core/timing_iql.py`, `core/intraday_exec_rl.py`, `core/rl_recommendations.py`, `core/hourly_tracker.py`)**
   Coordinates three cross-market 1H policies across the full asset map: continuous Shreve-Soner no-trade bands (DPG), offline Double-IQL advantage/sizing estimates, and finite-horizon Snell Envelope optimal stopping (`EXECUTE NOW` vs `WAIT PULLBACK`), reconciled hourly in `hourly_recommendations_log`.
 - **Live Intraday Monitor & Mistake-Driven Online RL (`live_intraday.py`, `core/live_trading.py`, `core/live_rl_online.py`)**
-  Streams `1m` and `1s` bars plus L1 quotes (Binance, MOEX, Yahoo) with VWAP `±1σ`, Order Flow Imbalance (OFI), spread guard, and sub-hourly Snell execution scoring across up to **300 active assets** (`8–32` configurable parallel feed workers). Includes barrier-first TP/SL reconciliation, liquid session guards, contextual bandit logging, and autonomous mistake-driven Online RL (`--autolearn` 24/7 loop and fast `--bootstrap-rl` 1m Experience Replay).
+  Streams `1m` and `1s` bars plus L1 quotes (Binance, MOEX, Yahoo) with VWAP `±1σ`, Order Flow Imbalance (OFI), spread guard, and sub-hourly Snell execution scoring across up to **300 active assets** (`8–32` configurable parallel feed workers). Includes barrier-first TP/SL reconciliation, liquid-core session coverage, 20-minute causal bias buckets, contextual bandit logging, and autonomous mistake-driven Online RL (`--autolearn` 24/7 loop and fast `--bootstrap-rl` 1m Experience Replay).
+- **Analyst & Domain Skills (`analyst.py`, `core/analyst/`, `analyst_skills/`)**
+  Structured dossier evaluation (solo or multi-specialist team) with modular Markdown **domain playbooks** in `analyst_skills/<slug>/SKILL.md` (`moex-equities`, `us-earnings`, `crypto-perps`, `macro-rate-day`, `tail-risk-veto`, plus custom user playbooks). Automatically selects up to 2 relevant playbooks per asset by market and event/volatility triggers (pure text, zero code execution; global toggle `GTRADE_ANALYST_SKILLS=0`), manageable via CLI (`analyst.py skills`), WebUI (`/analyst`), and the desktop launcher (`ANR` / `ANSK`).
 - **Confluence Engine (`core/confluence_engine.py`)**
   Unifies Session Split, Session Timing, Hybrid Rank, Volatility Regime, and 1H RL execution into high-conviction confluence signals surfaced on the dashboard.
 - **Stage-2 BH-FDR Technical Analysis (`ta_scan.py`, `ta_scan_hourly.py`, `core/ta/`)**
@@ -79,9 +81,9 @@ python desktop_app.py
 | **Execution & Policies** | `/levels`, `/rl`, `/ta`, `/intraday`, `/sessions` | Sniper trade levels + live `level_log` reconciliation, 1H Universal RL (DPG/IQL/Snell), BH-FDR TA scanner, hourly fact log, session split |
 | **Portfolio & Risk** | `/portfolio`, `/risk`, `/whatif`, `/performance` | Open positions, diversification & sector heat, Taleb risk watchlist, what-if equity simulator, realized accuracy curves |
 | **Cross-Sectional & Macro** | `/market`, `/sectors`, `/strength`, `/hybrid`, `/correlations`, `/guru`, `/news` | Market regime, breadth, chronological sector heatmap, relative strength, hybrid rank, `20d/60d/120d` correlations & shifts, Guru Council, parallel RSS digest |
-| **Diagnostics & Research** | `/research`, `/models`, `/experience` | Live vs holdout policy audit, confluence matrix, drift quarantine, model health, experiment archive |
+| **Diagnostics & Research** | `/research`, `/analyst`, `/models`, `/experience`, `/setup` | Live vs holdout policy audit, analyst dossier log & domain skill toggles, model health, experiment archive, guided setup wizard |
 
-All dashboard views expose matching JSON endpoints under `/api/...`, auto-refresh, and support quick `Ctrl/Cmd + K` navigation across assets and pages. On `/live`, the page opens immediately from cached local bars and streams live quotes asynchronously in the background.
+All dashboard views expose matching JSON endpoints under `/api/...`, auto-refresh, debounced hover prefetch, and quick `Ctrl/Cmd + K` navigation across assets and pages. On `/live`, the page opens immediately from cached local board snapshots (`_live_board_cache.json`) and streams live quotes asynchronously in the background.
 
 ---
 
@@ -224,9 +226,9 @@ uvicorn webapp:app --host 127.0.0.1 --port 8000
 python desktop_app.py
 ```
 
-On Windows, you can install Atratus directly via **`Atratus-Setup.exe`** from [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) (installs to `%LOCALAPPDATA%\Atratus` with an isolated Python 3.12 `.venv` and CPU/CUDA selection), build the installer locally via `installer\build_installer.bat`, or run `run_gtrade.bat` / build **`AtratusHub.exe`** (desktop GUI with determinate `0–100%` progress bar, live stage status, Desktop Window & Live RL Auto-Learner cards, and automatic WebUI shutdown on close) and **`AtratusCli.exe`** (interactive TUI) via `launcher\build.bat`.
+On Windows, you can install Atratus directly via **`Atratus-Setup.exe`** from [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) (installs to `%LOCALAPPDATA%\Atratus` with an isolated Python 3.12 `.venv` and CPU/CUDA selection), build the installer locally via `installer\build_installer.bat`, or run `run_gtrade.bat` / build **`AtratusHub.exe`** (desktop GUI with a segmented **Simple / Advanced** mode toggle, 5-card Simple home screen including Setup, WebUI, Desktop Window, Daily Update, and Analyst Run with domain skill picker, determinate `0–100%` progress bar, Live RL Auto-Learner, and automatic WebUI shutdown on close) and **`AtratusCli.exe`** (interactive TUI) via `launcher\build.bat`.
 
-On macOS, open **`Atratus-macOS.dmg`** from [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) and drag `Atratus.app` into `Applications` (isolated Python 3.12 `.venv` and data are stored in `~/Library/Application Support/Atratus`; includes the matching macOS Control Hub with determinate progress bar, Desktop Window, and Live RL cards; build locally via `bash installer/macos/build_dmg.sh`). For unsigned builds, clear quarantine once if prompted: `xattr -dr com.apple.quarantine /Applications/Atratus.app`.
+On macOS, open **`Atratus-macOS.dmg`** from [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) and drag `Atratus.app` into `Applications` (isolated Python 3.12 `.venv` and data are stored in `~/Library/Application Support/Atratus`; includes the matching macOS Control Hub with segmented **Simple / Advanced** mode switch, Analyst + Skills cards, determinate progress bar, Desktop Window, and Live RL cards; build locally via `bash installer/macos/build_dmg.sh`). For unsigned builds, clear quarantine once if prompted: `xattr -dr com.apple.quarantine /Applications/Atratus.app`.
 
 ---
 
@@ -249,6 +251,8 @@ On macOS, open **`Atratus-macOS.dmg`** from [GitHub Releases](https://github.com
 | `python live_intraday.py --monitor --telegram` | Streams live `1m/1s` feeds with real-time execution verdicts and optional plain-text Telegram alerts |
 | `python live_intraday.py --autolearn --telegram` | Runs 24/7 autonomous feed refresh, TP/SL reconciliation, mistake-driven Online RL updates, and Telegram alerts |
 | `python live_intraday.py --bootstrap-rl` | Fast vectorized 1m Experience Replay bootstrap for Online RL policies |
+| `python analyst.py run [--skill <slug>]` | Runs structured analyst dossier evaluation (auto-selects matching domain skills or uses an explicit `--skill`) |
+| `python analyst.py skills [--enable/--disable <slug>]` | Lists or toggles Markdown domain playbooks in `analyst_skills/` |
 | `python desktop_app.py` | Opens Atratus WebUI in a lightweight native desktop window (low RAM, auto-detects project Python) |
 | `python policy_status.py` | Computes `policy_status.json` (backtest vs live reconciliation + policy audit) |
 | `python backtest.py` | Out-of-sample portfolio & per-asset evaluation (PnL, Sharpe, Brier, alpha) |
@@ -338,6 +342,8 @@ guru_report.py          Fundamental value scoring (Lynch, Buffett, Graham, Munge
 guru_tracker.py         60-day Guru Council track record & calibration
 alert_bot.py            Hourly Telegram signal notifications
 scheduler.py            Background data/predict/health scheduler
+analyst.py              Structured dossier analyst CLI (`run`, `skills`, `score`, `intraday`, `macro`, `brains`)
+analyst_skills/         Modular Markdown domain playbooks (`<slug>/SKILL.md`) for market & event checklists
 run_gtrade.bat          Windows interactive pipeline launcher
 core/                   Shared quantitative library (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, live_trading, live_rl_online, hourly_tracker, dashboard, ...)
 templates/              Jinja2 templates for the FastAPI web UI

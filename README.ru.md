@@ -46,7 +46,9 @@ Atratus разделяет прогнозирование направления
 - **Universal Reinforcement Learning (`train_rl.py`, `core/timing_dpg.py`, `core/timing_iql.py`, `core/intraday_exec_rl.py`, `core/rl_recommendations.py`, `core/hourly_tracker.py`)**
   Объединяет три кросс-рыночные 1H-политики по всей вселенной активов: непрерывные полосы бездействия Шрива–Сонера (DPG), офлайн-оценки преимущества и сайзинга Double-IQL и оптимальную остановку Снелла на конечном горизонте (`EXECUTE NOW` / `WAIT PULLBACK`) с почасовой сверкой в `hourly_recommendations_log`.
 - **Живой Live-монитор и Online RL на ошибках (`live_intraday.py`, `core/live_trading.py`, `core/live_rl_online.py`)**
-  Поток `1m` и `1s` баров + котировки L1 (Binance, MOEX, Yahoo) с VWAP `±1σ`, Order Flow Imbalance (OFI), защитой спреда и субчасовым скорингом Снелла до **300 активных активов** (`8–32` настраиваемых параллельных потока загрузки). Включает барьерную сверку TP/SL, фильтры ликвидных сессий, логирование контекстного бандита и автономное обучение Online RL на собственных ошибках (`--autolearn` 24/7 и быстрый `--bootstrap-rl` через 1m Experience Replay).
+  Поток `1m` и `1s` баров + котировки L1 (Binance, MOEX, Yahoo) с VWAP `±1σ`, Order Flow Imbalance (OFI), защитой спреда и субчасовым скорингом Снелла до **300 активных активов** (`8–32` настраиваемых параллельных потока загрузки). Включает барьерную сверку TP/SL, покрытие ликвидного ядра, 20-минутные причинные бакеты, логирование контекстного бандита и автономное обучение Online RL на собственных ошибках (`--autolearn` 24/7 и быстрый `--bootstrap-rl` через 1m Experience Replay).
+- **Аналитик и доменные скиллы (`analyst.py`, `core/analyst/`, `analyst_skills/`)**
+  Структурированная оценка досье активов (одиночный или командный режим) с поддержкой модульных Markdown-скиллов (playbooks) в `analyst_skills/<slug>/SKILL.md` (`moex-equities`, `us-earnings`, `crypto-perps`, `macro-rate-day`, `tail-risk-veto` и любые пользовательские чек-листы). Автоматически подключает до 2 релевантных скиллов по рынку и триггерам событий/волатильности (чистый текст без исполнения кода; глобальный выключатель `GTRADE_ANALYST_SKILLS=0`), управляется через CLI (`analyst.py skills`), WebUI (`/analyst`) и десктоп-лаунчер (`ANR` / `ANSK`).
 - **Движок конфлюэнции (`core/confluence_engine.py`)**
   Объединяет Session Split, Session Timing, Hybrid Rank, Volatility Regime и 1H RL-исполнение в высокоуверенные синергетические сигналы для дашборда.
 - **Теханализ с контролем BH-FDR (`ta_scan.py`, `ta_scan_hourly.py`, `core/ta/`)**
@@ -79,9 +81,9 @@ python desktop_app.py
 | **Исполнение и политики** | `/levels`, `/rl`, `/ta`, `/intraday`, `/sessions` | Торговые уровни + живая сверка `level_log`, 1H Universal RL (DPG/IQL/Snell), BH-FDR TA-сканер, почасовой журнал фактов, session split |
 | **Портфель и риск** | `/portfolio`, `/risk`, `/whatif`, `/performance` | Открытые позиции, диверсификация и тепловая нагрузка секторов, мониторинг риска Талеба, симулятор What-If, кривые точности |
 | **Кросс-секция и макро** | `/market`, `/sectors`, `/strength`, `/hybrid`, `/correlations`, `/guru`, `/news` | Рыночный режим, ширина рынка, хронологическая карта секторов, относительная сила, Hybrid Rank, корреляции `20d/60d/120d` и сдвиги, Совет Гуру, параллельный RSS-дайджест |
-| **Диагностика и аудит** | `/research`, `/models`, `/experience` | Аудит живых и OOS-политик, матрица конфлюэнции, карантин дрейфа, состояние моделей, архив экспериментов |
+| **Диагностика и аудит** | `/research`, `/analyst`, `/models`, `/experience`, `/setup` | Аудит живых и OOS-политик, журнал аналитика и управление скиллами, состояние моделей, архив экспериментов, мастер первичной настройки |
 
-Все экраны имеют соответствующие JSON-эндпоинты `/api/...`, автообновление и быструю навигацию по `Ctrl/Cmd + K`. Страница `/live` открывается мгновенно из локального кэша и подгружает живые котировки асинхронно в фоне.
+Все экраны имеют соответствующие JSON-эндпоинты `/api/...`, автообновление, предзагрузку вкладок при наведении и быструю навигацию по `Ctrl/Cmd + K`. Страница `/live` открывается мгновенно из локального кэша доски (`_live_board_cache.json`) и подгружает живые котировки асинхронно в фоне.
 
 ---
 
@@ -224,9 +226,9 @@ uvicorn webapp:app --host 127.0.0.1 --port 8000
 python desktop_app.py
 ```
 
-В Windows можно установить Atratus как обычное приложение через **`Atratus-Setup.exe`** со страницы [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) (устанавливается в `%LOCALAPPDATA%\Atratus` с изолированным Python 3.12 `.venv` и выбором CPU/CUDA), собрать установщик локально через `installer\build_installer.bat`, либо запускать `run_gtrade.bat` и **`AtratusHub.exe`** (десктоп-лаунчер с прогресс-баром `0–100%`, таймером, живым статусом этапа без открытия консоли, карточками «Десктоп-окно» и «Автообучение Live RL 24/7», авто-остановкой WebUI при закрытии) / **`AtratusCli.exe`** (сборка через `launcher\build.bat`).
+В Windows можно установить Atratus как обычное приложение через **`Atratus-Setup.exe`** со страницы [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) (устанавливается в `%LOCALAPPDATA%\Atratus` с изолированным Python 3.12 `.venv` и выбором CPU/CUDA), собрать установщик локально через `installer\build_installer.bat`, либо запускать `run_gtrade.bat` и **`AtratusHub.exe`** (десктоп-лаунчер с 2-сегментным переключателем **Базовый / Расширенный**, упрощённым главным экраном из 5 ключевых карточек включая Setup, WebUI, Десктоп-окно, Обновление и Запуск аналитика с выбором доменного скилла, прогресс-баром `0–100%`, автообучением Live RL 24/7 и авто-остановкой WebUI при закрытии) / **`AtratusCli.exe`** (сборка через `launcher\build.bat`).
 
-На macOS откройте **`Atratus-macOS.dmg`** со страницы [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) и перетащите `Atratus.app` в `Applications` (изолированный Python 3.12 `.venv` и данные хранятся в `~/Library/Application Support/Atratus`; включает аналогичный macOS Control Hub с прогресс-баром, десктоп-окном и Live RL; локальная сборка — `bash installer/macos/build_dmg.sh`). Для неподписанной сборки при первом запуске снимите карантин: `xattr -dr com.apple.quarantine /Applications/Atratus.app`.
+На macOS откройте **`Atratus-macOS.dmg`** со страницы [GitHub Releases](https://github.com/pavlenchichikov/Atratus/releases/latest) и перетащите `Atratus.app` в `Applications` (изолированный Python 3.12 `.venv` и данные хранятся в `~/Library/Application Support/Atratus`; включает аналогичный macOS Control Hub с переключателем **Базовый / Расширенный**, карточками аналитика и скиллов, прогресс-баром, десктоп-окном и Live RL; локальная сборка — `bash installer/macos/build_dmg.sh`). Для неподписанной сборки при первом запуске снимите карантин: `xattr -dr com.apple.quarantine /Applications/Atratus.app`.
 
 ---
 
@@ -249,6 +251,8 @@ python desktop_app.py
 | `python live_intraday.py --monitor --telegram` | Живой поток `1m/1s` котировок с вердиктами исполнения и отправкой текстовых сигналов в Telegram |
 | `python live_intraday.py --autolearn --telegram` | Автономный 24/7 цикл обновления `1m/1s` фидов, сверки TP/SL, дообучения Online RL на ошибках и рассылки в Telegram |
 | `python live_intraday.py --bootstrap-rl` | Ускоренное векторизованное обучение Online RL через 1m Experience Replay |
+| `python analyst.py run [--skill <slug>]` | Оценка досье активов аналитиком (автоподбор доменных скиллов или явный `--skill`) |
+| `python analyst.py skills [--enable/--disable <slug>]` | Просмотр, включение и отключение доменных скиллов в `analyst_skills/` |
 | `python desktop_app.py` | Запуск Atratus в лёгком нативном окне (минимум ОЗУ, автоопределение Python-окружения) |
 | `python policy_status.py` | Формирование `policy_status.json` (сравнение OOS и живых результатов) |
 | `python backtest.py` | Отложенная оценка портфеля и активов (PnL, Sharpe, Brier, alpha) |
@@ -338,6 +342,8 @@ guru_report.py          Фундаментальный скоринг (Lynch, Bu
 guru_tracker.py         60-дневный трек-рекорд и калибровка Совета Гуру
 alert_bot.py            Почасовые уведомления в Telegram
 scheduler.py            Фоновый планировщик загрузки, прогнозов и проверок
+analyst.py              CLI аналитика (`run`, `skills`, `score`, `intraday`, `macro`, `brains`)
+analyst_skills/         Модульные Markdown-скиллы (`<slug>/SKILL.md`) с чек-листами по рынкам и событиям
 run_gtrade.bat          Интерактивный bat-лаунчер для Windows
 core/                   Общая квантовая библиотека (features, session_split, vol_regime, confluence_engine, levels, ta, rl_recommendations, live_trading, live_rl_online, hourly_tracker, dashboard, ...)
 templates/              Jinja2-шаблоны веб-интерфейса FastAPI
