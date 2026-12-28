@@ -152,7 +152,8 @@ def _eligible(today=None):
 
 def _judge_one(d, asset, h, horizon, call, depth, cells, table,
                written, refused, rejects=None, cited=None, as_of=None,
-               asked=None, mode="solo", mode_label=None, revision_of=None):
+               asked=None, mode="solo", mode_label=None, revision_of=None,
+               skills=None):
     """One judgment, for one asset over one horizon. Returns the two counters.
 
     Split out of cmd_run when the horizon became a loop: the same dossier over
@@ -180,12 +181,13 @@ def _judge_one(d, asset, h, horizon, call, depth, cells, table,
         from core.analyst import team
         j, reports = team.run_team(d, call, brains.call_for, horizon=horizon,
                                    depth=depth, today=as_of, on_reject=on_reject,
-                                   tool_calls=tool_calls, notes=notes)
+                                   tool_calls=tool_calls, notes=notes,
+                                   skills=skills)
         brain_label = brains.label("lead")
     else:
         j = agent.judge(d, call=call, depth=depth, horizon=horizon,
                         on_reject=on_reject, today=as_of, tool_calls=tool_calls,
-                        notes=notes)
+                        notes=notes, skills=skills)
         # The brain that actually answered: claude-code may have handed the
         # call to its fallback (core/analyst/brains.call_for).
         brain_label = getattr(call, "last_label", None) or brain_label
@@ -400,7 +402,8 @@ def cmd_run(args):
                                               rejects, cited, as_of, asked,
                                               mode=mode,
                                               mode_label=getattr(args, "mode_label", None),
-                                              revision_of=revision_of)
+                                              revision_of=revision_of,
+                                              skills=getattr(args, "skills", None))
             except TerminalCallError as exc:
                 # Stop the sweep: every remaining asset would spend the same
                 # hour to fail the same way.
@@ -1058,6 +1061,41 @@ def cmd_sources(args):
     return 0
 
 
+def cmd_skills(args):
+    """List or toggle domain playbooks loaded from analyst_skills/."""
+    from core.analyst import skills as _skills
+
+    enable_name = (getattr(args, "enable", "") or "").strip()
+    disable_name = (getattr(args, "disable", "") or "").strip()
+    if enable_name:
+        item = _skills.set_skill_enabled(enable_name, True)
+        if item is None:
+            print("[analyst] unknown skill: %s" % enable_name)
+            return 1
+        print("[analyst] skill %s: enabled" % item["name"])
+        return 0
+    if disable_name:
+        item = _skills.set_skill_enabled(disable_name, False)
+        if item is None:
+            print("[analyst] unknown skill: %s" % disable_name)
+            return 1
+        print("[analyst] skill %s: disabled" % item["name"])
+        return 0
+
+    items = _skills.list_skills()
+    if not items:
+        print("[analyst] no skills found in %s" % _skills.SKILLS_DIR)
+        return 0
+    print("[analyst] %d skill(s) in %s:" % (len(items), _skills.SKILLS_DIR))
+    for item in items:
+        state = "ON " if item["enabled"] else "OFF"
+        markets = ",".join(item.get("markets") or ["ALL"])
+        triggers = ",".join(item.get("triggers") or []) or "-"
+        print("  [%s] %-18s markets=%-12s triggers=%-24s %s"
+              % (state, item["name"], markets, triggers, item.get("description") or item["title"]))
+    return 0
+
+
 def cmd_learn(args):
     """A lesson for every scored judgment that has none, by the memory brain."""
     from core.analyst import brains, lessons
@@ -1131,6 +1169,9 @@ def build_parser():
                           "market classifiers cannot be, "
                           "so they come back blank rather than carrying data "
                           "from after the date being judged")
+    run.add_argument("--skill", dest="skills", action="append", default=None,
+                     help="explicit domain playbook slug to load (repeatable, "
+                          "max 2; omit to auto-select by market and triggers)")
     run.set_defaults(fn=cmd_run)
     sc = sub.add_parser("score")
     sc.add_argument("--fields", action="store_true",
@@ -1189,6 +1230,10 @@ def build_parser():
     ma = sub.add_parser("macro", help="today's top-down view from raw data")
     ma.add_argument("--brain", default="", help="provider:model for this run only")
     ma.set_defaults(fn=cmd_macro)
+    sk = sub.add_parser("skills", help="list or toggle domain playbooks in analyst_skills/")
+    sk.add_argument("--enable", default="", help="enable a skill by slug")
+    sk.add_argument("--disable", default="", help="disable a skill by slug")
+    sk.set_defaults(fn=cmd_skills)
     return p
 
 

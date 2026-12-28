@@ -275,6 +275,43 @@
 </section>
 
 <section class="panel fade">
+  <div class="panel-head"><h2>Domain Skills (Playbooks)</h2></div>
+  <p class="dim">Pure Markdown checklists in <span class="mono">analyst_skills/&lt;slug&gt;/SKILL.md</span>
+    selected automatically by market and dossier triggers (at most 2 per judgment, no code execution).</p>
+  {% if skills_disabled %}
+    <p class="dim"><b>GTRADE_ANALYST_SKILLS=0</b> - domain skills are switched off globally.</p>
+  {% endif %}
+  {% if analyst_skills %}
+  <div style="overflow-x:auto">
+  <table class="table">
+    <thead><tr><th>Skill</th><th>Markets</th><th>Triggers</th><th>Description</th><th>Status</th></tr></thead>
+    <tbody>
+      {% for s in analyst_skills %}
+      <tr>
+        <td class="mono"><b>{{ s.name }}</b></td>
+        <td class="mono dim">{{ s.markets|join(', ') }}</td>
+        <td class="mono dim">{{ s.triggers|join(', ') if s.triggers else '-' }}</td>
+        <td class="dim">{{ s.description or s.title }}</td>
+        <td>
+          <button type="button"
+                  class="btn skill-toggle-btn"
+                  data-skill="{{ s.name }}"
+                  data-enabled="{{ '1' if s.enabled else '0' }}"
+                  style="padding:4px 10px;font-size:12px">
+            {{ 'Enabled' if s.enabled else 'Disabled' }}
+          </button>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+    <p class="dim">No playbooks found in <span class="mono">analyst_skills/</span>.</p>
+  {% endif %}
+</section>
+
+<section class="panel fade">
   <div class="panel-head"><h2>Run a pass</h2></div>
   <p class="dim">One judgment per eligible asset: the watchlist plus anything
     reporting earnings today. This spends money, one model call per asset, and it
@@ -394,6 +431,28 @@ document.getElementById('analyst-run')?.addEventListener('click', async (e) => {
     msg.textContent = 'request failed: ' + err;
     btn.disabled = false;
   }
+});
+
+document.querySelectorAll('.skill-toggle-btn').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const name = btn.dataset.skill;
+    const nextEnabled = btn.dataset.enabled !== '1';
+    btn.disabled = true;
+    try {
+      const r = await fetch('/api/analyst/skills/toggle', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({name, enabled: nextEnabled}),
+      });
+      const d = await r.json();
+      if (d.ok && d.skill) {
+        btn.dataset.enabled = d.skill.enabled ? '1' : '0';
+        btn.textContent = d.skill.enabled ? 'Enabled' : 'Disabled';
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
 });
 </script>
 {% endblock %}

@@ -363,7 +363,8 @@ def parse_judgment(text, allowed=None, empty=(), why=None, session=False, called
 
 
 def judge(dossier, call=None, depth="full", horizon=1, on_reject=None,
-          today=None, tool_calls=None, session=False, notes=None, reports_text=""):
+          today=None, tool_calls=None, session=False, notes=None, reports_text="",
+          skills=None):
     """One judgment for one dossier, or None when the model will not produce one.
 
     Returning None rather than a default is the point: a fabricated neutral
@@ -385,6 +386,7 @@ def judge(dossier, call=None, depth="full", horizon=1, on_reject=None,
     the parse retries: a model that asks for two things and then returns
     unparseable JSON has cost four calls, and on a local 26b that is an hour.
     """
+    from core.analyst import skills as _skills
     from core.analyst import tools
 
     budget = tools.max_calls() if tool_calls is not None else 0
@@ -400,6 +402,12 @@ def judge(dossier, call=None, depth="full", horizon=1, on_reject=None,
                         tool_menu=(tools.spec_lines(today, dossier.get("asset"))
                                    if budget else ""),
                         session=session)
+    skill_block, used_skills = _skills.build_prompt_block(
+        dossier, session=session, explicit=skills)
+    if skill_block:
+        prompt += skill_block
+        if notes is not None:
+            notes["skills"] = used_skills
     # A lead's specialist reports, appended after the dossier.
     prompt += reports_text
     allowed = set(dossier)

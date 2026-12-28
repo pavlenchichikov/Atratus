@@ -210,7 +210,7 @@ def _apply_team_conviction_guardrail(judgment, reports):
 
 
 def run_team(dossier, lead_call, call_for, horizon=1, depth="full", today=None,
-             on_reject=None, tool_calls=None, notes=None):
+             on_reject=None, tool_calls=None, notes=None, skills=None):
     """(the lead's judgment or None, one report per specialist)."""
     from core.analyst import agent, brains
 
@@ -238,6 +238,7 @@ def run_team(dossier, lead_call, call_for, horizon=1, depth="full", today=None,
     role_stats = _role_track_record(today=today)
     j = agent.judge(dossier, call=lead_call, depth=depth, horizon=horizon,
                     on_reject=on_reject, today=today, tool_calls=tool_calls,
-                    notes=notes, reports_text=_reports_text(reports, role_stats=role_stats))
+                    notes=notes, reports_text=_reports_text(reports, role_stats=role_stats),
+                    skills=skills)
     j = _apply_team_conviction_guardrail(j, reports)
     return j, reports

@@ -2874,6 +2874,11 @@ def analyst_page(request: Request, asset: str = ""):
             hit = {"n": len(done), "hits": ok, "rate": ok / len(done)}
 
     intra, intra_board, intra_recent = _analyst_intraday_board()
+    try:
+        from core.analyst import skills as analyst_skills
+        installed_skills = analyst_skills.list_skills()
+    except Exception:
+        installed_skills = []
 
     return templates.TemplateResponse(request, "analyst.html", {
         "intra": intra,
@@ -2893,8 +2898,34 @@ def analyst_page(request: Request, asset: str = ""):
         "board": board,
         "role_stats": role_stats,
         "critic_stats": critic_stats,
+        "analyst_skills": installed_skills,
+        "skills_disabled": (os.getenv("GTRADE_ANALYST_SKILLS") or "1").strip() == "0",
         "disabled": (os.getenv("GTRADE_ANALYST") or "1").strip() == "0",
     })
+
+
+@app.get("/api/analyst/skills")
+def api_analyst_skills():
+    from core.analyst import skills as analyst_skills
+    return {
+        "disabled": (os.getenv("GTRADE_ANALYST_SKILLS") or "1").strip() == "0",
+        "skills": analyst_skills.list_skills(),
+    }
+
+
+@app.post("/api/analyst/skills/toggle")
+def api_analyst_skills_toggle(payload: dict):
+    from fastapi.responses import JSONResponse
+
+    from core.analyst import skills as analyst_skills
+
+    name = str(payload.get("name") or "").strip()
+    if not name or "enabled" not in payload:
+        return JSONResponse({"ok": False, "error": "name and enabled are required"}, status_code=400)
+    item = analyst_skills.set_skill_enabled(name, bool(payload["enabled"]))
+    if item is None:
+        return JSONResponse({"ok": False, "error": f"Unknown skill: {name}"}, status_code=404)
+    return {"ok": True, "skill": item}
 
 
 @app.post("/api/analyst/run")
