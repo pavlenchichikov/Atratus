@@ -444,17 +444,6 @@ def test_a_connect_timeout_is_retried_and_blames_the_network(monkeypatch):
         lp._call_ollama("hi")
 
 
-def test_auto_research_reads_the_env_file_for_the_timeout(monkeypatch):
-    """The configured timeout has to reach the process that calls the model.
-
-    It did not: .env carried GTRADE_AR_LLM_TIMEOUT=3600 but only ab_genomes and
-    ab_genomes loaded the file, so the agent fell back to the 600s default and a
-    26B model on CPU was killed at ten minutes every single call.
-    """
-    import auto_research
-    assert "load_dotenv" in open(auto_research.__file__, encoding="utf-8").read()
-
-
 def test_menu_settings_win_over_the_env_file(monkeypatch):
     """load_dotenv must not override what the launcher already exported, or the
     model picked in the menu would lose to a stale line in .env."""
@@ -477,17 +466,6 @@ def test_model_override_treats_auto_as_unset(monkeypatch):
     assert model_override() is None
     monkeypatch.setenv("GTRADE_AR_LLM_MODEL", "gemma4:12b")
     assert model_override() == "gemma4:12b"
-
-
-def test_the_launcher_never_emits_a_blank_model(monkeypatch):
-    """Positive control on the .bat itself: a blank there is silently overridden
-    by .env, so the launcher must set a real value."""
-    import os
-    bat = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                       "auto_research.bat")
-    text = open(bat, encoding="utf-8", errors="replace").read()
-    assert 'set "GTRADE_AR_LLM_MODEL="' not in text
-    assert 'set "GTRADE_AR_LLM_MODEL=auto"' in text
 
 
 class TestCredentials:

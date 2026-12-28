@@ -392,8 +392,8 @@
       {% endif %}
     </div>
 
-    {% if director.arms or director.recent %}
     <h3 style="padding: 8px 16px 0;">Campaign director <span class="dim mono" style="font-weight:400;">({{ director.mode }})</span></h3>
+    {% if director.arms or director.recent %}
     {% if director.arms %}
     <div class="scrollbox">
       <table class="grid sticky">
@@ -421,6 +421,8 @@
       </tbody>
     </table>
     {% endif %}
+    {% else %}
+    <p class="dim" style="padding: 4px 16px 8px;">No campaign director cycles recorded yet.</p>
     {% endif %}
 
     <h3 style="padding: 12px 16px 0;">Recent Winners</h3>
