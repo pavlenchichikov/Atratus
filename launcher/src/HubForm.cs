@@ -81,6 +81,7 @@ namespace Atratus.Launcher
         private Button btnHeroOpenWeb;
         private Button btnUpdate;
         private Button btnLang;
+        private Button btnMode;
         private Button btnToggleConsole;
         private Button btnStop;
         private Button btnCopy;
@@ -347,7 +348,7 @@ namespace Atratus.Launcher
             topRightPanel = new Panel
             {
                 Dock = DockStyle.Right,
-                Width = 488,
+                Width = 582,
                 BackColor = BgSidebar
             };
 
@@ -399,11 +400,25 @@ namespace Atratus.Launcher
             btnToggleConsole.Location = new Point(278, 16);
             btnToggleConsole.Click += delegate { ToggleConsoleDrawer(); };
 
+            btnMode = CreatePillButton(
+                Loc.ModeToggleBtn, 86, 30, BgSidebar,
+                () => Loc.IsProMode ? Color.FromArgb(49, 46, 129) : Color.FromArgb(16, 62, 46),
+                () => Loc.IsProMode ? AccentIndigo : Color.FromArgb(20, 82, 60),
+                () => Loc.IsProMode ? AccentIndigo : AccentEmerald,
+                () => Loc.IsProMode ? TextPrimary : AccentEmerald,
+                8, new Font("Segoe UI", 8.25f, FontStyle.Bold));
+            btnMode.Location = new Point(390, 16);
+            btnMode.Click += delegate
+            {
+                Loc.ToggleUiMode();
+                ApplyUiMode();
+            };
+
             btnLang = CreatePillButton(
                 Loc.LangToggleBtn, 82, 30, BgSidebar,
                 () => BgCard, () => BgCardHover, () => BorderCol, () => TextSecondary,
                 8, new Font("Segoe UI", 8.25f, FontStyle.Bold));
-            btnLang.Location = new Point(390, 16);
+            btnLang.Location = new Point(484, 16);
             btnLang.Click += delegate
             {
                 Loc.ToggleLanguage();
@@ -413,6 +428,7 @@ namespace Atratus.Launcher
             topRightPanel.Controls.Add(lblWebPill);
             topRightPanel.Controls.Add(btnUpdate);
             topRightPanel.Controls.Add(btnToggleConsole);
+            topRightPanel.Controls.Add(btnMode);
             topRightPanel.Controls.Add(btnLang);
 
             topPanel.Controls.Add(logoMark);
@@ -931,7 +947,7 @@ namespace Atratus.Launcher
             this.Controls.Add(topPanel);
 
             LayoutHeroCard();
-            RenderCards(activeCategory, "");
+            ApplyUiMode();
             AppendWelcomeLog();
         }
 
@@ -1012,6 +1028,11 @@ namespace Atratus.Launcher
             lblSubtitle.Text = Loc.AppSubtitle;
             lblCatHeader.Text = Loc.SectionHeader;
             btnLang.Text = Loc.LangToggleBtn;
+            if (btnMode != null)
+            {
+                btnMode.Text = Loc.ModeToggleBtn;
+                btnMode.Invalidate();
+            }
             if (btnUpdate != null)
             {
                 btnUpdate.Text = GetUpdateButtonLabel();
@@ -1146,9 +1167,32 @@ namespace Atratus.Launcher
             }
         }
 
+        private void ApplyUiMode()
+        {
+            bool pro = Loc.IsProMode;
+            if (btnMode != null)
+            {
+                btnMode.Text = Loc.ModeToggleBtn;
+                btnMode.Invalidate();
+            }
+            if (sidebarPanel != null) sidebarPanel.Visible = pro;
+            if (!pro)
+            {
+                activeCategory = "daily";
+                if (txtSearch != null) txtSearch.Text = "";
+                if (advancedSettingsPanel != null) advancedSettingsPanel.Visible = false;
+            }
+            else
+            {
+                HighlightCategoryButton(activeCategory);
+            }
+            RenderCards(activeCategory, pro && txtSearch != null ? txtSearch.Text.Trim() : "");
+        }
+
         private void RenderCards(string category, string searchFilter)
         {
-            bool showAdvanced = (category == "advanced" && string.IsNullOrEmpty(searchFilter));
+            bool pro = Loc.IsProMode;
+            bool showAdvanced = (pro && category == "advanced" && string.IsNullOrEmpty(searchFilter));
             if (advancedSettingsPanel != null)
             {
                 advancedSettingsPanel.Visible = showAdvanced;
@@ -1161,7 +1205,7 @@ namespace Atratus.Launcher
                 }
             }
             cardsContainer.Visible = true;
-            cardsToolbar.Visible = true;
+            cardsToolbar.Visible = pro;
 
             cardsContainer.SuspendLayout();
             cardsContainer.Controls.Clear();
@@ -1177,7 +1221,11 @@ namespace Atratus.Launcher
 
             foreach (CommandItem item in all)
             {
-                if (!string.IsNullOrEmpty(searchFilter))
+                if (!pro)
+                {
+                    if (item.IsSimple) filtered.Add(item);
+                }
+                else if (!string.IsNullOrEmpty(searchFilter))
                 {
                     bool match = item.Id.IndexOf(searchFilter, StringComparison.OrdinalIgnoreCase) >= 0 ||
                                  item.Name.IndexOf(searchFilter, StringComparison.OrdinalIgnoreCase) >= 0 ||

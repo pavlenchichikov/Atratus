@@ -13,6 +13,7 @@ namespace Atratus.Launcher
     public static class Loc
     {
         public static AppLanguage CurrentLanguage = AppLanguage.EN;
+        public static bool IsProMode = false;
 
         private static string ConfigPath
         {
@@ -22,9 +23,65 @@ namespace Atratus.Launcher
             }
         }
 
+        private static string ModeConfigPath
+        {
+            get
+            {
+                return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "launcher", "mode.cfg");
+            }
+        }
+
         static Loc()
         {
             LoadLanguage();
+            LoadUiMode();
+        }
+
+        public static void LoadUiMode()
+        {
+            try
+            {
+                if (File.Exists(ModeConfigPath))
+                {
+                    string txt = File.ReadAllText(ModeConfigPath).Trim().ToUpper();
+                    IsProMode = (txt == "PRO" || txt == "ADVANCED");
+                }
+                else
+                {
+                    IsProMode = false;
+                }
+            }
+            catch
+            {
+                IsProMode = false;
+            }
+        }
+
+        public static void SetUiMode(bool pro)
+        {
+            IsProMode = pro;
+            try
+            {
+                string dir = Path.GetDirectoryName(ModeConfigPath);
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(ModeConfigPath, pro ? "PRO" : "SIMPLE");
+            }
+            catch { }
+        }
+
+        public static void ToggleUiMode()
+        {
+            SetUiMode(!IsProMode);
+        }
+
+        public static string ModeToggleBtn
+        {
+            get
+            {
+                if (CurrentLanguage == AppLanguage.RU)
+                    return IsProMode ? "Профи" : "Базовый";
+                return IsProMode ? "Pro" : "Simple";
+            }
         }
 
         public static void LoadLanguage()

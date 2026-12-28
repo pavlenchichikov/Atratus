@@ -18,6 +18,7 @@ namespace Atratus.Launcher
         public string Tag { get; set; }
         public bool IsService { get; set; }
         public string Env { get; set; }
+        public bool IsSimple { get; set; }
 
         public string Name
         {
@@ -34,7 +35,7 @@ namespace Atratus.Launcher
             get { return Loc.CurrentLanguage == AppLanguage.RU ? CategoryRu : CategoryEn; }
         }
 
-        public CommandItem(string cat, string catEn, string catRu, string id, string nameEn, string nameRu, string descEn, string descRu, string cmd, string tag = "FAST", bool isService = false, string env = "base")
+        public CommandItem(string cat, string catEn, string catRu, string id, string nameEn, string nameRu, string descEn, string descRu, string cmd, string tag = "FAST", bool isService = false, string env = "base", bool isSimple = false)
         {
             Category = cat;
             CategoryEn = catEn;
@@ -48,6 +49,7 @@ namespace Atratus.Launcher
             Tag = tag;
             IsService = isService;
             Env = env;
+            IsSimple = isSimple;
         }
     }
 
@@ -72,25 +74,25 @@ namespace Atratus.Launcher
                     "First-Time Setup Wizard", "Мастер первичной настройки",
                     "Check GPU/disk/packages, create default configs, download market history, train core models & run first prediction (resumable)",
                     "Проверка ПК и GPU, создание конфигов, загрузка истории, обучение базовых моделей и первый прогноз (с автопродолжением)",
-                    "setup_wizard.py --profile lite", "SETUP", false, "base"),
+                    "setup_wizard.py --profile lite", "SETUP", false, "base", true),
 
                 new CommandItem("daily", "Daily Operations", "Главные операции", "WU",
                     "Web UI (FastAPI Radar)", "Веб-интерфейс (WebUI Radar)",
                     "Interactive web dashboard at http://127.0.0.1:8000: 840+ asset cards, radar, price levels & status",
                     "Интерактивный радар в браузере (порт 8000): карточки 840+ активов, графики, уровни цен и живой статус",
-                    "-m uvicorn webapp:app --port 8000", "WEB", true, "base"),
+                    "-m uvicorn webapp:app --port 8000", "WEB", true, "base", true),
 
                 new CommandItem("daily", "Daily Operations", "Главные операции", "DT",
                     "Desktop Window (Low RAM)", "Десктоп-окно (минимум ОЗУ)",
                     "Native lightweight desktop window (WebView2) for Atratus WebUI without browser tabs or extensions",
                     "Лёгкое нативное окно Atratus (WebView2) без лишней нагрузки браузера, вкладок и расширений",
-                    "desktop_app.py", "APP", true, "base"),
+                    "desktop_app.py", "APP", true, "base", true),
 
                 new CommandItem("daily", "Daily Operations", "Главные операции", "2",
                     "Update Data & Predict (One-Click)", "Обновить данные и прогноз (1 клик)",
                     "Refresh all market bars via Data Engine and immediately run Sessions & Timing Radar predictions",
                     "Обновление всех котировок через Data Engine и мгновенный расчёт прогнозов радара в один клик",
-                    "predict.py --update", "DAILY", false, "base"),
+                    "predict.py --update", "DAILY", false, "base", true),
 
                 new CommandItem("daily", "Daily Operations", "Главные операции", "3",
                     "Predict (Radar)", "Радар прогнозов (Predict)",
@@ -120,7 +122,7 @@ namespace Atratus.Launcher
                     "Live RL Auto-Learner (24/7)", "Автообучение Live RL (24/7)",
                     "Continuously fetch 1m/1s bars, reconcile TP/SL outcomes, and retrain Online RL on mistakes",
                     "Непрерывная загрузка 1m/1s баров, сверка TP/SL исходов и автообучение Online RL на ошибках",
-                    "live_intraday.py --autolearn --interval 60 --target-precision 85 --limit 120", "RL", false, "base"),
+                    "live_intraday.py --autolearn --interval 60 --target-precision 85 --limit 120", "RL", false, "base", true),
 
                 new CommandItem("daily", "Daily Operations", "Главные операции", "HREC",
                     "Hourly Reconcile & Accuracy", "Сверка почасовых рекомендаций",
@@ -367,13 +369,13 @@ namespace Atratus.Launcher
                     "Telegram Signal Bot", "Телеграм-бот сигналов",
                     "Real-time background Telegram bot delivering trade signals, price levels and alerts",
                     "Фоновый бот для доставки свежих сигналов, уровней цен и алертов в ваш Telegram-канал",
-                    "alert_bot.py", "SERVICE", true, "base"),
+                    "alert_bot.py", "SERVICE", true, "base", true),
 
                 new CommandItem("services", "Services & Database", "Сервисы и База", "8",
                     "Task Scheduler Daemon", "Планировщик задач (Scheduler)",
                     "Automated background scheduler running data updates and model runs on schedule",
                     "Фоновый демон для автоматического запуска регулярных задач по расписанию",
-                    "scheduler.py", "SERVICE", true, "base"),
+                    "scheduler.py", "SERVICE", true, "base", true),
 
                 new CommandItem("services", "Services & Database", "Сервисы и База", "9",
                     "Database Audit", "Аудит базы данных (DB Audit)",

@@ -59,6 +59,7 @@ class ActionItem:
     desc_ru: str
     args: tuple[str, ...]
     tag: str
+    is_simple: bool = False
 
 
 CATEGORIES: tuple[tuple[str, str, str], ...] = (
@@ -77,6 +78,17 @@ CATEGORIES: tuple[tuple[str, str, str], ...] = (
 ACTIONS: tuple[ActionItem, ...] = (
     ActionItem(
         "daily",
+        "SETUP",
+        "First-Time Setup Wizard",
+        "Мастер первичной настройки",
+        "Check environment, create default configs, download market history, train core models & run first prediction.",
+        "Проверка ПК, создание конфигов, загрузка истории, обучение базовых моделей и первый прогноз (с автопродолжением).",
+        ("setup_wizard.py", "--profile", "lite"),
+        "SETUP",
+        True,
+    ),
+    ActionItem(
+        "daily",
         "WU",
         "Web UI (Radar)",
         "Веб-интерфейс (Radar)",
@@ -84,6 +96,7 @@ ACTIONS: tuple[ActionItem, ...] = (
         "Интерактивный дашборд на http://127.0.0.1:8000: 840+ активов, графики и уровни.",
         ("-m", "uvicorn", "webapp:app", "--host", "127.0.0.1", "--port", "8000"),
         "WEB",
+        True,
     ),
     ActionItem(
         "daily",
@@ -94,6 +107,7 @@ ACTIONS: tuple[ActionItem, ...] = (
         "Лёгкое нативное окно WebKit для Atratus без лишней нагрузки браузера, вкладок и расширений.",
         ("desktop_app.py",),
         "APP",
+        True,
     ),
     ActionItem(
         "daily",
@@ -104,6 +118,7 @@ ACTIONS: tuple[ActionItem, ...] = (
         "Загрузка свежих котировок и расчёт прогнозов радара в один клик.",
         ("predict.py", "--update"),
         "DAILY",
+        True,
     ),
     ActionItem(
         "daily",
@@ -262,8 +277,31 @@ ACTIONS: tuple[ActionItem, ...] = (
         "Автообучение Live RL (24/7)",
         "Fetch 1m/1s bars, reconcile TP/SL outcomes, and retrain Online RL continuously.",
         "Загрузка 1m/1s баров, сверка TP/SL и непрерывное автообучение Online RL на ошибках.",
-        ("live_intraday.py", "--autolearn", "--interval", "60", "--target-precision", "90"),
+        ("live_intraday.py", "--autolearn", "--interval", "60", "--target-precision", "85", "--limit", "120"),
         "RL",
+        True,
+    ),
+    ActionItem(
+        "services",
+        "7",
+        "Telegram Signal Bot",
+        "Телеграм-бот сигналов",
+        "Background Telegram bot delivering fresh signals, price levels and alerts.",
+        "Фоновый Telegram-бот для доставки свежих сигналов, уровней цен и алертов.",
+        ("alert_bot.py",),
+        "SERVICE",
+        True,
+    ),
+    ActionItem(
+        "services",
+        "8",
+        "Task Scheduler Daemon",
+        "Планировщик задач (Scheduler)",
+        "Automated background scheduler running daily updates and forecasts on schedule.",
+        "Фоновый планировщик для автоматического обновления данных и прогнозов по расписанию.",
+        ("scheduler.py",),
+        "SERVICE",
+        True,
     ),
     ActionItem(
         "services",
@@ -464,6 +502,8 @@ class AtratusMacHub(tk.Tk):
 
         self.lang_file = self.app_dir / ".lang"
         self.lang = self._load_lang()
+        self.mode_file = self.app_dir / ".ui_mode"
+        self.pro_mode = self._load_ui_mode()
         self.active_cat = "daily"
         self.console_open = False
         self.is_web_up = False
@@ -492,7 +532,7 @@ class AtratusMacHub(tk.Tk):
         self.configure(bg=BG_CANVAS)
 
         self._build_ui()
-        self._render_cards()
+        self._apply_ui_mode()
         self._drain_logs()
         self._poll_webui()
         self.after(600, lambda: self._check_updates_async(False))
@@ -515,6 +555,58 @@ class AtratusMacHub(tk.Tk):
         except OSError:
             pass
         self._refresh_texts()
+
+    def _load_ui_mode(self) -> bool:
+        try:
+            if self.mode_file.is_file():
+                val = self.mode_file.read_text(encoding="utf-8").strip().lower()
+                return val in ("pro", "advanced")
+        except OSError:
+            pass
+        return False
+
+    def _mode_btn_label(self) -> str:
+        if self.lang == "ru":
+            return "Профи" if self.pro_mode else "Базовый"
+        return "Pro" if self.pro_mode else "Simple"
+
+    def _toggle_ui_mode(self) -> None:
+        self.pro_mode = not self.pro_mode
+        try:
+            self.mode_file.write_text("pro" if self.pro_mode else "simple", encoding="utf-8")
+        except OSError:
+            pass
+        self._apply_ui_mode()
+
+    def _apply_ui_mode(self) -> None:
+        self.btn_mode.configure_style(
+            text=self._mode_btn_label(),
+            fill="#312E81" if self.pro_mode else "#103E2E",
+            hover_fill=ACCENT_INDIGO if self.pro_mode else "#14523C",
+            border=ACCENT_INDIGO if self.pro_mode else ACCENT_EMERALD,
+            fg=TEXT_PRIMARY if self.pro_mode else ACCENT_EMERALD,
+        )
+        if self.pro_mode:
+            if not self.sidebar.winfo_ismapped():
+                self.sidebar.pack(side=tk.LEFT, fill=tk.Y, before=self.right_area)
+                self.sidebar_sep.pack(side=tk.LEFT, fill=tk.Y, before=self.right_area)
+            if not self.search_row.winfo_ismapped():
+                self.search_row.pack(side=tk.TOP, fill=tk.X, before=self.cards_outer)
+        else:
+            self.active_cat = "daily"
+            self.search_var.set("")
+            if self.sidebar.winfo_ismapped():
+                self.sidebar.pack_forget()
+            if self.sidebar_sep.winfo_ismapped():
+                self.sidebar_sep.pack_forget()
+            if self.search_row.winfo_ismapped():
+                self.search_row.pack_forget()
+        self._render_cards()
+
+    def _is_system_initialized(self) -> bool:
+        return (self.app_dir / "market.db").is_file() and (
+            self.app_dir / "models" / "session_split" / "meta.json"
+        ).is_file()
 
     def _t(self, en: str, ru: str) -> str:
         return ru if self.lang == "ru" else en
@@ -588,6 +680,22 @@ class AtratusMacHub(tk.Tk):
         )
         self.btn_console.pack(side=tk.LEFT, padx=(0, 8))
 
+        self.btn_mode = RoundedButton(
+            right_box,
+            self._mode_btn_label(),
+            84,
+            30,
+            BG_SIDEBAR,
+            "#312E81" if self.pro_mode else "#103E2E",
+            ACCENT_INDIGO if self.pro_mode else "#14523C",
+            ACCENT_INDIGO if self.pro_mode else ACCENT_EMERALD,
+            TEXT_PRIMARY if self.pro_mode else ACCENT_EMERALD,
+            self._toggle_ui_mode,
+            radius=8,
+            font=("Helvetica", 10, "bold"),
+        )
+        self.btn_mode.pack(side=tk.LEFT, padx=(0, 8))
+
         self.btn_lang = RoundedButton(
             right_box,
             "RU / EN" if self.lang == "ru" else "EN / RU",
@@ -609,13 +717,14 @@ class AtratusMacHub(tk.Tk):
         body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
         # Sidebar
-        sidebar = tk.Frame(body, bg=BG_SIDEBAR, width=208)
-        sidebar.pack(side=tk.LEFT, fill=tk.Y)
-        sidebar.pack_propagate(False)
-        tk.Frame(body, bg=BORDER_SUBTLE, width=1).pack(side=tk.LEFT, fill=tk.Y)
+        self.sidebar = tk.Frame(body, bg=BG_SIDEBAR, width=208)
+        self.sidebar.pack(side=tk.LEFT, fill=tk.Y)
+        self.sidebar.pack_propagate(False)
+        self.sidebar_sep = tk.Frame(body, bg=BORDER_SUBTLE, width=1)
+        self.sidebar_sep.pack(side=tk.LEFT, fill=tk.Y)
 
         self.lbl_cat_hdr = tk.Label(
-            sidebar,
+            self.sidebar,
             text=self._t("WORKSPACE", "РАЗДЕЛЫ"),
             bg=BG_SIDEBAR,
             fg=TEXT_MUTED,
@@ -623,13 +732,14 @@ class AtratusMacHub(tk.Tk):
         )
         self.lbl_cat_hdr.pack(anchor="w", padx=18, pady=(16, 8))
 
-        self.cat_frame = tk.Frame(sidebar, bg=BG_SIDEBAR)
+        self.cat_frame = tk.Frame(self.sidebar, bg=BG_SIDEBAR)
         self.cat_frame.pack(fill=tk.BOTH, expand=True, padx=10)
         self._build_sidebar()
 
         # Right area: Workspace + collapsible console drawer
-        right_area = tk.Frame(body, bg=BG_CANVAS)
-        right_area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.right_area = tk.Frame(body, bg=BG_CANVAS)
+        self.right_area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        right_area = self.right_area
 
         # Console drawer (hidden by default)
         self.console_drawer = tk.Frame(right_area, bg="#090C11", height=210)
@@ -871,9 +981,9 @@ class AtratusMacHub(tk.Tk):
         )
 
         # Search box
-        s_row = tk.Frame(self.ws, bg=BG_CANVAS, pady=12)
-        s_row.pack(side=tk.TOP, fill=tk.X)
-        s_box = tk.Frame(s_row, bg=BG_INPUT, highlightbackground=BORDER_COL, highlightthickness=1)
+        self.search_row = tk.Frame(self.ws, bg=BG_CANVAS, pady=12)
+        self.search_row.pack(side=tk.TOP, fill=tk.X)
+        s_box = tk.Frame(self.search_row, bg=BG_INPUT, highlightbackground=BORDER_COL, highlightthickness=1)
         s_box.pack(side=tk.LEFT)
         self.search_var = tk.StringVar()
         self.search_var.trace_add("write", lambda *_a: self._render_cards())
@@ -890,8 +1000,9 @@ class AtratusMacHub(tk.Tk):
         self.entry_search.pack(padx=10, pady=6)
 
         # Scrollable cards canvas
-        cards_outer = tk.Frame(self.ws, bg=BG_CANVAS)
-        cards_outer.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.cards_outer = tk.Frame(self.ws, bg=BG_CANVAS)
+        self.cards_outer.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        cards_outer = self.cards_outer
         self.cards_canvas = tk.Canvas(cards_outer, bg=BG_CANVAS, highlightthickness=0, bd=0)
         self.cards_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb = tk.Scrollbar(cards_outer, orient=tk.VERTICAL, command=self.cards_canvas.yview)
@@ -954,12 +1065,16 @@ class AtratusMacHub(tk.Tk):
     def _render_cards(self) -> None:
         for child in self.cards_inner.winfo_children():
             child.destroy()
-        q = self.search_var.get().strip().lower()
-        if self.active_cat == "advanced" and not q:
+        q = self.search_var.get().strip().lower() if self.pro_mode else ""
+        if self.pro_mode and self.active_cat == "advanced" and not q:
             self._render_advanced_settings()
             return
         items = []
         for a in ACTIONS:
+            if not self.pro_mode:
+                if a.is_simple:
+                    items.append(a)
+                continue
             name = a.name_ru if self.lang == "ru" else a.name_en
             desc = a.desc_ru if self.lang == "ru" else a.desc_en
             if q:
@@ -972,8 +1087,58 @@ class AtratusMacHub(tk.Tk):
         for col in range(cols):
             self.cards_inner.grid_columnconfigure(col, weight=1, uniform="cards")
 
+        row_offset = 0
+        if not q and not self._is_system_initialized():
+            banner = tk.Frame(
+                self.cards_inner,
+                bg="#18221C",
+                highlightbackground=ACCENT_EMERALD,
+                highlightthickness=1,
+                padx=14,
+                pady=12,
+            )
+            banner.grid(row=0, column=0, columnspan=cols, sticky="ew", pady=(0, 10))
+            b_left = tk.Frame(banner, bg="#18221C")
+            b_left.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            tk.Label(
+                b_left,
+                text=self._t(
+                    "First-Time Setup — Atratus Needs Initialization",
+                    "Первичная настройка Atratus — требуется инициализация",
+                ),
+                bg="#18221C",
+                fg=ACCENT_EMERALD,
+                font=("Helvetica", 12, "bold"),
+            ).pack(anchor="w")
+            tk.Label(
+                b_left,
+                text=self._t(
+                    "market.db or core models are not created yet. Run the guided wizard to download history and train models.",
+                    "База market.db или базовые модели ещё не созданы. Запустите мастер, чтобы скачать историю и обучить модели.",
+                ),
+                bg="#18221C",
+                fg=TEXT_SECONDARY,
+                font=("Helvetica", 10),
+            ).pack(anchor="w", pady=(2, 0))
+            RoundedButton(
+                banner,
+                self._t("Start Setup Wizard →", "Запустить мастер →"),
+                168,
+                34,
+                "#18221C",
+                ACCENT_EMERALD,
+                ACCENT_EMERALD_HOVER,
+                ACCENT_EMERALD,
+                "#06140E",
+                lambda: self._run_code("SETUP"),
+                radius=8,
+                font=("Helvetica", 10, "bold"),
+            ).pack(side=tk.RIGHT, padx=(10, 0))
+            row_offset = 1
+
         for idx, item in enumerate(items):
             r, c = divmod(idx, cols)
+            r += row_offset
             card = tk.Frame(
                 self.cards_inner,
                 bg=BG_CARD,
@@ -1550,6 +1715,7 @@ class AtratusMacHub(tk.Tk):
             )
         )
         self.btn_lang.configure_style(text="RU / EN" if self.lang == "ru" else "EN / RU")
+        self.btn_mode.configure_style(text=self._mode_btn_label())
         self._style_update_btn()
         self.btn_console.configure_style(
             text=self._t("Console ▾" if self.console_open else "Console ▸", "Лог ▾" if self.console_open else "Лог ▸")
