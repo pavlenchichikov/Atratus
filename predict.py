@@ -939,6 +939,7 @@ def run_sessions_radar(names=None):
             if issues_levels(act) and (act or prev_sigs.get(name) != sig):
                 level_candidates.append((name, acting_side(sig, name, act), bar_date))
 
+    logged = 0
     if _do_log and pred_batch:
         try:
             logged = log_predictions_batch(pred_batch)
@@ -966,6 +967,12 @@ def run_sessions_radar(names=None):
                     )
         except Exception as e:
             logger.debug("Pending session_v4 update failed: %s", e)
+
+    if _do_log and logged > 0:
+        try:
+            update_actuals()
+        except Exception as e:
+            logger.debug("Post-log actuals update failed: %s", e)
 
     if _do_log and bar_dates:
         print("  Building recommendations...", flush=True)
