@@ -41,10 +41,10 @@
         <a href="/performance" {% if request.url.path == '/performance' %}class="active" aria-current="page"{% endif %}>Performance</a>
 
         <details class="nav-more" data-pro-only>
-          <summary {% if request.url.path in ['/sessions', '/intraday', '/rl'] %}class="active"{% endif %}>Execution</summary>
+          <summary {% if request.url.path in ['/sessions', '/levels', '/rl'] %}class="active"{% endif %}>Execution</summary>
           <div class="nav-menu">
             <a href="/sessions" {% if request.url.path == '/sessions' %}class="active" aria-current="page"{% endif %}>Sessions & Confluence</a>
-            <a href="/intraday" {% if request.url.path == '/intraday' %}class="active" aria-current="page"{% endif %}>Intraday Signals (1H)</a>
+            <a href="/levels" {% if request.url.path == '/levels' %}class="active" aria-current="page"{% endif %}>Price Levels</a>
             <a href="/rl" {% if request.url.path == '/rl' %}class="active" aria-current="page"{% endif %}>Universal RL</a>
           </div>
         </details>
@@ -61,10 +61,9 @@
         </details>
 
         <details class="nav-more" data-pro-only>
-          <summary {% if request.url.path in ['/risk', '/levels', '/models', '/news', '/guru', '/whatif', '/analyst'] %}class="active"{% endif %}>Analytics</summary>
+          <summary {% if request.url.path in ['/risk', '/models', '/news', '/guru', '/whatif', '/analyst'] %}class="active"{% endif %}>Analytics</summary>
           <div class="nav-menu">
             <a href="/risk" {% if request.url.path == '/risk' %}class="active" aria-current="page"{% endif %}>Risk Management</a>
-            <a href="/levels" {% if request.url.path == '/levels' %}class="active" aria-current="page"{% endif %}>Price Levels</a>
             <a href="/models" {% if request.url.path == '/models' %}class="active" aria-current="page"{% endif %}>Models & Drift</a>
             <a href="/news" {% if request.url.path == '/news' %}class="active" aria-current="page"{% endif %}>News & Sentiment</a>
             <a href="/guru" {% if request.url.path == '/guru' %}class="active" aria-current="page"{% endif %}>Guru Analysis</a>
@@ -138,13 +137,12 @@
     <a href="/performance">Performance</a>
     <hr>
     <a href="/sessions">Sessions & Confluence</a>
-    <a href="/intraday">Intraday Signals (1H)</a>
+    <a href="/levels">Price Levels</a>
     <a href="/rl">Universal RL</a>
     <a href="/market">Market Overview</a>
     <a href="/sectors">Sectors</a>
     <a href="/correlations">Correlations</a>
     <a href="/risk">Risk Management</a>
-    <a href="/levels">Price Levels</a>
     <a href="/models">Models & Drift</a>
     <a href="/news">News & Sentiment</a>
     <a href="/guru">Guru Analysis</a>

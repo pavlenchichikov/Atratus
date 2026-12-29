@@ -529,7 +529,151 @@
       </table>
     </div>
   </details>
+  <!-- Integrated 1H Intraday Context & Hourly Fact Journal (lazy-loaded on expand) -->
+  <details class="live-drawer" id="live-1h-drawer" style="margin-top:14px;">
+    <summary class="mono" style="cursor:pointer; font-weight:600; font-size:0.9em;">
+      Intraday 1H Journal &amp; Hourly Controls <span class="dim" id="live-1h-summary-badge">(click to expand)</span>
+    </summary>
+    <div style="margin-top:10px;">
+      <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;">
+        <div class="statgrid" id="live-1h-stats" style="flex:1; min-width:320px; margin:0;">
+          <div class="stat"><span class="stat-label">1H Hit Rate</span><span class="stat-value mono" id="l1h-hr">-</span><span class="stat-sub mono" id="l1h-eval">evaluated</span></div>
+          <div class="stat"><span class="stat-label">1H Mean Edge</span><span class="stat-value mono" id="l1h-bp">-</span><span class="stat-sub mono">net bps per call</span></div>
+          <div class="stat"><span class="stat-label">Pending 1H</span><span class="stat-value mono" id="l1h-pend">-</span><span class="stat-sub mono">awaiting bar close</span></div>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+          <select id="live-1h-outcome" class="fbtn" style="font-size:0.82em; padding:4px 8px;">
+            <option value="all">All 1H outcomes</option>
+            <option value="hit">Hits</option>
+            <option value="miss">Misses</option>
+            <option value="pending">Pending</option>
+          </select>
+          <button type="button" class="fbtn" id="live-1h-topup-btn" style="font-size:0.82em; padding:4px 10px;">Update 1H bars</button>
+          <button type="button" class="fbtn" id="live-1h-reconcile-btn" style="font-size:0.82em; padding:4px 10px;">Reconcile 1H</button>
+          <a href="/intraday" class="fbtn" style="font-size:0.82em; padding:4px 10px; text-decoration:none;">Full 1H Archive &rarr;</a>
+          <span class="dim mono" id="live-1h-msg" style="font-size:0.8em;"></span>
+        </div>
+      </div>
+      <div class="live-table-wrap">
+        <table class="grid mono" style="font-size:0.85em;">
+          <thead>
+            <tr>
+              <th>Time (UTC)</th>
+              <th>Asset</th>
+              <th>Market</th>
+              <th>Action</th>
+              <th>Entry</th>
+              <th>Outcome</th>
+              <th>Return (bp)</th>
+            </tr>
+          </thead>
+          <tbody id="live-1h-tbody">
+            <tr><td colspan="7" class="empty">Expand to load 1H hourly recommendation history.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </details>
 </section>
+
+<script>
+(function () {
+  const drawer = document.getElementById('live-1h-drawer');
+  if (!drawer) return;
+  let loaded = false;
+  const tbody = document.getElementById('live-1h-tbody');
+  const outcomeSel = document.getElementById('live-1h-outcome');
+  const msgEl = document.getElementById('live-1h-msg');
+  const badgeEl = document.getElementById('live-1h-summary-badge');
+
+  async function loadHourly() {
+    if (msgEl) msgEl.textContent = 'loading...';
+    try {
+      const oc = outcomeSel ? outcomeSel.value : 'all';
+      const [pRes, rRes] = await Promise.all([
+        fetch('/api/intraday/performance?days=30'),
+        fetch('/api/intraday/recommendations?limit=40&outcome=' + encodeURIComponent(oc)),
+      ]);
+      if (pRes.ok) {
+        const p = await pRes.json();
+        const hr = p.hit_rate_pct != null ? Number(p.hit_rate_pct).toFixed(1) + '%' : '-';
+        const ev = p.evaluated != null ? p.evaluated : 0;
+        const bp = p.mean_ret_bp != null ? (Number(p.mean_ret_bp) >= 0 ? '+' : '') + Number(p.mean_ret_bp).toFixed(1) + ' bp' : '-';
+        const pend = p.pending != null ? p.pending : 0;
+        document.getElementById('l1h-hr').textContent = hr;
+        document.getElementById('l1h-eval').textContent = 'n=' + ev + ' (30d)';
+        document.getElementById('l1h-bp').textContent = bp;
+        document.getElementById('l1h-pend').textContent = String(pend);
+        if (badgeEl) badgeEl.textContent = '(' + hr + ' on n=' + ev + ', ' + pend + ' pending)';
+      }
+      if (rRes.ok) {
+        const rows = await rRes.json();
+        if (!Array.isArray(rows) || !rows.length) {
+          tbody.innerHTML = '<tr><td colspan="7" class="empty">No 1H hourly records for this filter.</td></tr>';
+        } else {
+          tbody.innerHTML = rows.map((r) => {
+            const act = String(r.action || r.signal || r.side || '-');
+            const ocStr = String(r.outcome || (r.hit === 1 ? 'HIT' : (r.hit === 0 ? 'MISS' : 'PENDING'))).toUpperCase();
+            const ocCls = ocStr === 'HIT' ? 't-buy' : (ocStr === 'MISS' ? 't-sell' : 'dim');
+            const retVal = r.ret_bp != null ? ((Number(r.ret_bp) >= 0 ? '+' : '') + Number(r.ret_bp).toFixed(1)) : '-';
+            const px = r.entry_price != null ? Number(r.entry_price).toPrecision(5) : '-';
+            const ts = String(r.ts || r.recorded_at || '').slice(0, 16).replace('T', ' ');
+            return '<tr>'
+              + '<td class="dim">' + ts + '</td>'
+              + '<td><a class="asset-link" href="/asset/' + encodeURIComponent(r.asset || '') + '"><b>' + (r.asset || '') + '</b></a></td>'
+              + '<td class="dim">' + (r.market || r.category || '') + '</td>'
+              + '<td><b>' + act + '</b></td>'
+              + '<td>' + px + '</td>'
+              + '<td class="' + ocCls + '"><b>' + ocStr + '</b></td>'
+              + '<td class="' + ocCls + '">' + retVal + '</td>'
+              + '</tr>';
+          }).join('');
+        }
+      }
+      loaded = true;
+      if (msgEl) msgEl.textContent = '';
+    } catch (e) {
+      if (msgEl) msgEl.textContent = 'failed';
+    }
+  }
+
+  drawer.addEventListener('toggle', () => {
+    if (drawer.open && !loaded) loadHourly();
+  });
+  if (outcomeSel) outcomeSel.addEventListener('change', () => { if (drawer.open) loadHourly(); });
+
+  const topupBtn = document.getElementById('live-1h-topup-btn');
+  if (topupBtn) {
+    topupBtn.addEventListener('click', async () => {
+      topupBtn.disabled = true;
+      if (msgEl) msgEl.textContent = 'starting 1H top-up...';
+      try {
+        const r = await fetch('/api/intraday/topup', {method: 'POST'});
+        const d = await r.json();
+        if (msgEl) msgEl.textContent = d.started ? '1H top-up running in background' : (d.why || 'already running');
+      } finally {
+        topupBtn.disabled = false;
+      }
+    });
+  }
+
+  const recBtn = document.getElementById('live-1h-reconcile-btn');
+  if (recBtn) {
+    recBtn.addEventListener('click', async () => {
+      recBtn.disabled = true;
+      if (msgEl) msgEl.textContent = 'reconciling 1H...';
+      try {
+        const r = await fetch('/api/intraday/reconcile', {method: 'POST'});
+        const d = await r.json();
+        if (msgEl) msgEl.textContent = 'reconciled ' + (d.reconciled || 0) + ', recorded ' + (d.recorded || 0);
+        await loadHourly();
+      } finally {
+        recBtn.disabled = false;
+      }
+    });
+  }
+})();
+</script>
 
 <style>
   @keyframes flashUp { 0% { background: rgba(34,197,94,0.32); } 100% { background: transparent; } }

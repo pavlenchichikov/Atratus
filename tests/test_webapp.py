@@ -2239,7 +2239,9 @@ def test_the_intraday_tab_renders_without_a_scan_and_with_one(client, monkeypatc
     monkeypatch.setattr(intraday_fetch, "last_bars", lambda db_path=None: {})
     monkeypatch.setattr(hourly, "meta", lambda db_path=None: {})
     r = client.get("/intraday")
-    assert r.status_code == 200 and "no hourly scan yet" in r.text and 'href="/intraday"' in r.text
+    assert r.status_code == 200 and "no hourly scan yet" in r.text
+    r_live = client.get("/live")
+    assert r_live.status_code == 200 and 'id="live-1h-drawer"' in r_live.text and 'href="/intraday"' in r_live.text
     assert 'id="ta-scan-btn"' in r.text and 'id="topup-btn"' in r.text and "Found now" in r.text
     assert 'id="found-asset"' in r.text and 'list="found-assets"' in r.text      # the asset search
     monkeypatch.setattr(intraday_fetch, "last_bars", lambda db_path=None: {"BTC": {"ts": "2026-10-13T22:00:00+00:00"}})
