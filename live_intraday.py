@@ -2051,12 +2051,27 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    def _fmt_live_perf(perf: dict) -> str:
+        if perf.get("eval_60m", 0) > 0:
+            return (
+                f"live={perf['hit_rate_60m']:.1f}% "
+                f"({perf['eval_60m']}@60m, {perf['mean_60m_bp']:+.1f}bp)"
+            )
+        if perf.get("eval_15m", 0) > 0:
+            return (
+                f"live={perf['hit_rate_15m']:.1f}% "
+                f"({perf['eval_15m']}@15m, {perf['mean_15m_bp']:+.1f}bp)"
+            )
+        return f"live=n/a ({perf.get('total', 0)} logged)"
+
     if args.reconcile or args.learn:
         rec = lt.reconcile_live_signals(target_hit_pct=tp)
         res = lro.update_online_rl_policies(target_hit_pct=tp)
+        perf_str = _fmt_live_perf(lt.live_performance_summary())
         g = res["global"]
         print(
-            f"[Online RL] Reconciled {rec} new outcomes | Total verified: {g['n_eval']} ({g.get('n_mistakes', 0)} misses) | "
+            f"[Online RL] Reconciled {rec} new outcomes | {perf_str} | "
+            f"Total verified: {g['n_eval']} ({g.get('n_mistakes', 0)} misses) | "
             f"Global: {g['status']} hit={g['hit_rate_pct']}% -> OOS {g.get('oos_hit_pct', 0.0)}% (target {tp:.0f}%) | "
             f"min_score={g.get('min_score_thr', 62.0)}, min_ofi={g.get('min_ofi_thr', 0.04):.2f} | "
             f"blocked={res.get('blocked_sides', 0)} sides, {res.get('blocked_assets', 0)} assets"
@@ -2086,13 +2101,14 @@ def main(argv: list[str] | None = None) -> int:
                 rec = lt.reconcile_live_signals(target_hit_pct=tp)
                 res = lro.update_online_rl_policies(target_hit_pct=tp)
                 prune_old_intraday_data()
+                perf_str = _fmt_live_perf(lt.live_performance_summary())
                 g = res["global"]
                 elapsed = time.time() - t0
                 print(
                     f"[{snap['updated_at']} UTC | {elapsed:.1f}s] "
                     f"feeds: +1m={fs.get('bars_1m', 0)}, +1s={fs.get('bars_1s', 0)}, quotes={fs.get('quotes', 0)} | "
                     f"exec={snap['counts']['execute_now']} pull={snap['counts']['pullback_hit']} | rec=+{rec} | "
-                    f"{res.get('summary') or g['status']}",
+                    f"{perf_str} | {res.get('summary') or g['status']}",
                     flush=True,
                 )
                 active_now = [
