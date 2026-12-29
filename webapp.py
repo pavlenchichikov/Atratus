@@ -128,12 +128,16 @@ def _warm_heavy_pages(tier1_ready: threading.Event | None = None):
 
     def _warm_live_board():
         from core import live_trading as _lt
-        _lt.build_live_board(limit=45, refresh_feeds=False, db_path=track_record.DB_PATH)
+        _lt.build_live_board(
+            limit=45,
+            refresh_feeds=False,
+            fast_snapshot=(os.environ.get("ATRATUS_LOW_RAM") == "1"),
+            db_path=track_record.DB_PATH,
+        )
 
-    # In desktop/low-RAM mode, warm only Tier 1 + Live board so unused heavy tabs
-    # (correlations, 12 asset cards, TA panels) are loaded on demand instead of holding 600+ MB.
+    # In desktop/low-RAM mode, warm only Tier 1 essentials so /live (CatBoost) and
+    # heavy tabs (correlations, 12 asset cards, TA panels) stay unloaded until opened.
     if os.environ.get("ATRATUS_LOW_RAM") == "1":
-        safe_call(_warm_live_board)
         dashboard.trim_process_memory(min_gap_s=0.0)
         return
 
@@ -432,12 +436,14 @@ async def _html_page_cache_middleware(request: Request, call_next):
             if not skip_cache:
                 raw_to_keep = None if (low_ram_mode and gz_body is not None) else body
                 _HTML_CACHE[key] = (time.time(), sig, raw_to_keep, gz_body)
-                cap = 20 if low_ram_mode else 160
-                drop_n = 6 if low_ram_mode else 32
+                cap = 8 if low_ram_mode else 160
+                drop_n = 3 if low_ram_mode else 32
                 if len(_HTML_CACHE) > cap:
                     oldest = sorted(_HTML_CACHE.items(), key=lambda kv: kv[1][0])[:drop_n]
                     for k, _ in oldest:
                         _HTML_CACHE.pop(k, None)
+                    if low_ram_mode:
+                        dashboard.trim_process_memory(min_gap_s=25.0)
             headers = {k: v for k, v in resp.headers.items() if k.lower() != "content-length"}
             if accepts_gzip and gz_body is not None:
                 headers["Content-Encoding"] = "gzip"

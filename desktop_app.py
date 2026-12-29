@@ -264,7 +264,13 @@ def _launch_app_mode_fallback(url: str, width: int, height: int, keep_alive: boo
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-sync",
-        "--disk-cache-size=16777216",
+        "--disable-gpu",
+        "--disable-gpu-compositing",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--js-flags=--max-old-space-size=64",
+        "--disk-cache-size=8388608",
+        "--media-cache-size=524288",
         "--renderer-process-limit=1",
         "--process-per-site",
     ]
@@ -291,15 +297,18 @@ def launch_desktop(
 
     if low_ram:
         # WebUI serving uses pure NumPy for DPG/IQL; skipping PyTorch/CUDA DLLs saves ~450 MB RAM,
-        # and skipping 23-page eager prewarming saves another ~600+ MB RAM.
+        # skipping 23-page eager prewarming & heavy SWR saves ~600+ MB, and disabling Chromium GPU
+        # compositing + capping V8 heap to 64 MB eliminates the separate GPU process (~60-100 MB).
         os.environ.setdefault("ATRATUS_NO_TORCH", "1")
         os.environ.setdefault("ATRATUS_LOW_RAM", "1")
         os.environ.setdefault(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--js-flags=--max-old-space-size=128 --renderer-process-limit=1 --process-per-site "
-            "--disable-gpu-shader-disk-cache --disable-background-networking "
+            "--js-flags=--max-old-space-size=64 --renderer-process-limit=1 --process-per-site "
+            "--disable-gpu --disable-gpu-compositing --disable-gpu-shader-disk-cache "
+            "--disable-background-networking --disable-component-update --disable-default-apps "
+            "--disable-domain-reliability --no-pings --disable-extensions --disable-sync "
             "--disable-features=BackForwardCache,Prerender2,Translate,msSmartScreenProtection "
-            "--disk-cache-size=16777216 --media-cache-size=1048576",
+            "--disk-cache-size=8388608 --media-cache-size=524288",
         )
 
     norm_path = path if path.startswith("/") else f"/{path}"

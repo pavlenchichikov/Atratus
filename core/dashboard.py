@@ -37,7 +37,7 @@ _HEAVY_SWR_FNS = frozenset({
     "session_split", "hybrid_rank", "vol_regime", "rel_strength",
     "rel_model", "rl_accuracy",
 })
-_LOW_RAM_CACHE_MAX = 28
+_LOW_RAM_CACHE_MAX = 14
 
 
 def trim_process_memory(min_gap_s: float = 45.0) -> None:
@@ -78,6 +78,7 @@ def _evict_low_ram_cache(max_entries: int = _LOW_RAM_CACHE_MAX) -> None:
     drop_n = min(len(evictable), max(1, len(_CACHE) - max_entries))
     for _, k in evictable[:drop_n]:
         _CACHE.pop(k, None)
+    trim_process_memory(min_gap_s=20.0)
 
 
 def set_swr_enabled(enabled: bool):
@@ -367,15 +368,16 @@ def _load_disk_cache(cache_file, db_path, *, sig=None, refresh_fn=None, fn_name=
             eff_fn = lambda: raw_fn(*c_args, **c_kwargs)
 
         if eff_fn is not None and _SWR_ENABLED:
-            # In low-RAM desktop mode, avoid spawning full bars_memo() SWR rebuilds on minor
-            # DB writes (e.g. RSS news) when the cached snapshot is younger than 30 minutes.
+            # In low-RAM desktop mode, avoid spawning full pandas/scipy SWR rebuilds
+            # on startup when a usable snapshot is already on disk.
             if (
                 os.environ.get("ATRATUS_LOW_RAM") == "1"
                 and "PYTEST_CURRENT_TEST" not in os.environ
                 and eff_name in _HEAVY_SWR_FNS
             ):
                 try:
-                    if (time.time() - os.path.getmtime(cache_file)) < 1800.0:
+                    age_s = time.time() - os.path.getmtime(cache_file)
+                    if age_s < 604800.0:
                         return data["payload"]
                 except OSError:
                     pass
@@ -409,6 +411,7 @@ def _load_disk_cache(cache_file, db_path, *, sig=None, refresh_fn=None, fn_name=
                     finally:
                         with _DISK_REFRESH_LOCK:
                             _DISK_REFRESHING.discard(norm)
+                        trim_process_memory(min_gap_s=15.0)
                         trim_process_memory(min_gap_s=15.0)
                 _submit_swr(_bg)
             return data["payload"]
