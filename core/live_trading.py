@@ -57,30 +57,55 @@ SESSION_MINUTES = {
 }
 
 LIVE_ENGINE_VER = 8
-LIVE_BUCKET_MINUTES = 12
-MAX_SIGNALS_PER_MARKET_SIDE_HOUR = 8
+LIVE_BUCKET_MINUTES = 10
+MAX_SIGNALS_PER_MARKET_SIDE_HOUR = 12
 
 _ROTATION_CURSOR: dict[str, int] = {}
 
+# Regional index exchange sessions for accurate 24h liquid-window gating
+ASIAN_INDICES: frozenset[str] = frozenset({
+    "NIKKEI", "KOSPI", "HANGSENG", "SHANGHAI", "TAIEX",
+    "ASX200", "NZ50", "STI", "NIFTY", "SENSEX", "KLCI", "JAKARTA",
+})
+EU_INDICES: frozenset[str] = frozenset({
+    "DAX", "CAC40", "ESTOXX50", "STOXX600", "FTSE100", "SMI",
+    "IBEX35", "FTSEMIB", "AEX", "BEL20", "ATX", "PSI20",
+    "OMXS30", "EURONEXT100", "WIG20",
+})
+
 # High-liquidity Tier-1/2 leaders scanned automatically across all 8 markets
-LIQUID_CORE_UNIVERSE: tuple[str, ...] = (
-    # CRYPTO
+_RAW_LIQUID_CORE: tuple[str, ...] = (
+    # CRYPTO (all 53 assets in FULL_ASSET_MAP)
     "BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "LINK", "DOT",
     "NEAR", "LTC", "BCH", "UNI", "APT", "SUI", "ARB", "OP", "FET", "RENDER",
-    "INJ", "TIA", "WLD", "PEPE", "TRX", "TON", "ATOM", "FIL", "XLM", "AAVE",
-    "ETC", "HBAR", "ICP", "IMX", "KAS", "LDO", "MATIC", "POL", "MKR", "ONDO",
-    "PENDLE", "RUNE", "SEI", "SHIB", "STX", "TAO", "THETA", "VET", "ALGO",
-    "SAND", "MANA", "GRT", "CRV", "BONK", "FLOKI", "JUP", "ENA", "EIGEN",
-    # RUS (MOEX liquid Tier-1/2 only)
-    "SBER", "SBERP", "GAZP", "LKOH", "YNDX", "ROSN", "NVTK", "GMKN", "TATN", "TATNP",
-    "PLZL", "T", "CHMF", "NLMK", "SNGS", "SNGSP", "ALRS", "MOEX", "OZON", "VTBR",
+    "INJ", "WLD", "PEPE", "TRX", "TON", "ATOM", "FIL", "XLM", "AAVE", "ETC",
+    "HBAR", "ICP", "IMX", "LDO", "POL", "ONDO", "PENDLE", "RUNE", "SEI", "SHIB",
+    "STX", "TAO", "VET", "ALGO", "GRT", "CRV", "JUP", "ENA", "CAKE", "CFX",
+    "ENS", "PAXG", "SNX",
+    # FOREX (all 34 pairs in FULL_ASSET_MAP)
+    "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "NZDUSD",
+    "EURGBP", "EURJPY", "GBPJPY", "AUDJPY", "EURCHF", "EURAUD", "EURCAD",
+    "GBPAUD", "GBPCAD", "CHFJPY", "CADJPY", "USDMXN", "USDZAR",
+    "AUDCAD", "AUDCHF", "AUDNZD", "EURNZD", "GBPCHF", "GBPNZD", "NZDJPY",
+    "USDCNH", "USDNOK", "USDPLN", "USDRUB", "USDSEK", "USDSGD", "USDTRY",
+    # COMMOD (core CME/ICE liquid futures)
+    "GOLD", "MICROGOLD", "SILVER", "PLATINUM", "PALLADIUM", "OIL", "BRENT",
+    "GAS", "GASOLINE", "HEATOIL", "COPPER", "ALUMINIUM", "WHEAT", "KCWHEAT",
+    "CORN", "SOYBEAN", "SOYMEAL", "SOYOIL", "COFFEE", "SUGAR", "COTTON", "COCOA",
+    # INDICES (regional US / EU / Asia)
+    "SP500", "NASDAQ", "NASDAQ100", "DOW", "RUSSELL",
+    "DAX", "CAC40", "ESTOXX50", "STOXX600", "FTSE100", "SMI", "IBEX35", "FTSEMIB", "AEX",
+    "NIKKEI", "KOSPI", "HANGSENG", "SHANGHAI", "TAIEX", "ASX200", "NZ50", "STI", "NIFTY", "SENSEX",
+    # RUS (MOEX liquid Tier-1/2 — exact FULL_ASSET_MAP keys)
+    "SBER", "SBERP", "GAZP", "LKOH", "YNDX", "ROSN", "NVTK", "TATN", "TATNP",
+    "PLZL", "CHMF", "NLMK", "SNGS", "SNGSP", "ALRS", "MOEX_EX", "OZON", "VTBR",
     "AFLT", "MTSS", "MGNT", "IRAO", "PHOR", "RUAL", "MAGN", "PIKK", "VKCO", "POSI",
-    "ASTR", "SOFL", "HEAD", "YDEX", "TRNFP", "BSPB", "FLOT", "SVCB", "AFKS", "FEES",
-    "HYDR", "TRMK", "SMLT", "WUSH", "RNFT",
-    # US
+    "ASTR", "SOFL", "HHRU", "TCSG", "TRNFP", "BSPB", "FLOT", "SVCB", "AFKS", "FEES",
+    "HYDR", "TRMK", "SMLT", "WUSH", "RNFT", "SIBN",
+    # US (exact FULL_ASSET_MAP keys)
     "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AMD", "NFLX", "AVGO",
     "JPM", "V", "MA", "XOM", "CVX", "LLY", "UNH", "JNJ", "WMT", "COST",
-    "HD", "PG", "BAC", "WFC", "GS", "MS", "C", "COIN", "MSTR", "PLTR",
+    "HD", "PG", "BAC", "WFC", "GS", "MS", "CITI", "COIN", "MSTR", "PLTR",
     "UBER", "ABNB", "CRM", "ORCL", "ADBE", "NOW", "INTU", "PANW", "CRWD", "ZS",
     "SNOW", "DDOG", "NET", "MU", "QCOM", "INTC", "AMAT", "LRCX", "KLAC", "MRVL",
     "ARM", "SMCI", "DELL", "ANET", "GEV", "VST", "CEG", "CAT", "DE", "GE",
@@ -90,21 +115,19 @@ LIQUID_CORE_UNIVERSE: tuple[str, ...] = (
     # ETFS
     "SPY", "QQQ", "IWM", "DIA", "GLD", "SLV", "TLT", "IEF", "HYG", "LQD",
     "XLF", "XLK", "XLE", "XLV", "XLI", "XLP", "XLU", "XLY", "XLB", "SMH",
-    "SOXX", "ARKK", "EEM", "FXI", "GDX", "USO", "TQQQ", "SQQQ", "UPRO",
-    # FOREX
-    "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "NZDUSD",
-    "EURGBP", "EURJPY", "GBPJPY", "AUDJPY", "EURCHF", "EURAUD", "EURCAD",
-    "GBPAUD", "GBPCAD", "CHFJPY", "CADJPY", "USDMXN", "USDZAR",
-    # COMMOD
-    "GOLD", "SILVER", "BRENT", "WTI", "CRUDE", "NATGAS", "COPPER", "PLATINUM",
-    "PALLADIUM", "WHEAT", "CORN", "SOYBEANS", "SOYOIL", "COFFEE", "SUGAR",
-    "COTTON", "COCOA", "ALUMINIUM",
-    # EU
-    "SAP", "ASML", "LVMH", "SIEMENS", "ALLIANZ", "TOTALENERGIES", "SANOFI",
+    "SOXX", "ARKK", "EEM", "FXI", "GDX", "USO", "UPRO",
+    # EU (exact FULL_ASSET_MAP keys)
+    "SAP", "ASML", "LVMH", "SIEMENS", "ALLIANZ", "TOTAL", "SANOFI",
     "AIRBUS", "BNP", "SCHNEIDER", "AIRLIQUIDE", "MERCEDES", "BMW", "VW",
-    "ADIDAS", "DEUTSCHETELEKOM", "BAYER", "INFINEON", "ADYEN", "ING", "SHELL",
-    "ASTRAZENECA", "HSBC", "BP", "UNILEVER", "RIO", "GSK", "ZURICH", "UBS", "NOVO",
+    "ADIDAS", "DTELEKOM", "BAYER", "INFINEON", "ADYEN", "ING", "SHELL",
+    "AZN", "HSBC", "BP", "UNILEVER", "RIO", "GSK", "ZURICH", "UBS", "NOVO",
 )
+try:
+    from config import FULL_ASSET_MAP as _FAM
+
+    LIQUID_CORE_UNIVERSE: tuple[str, ...] = tuple(dict.fromkeys(a for a in _RAW_LIQUID_CORE if a in _FAM))
+except Exception:
+    LIQUID_CORE_UNIVERSE = tuple(dict.fromkeys(_RAW_LIQUID_CORE))
 LIQUID_CORE_SET = frozenset(LIQUID_CORE_UNIVERSE)
 
 _LIVE_MARKET_FRICTION_BP = {
@@ -119,14 +142,41 @@ _LIVE_MARKET_FRICTION_BP = {
 }
 
 
-def is_liquid_session_utc(market: str, now_utc: datetime | None = None) -> bool:
+def is_liquid_session_utc(
+    market: str,
+    now_utc: datetime | None = None,
+    asset: str | None = None,
+) -> bool:
     """Return True only during liquid regular/active intraday hours (blocks dead after-hours/closed feeds)."""
     now = now_utc or datetime.now(UTC)
     m = str(market or "US").upper()
+    a_up = str(asset or "").upper()
     if m == "CRYPTO":
         return True
     wd = now.weekday()  # 0=Mon .. 6=Sun
     hhmm = now.hour * 60 + now.minute
+    if m in ("FOREX", "COMMOD"):
+        # True 24/5 markets: pause only for the thin daily rollover/maintenance window (21:00..22:15 UTC)
+        # and weekend close (Fri 21:00 UTC .. Sun 22:15 UTC).
+        if wd == 5:
+            return False
+        if wd == 6:
+            return hhmm >= 22 * 60 + 15
+        if wd == 4:
+            return hhmm < 21 * 60
+        return not (21 * 60 <= hhmm < 22 * 60 + 15)
+    if m == "INDICES" and a_up in ASIAN_INDICES:
+        if wd == 5:
+            return False
+        if wd == 6:
+            return hhmm >= 23 * 60 + 15
+        if wd == 4:
+            return hhmm <= 8 * 60 + 30
+        return hhmm >= 23 * 60 + 15 or hhmm <= 8 * 60 + 30
+    if m == "INDICES" and a_up in EU_INDICES:
+        if wd >= 5:
+            return False
+        return 7 * 60 + 5 <= hhmm <= 16 * 60 + 30
     if wd >= 5:
         # MOEX weekend trading session: 10:00..18:50 MSK (07:00..15:50 UTC);
         # non-trading holiday weekends are still gated by the 35m feed freshness check.
@@ -138,21 +188,33 @@ def is_liquid_session_utc(market: str, now_utc: datetime | None = None) -> bool:
         return 7 * 60 <= hhmm <= 20 * 60 + 45
     if m == "EU":
         return 7 * 60 <= hhmm <= 16 * 60 + 30
-    if m in ("FOREX", "COMMOD"):
-        # London + NY liquid sessions: 06:00..21:00 UTC (avoids thin rollover)
-        return 6 * 60 <= hhmm <= 21 * 60
-    # US / ETFS / INDICES: regular liquid session 14:35..20:55 UTC (avoids pre-market open gap)
+    # US / ETFS / US INDICES: regular liquid session 14:35..20:55 UTC (avoids pre-market open gap)
     return 14 * 60 + 35 <= hhmm <= 20 * 60 + 55
 
 
-def is_market_open_utc(market: str, now_utc: datetime | None = None) -> bool:
+def is_market_open_utc(
+    market: str,
+    now_utc: datetime | None = None,
+    asset: str | None = None,
+) -> bool:
     """Return True if `market` is in active regular or extended intraday trading hours (UTC)."""
     now = now_utc or datetime.now(UTC)
     m = str(market or "US").upper()
+    a_up = str(asset or "").upper()
     if m == "CRYPTO":
         return True
     wd = now.weekday()  # 0=Mon .. 6=Sun
     hhmm = now.hour * 60 + now.minute
+    if m == "INDICES" and a_up in ASIAN_INDICES:
+        if wd == 5:
+            return False
+        if wd == 6:
+            return hhmm >= 23 * 60
+        if wd == 4:
+            return hhmm <= 9 * 60
+        return hhmm >= 23 * 60 or hhmm <= 9 * 60
+    if m == "INDICES" and a_up in EU_INDICES:
+        return wd < 5 and (7 * 60 <= hhmm <= 17 * 60)
     if wd >= 5:
         # MOEX weekend trading session: 09:45..19:00 MSK (06:45..16:00 UTC)
         if m == "RUS" and 6 * 60 + 45 <= hhmm <= 16 * 60:
@@ -706,7 +768,7 @@ def decide_live_execution(
 
     # Freshness, liquid session hours, & live VWAP presence guard: never fire blind/after-hours entries
     cur_dt = now_utc or datetime.now(UTC)
-    if enforce_session_hours and mkt_up and not is_liquid_session_utc(mkt_up, now_utc=cur_dt):
+    if enforce_session_hours and mkt_up and not is_liquid_session_utc(mkt_up, now_utc=cur_dt, asset=asset):
         return "WAIT PULLBACK", min(score, 45.0), f"Outside liquid {mkt_up} session hours (after-hours / closed)"
     if enforce_session_hours and mkt_up == "RUS" and side < 0 and cur_dt.weekday() >= 5:
         return "WAIT PULLBACK", min(score, 48.0), "Weekend MOEX short throttle (thin weekend liquidity)"
@@ -745,6 +807,12 @@ def decide_live_execution(
         and ofi_signed >= 0.28
         and ofi_5m_signed >= 0.15
         and (in_zone or (ret_5m_signed > 0.0 and ret_15m_signed >= 0.0))
+    ) or (
+        enforce_session_hours
+        and vwap_z >= 0.25
+        and ofi_signed >= 0.22
+        and ofi_5m_signed >= 0.12
+        and ret_5m_signed >= 0.0
     )
     if side_guard and side_guard.get("blocked") and not high_conviction_recovery:
         return "WAIT PULLBACK", min(score, 54.0), f"RL side throttle (needs score>=86 & OFI>=0.28): {side_guard.get('reason') or 'recent misses'}"
@@ -837,26 +905,34 @@ def decide_live_execution(
                 meta=p_meta,
                 is_weekend=(cur_dt.weekday() >= 5),
             )
-            min_vz_p = 0.16 if base_1h_decision == "WAIT PULLBACK" else -0.05
+            m_thr_eff = min(0.93, m_thr + 0.0035 * caution_score + 0.0020 * min(guard_pen, 10.0))
+            min_vz_p = -0.12 if in_zone else (0.16 if base_1h_decision == "WAIT PULLBACK" else -0.03)
+            no_vwap_chase = (
+                vwap_z >= min_vz_p
+                and not (
+                    (side > 0 and px > float(vwap) * 1.0028)
+                    or (side < 0 and px < float(vwap) * 0.9972)
+                )
+            )
             sanity_ok = (
-                (in_zone or vwap_z >= min_vz_p)
+                no_vwap_chase
                 and (ofi_signed >= (0.04 if not zero_vol_feed else -0.01))
                 and (ofi_5m_signed >= (0.05 if not zero_vol_feed else -0.01))
                 and (-16.0 <= ret_5m_signed <= (18.0 if in_zone else 15.0))
                 and (rsi_s <= 68.0)
             )
-            if p_exec >= m_thr and sanity_ok:
-                ml_score = round(float(np.clip(79.0 + (p_exec - m_thr) * 95.0 - caution_score, 78.0, 96.0)), 1)
+            if p_exec >= m_thr_eff and sanity_ok:
+                ml_score = round(float(np.clip(79.5 + (p_exec - m_thr_eff) * 95.0, 79.0, 96.0)), 1)
                 verdict_v8 = "PULLBACK HIT" if (base_1h_decision == "WAIT PULLBACK" or vwap_z >= 0.45) else "EXECUTE NOW"
                 return (
                     verdict_v8,
                     max(score, ml_score),
-                    f"Calibrated v8 exec prob {p_exec*100:.1f}% >= {m_thr*100:.1f}% (VWAP {vwap_z:+.2f}z, OFI {ofi_signed:+.2f})",
+                    f"Calibrated v8 exec prob {p_exec*100:.1f}% >= {m_thr_eff*100:.1f}% (VWAP {vwap_z:+.2f}z, OFI {ofi_signed:+.2f})",
                 )
             return (
                 "WAIT PULLBACK",
                 min(score, 66.0),
-                f"Exec prob {p_exec*100:.1f}% < {m_thr*100:.1f}% target ({mkt_up} VWAP {vwap_z:+.2f}z, OFI5 {ofi_5m_signed:+.2f})",
+                f"Exec prob {p_exec*100:.1f}% < {m_thr_eff*100:.1f}% target ({mkt_up} VWAP {vwap_z:+.2f}z, OFI5 {ofi_5m_signed:+.2f})",
             )
 
     # Adaptive Target Precision Controller thresholds from Online RL
@@ -1746,6 +1822,17 @@ def _synthesize_pinned_signal(
                     if best_flow is None or qual > best_flow[0]:
                         is_strong_flow = (vz_c >= 0.12) or (o5_s >= 0.14) or (o3_s >= 0.15)
                         best_flow = (qual, cand_s, 2 if is_strong_flow else 1, min(0.80, 0.52 + 0.4 * o5_s + 0.10 * max(0.0, vz_c)))
+        if best_flow is None and bool(micro.get("zero_vol_feed")):
+            for cand_s in (1, -1):
+                qc = float(cand_s)
+                vz_c = qc * vw_z_long if vwap else 0.0
+                o5_s = qc * ofi_5m
+                o15_s = qc * ofi_1m
+                r5_s = qc * r5
+                if 0.06 <= vz_c <= 2.20 and o5_s >= 0.03 and o15_s >= 0.02 and 0.5 <= r5_s <= 16.0 and qc * r15 >= -3.0:
+                    qual = o5_s + 0.5 * o15_s + 0.25 * max(0.0, vz_c)
+                    if best_flow is None or qual > best_flow[0]:
+                        best_flow = (qual, cand_s, 2, min(0.78, 0.52 + 0.35 * o5_s + 0.10 * vz_c))
         if best_flow is None:
             for cand_s in (1, -1):
                 qc = float(cand_s)
@@ -1947,13 +2034,16 @@ def build_live_board(
         return True
 
     # Balanced round-robin across open markets when market == ALL so active sessions
-    # (CRYPTO, MOEX, FOREX, EU, US, COMMOD) are never crowded out by a single closed market
+    # (CRYPTO, MOEX, FOREX, EU, US, COMMOD, regional INDICES) are never crowded out
     if not market or market.upper() == "ALL":
         by_mkt: dict[str, list[dict]] = {}
         for c in candidates:
             if c["asset"] not in seen:
                 by_mkt.setdefault(c["market"], []).append(c)
-        open_mkts = [m for m in by_mkt if is_market_open_utc(m)]
+        open_mkts = [
+            m for m, lst in by_mkt.items()
+            if any(is_market_open_utc(m, asset=x.get("asset")) for x in lst)
+        ]
         closed_mkts = [m for m in by_mkt if m not in open_mkts]
         for group in (open_mkts, closed_mkts):
             idx = 0
@@ -1993,7 +2083,7 @@ def build_live_board(
             _, _, cmkt = li.classify_feed(ca)
             if m_filter and cmkt.upper() != m_filter:
                 continue
-            if not m_filter and not is_liquid_session_utc(cmkt):
+            if not m_filter and not is_liquid_session_utc(cmkt, asset=ca):
                 continue
             seen.add(ca)
             watch_rows.append({
@@ -2033,7 +2123,7 @@ def build_live_board(
             _, _, umkt = li.classify_feed(ua)
             if m_filter and umkt.upper() != m_filter:
                 continue
-            if not m_filter and not is_liquid_session_utc(umkt):
+            if not m_filter and not is_liquid_session_utc(umkt, asset=ua):
                 continue
             q_u = quotes_rot.get(ua)
             if q_u and float(q_u.get("spread_bp") or 0.0) > float(max_spread_bp):

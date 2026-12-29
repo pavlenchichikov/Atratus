@@ -288,7 +288,7 @@ ACTIONS: tuple[ActionItem, ...] = (
         "Автообучение Live RL (24/7)",
         "Fetch 1m/1s bars, reconcile TP/SL outcomes, and retrain Online RL continuously.",
         "Загрузка 1m/1s баров, сверка TP/SL и непрерывное автообучение Online RL на ошибках.",
-        ("live_intraday.py", "--autolearn", "--interval", "60", "--target-precision", "85", "--limit", "120"),
+        ("live_intraday.py", "--autolearn", "--interval", "60", "--target-precision", "85", "--limit", "180"),
         "RL",
         True,
     ),

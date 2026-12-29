@@ -541,15 +541,15 @@ namespace Atratus.Launcher
                 opts.Add(mkt);
 
                 opts.Add(new CommandOption("interval", "Refresh Seconds (--interval)", "Период обновления, сек (--interval)", OptionKind.Text, "5"));
-                opts.Add(new CommandOption("limit", "Max Watched Assets (--limit)", "Макс. число активов в потоке (--limit)", OptionKind.Text, "30"));
+                opts.Add(new CommandOption("limit", "Max Watched Assets (--limit)", "Макс. число активов в потоке (--limit)", OptionKind.Text, "180"));
 
-                CommandOption tpLive = new CommandOption("target_precision", "Online RL Target Precision", "Целевая точность Online RL", OptionKind.Choice, "90");
+                CommandOption tpLive = new CommandOption("target_precision", "Online RL Target Precision", "Целевая точность Online RL", OptionKind.Choice, "85");
                 tpLive.Choices = new List<OptionChoice>
                 {
-                    new OptionChoice("90", "90% (Strict)", "90% (Строгий)"),
-                    new OptionChoice("85", "85% (Balanced)", "85% (Сбалансированный)"),
+                    new OptionChoice("85", "85% (Balanced — default)", "85% (Сбалансированный — по умолчанию)"),
                     new OptionChoice("80", "80% (Active)", "80% (Активный)"),
                     new OptionChoice("75", "75% (High-Frequency)", "75% (Частые сигналы)"),
+                    new OptionChoice("90", "90% (Strict)", "90% (Строгий)"),
                     new OptionChoice("95", "95% (Ultra-Strict)", "95% (Ультра-строгий)")
                 };
                 opts.Add(tpLive);
@@ -565,13 +565,13 @@ namespace Atratus.Launcher
                 };
                 opts.Add(modeAl);
 
-                CommandOption tpAl = new CommandOption("target_precision", "Target Precision (--target-precision)", "Целевая точность (--target-precision)", OptionKind.Choice, "90");
+                CommandOption tpAl = new CommandOption("target_precision", "Target Precision (--target-precision)", "Целевая точность (--target-precision)", OptionKind.Choice, "85");
                 tpAl.Choices = new List<OptionChoice>
                 {
-                    new OptionChoice("90", "90% (Strict — default)", "90% (Строгий — по умолчанию)"),
-                    new OptionChoice("85", "85% (Balanced)", "85% (Сбалансированный)"),
+                    new OptionChoice("85", "85% (Balanced — default)", "85% (Сбалансированный — по умолчанию)"),
                     new OptionChoice("80", "80% (Active)", "80% (Активный)"),
                     new OptionChoice("75", "75% (High-Frequency)", "75% (Частые сигналы)"),
+                    new OptionChoice("90", "90% (Strict)", "90% (Строгий)"),
                     new OptionChoice("95", "95% (Ultra-Strict)", "95% (Ультра-строгий)")
                 };
                 opts.Add(tpAl);
@@ -592,7 +592,7 @@ namespace Atratus.Launcher
                 opts.Add(mktAl);
 
                 opts.Add(new CommandOption("interval", "Cycle Interval, sec (--interval)", "Интервал цикла, сек (--interval)", OptionKind.Text, "60"));
-                opts.Add(new CommandOption("limit", "Max Watched Assets (--limit)", "Макс. число активов (--limit)", OptionKind.Text, "45"));
+                opts.Add(new CommandOption("limit", "Max Watched Assets (--limit)", "Макс. число активов (--limit)", OptionKind.Text, "180"));
                 opts.Add(new CommandOption("telegram", "Send Live Alerts to Telegram (--telegram)", "Отправлять Live-сигналы в Telegram (--telegram)", OptionKind.Bool, "false"));
             }
             else if (id == "TA")

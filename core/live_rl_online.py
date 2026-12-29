@@ -547,16 +547,17 @@ def _load_cf_healed_keys(intraday_db: str, now_dt: datetime) -> set[tuple[str, s
 
 
 def _compute_mistake_guards(
-    records: list[tuple[str, str, int, float, float, str]],
+    records: list[tuple],
     now_iso: str,
     cf_healed: set[tuple[str, str]] | None = None,
 ) -> tuple[list[tuple], int, int]:
     """Build time-decaying per-asset and per-(market, side) soft throttle guards.
 
-    Never permanently disables a market/side: guards automatically decay after a session
-    cooldown (6h for market-side, 4h for single asset) and always allow high-conviction
-    recovery setups through so RL can continuously re-evaluate and self-heal.
-    Each record is `(asset, market, side, net_bp, hit_v, recorded_at)` in chronological order.
+    Never permanently disables a market/side: guards automatically decay after a short
+    cooldown (1.5h for market-side, 2.5h for single asset) and aggregate simultaneous
+    entries sharing the same `bucket_ts` into one bucket-level observation for `MKT_SIDE`
+    so a single correlated crypto/FX shakeout cannot paralyze an entire market side.
+    Each record is `(asset, market, side, net_bp, hit_v, recorded_at[, bucket_ts])`.
     """
     try:
         now_dt = datetime.fromisoformat(now_iso)
@@ -564,20 +565,36 @@ def _compute_mistake_guards(
         now_dt = datetime.now(UTC)
 
     by_asset: dict[str, list[tuple[float, float, str]]] = {}
-    by_mside: dict[str, list[tuple[float, float, str]]] = {}
-    for asset, mkt, side, net_bp, hit_v, rec_at in records:
+    by_mside_buckets: dict[str, dict[str, list[tuple[float, float, str]]]] = {}
+    for rec in records:
+        asset, mkt, side, net_bp, hit_v, rec_at = rec[0], rec[1], rec[2], rec[3], rec[4], rec[5]
+        raw_b = rec[6] if len(rec) > 6 and rec[6] else rec_at
+        b_key = str(raw_b or rec_at or "")[:16]
         by_asset.setdefault(asset, []).append((net_bp, hit_v, rec_at))
         s_lbl = "LONG" if side > 0 else "SHORT"
-        by_mside.setdefault(f"{mkt}:{s_lbl}", []).append((net_bp, hit_v, rec_at))
+        ms_key = f"{mkt}:{s_lbl}"
+        by_mside_buckets.setdefault(ms_key, {}).setdefault(b_key, []).append((net_bp, hit_v, rec_at))
+
+    # Collapse simultaneous correlated entries within the same bucket into one MKT_SIDE vote
+    by_mside: dict[str, list[tuple[float, float, str]]] = {}
+    for ms_key, bmap in by_mside_buckets.items():
+        agg_list: list[tuple[float, float, str]] = []
+        for b_key in sorted(bmap.keys()):
+            bvals = bmap[b_key]
+            b_net = float(np.mean([v[0] for v in bvals]))
+            b_hit = 1.0 if float(np.mean([v[1] for v in bvals])) >= 0.5 else 0.0
+            b_rec = max(str(v[2] or "") for v in bvals)
+            agg_list.append((b_net, b_hit, b_rec))
+        by_mside[ms_key] = agg_list
 
     guard_rows: list[tuple] = []
     n_blk_assets = 0
     n_blk_sides = 0
 
     for scope_type, bucket in (("ASSET", by_asset), ("MKT_SIDE", by_mside)):
-        ttl_hours = 6.0 if scope_type == "MKT_SIDE" else 4.0
+        ttl_hours = 1.5 if scope_type == "MKT_SIDE" else 2.5
         for key, vals in sorted(bucket.items()):
-            recent = vals[-12:]
+            recent = vals[-10:] if scope_type == "MKT_SIDE" else vals[-12:]
             n_ev = len(recent)
             hits_arr = [v[1] for v in recent]
             nets_arr = [v[0] for v in recent]
@@ -920,11 +937,12 @@ def _calibrate_prob_cutoff_on_oos(
     sides_va: list[int],
     target_pct: float,
 ) -> tuple[float, float, int]:
-    """Select the lowest cutoff that reaches `target_pct` OOS hit rate on 12m-deduplicated trades."""
-    base_floor = {75.0: 0.75, 80.0: 0.78, 85.0: 0.805, 90.0: 0.845}.get(round(target_pct), 0.80)
+    """Select the lowest cutoff that reaches `target_pct` OOS hit rate on 10m-deduplicated trades."""
+    min_thr_guard = {75.0: 0.70, 80.0: 0.725, 85.0: 0.745, 90.0: 0.80}.get(round(target_pct), 0.74)
+    target_req = float(target_pct) + 0.35
     best_found = None
-    best_fallback = (-1.0, 0.815, 0)
-    for thr in np.arange(0.74, 0.925, 0.005):
+    best_fallback = (-1.0, 0.78, 0)
+    for thr in np.arange(0.70, 0.925, 0.005):
         seen_a: dict[str, tuple[str, int]] = {}
         seen_ms: dict[tuple[str, int, tuple[str, int]], int] = {}
         hits = 0
@@ -936,12 +954,12 @@ def _calibrate_prob_cutoff_on_oos(
                 continue
             ts_i = ts_va[idx]
             b_idx = int(ts_i[11:13]) * 60 + int(ts_i[14:16])
-            bk = (ts_i[:10], b_idx // 12)
+            bk = (ts_i[:10], b_idx // 10)
             a_u = assets_va[idx]
             if seen_a.get(a_u) == bk:
                 continue
             ms_k = (m_k, sides_va[idx], bk)
-            if seen_ms.get(ms_k, 0) >= 8:
+            if seen_ms.get(ms_k, 0) >= 12:
                 continue
             seen_a[a_u] = bk
             seen_ms[ms_k] = seen_ms.get(ms_k, 0) + 1
@@ -952,7 +970,7 @@ def _calibrate_prob_cutoff_on_oos(
         hr = 100.0 * hits / cnt
         if hr > best_fallback[0]:
             best_fallback = (hr, float(round(thr, 3)), cnt)
-        if hr >= target_pct and thr >= base_floor - 0.025:
+        if hr >= target_req and thr >= min_thr_guard:
             best_found = (float(round(thr, 3)), round(hr, 2), cnt)
             break
     if best_found is not None:
@@ -1765,7 +1783,7 @@ def update_online_rl_policies(
         by_mkt.setdefault(m_key, []).append(sample)
         # Mistake guards track only actual live trades so replay never triggers false asset cooldowns
         if is_live and a_key:
-            mistake_records.append((a_key, m_key, s_int, net_bp, hit_v, str(rec_at or "")))
+            mistake_records.append((a_key, m_key, s_int, net_bp, hit_v, str(rec_at or b_ts or ""), str(b_ts or rec_at or "")))
 
     now_dt = datetime.now(UTC)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1972,7 +1990,7 @@ def latest_learning_log(limit: int = 15, intraday_db: str | None = None) -> list
             "blocked_sides": int(r[5] or 0),
             "global_hit_pct": round(float(r[6] or 0.0), 1),
             "oos_hit_pct": round(float(r[7] or 0.0), 1),
-            "target_hit_pct": round(float(r[8] or 90.0), 0),
+            "target_hit_pct": round(float(r[8] or DEFAULT_TARGET_PRECISION_PCT), 0),
             "min_score_thr": round(float(r[9] or 62.0), 1),
             "min_ofi_thr": round(float(r[10] or 0.04), 2),
             "summary": r[11] or "",

@@ -826,7 +826,7 @@
 <script src="/static/echarts.min.js"></script>
 <script>
 (function() {
-  const SETTINGS_KEY = 'atratus_live_settings_v3';
+  const SETTINGS_KEY = 'atratus_live_settings_v4';
   const PINNED_KEY = 'atratus_live_pinned_v1';
   const ALL_ASSETS_SET = new Set(Array.from(document.querySelectorAll('#live-all-assets option')).map(o => o.value.toUpperCase()));
 
@@ -953,13 +953,13 @@
     const setLimit = document.getElementById('set-limit');
     if (setLimit) setLimit.value = String(settings.limit);
     const setWorkers = document.getElementById('set-workers');
-    if (setWorkers) setWorkers.value = String(settings.workers || 16);
+    if (setWorkers) setWorkers.value = String(settings.workers || 24);
     const setSpread = document.getElementById('set-spread');
     if (setSpread) setSpread.value = String(settings.maxSpreadBp);
     const setOrl = document.getElementById('set-online-rl');
     if (setOrl) setOrl.value = settings.onlineRl ? '1' : '0';
     const setTp = document.getElementById('set-target-prec');
-    if (setTp) setTp.value = String(settings.targetPrecision || 90);
+    if (setTp) setTp.value = String(settings.targetPrecision || 85);
     const sv = document.getElementById('set-show-vwap'); if (sv) sv.checked = !!settings.showVwap;
     const sema = document.getElementById('set-show-ema'); if (sema) sema.checked = !!settings.showEma;
     const sban = document.getElementById('set-show-bandit'); if (sban) sban.checked = !!settings.showBandit;

@@ -803,14 +803,15 @@ def test_v6_precision_guards_limit_lock_breadth_and_cluster_cap(tmp_path, monkey
     assert sl60 < 3.16e-6 < tp60
     assert elo60 <= ehi60
 
-    # 5. Per-(market, side, 12m sub-bucket) cluster cap limits simultaneous correlated entries to <= 8 per 12m
+    # 5. Per-(market, side, 10m sub-bucket) cluster cap limits simultaneous correlated entries to <= 12 per 10m
     db = str(tmp_path / "cluster_cap.db")
+    syms_cap = ["DOT", "ADA", "NEAR", "XLM", "WLD", "ATOM", "SOL", "ETH", "BTC", "AVAX", "LINK", "LTC", "DOGE", "UNI"]
     batch = [
         {"asset": sym, "market": "CRYPTO", "side": -1, "live_verdict": "EXECUTE NOW", "exec_score": 92.0 - idx, "price": 10.0, "vwap": 10.1, "ofi": -0.35}
-        for idx, sym in enumerate(["DOT", "ADA", "NEAR", "XLM", "WLD", "ATOM", "SOL", "ETH", "BTC", "AVAX"])
+        for idx, sym in enumerate(syms_cap)
     ]
     n_ins = lt.record_live_signals(batch, intraday_db=db)
-    assert n_ins == lt.MAX_SIGNALS_PER_MARKET_SIDE_HOUR == 8
+    assert n_ins == lt.MAX_SIGNALS_PER_MARKET_SIDE_HOUR == 12
 
     # 5b. Live watch-funnel caps passive HOLD POSITION rows to <= max(4, limit // 8) and auto-fills open liquid core
     b_unclog = lt.build_live_board(limit=60, refresh_feeds=False, db_path=db, intraday_db=db)
@@ -895,3 +896,89 @@ def test_v8_exec_prob_ensemble_pinned_flow_and_universe_rotation(tmp_path):
     assert len(fv) == 23
     assert lro.exec_prob_threshold("RUS", 85.0) > lro.exec_prob_threshold("US", 85.0)
     assert lro.exec_prob_threshold("US", 90.0) > lro.exec_prob_threshold("US", 80.0)
+
+
+def test_overnight_24x5_sessions_regional_indices_core_universe_and_bucket_guards():
+    from datetime import UTC, datetime
+
+    from config import FULL_ASSET_MAP
+    from core import live_rl_online as lro
+
+    # 1. Overnight 24/5 FOREX & COMMOD session hours (Mon-Fri minus 21:00..22:15 UTC rollover)
+    t_night = datetime(2026, 12, 29, 2, 0, tzinfo=UTC)  # Tue 02:00 UTC
+    t_roll = datetime(2026, 12, 29, 21, 30, tzinfo=UTC)  # Tue 21:30 UTC
+    t_sat = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)  # Sat
+    t_sun_open = datetime(2026, 12, 27, 22, 30, tzinfo=UTC)  # Sun 22:30 UTC
+    assert lt.is_liquid_session_utc("FOREX", now_utc=t_night) is True
+    assert lt.is_liquid_session_utc("COMMOD", now_utc=t_night) is True
+    assert lt.is_liquid_session_utc("FOREX", now_utc=t_roll) is False
+    assert lt.is_liquid_session_utc("COMMOD", now_utc=t_roll) is False
+    assert lt.is_liquid_session_utc("FOREX", now_utc=t_sat) is False
+    assert lt.is_liquid_session_utc("COMMOD", now_utc=t_sun_open) is True
+
+    # Regional indices sessions
+    assert lt.is_liquid_session_utc("INDICES", now_utc=t_night, asset="NIKKEI") is True
+    assert lt.is_liquid_session_utc("INDICES", now_utc=t_night, asset="KOSPI") is True
+    assert lt.is_liquid_session_utc("INDICES", now_utc=t_night, asset="SP500") is False
+    t_eu = datetime(2026, 12, 29, 9, 0, tzinfo=UTC)
+    assert lt.is_liquid_session_utc("INDICES", now_utc=t_eu, asset="DAX") is True
+
+    # 2. All LIQUID_CORE_UNIVERSE tickers exist in FULL_ASSET_MAP
+    assert all(a in FULL_ASSET_MAP for a in lt.LIQUID_CORE_UNIVERSE)
+    for required in ("OIL", "GAS", "NIKKEI", "DAX", "TCSG", "BTC", "EURUSD"):
+        assert required in lt.LIQUID_CORE_SET
+
+    # 3. Bucket-level de-correlation in _compute_mistake_guards
+    now_iso = "2026-12-29T05:00:00Z"
+    same_bucket = [
+        (f"ALT{i}", "CRYPTO", -1, -30.0, 0.0, "2026-12-29T04:15:00Z", "2026-12-29T04:10:00Z")
+        for i in range(6)
+    ]
+    rows_same, _, blk_sides_same = lro._compute_mistake_guards(same_bucket, now_iso)
+    assert blk_sides_same == 0
+    ms_same = next(r for r in rows_same if r[0] == "MKT_SIDE" and r[1] == "CRYPTO:SHORT")
+    assert ms_same[3] == 1  # n_eval == 1 bucket event, not 6
+    assert ms_same[9] == 0  # blocked == 0
+
+    three_buckets = [
+        ("BTC", "CRYPTO", -1, -30.0, 0.0, "2026-12-29T02:15:00Z", "2026-12-29T02:10:00Z"),
+        ("ETH", "CRYPTO", -1, -30.0, 0.0, "2026-12-29T03:15:00Z", "2026-12-29T03:10:00Z"),
+        ("SOL", "CRYPTO", -1, -30.0, 0.0, "2026-12-29T04:15:00Z", "2026-12-29T04:10:00Z"),
+    ]
+    rows_three, _, blk_sides_three = lro._compute_mistake_guards(three_buckets, now_iso)
+    assert blk_sides_three == 1
+    ms_three = next(r for r in rows_three if r[0] == "MKT_SIDE" and r[1] == "CRYPTO:SHORT")
+    assert ms_three[3] == 3
+    assert ms_three[9] == 1
+
+    # 4. Anti-VWAP-chase guard blocks vwap_z = -0.8 even when in_zone is wide
+    micro_chase = {
+        "price": 100.0,
+        "vwap": 100.5,
+        "vwap_z": -0.8,
+        "ofi": 0.45,
+        "ofi_5m": 0.40,
+        "spread_bp": 1.0,
+        "rsi_14m": 55.0,
+        "ret_5m_bp": 2.0,
+        "ret_15m_bp": 4.0,
+        "ret_60m_bp": 5.0,
+        "swing_bp": 20.0,
+        "bars_30m_count": 30,
+    }
+    v_chase, _, _ = lt.decide_live_execution(
+        side=1,
+        base_1h_decision="EXECUTE NOW",
+        live_wait_bp=2.0,
+        micro=micro_chase,
+        entry_low=98.0,
+        entry_high=102.0,
+        confluence=3,
+        feed_age_min=1.0,
+        market="CRYPTO",
+        enforce_session_hours=True,
+        bar_1m_age_min=1.0,
+        target_precision=85.0,
+        now_utc=datetime(2026, 12, 29, 12, 0, tzinfo=UTC),
+    )
+    assert v_chase == "WAIT PULLBACK"
