@@ -26,6 +26,7 @@ BLOCK = 5
 def _ensure(con):
     con.execute(f"CREATE TABLE IF NOT EXISTS {TABLE} (date TEXT, market TEXT, asset TEXT, prob REAL, action TEXT, "
                 "reason TEXT, pos INTEGER, state TEXT, written_at TEXT, PRIMARY KEY (date, asset))")
+    con.execute(f"CREATE INDEX IF NOT EXISTS idx_{TABLE}_asset_date ON {TABLE} (asset, date)")
 
 
 def _cost(market):
@@ -151,7 +152,7 @@ def _confirmed_sides_for_day(con, today_part, day, ov_map=None, in_map=None):
     # Preload cross-engine rank tables once for universal Priority 3
     day_rows = today_part[today_part.target == "day"] if "target" in today_part.columns else today_part
     min_d = (pd.Timestamp(day) - pd.Timedelta(days=6)).strftime("%Y-%m-%d")
-    hyb_q, rm_q = {}, {}
+    hyb_q, rm_q, ta_net = {}, {}, {}
     try:
         for a, rk, n in con.execute(
             "SELECT h.asset, h.rank, h.n FROM hybrid_rank_log h "
@@ -172,8 +173,18 @@ def _confirmed_sides_for_day(con, today_part, day, ov_map=None, in_map=None):
             rm_q[str(a)] = 1.0 - float(int(rk or 1) - 1) / max(1.0, float(int(n or 1) - 1))
     except sqlite3.Error:
         pass
+    try:
+        for a, net_s in con.execute(
+            "SELECT asset, SUM(side) FROM ta_signal_log "
+            "WHERE date = ? AND horizon IN (1, 5) GROUP BY asset",
+            (day,),
+        ):
+            if a and net_s:
+                ta_net[str(a)] = int(net_s)
+    except sqlite3.Error:
+        pass
 
-    # Priority 3: Universal multi-part session consensus & top/bottom quantile ML conviction (all 8 markets)
+    # Priority 3: Universal multi-part session consensus, TA & cross-engine conviction (all 8 markets)
     for r in day_rows.itertuples():
         a_s = str(r.asset)
         if a_s in confirmed:
@@ -186,22 +197,28 @@ def _confirmed_sides_for_day(con, today_part, day, ov_map=None, in_map=None):
         q_in = in_t[0] if in_t is not None else None
         hq = hyb_q.get(a_s)
         rq = rm_q.get(a_s)
+        ts = ta_net.get(a_s, 0)
 
         buy_multi = (
-            (q_d >= 0.82 and ((q_ov is not None and q_ov >= 0.82) or (q_in is not None and q_in >= 0.84)))
-            or (q_ov is not None and q_ov >= 0.90 and q_d >= 0.68)
+            (q_d >= 0.72 and ((q_ov is not None and q_ov >= 0.74) or (q_in is not None and q_in >= 0.74)))
+            or (q_ov is not None and q_ov >= 0.86 and q_d >= 0.60)
+            or (q_in is not None and q_in >= 0.80 and q_d >= 0.56)
         )
         buy_conv = (
-            q_d >= 0.82 and hq is not None and hq >= 0.84 and (rq is None or rq >= 0.80)
+            (q_d >= 0.72 and hq is not None and hq >= 0.74 and (rq is None or rq >= 0.68))
+            or (ts > 0 and q_d >= 0.64)
         )
+        buy_crypto = (m_s == "CRYPTO" and q_d >= 0.84 and hq is not None and hq >= 0.76)
         sell_multi = (
-            (q_d <= 0.18 and ((q_ov is not None and q_ov <= 0.18) or (q_in is not None and q_in <= 0.16)))
-            or (q_in is not None and q_in <= 0.14 and q_d <= 0.28)
+            (q_d <= 0.28 and ((q_ov is not None and q_ov <= 0.26) or (q_in is not None and q_in <= 0.26)))
+            or (q_in is not None and q_in <= 0.18 and q_d <= 0.40)
+            or (q_ov is not None and q_ov <= 0.16 and q_d <= 0.38)
         )
         sell_conv = (
-            q_d <= 0.18 and hq is not None and hq <= 0.16 and (rq is None or rq <= 0.20)
+            (q_d <= 0.28 and hq is not None and hq <= 0.26 and (rq is None or rq <= 0.32))
+            or (ts < 0 and q_d <= 0.36)
         )
-        if m_s != "CRYPTO" and (buy_multi or buy_conv):
+        if (m_s != "CRYPTO" and (buy_multi or buy_conv)) or buy_crypto:
             confirmed[a_s] = 1
         elif sell_multi or sell_conv:
             confirmed[a_s] = -1
@@ -311,13 +328,22 @@ def step(today, db_path=None, log=print, frames_by_market=None):
                 z_map = dict(zip(part.asset, part.z))
             else:
                 z_map = dict(zip(part.asset, ss._cs_z(part.prob.to_numpy(dtype=float))))
+            prev_map = {
+                str(pa): (str(pd_s), str(pst))
+                for pa, pd_s, pst in con.execute(
+                    f"SELECT t.asset, t.date, t.state FROM {TABLE} t "
+                    f"JOIN (SELECT asset, MAX(date) AS md FROM {TABLE} "
+                    f"WHERE market = ? AND date < ? GROUP BY asset) m "
+                    f"ON t.asset = m.asset AND t.date = m.md",
+                    (market, day),
+                ).fetchall()
+            }
             mkt_cands = []
             for r in part.itertuples():
                 if r.asset not in C or day not in C.index:
                     continue
                 c = C[r.asset].loc[:day].dropna()
-                prev = con.execute(f"SELECT date, state FROM {TABLE} WHERE asset = ? AND date < ? ORDER BY date DESC "
-                                   "LIMIT 1", (r.asset, day)).fetchone()
+                prev = prev_map.get(str(r.asset))
                 st = dict(tp.FRESH_STATE) if prev is None else json.loads(prev[1])
                 prev_pos = int(st["pos"])
                 if prev is not None and st["pos"] and prev[0] in c.index:

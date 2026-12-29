@@ -564,21 +564,37 @@ def _load_clean_move_context(con, existing_tbls, target_names, day_map):
             continue
         try:
             rows = con.execute(
-                f'SELECT high, low, close FROM "{tbl}" WHERE close IS NOT NULL AND close > 0 '
+                f'SELECT substr(Date, 1, 10), high, low, close FROM "{tbl}" WHERE close IS NOT NULL AND close > 0 '
                 "ORDER BY Date DESC LIMIT 65"
             ).fetchall()
         except Exception:
             continue
         if not rows:
             continue
+        last_bar_date = str(rows[0][0])[:10] if rows[0][0] else ""
         rows_asc = rows[::-1]
-        closes = np.array([float(r[2]) for r in rows_asc], dtype=np.float64)
-        highs = np.array([float(r[0]) if r[0] is not None else float(r[2]) for r in rows_asc], dtype=np.float64)
-        lows = np.array([float(r[1]) if r[1] is not None else float(r[2]) for r in rows_asc], dtype=np.float64)
+        closes = np.array([float(r[3]) for r in rows_asc], dtype=np.float64)
+        highs = np.array([float(r[1]) if r[1] is not None else float(r[3]) for r in rows_asc], dtype=np.float64)
+        lows = np.array([float(r[2]) if r[2] is not None else float(r[3]) for r in rows_asc], dtype=np.float64)
         c_now = float(closes[-1])
         h_now = float(highs[-1])
         l_now = float(lows[-1])
         m = len(closes)
+
+        rsi2_val = 50.0
+        if m >= 3:
+            delta = np.diff(closes)
+            up = np.maximum(delta, 0.0)
+            dn = np.maximum(-delta, 0.0)
+            au = float(up[0])
+            ad = float(dn[0])
+            for k in range(1, len(up)):
+                au = 0.5 * au + 0.5 * float(up[k])
+                ad = 0.5 * ad + 0.5 * float(dn[k])
+            if ad > 1e-12:
+                rsi2_val = float(100.0 - 100.0 / (1.0 + au / ad))
+            elif au > 1e-12:
+                rsi2_val = 100.0
 
         c_gt_sma20 = bool(c_now > float(closes[-20:].mean())) if m >= 20 else True
         c_gt_sma50 = bool(c_now > float(closes[-50:].mean())) if m >= 50 else c_gt_sma20
@@ -607,12 +623,14 @@ def _load_clean_move_context(con, existing_tbls, target_names, day_map):
 
         ctx[nm] = {
             "close": c_now,
+            "last_bar_date": last_bar_date,
             "c_gt_sma20": c_gt_sma20,
             "c_gt_sma50": c_gt_sma50,
             "brk_hi20": brk_hi20,
             "brk_lo20": brk_lo20,
             "r1": r1,
             "ibs": ibs,
+            "rsi2": rsi2_val,
             "hl_share20": hl_share20,
             "atr20": atr20,
             "amp_ratio": amp_ratio,
@@ -746,6 +764,48 @@ def run_sessions_radar(names=None):
             )
             for _nm, _info in cm_ctx.items():
                 latest_prices[_nm] = _info["close"]
+
+            # Staggered exchange holidays: preserve the latest session_split_all score for
+            # assets absent from today's market snapshot when it aligns with their last bar.
+            missing_ss = sorted(target_names - set(day_map.keys()))
+            if missing_ss and "session_split_all" in _existing_tbls:
+                from datetime import timedelta
+                from types import SimpleNamespace
+                ph_m = ",".join("?" for _ in missing_ss)
+                min_fb = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
+                fb_rows = _pcon.execute(
+                    f"SELECT s.date, s.market, s.target, s.asset, s.prob, s.q "
+                    f"FROM session_split_all s "
+                    f"JOIN (SELECT asset, target, MAX(date) AS md FROM session_split_all "
+                    f"      WHERE asset IN ({ph_m}) AND date >= ? GROUP BY asset, target) m "
+                    f"ON s.asset = m.asset AND s.target = m.target AND s.date = m.md",
+                    (*missing_ss, min_fb),
+                ).fetchall()
+                for fb_d, fb_mkt, fb_tgt, fb_a, fb_prob, fb_q in fb_rows:
+                    fb_d10 = str(fb_d)[:10]
+                    last_bd = (cm_ctx.get(fb_a) or {}).get("last_bar_date") or ""
+                    if last_bd:
+                        try:
+                            gap_days = abs((pd.Timestamp(fb_d10) - pd.Timestamp(last_bd)).days)
+                        except Exception:
+                            gap_days = 99
+                        if gap_days > 1:
+                            continue
+                    ns = SimpleNamespace(
+                        date=fb_d10,
+                        market=str(fb_mkt),
+                        target=str(fb_tgt),
+                        asset=str(fb_a),
+                        prob=float(fb_prob) if fb_prob is not None else 0.5,
+                        q=float(fb_q) if fb_q is not None else 0.5,
+                    )
+                    if fb_tgt == "day" and fb_a not in day_map:
+                        day_map[fb_a] = ns
+                    elif fb_tgt == "overnight" and fb_a not in on_map:
+                        on_map[fb_a] = ns
+                    elif fb_tgt == "intraday" and fb_a not in intra_map:
+                        intra_map[fb_a] = ns
+
             if _do_log and "prediction_log" in _existing_tbls:
                 rows_prev = _pcon.execute(
                     "SELECT p.asset, COALESCE(p.sig_shown, p.signal) "
@@ -776,6 +836,7 @@ def run_sessions_radar(names=None):
         real_hl = float(ac.get("hl_share20", 1.0)) >= 0.80
         atr20 = float(ac.get("atr20", 0.012))
         ibs_val = float(ac.get("ibs", 0.5))
+        rsi2_val = float(ac.get("rsi2", 50.0))
         r1_val = float(ac.get("r1", 0.0))
         no_storm = float(ac.get("storm_p", 0.3)) < 0.74
         hyb_q_val = ac.get("hyb_q")
@@ -816,14 +877,18 @@ def run_sessions_radar(names=None):
                 # Calibrated multi-engine clean-move channels across all 8 markets:
                 # A. BUY channels (storm-protected)
                 if no_storm:
-                    if mkt_name == "RUS" and atr20 >= 0.006 and (
+                    if mkt_name == "RUS" and atr20 >= 0.005 and (
                         day_q_val >= 0.68
                         or (on_q_val is not None and on_q_val >= 0.72 and day_q_val >= 0.54)
-                        or (day_q_val >= 0.60 and hyb_q_val is not None and hyb_q_val >= 0.75)
+                        or (in_q_val is not None and in_q_val >= 0.72 and day_q_val >= 0.50)
+                        or (day_q_val >= 0.62 and hyb_q_val is not None and hyb_q_val >= 0.70 and c_gt_sma20)
                     ):
                         sig = "BUY"
-                        if day_q_val < 0.68 and on_r is not None:
-                            used_row = on_r
+                        if day_q_val < 0.68:
+                            if on_q_val is not None and on_q_val >= 0.72 and day_q_val >= 0.54 and on_r is not None:
+                                used_row = on_r
+                            elif in_q_val is not None and in_q_val >= 0.72 and day_q_val >= 0.50 and in_r is not None:
+                                used_row = in_r
                     elif mkt_name == "COMMOD" and atr20 >= 0.0055 and (
                         (day_q_val >= 0.75 and (c_gt_sma20 or ibs_val <= 0.55 or (hyb_q_val is not None and hyb_q_val >= 0.70)))
                         or (day_q_val >= 0.68 and hyb_q_val is not None and hyb_q_val >= 0.74 and c_gt_sma20)
@@ -834,44 +899,46 @@ def run_sessions_radar(names=None):
                         if day_q_val < 0.75 and on_q_val is not None and on_q_val >= 0.84 and on_r is not None:
                             used_row = on_r
                     elif any((
-                        mkt_name == "EU" and atr20 >= 0.005 and (
-                            day_q_val >= 0.72
-                            or (day_q_val >= 0.64 and hyb_q_val is not None and hyb_q_val >= 0.70)
-                            or (day_q_val >= 0.64 and on_q_val is not None and on_q_val >= 0.68 and c_gt_sma20)
+                        mkt_name == "EU" and atr20 >= 0.0045 and (
+                            (day_q_val >= 0.67 and (c_gt_sma20 or ibs_val <= 0.42))
+                            or day_q_val >= 0.72
+                            or (on_q_val is not None and on_q_val >= 0.74 and day_q_val >= 0.54)
+                            or (day_q_val >= 0.58 and hyb_q_val is not None and hyb_q_val >= 0.72 and c_gt_sma20)
                             or (ac.get("brk_hi20") and day_q_val >= 0.68)
                         ),
-                        mkt_name == "ETFS" and atr20 >= 0.004 and (
-                            (day_q_val >= 0.70 and (c_gt_sma20 or ibs_val <= 0.50))
+                        mkt_name == "ETFS" and atr20 >= 0.0035 and (
+                            (day_q_val >= 0.66 and (c_gt_sma20 or ibs_val <= 0.48 or rsi2_val <= 22.0))
                             or (day_q_val >= 0.64 and on_q_val is not None and on_q_val >= 0.70)
-                            or (day_q_val >= 0.62 and hyb_q_val is not None and hyb_q_val >= 0.72)
+                            or (day_q_val >= 0.56 and hyb_q_val is not None and hyb_q_val >= 0.72 and c_gt_sma20)
                             or (ac.get("brk_hi20") and day_q_val >= 0.66)
                         ),
-                        mkt_name == "US" and atr20 >= 0.006 and (
-                            (day_q_val >= 0.76 and (c_gt_sma20 or ibs_val <= 0.52 or r1_val < 0.0))
+                        mkt_name == "US" and atr20 >= 0.0055 and (
+                            (day_q_val >= 0.69 and (c_gt_sma20 or ibs_val <= 0.42 or rsi2_val <= 22.0 or r1_val < 0.0))
+                            or (on_q_val is not None and on_q_val >= 0.74 and day_q_val >= 0.53 and (c_gt_sma20 or r1_val < 0.0))
                             or (day_q_val >= 0.68 and on_q_val is not None and on_q_val >= 0.70 and c_gt_sma20)
-                            or (on_q_val is not None and on_q_val >= 0.85 and day_q_val >= 0.56 and c_gt_sma20)
                             or (
-                                day_q_val >= 0.68
+                                day_q_val >= 0.56
                                 and hyb_q_val is not None
-                                and hyb_q_val >= 0.74
-                                and (rm5_q_val is None or rm5_q_val >= 0.68)
+                                and hyb_q_val >= 0.73
+                                and (rm5_q_val is None or rm5_q_val >= 0.62)
                                 and c_gt_sma20
                             )
+                            or (rsi2_val <= 16.0 and c_gt_sma50 and day_q_val >= 0.54)
                             or (ac.get("brk_hi20") and day_q_val >= 0.70 and mkt_r5 >= -0.005)
                         ),
                         mkt_name == "CRYPTO" and atr20 >= 0.011 and (
                             (day_q_val >= 0.80 and c_gt_sma20 and (hyb_q_val is None or hyb_q_val >= 0.72))
                             or day_q_val >= 0.88
                         ),
-                        mkt_name == "FOREX" and atr20 >= 0.002 and (
-                            (day_q_val >= 0.75 and (r1_val < 0.0 or c_gt_sma20 or day_q_val >= 0.82))
-                            or (day_q_val >= 0.68 and hyb_q_val is not None and hyb_q_val >= 0.76 and c_gt_sma20)
-                            or (ac.get("brk_hi20") and day_q_val >= 0.72)
+                        mkt_name == "FOREX" and atr20 >= 0.0010 and (
+                            (day_q_val >= 0.66 and (r1_val < 0.0 or c_gt_sma20 or day_q_val >= 0.74))
+                            or (day_q_val >= 0.56 and hyb_q_val is not None and hyb_q_val >= 0.72 and c_gt_sma20)
+                            or (ac.get("brk_hi20") and day_q_val >= 0.70)
                         ),
-                        mkt_name == "INDICES" and atr20 >= 0.0045 and (
-                            (day_q_val >= 0.74 and c_gt_sma20)
-                            or (day_q_val >= 0.66 and hyb_q_val is not None and hyb_q_val >= 0.76 and c_gt_sma20)
-                            or (ac.get("brk_hi20") and day_q_val >= 0.70 and c_gt_sma20)
+                        mkt_name == "INDICES" and atr20 >= 0.0038 and (
+                            (day_q_val >= 0.64 and (c_gt_sma20 or rsi2_val <= 28.0 or ibs_val <= 0.45))
+                            or (day_q_val >= 0.56 and hyb_q_val is not None and hyb_q_val >= 0.70)
+                            or (ac.get("brk_hi20") and day_q_val >= 0.68 and c_gt_sma20)
                         ),
                         ta_net > 0 and day_q_val >= 0.60 and atr20 >= 0.0055,
                         rl_cons == "STRONG LONG" and day_q_val >= 0.54 and atr20 >= 0.0055 and (c_gt_sma20 or day_q_val >= 0.66),
@@ -881,9 +948,10 @@ def run_sessions_radar(names=None):
 
                 # B. SELL channels
                 if sig == "WAIT":
-                    if mkt_name == "RUS" and atr20 >= 0.006 and (
+                    if mkt_name == "RUS" and atr20 >= 0.005 and (
                         day_q_val <= 0.32
                         or (in_q_val is not None and in_q_val <= 0.24)
+                        or (day_q_val <= 0.38 and (not c_gt_sma20 or (in_q_val is not None and in_q_val <= 0.34)))
                         or (day_q_val <= 0.36 and on_q_val is not None and on_q_val <= 0.30)
                         or (day_q_val <= 0.34 and hyb_q_val is not None and hyb_q_val <= 0.25)
                     ):
@@ -894,6 +962,7 @@ def run_sessions_radar(names=None):
                         day_q_val <= 0.28
                         or (on_q_val is not None and on_q_val <= 0.14 and day_q_val <= 0.50)
                         or (day_q_val <= 0.34 and hyb_q_val is not None and hyb_q_val <= 0.26)
+                        or (day_q_val <= 0.34 and not c_gt_sma20 and (hyb_q_val is None or hyb_q_val <= 0.32))
                         or (not c_gt_sma50 and day_q_val <= 0.32)
                         or (ac.get("brk_lo20") and day_q_val <= 0.34)
                     ):
@@ -901,31 +970,41 @@ def run_sessions_radar(names=None):
                         if day_q_val > 0.28 and on_q_val is not None and on_q_val <= 0.14 and on_r is not None:
                             used_row = on_r
                     elif any((
-                        mkt_name == "CRYPTO" and atr20 >= 0.011 and (
+                        mkt_name == "CRYPTO" and atr20 >= 0.009 and (
                             day_q_val <= 0.32
-                            or (day_q_val <= 0.38 and hyb_q_val is not None and hyb_q_val <= 0.26)
+                            or (day_q_val <= 0.38 and (not c_gt_sma20 or (hyb_q_val is not None and hyb_q_val <= 0.30)))
                             or (ac.get("brk_lo20") and day_q_val <= 0.36)
                         ),
-                        mkt_name == "EU" and atr20 >= 0.0055 and not c_gt_sma20 and (
-                            day_q_val <= 0.20
-                            or (day_q_val <= 0.26 and ((hyb_q_val is not None and hyb_q_val <= 0.24) or (rm5_q_val is not None and rm5_q_val <= 0.24)))
-                        ),
-                        mkt_name == "ETFS" and atr20 >= 0.005 and not c_gt_sma20 and not c_gt_sma50 and day_q_val <= 0.18 and (hyb_q_val is None or hyb_q_val <= 0.26),
-                        mkt_name == "US" and atr20 >= 0.0075 and (
-                            (day_q_val <= 0.22 and (not c_gt_sma20 or (on_q_val is not None and on_q_val <= 0.28)))
-                            or day_q_val <= 0.18
+                        mkt_name == "EU" and atr20 >= 0.0050 and not c_gt_sma20 and (
+                            day_q_val <= 0.24
                             or (
-                                day_q_val <= 0.28
+                                day_q_val <= 0.30
+                                and (
+                                    (hyb_q_val is not None and hyb_q_val <= 0.26)
+                                    or (rm5_q_val is not None and rm5_q_val <= 0.26)
+                                    or (on_q_val is not None and on_q_val <= 0.26)
+                                )
+                            )
+                        ),
+                        mkt_name == "ETFS" and atr20 >= 0.0040 and not c_gt_sma20 and day_q_val <= 0.28 and (
+                            hyb_q_val is None or hyb_q_val <= 0.30 or not c_gt_sma50
+                        ),
+                        mkt_name == "US" and atr20 >= 0.0065 and (
+                            (day_q_val <= 0.26 and (not c_gt_sma20 or ibs_val >= 0.60 or rsi2_val >= 76.0 or (on_q_val is not None and on_q_val <= 0.28)))
+                            or day_q_val <= 0.18
+                            or (on_q_val is not None and on_q_val <= 0.22 and day_q_val <= 0.40 and not c_gt_sma20)
+                            or (
+                                day_q_val <= 0.38
                                 and hyb_q_val is not None
                                 and hyb_q_val <= 0.24
-                                and (rm5_q_val is None or rm5_q_val <= 0.28)
+                                and (rm5_q_val is None or rm5_q_val <= 0.34)
                                 and not c_gt_sma20
                             )
                             or (ac.get("brk_lo20") and day_q_val <= 0.28 and mkt_r5 <= 0.005)
                         ),
-                        mkt_name == "FOREX" and atr20 >= 0.002 and (
-                            (day_q_val <= 0.18 and (ibs_val >= 0.48 or not c_gt_sma20))
-                            or (day_q_val <= 0.24 and hyb_q_val is not None and hyb_q_val <= 0.22 and not c_gt_sma20)
+                        mkt_name == "FOREX" and atr20 >= 0.0010 and (
+                            (day_q_val <= 0.32 and (ibs_val >= 0.50 or not c_gt_sma20 or day_q_val <= 0.22))
+                            or (day_q_val <= 0.40 and hyb_q_val is not None and hyb_q_val <= 0.26 and not c_gt_sma20)
                         ),
                         mkt_name == "INDICES" and atr20 >= 0.0055 and not c_gt_sma20 and not c_gt_sma50 and day_q_val <= 0.15,
                         ta_net < 0 and day_q_val <= 0.40 and atr20 >= 0.0055,

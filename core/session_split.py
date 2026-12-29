@@ -282,7 +282,8 @@ def frames(db_path, market, start=None):
     H = pd.DataFrame({a: d.high for a, d in cols.items()}).reindex_like(C).where(lambda x: x > 0)
     L = pd.DataFrame({a: d.low for a, d in cols.items()}).reindex_like(C).where(lambda x: x > 0)
     lr = lambda x: np.log(x).where(lambda v: v.abs() < 0.4)
-    on, idr, r = lr(O / C.shift(1)), lr(C / O), lr(C / C.shift(1))
+    C_prev = C.ffill(limit=3).shift(1)
+    on, idr, r = lr(O / C_prev), lr(C / O), lr(C / C_prev)
     if market == "EU":
         keep = on.eq(0).sum() <= STALE_OPEN * on.notna().sum()
         C, O, V, H, L, on, idr, r = (x.loc[:, keep] for x in (C, O, V, H, L, on, idr, r))

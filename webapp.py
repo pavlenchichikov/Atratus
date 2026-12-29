@@ -2254,29 +2254,12 @@ def asset_page(request: Request, name: str):
     except Exception:
         ta = None
 
-    if sess_sig["session_pos"] > 0:
-        pos_display = {
-            "state": "LONG",
-            "since": f"{sess_sig['session_held']} sessions" if sess_sig["session_held"] else None,
-            "bars": sess_sig["session_held"],
-            "ret": (sess_sig["session_net_bp"] / 10000.0) if sess_sig.get("session_net_bp") is not None else None,
-        }
-    elif sess_sig["session_pos"] < 0:
-        pos_display = {
-            "state": "SHORT",
-            "since": f"{sess_sig['session_held']} sessions" if sess_sig["session_held"] else None,
-            "bars": sess_sig["session_held"],
-            "ret": (sess_sig["session_net_bp"] / 10000.0) if sess_sig.get("session_net_bp") is not None else None,
-        }
-    elif sess_sig["session_action"]:
-        pos_display = {"state": "FLAT", "since": None, "bars": 0, "ret": None}
-    else:
-        pos_display = pos["current"]
-
-    # Sync position-history ribbon with Session Timing Policy when active so the
-    # colored ribbon matches the LONG/SHORT/FLAT header above it.
+    # Sync position card and history ribbon with Session Timing Policy when it holds an active
+    # position (or explicitly closes one with EXIT); on STAY_OUT keep the shown signal stream's
+    # position/ribbon so BUY/SELL assets do not contradictorily display FLAT.
     ribbon_segments = pos["segments"]
-    if sess_sig["session_action"]:
+    if sess_sig["session_pos"] != 0:
+        _spos = None
         try:
             import sqlite3
 
@@ -2296,9 +2279,25 @@ def asset_page(request: Request, name: str):
                     }
                     for d, p in reversed(_srows)
                 ]
-                ribbon_segments = positions_mod.build_positions(_sbars)["segments"]
+                _spos = positions_mod.build_positions(_sbars)
+                ribbon_segments = _spos["segments"]
         except Exception:
-            pass
+            _spos = None
+        _want_state = "LONG" if sess_sig["session_pos"] > 0 else "SHORT"
+        _fallback_ret = (sess_sig["session_net_bp"] / 10000.0) if sess_sig.get("session_net_bp") is not None else None
+        if _spos and _spos.get("current") and _spos["current"].get("state") == _want_state:
+            pos_display = dict(_spos["current"])
+        else:
+            pos_display = {
+                "state": _want_state,
+                "since": f"{sess_sig['session_held']} sessions" if sess_sig["session_held"] else None,
+                "bars": sess_sig["session_held"],
+                "ret": _fallback_ret,
+            }
+    elif sess_sig["session_action"] == "EXIT":
+        pos_display = {"state": "FLAT", "since": None, "bars": 0, "ret": None}
+    else:
+        pos_display = pos["current"] or {"state": "FLAT", "since": None, "bars": 0, "ret": None}
 
     if ticket:
         if "raw" in ticket and isinstance(ticket["raw"], dict):

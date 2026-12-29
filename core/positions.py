@@ -13,12 +13,16 @@ bar's realized forward return (`ret`), so no price series is required; a bar wit
 """
 
 
+_LONG_SIGNALS = {"BUY", "LONG", "ENTER LONG", "HOLD LONG", "STRONG LONG"}
+_SHORT_SIGNALS = {"SELL", "SHORT", "ENTER SHORT", "HOLD SHORT", "STRONG SHORT"}
+
+
 def _side(signal) -> int:
-    """+1 for a long (BUY), -1 for a short (SELL), 0 for flat (WAIT/other)."""
-    s = (signal or "").upper()
-    if s == "BUY":
+    """+1 for a long (BUY/ENTER LONG/HOLD LONG), -1 for a short (SELL/...), 0 for flat."""
+    s = (signal or "").strip().upper()
+    if s in _LONG_SIGNALS:
         return 1
-    if s == "SELL":
+    if s in _SHORT_SIGNALS:
         return -1
     return 0
 

@@ -133,24 +133,30 @@ SESSION_ANCHORS_BY_MARKET = {
     ),
     "US": (
         {**_SWING, "entry_margin": 0.24, "entry_margin_short": 0.42, "short_breadth_max": 0.42, "min_atr": 0.0085, "min_z_edge": 1.15, "ov_min_z": -1.0, "ibs_max": 0.52, "rsi2_max": 42.0, "trend_ma200": 1, "mkt_trend_ma": 2, "take_profit_atr": 0.62, "trail_atr": 3.8, "max_hold_days": 15},
+        {**_SWING_LS, "entry_margin": 0.30, "entry_margin_short": 0.36, "short_breadth_max": 0.50, "min_atr": 0.0045, "min_z_edge": 0.75, "ibs_max": 0.65, "rsi2_max": 65.0, "take_profit_atr": 0.70, "trail_atr": 4.2, "max_hold_days": 18, "cooldown_days": 0},
     ),
     "EU": (
         {**_SWING, "min_atr": 0.011, "ov_min_z": -1.0, "trend_ma200": 1, "min_z_edge": 1.15, "take_profit_atr": 0.78, "trail_atr": 3.5, "max_hold_days": 14},
+        {**_SWING_LS, "entry_margin": 0.22, "entry_margin_short": 0.52, "min_atr": 0.0045, "min_z_edge": 0.75, "ov_weight": 0.20, "ov_min_z": -1.0, "ibs_max": 0.92, "rsi2_max": 88.0, "take_profit_atr": 1.15, "trail_atr": 3.8, "max_hold_days": 15, "cooldown_days": 0},
     ),
     "COMMOD": (
         {**_SWING_LS, "entry_margin_short": 0.38, "min_atr": 0.011, "min_z_edge": 1.35, "ov_min_z": 0.5, "rsi2_max": 72.0, "long_mkt_min": -0.02, "mkt_trend_ma": 1, "take_profit_atr": 0.80, "trail_atr": 3.8, "max_hold_days": 15},
     ),
     "FOREX": (
         {**_SWING, "entry_margin_short": 0.38, "min_z_edge": 1.15, "min_atr": 0.0026, "trend_ma200": 1, "long_mkt_min": -0.03, "take_profit_atr": 0.55, "trail_atr": 3.6, "max_hold_days": 14},
+        {**_SWING_LS, "entry_margin": 0.18, "entry_margin_short": 0.22, "min_z_edge": 0.65, "min_atr": 0.0010, "trend_align": 1, "ibs_max": 0.92, "rsi2_max": 88.0, "take_profit_atr": 0.65, "min_tp_ret": 0.0012, "trail_atr": 3.6, "max_hold_days": 14, "cooldown_days": 0},
     ),
     "CRYPTO": (
         {**_SWING, "entry_margin_short": 0.22, "min_z_edge": 1.20, "ibs_max": 0.45, "mkt_trend_ma": 1, "short_breadth_max": 0.50, "take_profit_atr": 0.65, "trail_atr": 3.8, "max_hold_days": 14},
+        {**_SWING_LS, "entry_margin": 0.24, "entry_margin_short": 0.10, "min_z_edge": 0.55, "ibs_max": 0.86, "mkt_trend_ma": 1, "short_breadth_max": 0.62, "take_profit_atr": 0.48, "trail_atr": 3.8, "max_hold_days": 14, "cooldown_days": 0},
     ),
     "INDICES": (
         {**_SWING, "min_atr": 0.009, "rsi2_max": 20.0, "trend_ma200": 1, "mkt_trend_ma": 2, "min_z_edge": 1.20, "take_profit_atr": 0.80, "trail_atr": 3.8, "max_hold_days": 15},
+        {**_SWING_LS, "entry_margin": 0.52, "entry_margin_short": 0.24, "min_atr": 0.0035, "min_z_edge": 0.70, "ibs_max": 0.92, "rsi2_max": 88.0, "take_profit_atr": 0.58, "trail_atr": 3.8, "max_hold_days": 15, "cooldown_days": 0},
     ),
     "ETFS": (
         {**_SWING, "entry_margin_short": 0.52, "min_atr": 0.008, "min_z_edge": 1.10, "rsi2_max": 25.0, "trend_ma200": 1, "take_profit_atr": 0.65, "trail_atr": 3.8, "max_hold_days": 15},
+        {**_SWING_LS, "entry_margin": 0.22, "entry_margin_short": 0.20, "min_atr": 0.0035, "min_z_edge": 0.65, "ibs_max": 0.92, "rsi2_max": 88.0, "mkt_trend_ma": 1, "take_profit_atr": 0.65, "trail_atr": 3.6, "max_hold_days": 14, "cooldown_days": 0},
     ),
 }
 
@@ -421,23 +427,6 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
                 return "STAY_OUT", "regime", st
             if raw == -1 and p.get("short_mkt_max") is not None and not conf_ok and mr > float(p["short_mkt_max"]):
                 return "STAY_OUT", "regime", st
-        if mkt_breadth is not None and not math.isnan(float(mkt_breadth)):
-            br = float(mkt_breadth)
-            lbm = p.get("long_breadth_min")
-            sbm = p.get("short_breadth_max")
-            if raw == 1 and lbm is not None and float(lbm) > 0.0 and br < float(lbm):
-                return "STAY_OUT", "regime", st
-            if raw == -1 and sbm is not None and float(sbm) < 1.0 and br > float(sbm):
-                return "STAY_OUT", "regime", st
-        if (int(p.get("trend_align") or 0) == 1 and above_ma50 is not None
-                and ((raw == 1 and not bool(above_ma50)) or (raw == -1 and bool(above_ma50)))):
-            return "STAY_OUT", "trend", st
-        if (int(p.get("trend_ma200") or 0) == 1 and above_ma200 is not None
-                and ((raw == 1 and not bool(above_ma200)) or (raw == -1 and bool(above_ma200)))):
-            return "STAY_OUT", "trend", st
-        # Individual leader / breakdown override: do not impose a blanket market-index MA ban when the
-        # asset's own trend (MA50 & MA200) is aligned with the trade AND confirmed by breakout, multi-engine
-        # consensus, or extra cross-sectional z-score conviction.
         own_trend_ok = (
             (raw == 1 and bool(above_ma50) and (above_ma200 is None or bool(above_ma200)))
             or (raw == -1 and above_ma50 is not None and not bool(above_ma50)
@@ -449,6 +438,25 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
             or bool(confirmed_signal)
             or (z_eff is not None and not math.isnan(float(z_eff)) and raw * float(z_eff) >= req_z + 0.30)
         )
+        own_ma50_ok = (
+            (raw == 1 and bool(above_ma50))
+            or (raw == -1 and above_ma50 is not None and not bool(above_ma50))
+        )
+        if mkt_breadth is not None and not math.isnan(float(mkt_breadth)):
+            br = float(mkt_breadth)
+            lbm = p.get("long_breadth_min")
+            sbm = p.get("short_breadth_max")
+            if raw == 1 and lbm is not None and float(lbm) > 0.0 and not leader_override and br < float(lbm):
+                return "STAY_OUT", "regime", st
+            if raw == -1 and sbm is not None and float(sbm) < 1.0 and not leader_override and br > float(sbm):
+                return "STAY_OUT", "regime", st
+        if (int(p.get("trend_align") or 0) == 1 and above_ma50 is not None
+                and ((raw == 1 and not bool(above_ma50)) or (raw == -1 and bool(above_ma50)))):
+            return "STAY_OUT", "trend", st
+        if (int(p.get("trend_ma200") or 0) == 1 and above_ma200 is not None
+                and not (conf_ok and own_ma50_ok)
+                and ((raw == 1 and not bool(above_ma200)) or (raw == -1 and bool(above_ma200)))):
+            return "STAY_OUT", "trend", st
         mtm = int(p.get("mkt_trend_ma") or 0)
         if (mtm == 1 and mkt_above_ma50 is not None and not leader_override
                 and ((raw == 1 and not bool(mkt_above_ma50)) or (raw == -1 and bool(mkt_above_ma50)))):
@@ -461,15 +469,13 @@ def policy_step(policy, prob, buy_thr, sell_thr, atr_now, taleb_hi_now,
                 and mkt_breadth50 is not None and not math.isnan(float(mkt_breadth50))
                 and float(mkt_breadth50) < float(lbr50)):
             return "STAY_OUT", "regime", st
-        # Dual-mode entry: pullback filters (IBS / RSI2) apply to strict mean-reversion policies (rsi2_max <= 30),
-        # while wider policies may bypass pullback filters on clean 20d breakouts or trend-aligned confirmations.
+        # Pullback filters (IBS / RSI2) are bypassed on clean 20d breakouts, and on non-strict
+        # policies when confirmed by multi-engine consensus with MA50 alignment.
         strict_mr_pol = p.get("rsi2_max") is not None and float(p["rsi2_max"]) <= 30.0
-        bypass_pullback = (not strict_mr_pol) and (
-            bool(breakout_ok)
-            or (
-                bool(confirmed_signal)
-                and ((raw == 1 and bool(above_ma50)) or (raw == -1 and above_ma50 is not None and not bool(above_ma50)))
-            )
+        bypass_pullback = bool(breakout_ok) or (
+            (not strict_mr_pol)
+            and bool(confirmed_signal)
+            and own_ma50_ok
         )
         ibs_m = p.get("ibs_max")
         if ibs_m is not None and float(ibs_m) < 0.99:

@@ -79,3 +79,21 @@ def test_a_gated_bar_is_flat_as_shown():
     ]
     sides = [s["side"] for s in build_positions(bars)["segments"]]
     assert sides == [1, 0, 1]
+
+
+def test_timing_badges_preserve_open_and_closed_positions():
+    bars = [
+        {"date": "2026-12-22", "signal": "BUY", "sig_shown": "ENTER LONG", "ret": 0.02},
+        {"date": "2026-12-23", "signal": "BUY", "sig_shown": "HOLD LONG", "ret": 0.01},
+        {"date": "2026-12-24", "signal": "BUY", "sig_shown": "HOLD LONG", "ret": None},
+    ]
+    r = build_positions(bars)
+    assert r["current"]["state"] == "LONG"
+    assert r["current"]["since"] == "2026-12-22"
+    assert r["current"]["bars"] == 3
+    assert abs(r["current"]["ret"] - (1.02 * 1.01 - 1.0)) < 1e-9
+
+    closed = build_positions(bars + [{"date": "2026-12-28", "signal": "WAIT", "sig_shown": "EXIT", "ret": None}])
+    assert closed["current"] == {"state": "FLAT"}
+    assert len(closed["trades"]) == 1
+    assert closed["trades"][0]["start_date"] == "2026-12-22"
