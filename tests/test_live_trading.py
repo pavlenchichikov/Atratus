@@ -1304,3 +1304,45 @@ def test_v10_lead_lag_and_thompson_contextual_bandit():
     assert b_ll["arm"] == "LEAD_LAG_CATCHUP"
     assert b_ll["tp_mult"] >= 1.15
     assert np.isfinite(b_ll["ucb_score"])
+
+
+def test_online_rl_rolling_window_takes_newest_and_counts_all_verified(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    from core import live_rl_online as lro
+
+    db = str(tmp_path / "online_rl_rolling.db")
+    li.ensure_live_schema(db)
+    lro.ensure_online_rl_schema(db)
+
+    base_dt = datetime(2026, 12, 20, 0, 0, tzinfo=UTC)
+    crypto_rows = []
+    for i in range(4000):
+        ts = (base_dt + timedelta(minutes=i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        crypto_rows.append((
+            ts, ts, "BTCUSDT", "CRYPTO", 1, "EXECUTE NOW", 76.0,
+            100.0, 100.2, 0.3, 4.0, 18.0, 1, lt.LIVE_ENGINE_VER,
+        ))
+    us_rows = []
+    for i in range(20):
+        ts = (base_dt + timedelta(minutes=4000 + i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        us_rows.append((
+            ts, ts, "NVDA", "US", 1, "EXECUTE NOW", 78.0,
+            130.0, 130.3, 0.4, 3.0, 22.0, 1, lt.LIVE_ENGINE_VER,
+        ))
+
+    with li.connect_intraday(db, ro=False) as con:
+        con.executemany(
+            "INSERT INTO live_signals_log "
+            "(bucket_ts, recorded_at, asset, market, side, verdict, exec_score, "
+            "entry_price, vwap, ofi, wait_adv_bp, ret_60m_bp, hit_60m, engine_ver) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            crypto_rows + us_rows,
+        )
+        con.commit()
+
+    res = lro.update_online_rl_policies(intraday_db=db, target_hit_pct=80.0)
+    assert res["global"]["n_eval"] == 4020
+    assert "US" in res["markets"]
+    assert res["markets"]["US"]["n_eval"] == 20
+    assert "4020 verified (rolling 4000" in res["summary"]

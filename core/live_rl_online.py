@@ -2167,26 +2167,49 @@ def update_online_rl_policies(
                 ).fetchone()
                 if cnt_v3 and int(cnt_v3[0] or 0) >= MIN_FIT_SAMPLES:
                     ver_filter = " AND engine_ver >= 3"
+        live_verified_by_mkt: dict[str, int] = {}
+        for m_v, c_v in con.execute(
+            "SELECT UPPER(COALESCE(market, 'US')), COUNT(*) FROM live_signals_log "
+            f"WHERE (hit_15m IS NOT NULL OR hit_60m IS NOT NULL){ver_filter} "
+            "GROUP BY UPPER(COALESCE(market, 'US'))"
+        ).fetchall():
+            live_verified_by_mkt[str(m_v)] = live_verified_by_mkt.get(str(m_v), 0) + int(c_v or 0)
         rows = con.execute(
             "SELECT asset, market, side, exec_score, entry_price, vwap, ofi, wait_adv_bp, "
             "ret_15m_bp, ret_60m_bp, hit_15m, hit_60m, recorded_at, bucket_ts, verdict "
             "FROM live_signals_log "
             f"WHERE (hit_15m IS NOT NULL OR hit_60m IS NOT NULL){ver_filter} "
-            "ORDER BY id ASC LIMIT 4000"
+            "ORDER BY id DESC LIMIT 4000"
         ).fetchall()
-        if _has_table(con, "live_rl_replay"):
+        rows = list(reversed(rows))
+        # Use synthetic replay strictly as a cold-start / low-sample prior so raw candidate bars
+        # never dilute the newest 30% live OOS gate once enough real live outcomes exist.
+        replay_budget = max(0, 3000 - len(rows))
+        if replay_budget > 0 and _has_table(con, "live_rl_replay"):
             try:
                 replay_rows = con.execute(
                     "SELECT asset, market, side, exec_score, entry_price, vwap, ofi, wait_adv_bp, "
                     "ret_15m_bp, ret_60m_bp, hit_15m, hit_60m, ts, ts, 'EXECUTE NOW' "
-                    "FROM live_rl_replay ORDER BY ts ASC LIMIT 3000"
+                    "FROM live_rl_replay ORDER BY ts DESC LIMIT ?",
+                    (replay_budget,),
                 ).fetchall()
+                replay_rows = list(reversed(replay_rows))
             except sqlite3.Error:
                 replay_rows = []
+        has_live_verified = sum(live_verified_by_mkt.values()) > 0
+        total_verified_by_mkt = live_verified_by_mkt if has_live_verified else {}
+        total_verified_global = sum(total_verified_by_mkt.values())
 
-    # Combine replay buffer (0.45x weight) + real live_signals_log (2.0x weight) in strict chronological order
-    combined_tagged = [(r, 0.45, False) for r in replay_rows] + [(r, 2.0, True) for r in rows]
-    combined_tagged.sort(key=lambda item: str(item[0][12] or item[0][13] or ""))
+    # Cold-start replay prior strictly precedes live outcomes so the newest 30% OOS gate stays pure live
+    replay_tagged = sorted(
+        [(r, 0.45, False) for r in replay_rows],
+        key=lambda item: str(item[0][12] or item[0][13] or ""),
+    )
+    live_tagged = sorted(
+        [(r, 2.0, True) for r in rows],
+        key=lambda item: str(item[0][12] or item[0][13] or ""),
+    )
+    combined_tagged = replay_tagged + live_tagged
 
     # Cluster de-correlation: count simultaneous entries in the same `(market, bucket_ts)` -> weight 1/sqrt(k)
     cluster_counts: dict[tuple[str, str], int] = {}
@@ -2236,6 +2259,7 @@ def update_online_rl_policies(
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     fitted: dict[str, dict] = {}
 
+    window_n = len(all_samples)
     if all_samples:
         Xg = np.vstack([s[0] for s in all_samples])
         yg = np.array([s[1] for s in all_samples], dtype=float)
@@ -2249,6 +2273,7 @@ def update_online_rl_policies(
             "_GLOBAL", Xg, yg, hg, scores=sg, ofi_signed=og, target_hit_pct=target_hit_pct,
             cluster_weights=cwg, live_hits=lhg, live_nets=lng,
         )
+        glob["n_eval"] = max(int(glob["n_eval"]), int(total_verified_global))
     else:
         glob = _default_policy_row("_GLOBAL")
     glob["updated_at"] = now_iso
@@ -2267,6 +2292,7 @@ def update_online_rl_policies(
             m_key, Xm, ym, hm, scores=sm, ofi_signed=om, target_hit_pct=target_hit_pct,
             cluster_weights=cwm, live_hits=lhm, live_nets=lnm,
         )
+        mp["n_eval"] = max(int(mp["n_eval"]), int(total_verified_by_mkt.get(m_key, 0)))
         mp["updated_at"] = now_iso
         fitted[m_key] = mp
 
@@ -2318,12 +2344,20 @@ def update_online_rl_policies(
         for k, v in fitted.items()
     ]
 
-    summary_txt = (
-        f"Learned from {glob['n_eval']} evals ({glob['n_mistakes']} misses): "
-        f"blocked {n_blk_sides} side(s) & {n_blk_assets} asset(s); "
-        f"calibrated min_score={glob['min_score_thr']:.0f}, min_ofi={glob['min_ofi_thr']:.2f} "
-        f"-> OOS {glob['oos_hit_pct']:.1f}% (target {target_hit_pct:.0f}%)"
-    )
+    if glob["n_eval"] > window_n:
+        summary_txt = (
+            f"Learned from {glob['n_eval']} verified (rolling {window_n}, {glob['n_mistakes']} misses): "
+            f"blocked {n_blk_sides} side(s) & {n_blk_assets} asset(s); "
+            f"calibrated min_score={glob['min_score_thr']:.0f}, min_ofi={glob['min_ofi_thr']:.2f} "
+            f"-> OOS {glob['oos_hit_pct']:.1f}% (target {target_hit_pct:.0f}%)"
+        )
+    else:
+        summary_txt = (
+            f"Learned from {glob['n_eval']} evals ({glob['n_mistakes']} misses): "
+            f"blocked {n_blk_sides} side(s) & {n_blk_assets} asset(s); "
+            f"calibrated min_score={glob['min_score_thr']:.0f}, min_ofi={glob['min_ofi_thr']:.2f} "
+            f"-> OOS {glob['oos_hit_pct']:.1f}% (target {target_hit_pct:.0f}%)"
+        )
 
     with li._WRITE_LOCK, closing(li.connect_intraday(target, ro=False)) as con:
         con.executemany(
