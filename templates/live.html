@@ -4,6 +4,9 @@
 <div style="display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:12px;">
   <h1 class="fade" style="margin-bottom:4px;">Live Trading Monitor <span class="dim">1m &amp; 1s streams &middot; Sub-Hourly Snell &middot; VWAP &amp; OFI</span></h1>
   <div class="mono" style="display:flex; align-items:center; gap:10px; font-size:0.86em;">
+    <span id="live-ws-badge" class="chip" style="font-size:0.78em; color:{{ '#22c55e' if (board.ws_status and board.ws_status.connected) else '#94a3b8' }}; border-color:{{ 'rgba(34,197,94,0.5)' if (board.ws_status and board.ws_status.connected) else 'rgba(148,163,184,0.3)' }};">
+      {% if board.ws_status and board.ws_status.connected %}WS L1/1s ({{ board.ws_status.assets_live }}){% else %}WS IDLE{% endif %}
+    </span>
     <span id="live-pulse-dot" style="display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--buy,#4caf50); box-shadow:0 0 8px var(--buy,#4caf50);"></span>
     <span id="live-updated-label" class="dim" data-utc="{{ board.updated_at }}" data-utc-full>UTC {{ board.updated_at }}</span>
   </div>
@@ -305,7 +308,7 @@
             {% endif %}
           </td>
           <td style="font-size:0.84em;">
-            <span class="chip" style="color:{{ '#a855f7' if r.bandit_arm == 'VWAP_PULLBACK' else ('#22c55e' if r.bandit_arm in ('TREND_SURGE', 'MICRO_SCALP') else ('#f59e0b' if r.bandit_arm == 'DEFENSIVE_EXIT' else '#94a3b8')) }}; border-color:rgba(148,163,184,0.35);" title="UCB {{ r.bandit_ucb or '-' }} | Snell Thr {{ r.bandit_snell_thr or 14 }}bp">{{ r.bandit_action or r.bandit_arm or 'WAIT' }}</span>
+            <span class="chip" style="color:{{ '#06b6d4' if r.bandit_arm == 'LEAD_LAG_CATCHUP' else ('#a855f7' if r.bandit_arm == 'VWAP_PULLBACK' else ('#22c55e' if r.bandit_arm in ('TREND_SURGE', 'MICRO_SCALP') else ('#f59e0b' if r.bandit_arm == 'DEFENSIVE_EXIT' else '#94a3b8'))) }}; border-color:rgba(148,163,184,0.35);" title="UCB {{ r.bandit_ucb or '-' }} | Snell Thr {{ r.bandit_snell_thr or 14 }}bp | TP x{{ r.bandit_tp_mult or 1.0 }}">{{ r.bandit_action or r.bandit_arm or 'WAIT' }}</span>
           </td>
           <td>{{ "%.0f"|format(r.exec_score) }}</td>
           <td class="live-px" data-px="{{ r.price }}"><b>{{ "%.5g"|format(r.price) }}</b></td>
@@ -407,7 +410,19 @@
     </table>
   </div>
 
-  <!-- Autonomous Mistake-Driven RL Guardrails & Learning History -->
+  <!-- Autonomous Mistake-Driven RL Guardrails & Dynamic Exit Monitor -->
+  <div id="live-open-exits-bar" class="live-drawer" style="margin-bottom:10px; {{ '' if (board.open_exits and board.open_exits|length > 0) else 'display:none;' }}">
+    <span class="mono" style="font-weight:600; font-size:0.86em;">Open Trades &mdash; Dynamic RL Exit Monitor:</span>
+    <div id="live-open-exits-chips" class="mono" style="display:flex; flex-wrap:wrap; gap:6px; font-size:0.82em; margin-top:6px;">
+      {% if board.open_exits %}
+        {% for ox in board.open_exits[:14] %}
+          <span class="chip" style="color:{{ '#ef4444' if ox.exit_action == 'EARLY SCRATCH' else ('#22c55e' if ox.exit_action == 'TRAIL PROFIT' else '#94a3b8') }}; border-color:rgba(148,163,184,0.35);" title="{{ ox.reason }}">
+            {{ ox.exit_action }}: {{ ox.asset }} {{ ox.side_label }} ({{ "%+.1f"|format(ox.unrealized_bp) }} bp, {{ "%.0f"|format(ox.age_min) }}m)
+          </span>
+        {% endfor %}
+      {% endif %}
+    </div>
+  </div>
   <div id="rl-mistake-panel" class="live-drawer" style="margin-bottom:14px;">
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
       <span class="mono" style="font-weight:600; font-size:0.88em;">Mistake-Driven RL Guards (Autonomous Local Loop &middot; Hard-Negative 2.5&times;)</span>
@@ -1370,6 +1385,28 @@
       if (!resp.ok) return;
       const b = await resp.json();
       document.getElementById('live-updated-label').textContent = 'UTC ' + (b.updated_at || '');
+      const wsBadge = document.getElementById('live-ws-badge');
+      if (wsBadge && b.ws_status) {
+        const isConn = !!b.ws_status.connected;
+        wsBadge.textContent = isConn ? `WS L1/1s (${b.ws_status.assets_live || 0})` : 'WS IDLE';
+        wsBadge.style.color = isConn ? '#22c55e' : '#94a3b8';
+        wsBadge.style.borderColor = isConn ? 'rgba(34,197,94,0.5)' : 'rgba(148,163,184,0.3)';
+      }
+      const oxBar = document.getElementById('live-open-exits-bar');
+      const oxChips = document.getElementById('live-open-exits-chips');
+      if (oxBar && oxChips) {
+        const oxList = b.open_exits || [];
+        if (oxList.length) {
+          oxBar.style.display = '';
+          oxChips.innerHTML = oxList.slice(0, 14).map(ox => {
+            const col = ox.exit_action === 'EARLY SCRATCH' ? '#ef4444' : (ox.exit_action === 'TRAIL PROFIT' ? '#22c55e' : '#94a3b8');
+            const bp = `${ox.unrealized_bp >= 0 ? '+' : ''}${Number(ox.unrealized_bp || 0).toFixed(1)}`;
+            return `<span class="chip" style="color:${col}; border-color:rgba(148,163,184,0.35);" title="${String(ox.reason || '').replace(/"/g, '&quot;')}">${ox.exit_action}: ${ox.asset} ${ox.side_label} (${bp} bp, ${Math.round(ox.age_min || 0)}m)</span>`;
+          }).join('');
+        } else {
+          oxBar.style.display = 'none';
+        }
+      }
       document.getElementById('live-kpi-exec').textContent = (b.counts.execute_now + b.counts.pullback_hit);
       document.getElementById('live-kpi-exec-sub').textContent = `${b.counts.execute_now} immediate · ${b.counts.pullback_hit} pullback ready`;
       document.getElementById('live-kpi-wait').textContent = b.counts.wait_pullback;
@@ -1397,7 +1434,7 @@
         const rrTxt = r.rr ? ` <span class="dim">(${Number(r.rr).toFixed(1)}R)</span>` : '';
         const slTpTxt = (r.stop && r.target) ? `<span class="t-sell">${fmtNum(r.stop)}</span> / <span class="t-buy">${fmtNum(r.target)}</span>${rrTxt}` : '<span class="dim">-</span>';
         const bArm = r.bandit_arm || 'WAIT_PATIENCE';
-        const bCol = bArm === 'VWAP_PULLBACK' ? '#a855f7' : ((bArm === 'TREND_SURGE' || bArm === 'MICRO_SCALP') ? '#22c55e' : (bArm === 'DEFENSIVE_EXIT' ? '#f59e0b' : '#94a3b8'));
+        const bCol = bArm === 'LEAD_LAG_CATCHUP' ? '#06b6d4' : (bArm === 'VWAP_PULLBACK' ? '#a855f7' : ((bArm === 'TREND_SURGE' || bArm === 'MICRO_SCALP') ? '#22c55e' : (bArm === 'DEFENSIVE_EXIT' ? '#f59e0b' : '#94a3b8')));
         const banditHtml = `<span class="chip" style="color:${bCol}; border-color:rgba(148,163,184,0.35);" title="UCB ${r.bandit_ucb || '-'} | Snell Thr ${r.bandit_snell_thr || 14}bp">${r.bandit_action || bArm}</span>`;
         return `<tr class="live-row ${flashCls}" data-asset="${r.asset}" data-market="${r.market}" data-verdict="${r.live_verdict}" data-pinned="${isPin ? '1' : '0'}" style="cursor:pointer;">
           <td>

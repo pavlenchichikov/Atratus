@@ -1989,11 +1989,13 @@ def api_system_shutdown(request: Request):
 
 @app.get("/api/live/online_rl")
 def api_live_online_rl():
-    from core import live_rl_online, live_trading
+    from core import live_rl_online, live_trading, live_ws_stream
     target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
     return {
         "policies": live_rl_online.load_online_rl_policies(intraday_db=target_intra),
         "mistake_guards": live_rl_online.load_mistake_guards(intraday_db=target_intra),
+        "bandit_posteriors": live_rl_online.load_bandit_posteriors(intraday_db=target_intra),
+        "ws_status": live_ws_stream.ws_status(),
         "learning_log": live_rl_online.latest_learning_log(limit=15, intraday_db=target_intra),
         "perf": live_trading.live_performance_summary(intraday_db=target_intra),
         "journal": live_rl_online.latest_live_signals_journal(limit=60, intraday_db=target_intra),
@@ -2001,13 +2003,19 @@ def api_live_online_rl():
 
 
 def _start_live_rl_autolearn_daemon() -> None:
-    """Background loop that rotates open-market 1m scans, reconciles outcomes, and updates Online RL every 32s."""
+    """Background loop that starts the WS hub, rotates open-market 1m scans, reconciles outcomes, and updates Online RL every 32s."""
     if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("ATRATUS_NO_LIVE_DAEMON") == "1":
         return
 
     def _loop() -> None:
         import live_intraday as li
-        from core import live_rl_online, live_trading
+        from core import live_rl_online, live_trading, live_ws_stream
+
+        target_init = live_trading._resolve_intraday_db(track_record.DB_PATH)
+        try:
+            live_ws_stream.start_ws_hub(intraday_db=target_init)
+        except Exception:
+            pass
 
         while True:
             try:

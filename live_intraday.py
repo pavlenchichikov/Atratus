@@ -2079,6 +2079,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.autolearn:
+        from core import live_ws_stream
+
+        live_ws_stream.start_ws_hub()
         step_sec = max(30.0, float(args.interval) if args.interval != 5.0 else 60.0)
         print(
             f"Starting Atratus Autonomous Live RL Self-Learner (market={args.market}, "
@@ -2164,6 +2167,9 @@ def main(argv: list[str] | None = None) -> int:
         print(_format_cli_table(snap["rows"]))
         return 0
 
+    from core import live_ws_stream
+
+    live_ws_stream.start_ws_hub()
     print(f"Starting Atratus Live Intraday Monitor (market={args.market}, interval={args.interval}s, Ctrl+C to stop)...")
     try:
         while True:

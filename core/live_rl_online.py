@@ -140,15 +140,27 @@ CREATE TABLE IF NOT EXISTS live_rl_replay (
     PRIMARY KEY (ts, asset, side)
 );
 CREATE INDEX IF NOT EXISTS idx_live_rl_replay_mkt ON live_rl_replay(market, ts DESC);
+
+CREATE TABLE IF NOT EXISTS live_rl_bandit_posterior (
+    arm                 TEXT PRIMARY KEY,
+    updated_at          TEXT NOT NULL,
+    n_obs               INTEGER NOT NULL,
+    hit_rate_pct        REAL NOT NULL,
+    mean_net_bp         REAL NOT NULL,
+    mu_json             TEXT NOT NULL,
+    cov_json            TEXT NOT NULL
+);
 """
 
 BANDIT_ARMS = (
     "TREND_SURGE",
     "VWAP_PULLBACK",
+    "LEAD_LAG_CATCHUP",
     "MICRO_SCALP",
     "WAIT_PATIENCE",
     "DEFENSIVE_EXIT",
 )
+BANDIT_CONTEXT_DIM = 6
 
 
 def _default_policy_row(market: str = "_GLOBAL") -> dict:
@@ -821,6 +833,115 @@ def exec_prob_threshold(
     return round(float(np.clip(base_thr, 0.65, 0.94)), 4)
 
 
+def simulate_dynamic_60m_exit(
+    px: float,
+    side: int,
+    mkt: str,
+    swing: float,
+    hi_w: np.ndarray,
+    lo_w: np.ndarray,
+    cl_w: np.ndarray,
+    ofi3_w: np.ndarray | None = None,
+    ofi5_w: np.ndarray | None = None,
+    peff_entry: float = 0.5,
+    tp_mult: float = 1.0,
+) -> tuple[float, int, float, str]:
+    """Simulate causal dynamic 60m exit with Early Scratch, Breakeven Ratchet, and Momentum Runner.
+
+    Returns `(ret_60m_bp, hit_60m_01, exit_price, exit_tag)`.
+    """
+    n_w = len(cl_w)
+    if px <= 0.0 or n_w == 0:
+        return 0.0, 0, float(px), "FLAT"
+
+    q = 1.0 if int(side) >= 0 else -1.0
+    mkt_up = str(mkt or "US").upper()
+    fric_bp = MARKET_FRICTION_BP.get(mkt_up, 3.0)
+    min_tp_floor = 4.0 if mkt_up == "FOREX" else 6.5
+    min_sl_floor = 0.0018 if mkt_up == "FOREX" else 0.0035
+    sw_frac = max(float(swing) / px, 0.0007 if mkt_up == "FOREX" else 0.0015)
+
+    tp_d = float(np.clip(0.50 * sw_frac * float(np.clip(tp_mult, 0.75, 1.35)), max(fric_bp * 1.6, min_tp_floor) / 10000.0, 0.016))
+    sl_d = float(np.clip(2.05 * sw_frac, min_sl_floor, 0.035))
+    runner_cap = float(np.clip(1.65 * sw_frac, tp_d * 1.35, 0.028))
+    trail_gap = float(np.clip(0.30 * sw_frac, 0.0005, 0.008))
+
+    stop_px = px * (1.0 - q * sl_d)
+    targ_px = px * (1.0 + q * tp_d)
+
+    runner_active = False
+    peak_ret = 0.0
+    max_fav_ret = 0.0
+    be_active = False
+
+    for t in range(n_w):
+        hi_v = float(hi_w[t])
+        lo_v = float(lo_w[t])
+        cl_v = float(cl_w[t])
+        if q > 0.0:
+            fav_ret = (hi_v / px) - 1.0
+            adv_ret = (lo_v / px) - 1.0
+            cl_ret = (cl_v / px) - 1.0
+        else:
+            fav_ret = 1.0 - (lo_v / px)
+            adv_ret = 1.0 - (hi_v / px)
+            cl_ret = 1.0 - (cl_v / px)
+        max_fav_ret = max(max_fav_ret, fav_ret)
+
+        # 1. Hard stop-loss check first (conservative ordering)
+        if adv_ret <= -sl_d:
+            return round(-sl_d * 10000.0, 2), 0, stop_px, "SL"
+
+        o3_s = q * float(ofi3_w[t]) if (ofi3_w is not None and t < len(ofi3_w)) else 0.0
+        o5_s = q * float(ofi5_w[t]) if (ofi5_w is not None and t < len(ofi5_w)) else 0.0
+
+        # 2. Trailing runner management after TP1 touch on strong momentum
+        if runner_active:
+            peak_ret = max(peak_ret, fav_ret)
+            if fav_ret >= runner_cap:
+                return round(runner_cap * 10000.0, 2), 1, px * (1.0 + q * runner_cap), "TRAIL_CAP"
+            trail_floor = max(tp_d * 0.90, peak_ret - trail_gap)
+            # Hard breakeven floor prevents a TP1+ runner from turning into a loss
+            if adv_ret <= 0.0:
+                exit_r = min(0.0, cl_ret)
+                return round(exit_r * 10000.0, 2), 0, px * (1.0 + q * exit_r), "TRAIL_TP"
+            if cl_ret <= trail_floor:
+                return round(cl_ret * 10000.0, 2), (1 if cl_ret > 0.0 else 0), cl_v, "TRAIL_TP"
+            continue
+
+        # 3. TP1 touch: enter momentum runner if flow & close confirm, else bank TP1
+        if fav_ret >= tp_d:
+            if (
+                peff_entry >= 0.45
+                and ofi3_w is not None
+                and o3_s >= 0.18
+                and o5_s >= 0.12
+                and cl_ret >= 0.80 * tp_d
+            ):
+                runner_active = True
+                peak_ret = fav_ret
+                if fav_ret >= runner_cap:
+                    return round(runner_cap * 10000.0, 2), 1, px * (1.0 + q * runner_cap), "TRAIL_CAP"
+                continue
+            return round(tp_d * 10000.0, 2), 1, targ_px, "TP"
+
+        # 4. Early scratch when order flow breaks hard against an underwater entry (min 4..24)
+        if 4 <= t <= 24 and ofi3_w is not None and (-0.55 * sl_d <= cl_ret <= -0.18 * sl_d):
+            prev_cl = float(cl_w[max(0, t - 5)])
+            mom5_s = q * (cl_v / max(prev_cl, 1e-12) - 1.0)
+            if o3_s <= -0.18 and o5_s <= -0.12 and mom5_s <= -0.0004:
+                return round(cl_ret * 10000.0, 2), (1 if cl_ret > 0.0 else 0), cl_v, "SCRATCH"
+
+        # 5. Late breakeven ratchet (after 32m if trade reached >= 60% of TP1)
+        if t >= 32 and max_fav_ret >= 0.60 * tp_d:
+            be_active = True
+        if be_active and adv_ret <= 0.00005:
+            return 0.5, 1, px * (1.0 + q * 0.00005), "BE_STOP"
+
+    final_ret_bp = round(q * (float(cl_w[-1]) / px - 1.0) * 10000.0, 2)
+    return final_ret_bp, (1 if final_ret_bp > 0.0 else 0), float(cl_w[-1]), "CLOSE"
+
+
 def build_live_exec_feature_vec(
     market: str,
     side: int,
@@ -845,14 +966,20 @@ def build_live_exec_feature_vec(
     conv: int,
     raw_sw_bp: float,
     wait_bp: float,
+    *,
+    lead_imp_bp: float = 0.0,
+    lag_gap_bp: float = 0.0,
+    micro_edge_bp: float = 0.0,
+    signed_vpin: float = 0.0,
+    include_extended: bool = False,
 ) -> list[float]:
-    """Build 23-element float feature vector (`[mkt_id, ...22 directional features...]`)."""
+    """Build 23-dim base (or 27-dim extended with lead-lag, microprice, VPIN) feature vector."""
     q = 1.0 if int(side) >= 0 else -1.0
     mkt_up = str(market or "US").upper()
     fric = MARKET_FRICTION_BP.get(mkt_up, 3.0)
     rsi_s = float(rsi_14m) if q > 0 else (100.0 - float(rsi_14m))
     q_loc = float(loc_in_day) if q > 0 else (1.0 - float(loc_in_day))
-    return [
+    vec = [
         float(MKT_ID_MAP.get(mkt_up, 1)),
         float(np.clip(vz, -4.0, 4.0)),
         float(np.clip(q * o3, -1.0, 1.0)),
@@ -877,15 +1004,38 @@ def build_live_exec_feature_vec(
         float(np.clip(float(raw_sw_bp) / max(fric, 1.0), 0.0, 40.0)),
         float(np.clip(float(wait_bp), -80.0, 80.0)),
     ]
+    if include_extended:
+        vec.extend([
+            float(np.clip(q * float(lead_imp_bp), -150.0, 150.0)),
+            float(np.clip(q * float(lag_gap_bp), -150.0, 150.0)),
+            float(np.clip(q * float(micro_edge_bp), -25.0, 25.0)),
+            float(np.clip(q * float(signed_vpin), -1.0, 1.0)),
+        ])
+    return vec
+
+
+def _align_exec_matrix(X_all: np.ndarray, n_features: int) -> np.ndarray:
+    X = np.nan_to_num(np.asarray(X_all, dtype=np.float32), nan=0.0)
+    if X.ndim == 1:
+        X = X[None, :]
+    cur_d = X.shape[1]
+    if cur_d == n_features:
+        return X
+    if cur_d > n_features:
+        return X[:, :n_features]
+    pad = np.zeros((X.shape[0], n_features - cur_d), dtype=np.float32)
+    return np.concatenate([X, pad], axis=1)
 
 
 def _predict_lr_from_meta(X_all: np.ndarray, lr_meta: dict) -> np.ndarray:
-    """Pure-NumPy inference for standardized L2 logistic regression on columns `1..22`."""
-    X_sub = np.nan_to_num(np.asarray(X_all[:, 1:], dtype=np.float64), nan=0.0)
+    """Pure-NumPy inference for standardized L2 logistic regression on columns `1..D-1`."""
+    coef = np.asarray(lr_meta["coef"], dtype=np.float64)
+    n_feat = int(lr_meta.get("n_features") or (len(coef) + 1))
+    X_al = _align_exec_matrix(X_all, n_feat)
+    X_sub = np.asarray(X_al[:, 1:], dtype=np.float64)
     mu = np.asarray(lr_meta["scaler_mean"], dtype=np.float64)
     sc = np.asarray(lr_meta["scaler_scale"], dtype=np.float64)
     sc = np.where(sc > 1e-12, sc, 1.0)
-    coef = np.asarray(lr_meta["coef"], dtype=np.float64)
     intercept = float(lr_meta["intercept"])
     z = np.clip((X_sub - mu) / sc @ coef + intercept, -30.0, 30.0)
     return 1.0 / (1.0 + np.exp(-z))
@@ -925,26 +1075,41 @@ def _load_exec_prob_bundle():
         return None, None, None
 
 
-def _blend_exec_probs(X: np.ndarray, cb, lgb_b, lr_meta: dict) -> np.ndarray:
-    """Blend LR + CatBoost (+ optional LightGBM) probabilities with weight renormalization."""
-    w_lr = float(lr_meta.get("blend_w_lr", 0.45))
-    w_cb = float(lr_meta.get("blend_w_cb", 0.55))
+def _blend_exec_probs(
+    X: np.ndarray,
+    cb,
+    lgb_b,
+    lr_meta: dict,
+    tcn_probs: np.ndarray | None = None,
+) -> np.ndarray:
+    """Blend LR + CatBoost + optional LightGBM + optional causal 1D-TCN probabilities."""
+    n_feat = int(lr_meta.get("n_features") or (len(lr_meta["coef"]) + 1))
+    X_al = _align_exec_matrix(X, n_feat)
+    w_lr = float(lr_meta.get("blend_w_lr", 0.25))
+    w_cb = float(lr_meta.get("blend_w_cb", 0.45))
     w_lgb = float(lr_meta.get("blend_w_lgb", 0.0)) if lgb_b is not None else 0.0
-    w_sum = max(w_lr + w_cb + w_lgb, 1e-9)
-    p = (w_lr / w_sum) * _predict_lr_from_meta(X, lr_meta) + (w_cb / w_sum) * cb.predict_proba(X)[:, 1]
+    w_tcn = float(lr_meta.get("blend_w_tcn", 0.0)) if tcn_probs is not None else 0.0
+    w_sum = max(w_lr + w_cb + w_lgb + w_tcn, 1e-9)
+    p = (w_lr / w_sum) * _predict_lr_from_meta(X_al, lr_meta) + (w_cb / w_sum) * cb.predict_proba(X_al)[:, 1]
     if lgb_b is not None and w_lgb > 0.0:
-        p = p + (w_lgb / w_sum) * np.asarray(lgb_b.predict(X, num_threads=1), dtype=np.float64).ravel()
+        p = p + (w_lgb / w_sum) * np.asarray(lgb_b.predict(X_al, num_threads=1), dtype=np.float64).ravel()
+    if tcn_probs is not None and w_tcn > 0.0:
+        p = p + (w_tcn / w_sum) * np.asarray(tcn_probs, dtype=np.float64).ravel()
     return np.clip(p, 0.0, 1.0)
 
 
-def score_live_exec_prob(feat_vec: list[float]) -> tuple[float | None, dict | None]:
-    """Score one 23-element feature vector with the cached 3-head execution probability ensemble."""
+def score_live_exec_prob(
+    feat_vec: list[float],
+    tcn_prob: float | None = None,
+) -> tuple[float | None, dict | None]:
+    """Score one feature vector with the cached 4-head execution probability ensemble."""
     cb, lgb_b, lr_meta = _load_exec_prob_bundle()
     if cb is None or lr_meta is None:
         return None, None
     try:
         X = np.asarray([feat_vec], dtype=np.float32)
-        p_val = float(_blend_exec_probs(X, cb, lgb_b, lr_meta)[0])
+        tp_arr = np.array([float(tcn_prob)], dtype=np.float64) if tcn_prob is not None else None
+        p_val = float(_blend_exec_probs(X, cb, lgb_b, lr_meta, tcn_probs=tp_arr)[0])
         return p_val, lr_meta
     except Exception:
         return None, None
@@ -1011,8 +1176,10 @@ def fit_live_exec_prob_model(
     target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
     sample_weight: np.ndarray | None = None,
     last_live_eval_count: int = 0,
+    p_tcn_walk: np.ndarray | None = None,
+    tcn_meta: dict | None = None,
 ) -> tuple[np.ndarray, dict]:
-    """Chronologically validate and fit the 3-head LR + CatBoost + LightGBM ensemble."""
+    """Chronologically validate and fit the 4-head LR + CatBoost + LightGBM (+ TCN) ensemble."""
     from catboost import CatBoostClassifier
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import StandardScaler
@@ -1028,17 +1195,23 @@ def fit_live_exec_prob_model(
     n = len(y_hit)
     split = max(80, min(n - 40, int(n * 0.70)))
     X_clean = np.nan_to_num(X_feat, nan=0.0).astype(np.float32)
+    n_features = int(X_clean.shape[1])
     sw_all = (
         np.asarray(sample_weight, dtype=np.float64)
         if sample_weight is not None and len(sample_weight) == n
         else None
     )
     sw_tr = sw_all[:split] if sw_all is not None else None
+    has_tcn = p_tcn_walk is not None and len(p_tcn_walk) == n
 
-    if has_lgb:
-        w_lr, w_cb, w_lgb = 0.25, 0.45, 0.30
+    if has_lgb and has_tcn:
+        w_lr, w_cb, w_lgb, w_tcn = 0.18, 0.36, 0.26, 0.20
+    elif has_lgb:
+        w_lr, w_cb, w_lgb, w_tcn = 0.25, 0.45, 0.30, 0.0
+    elif has_tcn:
+        w_lr, w_cb, w_lgb, w_tcn = 0.30, 0.50, 0.0, 0.20
     else:
-        w_lr, w_cb, w_lgb = 0.45, 0.55, 0.0
+        w_lr, w_cb, w_lgb, w_tcn = 0.45, 0.55, 0.0, 0.0
 
     # 1. Walk-forward validation on chronological newest 30%
     sc_va = StandardScaler()
@@ -1062,6 +1235,8 @@ def fit_live_exec_prob_model(
     p_cb_tr = cb_va.predict_proba(X_clean[:split])[:, 1]
     p_cb_va = cb_va.predict_proba(X_clean[split:])[:, 1]
 
+    p_tr = w_lr * p_lr_tr + w_cb * p_cb_tr
+    p_va = w_lr * p_lr_va + w_cb * p_cb_va
     if has_lgb and LGBMClassifier is not None:
         lgb_va = LGBMClassifier(
             n_estimators=220,
@@ -1075,13 +1250,12 @@ def fit_live_exec_prob_model(
             verbose=-1,
         )
         lgb_va.fit(X_clean[:split], y_hit[:split], sample_weight=sw_tr)
-        p_lgb_tr = lgb_va.predict_proba(X_clean[:split])[:, 1]
-        p_lgb_va = lgb_va.predict_proba(X_clean[split:])[:, 1]
-        p_tr = w_lr * p_lr_tr + w_cb * p_cb_tr + w_lgb * p_lgb_tr
-        p_va = w_lr * p_lr_va + w_cb * p_cb_va + w_lgb * p_lgb_va
-    else:
-        p_tr = w_lr * p_lr_tr + w_cb * p_cb_tr
-        p_va = w_lr * p_lr_va + w_cb * p_cb_va
+        p_tr = p_tr + w_lgb * lgb_va.predict_proba(X_clean[:split])[:, 1]
+        p_va = p_va + w_lgb * lgb_va.predict_proba(X_clean[split:])[:, 1]
+    if has_tcn and p_tcn_walk is not None:
+        p_tcn_arr = np.asarray(p_tcn_walk, dtype=np.float64)
+        p_tr = p_tr + w_tcn * p_tcn_arr[:split]
+        p_va = p_va + w_tcn * p_tcn_arr[split:]
 
     cal_thrs: dict[str, float] = {}
     oos_stats: dict[str, dict] = {}
@@ -1135,12 +1309,15 @@ def fit_live_exec_prob_model(
     meta = {
         "trained_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "n_samples": int(n),
+        "n_features": n_features,
         "n_train": int(split),
         "n_oos": int(n - split),
         "last_live_eval_count": int(last_live_eval_count),
         "blend_w_lr": w_lr,
         "blend_w_cb": w_cb,
         "blend_w_lgb": w_lgb,
+        "blend_w_tcn": w_tcn,
+        "tcn_meta": tcn_meta or {},
         "coef": [round(float(v), 6) for v in lr_full.coef_[0]],
         "intercept": round(float(lr_full.intercept_[0]), 6),
         "scaler_mean": [round(float(v), 6) for v in sc_full.mean_],
@@ -1246,7 +1423,9 @@ def bootstrap_replay_from_bars(
         return {"generated": 0, "assets": 0}
 
     from core import intraday_exec_rl as ier
+    from core import live_tcn, live_ws_stream
     from core.live_trading import (
+        CORE_LEADER_SET,
         LIVE_BUCKET_MINUTES,
         LIVE_ENGINE_VER,
         MAX_SIGNALS_PER_MARKET_SIDE_HOUR,
@@ -1254,6 +1433,7 @@ def bootstrap_replay_from_bars(
         _load_intraday_policy_fast,
         _round_live_px,
         is_liquid_session_utc,
+        resolve_asset_leaders,
     )
 
     conv_map = _load_conviction_map(target)
@@ -1266,10 +1446,11 @@ def bootstrap_replay_from_bars(
 
     rus_liquid = _rus_liquid_assets(by_asset_rows)
 
-    # Precompute causal cross-sectional 5m/15m/60m market peer medians and breadth per 10m bucket
+    # Precompute causal cross-sectional 5m/15m/60m market peer medians, breadth, and 3m leader impulses
     mkt_bkt_5: dict[tuple[str, str], list[float]] = {}
     mkt_bkt_15: dict[tuple[str, str], list[float]] = {}
     mkt_bkt_60: dict[tuple[str, str], list[float]] = {}
+    leader_r3_map: dict[tuple[str, str], float] = {}
     for asset, rows in by_asset_rows.items():
         if len(rows) < 70:
             continue
@@ -1279,9 +1460,15 @@ def bootstrap_replay_from_bars(
             continue
         fx_sign = -1.0 if (mkt == "FOREX" and not a_up.startswith("USD")) else 1.0
         cl_m = np.array([float(x[5]) for x in rows], dtype=float)
+        is_ldr = a_up in CORE_LEADER_SET
         for idx_m in range(60, len(rows)):
+            ts_m = str(rows[idx_m][1])
+            if is_ldr and cl_m[idx_m - 3] > 0:
+                leader_r3_map[(a_up, ts_m[:16])] = float(
+                    np.clip((cl_m[idx_m] / cl_m[idx_m - 3] - 1.0) * 10000.0, -150.0, 150.0)
+                )
             if cl_m[idx_m - 5] > 0 and cl_m[idx_m - 15] > 0 and cl_m[idx_m - 60] > 0:
-                bk = (mkt, str(rows[idx_m][1])[:15])
+                bk = (mkt, ts_m[:15])
                 mkt_bkt_5.setdefault(bk, []).append(fx_sign * (cl_m[idx_m] / cl_m[idx_m - 5] - 1.0) * 10000.0)
                 mkt_bkt_15.setdefault(bk, []).append(fx_sign * (cl_m[idx_m] / cl_m[idx_m - 15] - 1.0) * 10000.0)
                 mkt_bkt_60.setdefault(bk, []).append(fx_sign * (cl_m[idx_m] / cl_m[idx_m - 60] - 1.0) * 10000.0)
@@ -1301,6 +1488,7 @@ def bootstrap_replay_from_bars(
     step_n = max(1, int(step_bars))
     cand_X: list[list[float]] = []
     cand_meta: list[tuple] = []
+    cand_seqs_chunks: list[np.ndarray] = []
 
     for asset, rows in by_asset_rows.items():
         n_b = len(rows)
@@ -1356,6 +1544,14 @@ def bootstrap_replay_from_bars(
         cs_sv = np.r_[0.0, np.cumsum(signed_vol)]
         cs_dv = np.r_[0.0, np.cumsum(denom_vol)]
         cs_rng = np.r_[0.0, np.cumsum(hi - lo)]
+        ofi3_arr = np.zeros(n_b, dtype=np.float32)
+        ofi5_arr = np.zeros(n_b, dtype=np.float32)
+        if n_b >= 5:
+            ofi3_arr[2:] = np.clip((cs_sv[3:] - cs_sv[:-3]) / np.maximum(cs_dv[3:] - cs_dv[:-3], 1e-9), -1.0, 1.0)
+            ofi5_arr[4:] = np.clip((cs_sv[5:] - cs_sv[:-5]) / np.maximum(cs_dv[5:] - cs_dv[:-5], 1e-9), -1.0, 1.0)
+        leaders_a = resolve_asset_leaders(a_up, mkt)
+        asset_seq_idx: list[int] = []
+        asset_seq_sides: list[int] = []
         sess_tot = SESSION_MINUTES.get(mkt, 390.0)
         min_sw_bp = 3.5 if mkt == "FOREX" else (6.5 if mkt in ("ETFS", "INDICES") else (8.0 if mkt in ("US", "EU") else 10.5))
         min_sw_fl = 0.0007 if mkt == "FOREX" else 0.0015
@@ -1390,9 +1586,25 @@ def bootstrap_replay_from_bars(
             o15 = float(np.clip((cs_sv[i + 1] - cs_sv[i - 14]) / max(cs_dv[i + 1] - cs_dv[i - 14], 1e-9), -1.0, 1.0))
             o30 = float(np.clip((cs_sv[i + 1] - cs_sv[i - 29]) / max(cs_dv[i + 1] - cs_dv[i - 29], 1e-9), -1.0, 1.0))
             r2 = (px / max(cl[i - 2], 1e-9) - 1.0) * 10000.0
+            r3 = (px / max(cl[i - 3], 1e-9) - 1.0) * 10000.0
             r5 = (px / max(cl[i - 5], 1e-9) - 1.0) * 10000.0
             r15 = (px / max(cl[i - 15], 1e-9) - 1.0) * 10000.0
             r60 = (px / max(cl[i - 60], 1e-9) - 1.0) * 10000.0
+            lead_imp = 0.0
+            ts_k16 = ts_arr[i][:16]
+            for ld in leaders_a:
+                lv = leader_r3_map.get((ld, ts_k16))
+                if lv is not None:
+                    lead_imp = lv
+                    break
+            lag_gap = float(np.clip(lead_imp - r3, -150.0, 150.0)) if abs(lead_imp) > 0.0 else 0.0
+            _, s_vpin = live_ws_stream.compute_vpin(
+                [
+                    {"volume": float(vol[j]), "buy_volume": float(bvol[j]) if bvol[j] >= 0 else None, "high": float(hi[j]), "low": float(lo[j]), "close": float(cl[j])}
+                    for j in range(max(0, i - 19), i + 1)
+                ],
+                n_buckets=8,
+            )
             diffs = np.diff(cl[i - 14 : i + 1])
             g_r = float(np.mean(np.maximum(diffs, 0.0)))
             l_r = float(np.mean(np.maximum(-diffs, 0.0)))
@@ -1465,7 +1677,11 @@ def bootstrap_replay_from_bars(
                         mk5, mk15, mk60, br15, br60, conv,
                         sig_h, swing, raw_sw_bp, swing_bp,
                         cl[i + 15], cl[i + 60], hi[i + 1 : i + 61], lo[i + 1 : i + 61],
+                        cl[i + 1 : i + 61], ofi3_arr[i + 1 : i + 61], ofi5_arr[i + 1 : i + 61],
+                        lead_imp, lag_gap, 0.0, s_vpin,
                     ))
+                    asset_seq_idx.append(i)
+                    asset_seq_sides.append(cand_s)
                     added_a += 1
                     picked_any = True
 
@@ -1512,8 +1728,21 @@ def bootstrap_replay_from_bars(
                         mk5, mk15, mk60, br15, br60, conv,
                         sig_h, swing, raw_sw_bp, swing_bp,
                         cl[i + 15], cl[i + 60], hi[i + 1 : i + 61], lo[i + 1 : i + 61],
+                        cl[i + 1 : i + 61], ofi3_arr[i + 1 : i + 61], ofi5_arr[i + 1 : i + 61],
+                        lead_imp, lag_gap, 0.0, s_vpin,
                     ))
+                    asset_seq_idx.append(i)
+                    asset_seq_sides.append(m_side)
                     mistake_quota += 1
+
+        if asset_seq_idx:
+            cand_seqs_chunks.append(
+                live_tcn.extract_tcn_sequences_from_arrays(
+                    op, hi, lo, cl, vol, bvol, vwap_arr, vwap_std, asset_seq_idx, asset_seq_sides
+                )
+            )
+
+    all_cand_seqs = np.concatenate(cand_seqs_chunks, axis=0) if cand_seqs_chunks else np.zeros((0, live_tcn.TCN_CHANNELS, live_tcn.TCN_SEQ_LEN), dtype=np.float32)
 
     if cand_X and snell_pol is not None and getattr(snell_pol, "model", None) is not None:
         X_in = ier._slice_exec_X(snell_pol.model, np.asarray(cand_X, dtype=np.float32))
@@ -1523,7 +1752,7 @@ def bootstrap_replay_from_bars(
 
     indexed_meta = sorted(range(len(cand_meta)), key=lambda k_i: cand_meta[k_i][0])
 
-    # Pre-evaluate 60m barrier outcomes & 23-element feature vectors for the ensemble
+    # Pre-evaluate dynamic 60m exits, 27-dim extended features, and TCN windows
     pos_indices: list[int] = []
     pos_feats: list[list[float]] = []
     pos_hits: list[int] = []
@@ -1532,7 +1761,7 @@ def bootstrap_replay_from_bars(
     pos_mkts: list[str] = []
     pos_sides: list[int] = []
     wait_bp_map: dict[int, float] = {}
-    outcome_map: dict[int, tuple[float, int, float, int, float, float, float]] = {}
+    outcome_map: dict[int, tuple[float, int, float, int, float, float, float, str]] = {}
 
     for idx_c in indexed_meta:
         (
@@ -1542,6 +1771,8 @@ def bootstrap_replay_from_bars(
             mk5, mk15, mk60, br15, br60, conv,
             sig_h, swing, raw_sw_bp, _swing_bp,
             cl15, cl60, hi_w, lo_w,
+            cl_w, o3_w, o5_w,
+            lead_imp, lag_gap, micro_edge, s_vpin,
         ) = cand_meta[idx_c]
         q = float(side)
         if cand_X and snell_pol is not None and getattr(snell_pol, "model", None) is not None:
@@ -1565,31 +1796,12 @@ def bootstrap_replay_from_bars(
         stop_px = px * (1.0 - q * sl_d)
         targ_px = px * (1.0 + q * tp_d)
 
-        if side > 0:
-            sl_hits = lo_w <= stop_px
-            tp_hits = hi_w >= targ_px
-        else:
-            sl_hits = hi_w >= stop_px
-            tp_hits = lo_w <= targ_px
-        has_sl = bool(np.any(sl_hits))
-        has_tp = bool(np.any(tp_hits))
-        idx_sl = int(np.argmax(sl_hits)) if has_sl else 999
-        idx_tp = int(np.argmax(tp_hits)) if has_tp else 999
+        r60_out, h60_out, p60_raw, exit_tag = simulate_dynamic_60m_exit(
+            px, side, mkt, swing, hi_w, lo_w, cl_w, o3_w, o5_w, peff_entry=peff
+        )
+        p60_out = _round_live_px(p60_raw)
 
-        if idx_tp < idx_sl or (has_tp and idx_tp == idx_sl):
-            p60_out = _round_live_px(targ_px)
-            r60_out = round(tp_d * 10000.0, 2)
-            h60_out = 1
-        elif idx_sl < idx_tp:
-            p60_out = _round_live_px(stop_px)
-            r60_out = round(-sl_d * 10000.0, 2)
-            h60_out = 0
-        else:
-            p60_out = _round_live_px(cl60)
-            r60_out = raw_r60
-            h60_out = 1 if r60_out > 0 else 0
-
-        outcome_map[idx_c] = (r15_out, h15_out, r60_out, h60_out, p60_out, stop_px, targ_px)
+        outcome_map[idx_c] = (r15_out, h15_out, r60_out, h60_out, p60_out, stop_px, targ_px, exit_tag)
 
         if tier >= 1:
             pos_indices.append(idx_c)
@@ -1597,6 +1809,11 @@ def bootstrap_replay_from_bars(
                 mkt, side, vz, o3, o5, o15, o30, bar_clv,
                 r2, r5, r15, r60, rsi, peff, loc,
                 mk5, mk15, mk60, br15, br60, conv, raw_sw_bp, wait_bp,
+                lead_imp_bp=lead_imp,
+                lag_gap_bp=lag_gap,
+                micro_edge_bp=micro_edge,
+                signed_vpin=s_vpin,
+                include_extended=True,
             ))
             pos_hits.append(h60_out)
             pos_ts.append(ts_i)
@@ -1604,7 +1821,7 @@ def bootstrap_replay_from_bars(
             pos_mkts.append(mkt)
             pos_sides.append(side)
 
-    # Fit calibrated 3-head LR+CatBoost+LightGBM execution probability ensemble
+    # Fit calibrated 4-head LR+CatBoost+LightGBM+TCN execution probability ensemble
     is_main_db = os.path.abspath(target) == os.path.abspath(li.INTRADAY_DB)
     should_fit = (
         fit_prob_model
@@ -1632,6 +1849,24 @@ def bootstrap_replay_from_bars(
             key_ev = (pos_ts[i_p][:16], pos_assets[i_p], pos_sides[i_p])
             if key_ev in live_eval_lookup:
                 pos_hits[i_p] = live_eval_lookup[key_ev]
+
+        split_idx = max(80, min(len(pos_hits) - 40, int(len(pos_hits) * 0.70)))
+        p_tcn_walk = None
+        tcn_meta = None
+        if len(all_cand_seqs) == len(cand_meta) and len(pos_indices) >= 200:
+            try:
+                pos_seqs = all_cand_seqs[np.asarray(pos_indices, dtype=np.int64)]
+                p_tcn_walk, tcn_meta = live_tcn.fit_live_tcn_model(
+                    pos_seqs,
+                    np.asarray(pos_hits, dtype=np.int32),
+                    split_idx=split_idx,
+                    save=(is_main_db and not os.getenv("PYTEST_CURRENT_TEST")),
+                    epochs=12,
+                )
+            except Exception:
+                p_tcn_walk = None
+                tcn_meta = None
+
         p_walk, prob_meta = fit_live_exec_prob_model(
             np.asarray(pos_feats, dtype=np.float32),
             np.asarray(pos_hits, dtype=np.int32),
@@ -1643,6 +1878,8 @@ def bootstrap_replay_from_bars(
             target_hit_pct=target_hit_pct,
             sample_weight=None,
             last_live_eval_count=live_eval_total,
+            p_tcn_walk=p_tcn_walk,
+            tcn_meta=tcn_meta,
         )
         for i_p, idx_c in enumerate(pos_indices):
             prob_map[idx_c] = float(p_walk[i_p])
@@ -1650,7 +1887,10 @@ def bootstrap_replay_from_bars(
         cb, lgb_b, lr_m = _load_exec_prob_bundle()
         if cb is not None and lr_m is not None:
             X_p = np.asarray(pos_feats, dtype=np.float32)
-            p_all = _blend_exec_probs(X_p, cb, lgb_b, lr_m)
+            tcn_p = None
+            if len(all_cand_seqs) == len(cand_meta) and float(lr_m.get("blend_w_tcn", 0.0)) > 0.0:
+                tcn_p = live_tcn.score_tcn_batch(all_cand_seqs[np.asarray(pos_indices, dtype=np.int64)])
+            p_all = _blend_exec_probs(X_p, cb, lgb_b, lr_m, tcn_probs=tcn_p)
             prob_meta = lr_m
             for i_p, idx_c in enumerate(pos_indices):
                 prob_map[idx_c] = float(p_all[i_p])
@@ -1658,6 +1898,8 @@ def bootstrap_replay_from_bars(
     seen_bucket: dict[tuple, int] = {}
     replay_rows: list[tuple] = []
     v8_journal_rows: list[tuple] = []
+    arm_obs_ctx: dict[str, list[tuple[np.ndarray, float, float]]] = {}
+    exit_tag_counts: dict[str, int] = {}
     used_assets_set: set[str] = set()
     now_eval_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     b_min = max(5, int(LIVE_BUCKET_MINUTES))
@@ -1668,12 +1910,14 @@ def bootstrap_replay_from_bars(
         (
             ts_i, asset, mkt, side, tier, px, vw, vz,
             _o3, o5, o15, _o30, _bar_clv,
-            _r2, _r5, _r15, _r60, _rsi, _peff, _loc,
+            _r2, _r5, _r15, _r60, _rsi, peff_c, _loc,
             _mk5, mk15, _mk60, _br15, _br60, _conv,
-            _sig_h, _swing, _raw_sw_bp, _swing_bp,
+            _sig_h, _swing, raw_sw_c, _swing_bp,
             cl15, _cl60, _hi_w, _lo_w,
+            _cl_w, _o3_w, _o5_w,
+            lead_imp_c, lag_gap_c, _micro_edge_c, _s_vpin_c,
         ) = cand_meta[idx_c]
-        r15_out, h15_out, r60_out, h60_out, p60_out, stop_px, targ_px = outcome_map[idx_c]
+        r15_out, h15_out, r60_out, h60_out, p60_out, stop_px, targ_px, exit_tag = outcome_map[idx_c]
         wait_bp = wait_bp_map[idx_c]
         q = float(side)
         ofi_eff = 0.55 * o5 + 0.45 * o15
@@ -1729,6 +1973,22 @@ def bootstrap_replay_from_bars(
             mm = (int(ts_i[14:16]) // b_min) * b_min
             bucket_ts = f"{ts_i[:11]}{hh:02d}:{mm:02d}:00Z"
             verdict_v8 = "PULLBACK HIT" if vz >= 0.45 else "EXECUTE NOW"
+            exit_tag_counts[exit_tag] = exit_tag_counts.get(exit_tag, 0) + 1
+            net_bp_c = float(r60_out) - MARKET_FRICTION_BP.get(mkt, 3.0)
+            ctx_c = build_bandit_context_vec(
+                path_eff=peff_c,
+                vwap_z=vz,
+                ofi_5m_signed=q * o5,
+                lag_gap_signed_bp=q * lag_gap_c,
+                swing_bp=raw_sw_c,
+            )
+            if q * lead_imp_c >= 8.0 and q * lag_gap_c >= 5.0:
+                arm_c = "LEAD_LAG_CATCHUP"
+            elif verdict_v8 == "PULLBACK HIT":
+                arm_c = "VWAP_PULLBACK"
+            else:
+                arm_c = "TREND_SURGE"
+            arm_obs_ctx.setdefault(arm_c, []).append((ctx_c, net_bp_c, float(h60_out)))
             v8_journal_rows.append((
                 bucket_ts,
                 ts_i,
@@ -1754,6 +2014,7 @@ def bootstrap_replay_from_bars(
         used_assets_set.add(asset)
 
     used_assets = len(used_assets_set)
+    posteriors = fit_bandit_posteriors(arm_obs_ctx)
 
     with li._WRITE_LOCK, closing(li.connect_intraday(target, ro=False)) as con:
         con.execute("DELETE FROM live_rl_replay")
@@ -1764,6 +2025,24 @@ def bootstrap_replay_from_bars(
                 "ret_15m_bp, ret_60m_bp, hit_15m, hit_60m) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 replay_rows,
+            )
+        if posteriors and _has_table(con, "live_rl_bandit_posterior"):
+            con.executemany(
+                "INSERT OR REPLACE INTO live_rl_bandit_posterior "
+                "(arm, updated_at, n_obs, hit_rate_pct, mean_net_bp, mu_json, cov_json) "
+                "VALUES (?,?,?,?,?,?,?)",
+                [
+                    (
+                        ak,
+                        now_eval_iso,
+                        av["n_obs"],
+                        av["hit_rate_pct"],
+                        av["mean_net_bp"],
+                        json.dumps(av["mu"]),
+                        json.dumps(av["cov"]),
+                    )
+                    for ak, av in posteriors.items()
+                ],
             )
         if rebuild_live_log and _has_table(con, "live_signals_log"):
             con.execute("DELETE FROM live_signals_log")
@@ -1784,6 +2063,8 @@ def bootstrap_replay_from_bars(
         "generated": len(replay_rows),
         "journal_rebuilt": len(v8_journal_rows) if rebuild_live_log else 0,
         "assets": used_assets,
+        "exit_tags": exit_tag_counts,
+        "bandit_posteriors": list(posteriors.keys()),
         "prob_model": prob_meta,
         "online_rl": rl_res,
     }
@@ -2333,6 +2614,97 @@ def latest_live_signals_journal(limit: int = 80, intraday_db: str | None = None)
 # ---------------------------------------------------------------------------
 
 
+def build_bandit_context_vec(
+    path_eff: float = 0.5,
+    vwap_z: float = 0.0,
+    ofi_5m_signed: float = 0.0,
+    lag_gap_signed_bp: float = 0.0,
+    swing_bp: float = 12.0,
+) -> np.ndarray:
+    """Build 6-dim regime vector `[1, peff_c, vz_c, ofi5_s, lag_c, vol_c]` for Linear Thompson Sampling."""
+    return np.array(
+        [
+            1.0,
+            float(np.clip(float(path_eff) - 0.5, -0.5, 0.5)) * 2.0,
+            float(np.clip(float(vwap_z) / 2.0, -1.5, 1.5)),
+            float(np.clip(float(ofi_5m_signed), -1.0, 1.0)),
+            float(np.clip(float(lag_gap_signed_bp) / 20.0, -2.0, 2.0)),
+            float(np.clip((float(swing_bp) - 14.0) / 14.0, -1.0, 2.0)),
+        ],
+        dtype=np.float64,
+    )
+
+
+def fit_bandit_posteriors(
+    obs_by_arm: dict[str, list[tuple[np.ndarray, float, float]]],
+    prior_lambda: float = 6.0,
+    reward_sigma: float = 18.0,
+) -> dict[str, dict]:
+    """Fit conjugate Ridge/Gaussian posterior `(mu_a, cov_a)` per contextual bandit arm."""
+    out: dict[str, dict] = {}
+    d = BANDIT_CONTEXT_DIM
+    eye = np.eye(d, dtype=np.float64)
+    for arm, items in sorted(obs_by_arm.items()):
+        if not items:
+            continue
+        rec = items[-600:]
+        X = np.vstack([it[0] for it in rec])
+        y = np.array([it[1] for it in rec], dtype=np.float64)
+        hits = np.array([it[2] for it in rec], dtype=np.float64)
+        A = prior_lambda * eye + (X.T @ X)
+        b = X.T @ y
+        try:
+            A_inv = np.linalg.inv(A)
+            mu = A_inv @ b
+            cov = (reward_sigma ** 2) * A_inv
+        except np.linalg.LinAlgError:
+            mu = np.zeros(d, dtype=np.float64)
+            cov = (reward_sigma ** 2 / prior_lambda) * eye
+        out[arm] = {
+            "arm": arm,
+            "n_obs": len(rec),
+            "hit_rate_pct": round(float(np.mean(hits) * 100.0), 1),
+            "mean_net_bp": round(float(np.mean(y)), 2),
+            "mu": [round(float(v), 5) for v in np.clip(mu, -25.0, 25.0)],
+            "cov": [[round(float(c), 5) for c in row] for row in cov],
+        }
+    return out
+
+
+def load_bandit_posteriors(intraday_db: str | None = None) -> dict[str, dict]:
+    """Read persisted Linear Thompson Sampling posteriors (read-only safe)."""
+    target = intraday_db or li.INTRADAY_DB
+    if not os.path.exists(target):
+        return {}
+    with closing(li.connect_intraday(target, ro=True)) as con:
+        if not _has_table(con, "live_rl_bandit_posterior"):
+            return {}
+        try:
+            rows = con.execute(
+                "SELECT arm, updated_at, n_obs, hit_rate_pct, mean_net_bp, mu_json, cov_json "
+                "FROM live_rl_bandit_posterior"
+            ).fetchall()
+        except sqlite3.Error:
+            return {}
+    out: dict[str, dict] = {}
+    for r in rows:
+        try:
+            mu = json.loads(r[5]) if r[5] else [0.0] * BANDIT_CONTEXT_DIM
+            cov = json.loads(r[6]) if r[6] else (np.eye(BANDIT_CONTEXT_DIM) * 10.0).tolist()
+        except Exception:
+            continue
+        out[str(r[0])] = {
+            "arm": str(r[0]),
+            "updated_at": r[1] or "",
+            "n_obs": int(r[2] or 0),
+            "hit_rate_pct": float(r[3] or 0.0),
+            "mean_net_bp": float(r[4] or 0.0),
+            "mu": mu,
+            "cov": cov,
+        }
+    return out
+
+
 def select_bandit_arm(
     verdict: str,
     side: int,
@@ -2342,10 +2714,14 @@ def select_bandit_arm(
     is_pinned_live: bool = False,
     arm_stats: dict | None = None,
     market: str | None = None,
+    context_vec: np.ndarray | None = None,
+    bandit_posteriors: dict[str, dict] | None = None,
+    lead_lag_ready: bool = False,
+    sample_thompson: bool = False,
 ) -> dict:
-    """Map live execution context + Online RL policy to a discrete contextual bandit arm & action.
+    """Contextual Bayesian bandit (Linear Thompson / posterior-UCB) selecting arm & TP multiplier.
 
-    Returns `{arm, action, ucb_score, snell_thr_bp}`.
+    Returns `{arm, action, ucb_score, snell_thr_bp, tp_mult, expected_arm_bp}`.
     """
     v = str(verdict or "WATCH").upper()
     s_lbl = "BUY" if int(side or 0) > 0 else ("SELL" if int(side or 0) < 0 else "FLAT")
@@ -2353,18 +2729,62 @@ def select_bandit_arm(
     snell_thr = float(pol.get("snell_thr_bp") or BASE_SNELL_THR_BP)
     n_eval = max(0, int(pol.get("n_eval") or 0))
     mean_bp = float(pol.get("mean_net_bp") or 0.0)
-    # Lightweight UCB exploration bonus decays as 1 / sqrt(n_eval + 1)
     ucb_explore = 4.0 / math.sqrt(n_eval + 1.0)
+    tp_mult = 1.0
+    expected_arm_bp = 0.0
+
+    def _arm_post_score(arm_name: str) -> float:
+        if context_vec is None or not bandit_posteriors or arm_name not in bandit_posteriors:
+            return 0.0
+        post = bandit_posteriors[arm_name]
+        mu = np.asarray(post.get("mu") or [0.0] * BANDIT_CONTEXT_DIM, dtype=np.float64)
+        cov = np.asarray(post.get("cov") or np.eye(BANDIT_CONTEXT_DIM) * 10.0, dtype=np.float64)
+        x = np.asarray(context_vec, dtype=np.float64)
+        if len(mu) != len(x) or cov.shape != (len(x), len(x)):
+            return 0.0
+        if sample_thompson:
+            try:
+                theta_s = np.random.default_rng().multivariate_normal(mu, cov * 0.25)
+                return float(np.clip(x @ theta_s, -15.0, 20.0))
+            except Exception:
+                pass
+        mean_r = float(x @ mu)
+        std_r = math.sqrt(max(0.0, float(x @ cov @ x)))
+        return float(np.clip(mean_r + 0.35 * std_r, -15.0, 20.0))
 
     if v in ("STOP BREACHED", "TAKE PROFIT NEAR"):
         arm = "DEFENSIVE_EXIT"
         action = "TP_NEAR" if v == "TAKE PROFIT NEAR" else "STOP_HIT"
     elif v == "PULLBACK HIT":
-        arm = "VWAP_PULLBACK"
-        action = f"{s_lbl}_PULLBACK"
+        if lead_lag_ready:
+            s_pb = _arm_post_score("VWAP_PULLBACK")
+            s_ll = _arm_post_score("LEAD_LAG_CATCHUP")
+            if s_ll > s_pb + 0.5:
+                arm, action, tp_mult, expected_arm_bp = "LEAD_LAG_CATCHUP", f"{s_lbl}_CATCHUP", 1.20, s_ll
+            else:
+                arm, action, tp_mult, expected_arm_bp = "VWAP_PULLBACK", f"{s_lbl}_PULLBACK", 0.92, s_pb
+        else:
+            arm, action, tp_mult = "VWAP_PULLBACK", f"{s_lbl}_PULLBACK", 0.92
+            expected_arm_bp = _arm_post_score("VWAP_PULLBACK")
     elif v == "EXECUTE NOW":
-        arm = "MICRO_SCALP" if is_pinned_live else "TREND_SURGE"
-        action = f"{s_lbl}_LIVE" if is_pinned_live else f"{s_lbl}_SURGE"
+        if lead_lag_ready and not is_pinned_live:
+            arm, action, tp_mult = "LEAD_LAG_CATCHUP", f"{s_lbl}_CATCHUP", 1.22
+            expected_arm_bp = _arm_post_score("LEAD_LAG_CATCHUP")
+        elif is_pinned_live:
+            arm, action, tp_mult = "MICRO_SCALP", f"{s_lbl}_LIVE", 0.95
+            expected_arm_bp = _arm_post_score("MICRO_SCALP")
+        else:
+            peff_val = float(context_vec[1]) * 0.5 + 0.5 if (context_vec is not None and len(context_vec) >= 2) else 0.5
+            if peff_val >= 0.52:
+                arm, action, tp_mult = "TREND_SURGE", f"{s_lbl}_SURGE", 1.22
+                expected_arm_bp = _arm_post_score("TREND_SURGE")
+            else:
+                s_tr = _arm_post_score("TREND_SURGE")
+                s_pb = _arm_post_score("VWAP_PULLBACK")
+                if bandit_posteriors and s_pb > s_tr + 1.0:
+                    arm, action, tp_mult, expected_arm_bp = "VWAP_PULLBACK", f"{s_lbl}_PULLBACK", 0.88, s_pb
+                else:
+                    arm, action, tp_mult, expected_arm_bp = "TREND_SURGE", f"{s_lbl}_SURGE", 1.05, s_tr
     elif v in ("WAIT PULLBACK", "WAIT SPREAD", "HOLD POSITION"):
         arm = "WAIT_PATIENCE"
         action = "HOLD" if v == "HOLD POSITION" else ("SPREAD_WAIT" if v == "WAIT SPREAD" else "WAIT")
@@ -2374,16 +2794,18 @@ def select_bandit_arm(
 
     arm_edge = 0.0
     if arm_stats and market:
-        stat_key = f"{str(market).upper()}:{'VWAP_PULLBACK' if arm == 'VWAP_PULLBACK' else 'TREND_SURGE'}"
-        st = arm_stats.get(stat_key)
+        lookup_arm = arm if arm in ("VWAP_PULLBACK", "LEAD_LAG_CATCHUP") else "TREND_SURGE"
+        st = arm_stats.get(f"{str(market).upper()}:{lookup_arm}")
         if st and int(st.get("n_eval") or 0) >= 4:
             arm_edge = float(np.clip(float(st.get("mean_net_bp") or 0.0) * 0.25, -3.0, 3.0))
 
+    post_bonus = float(np.clip(expected_arm_bp * 0.20, -2.5, 3.5))
     ucb_score = round(
         float(exec_score)
         + 0.4 * float(online_q_bp)
         + 0.15 * float(np.clip(mean_bp, -20.0, 20.0))
         + arm_edge
+        + post_bonus
         + ucb_explore,
         1,
     )
@@ -2393,6 +2815,8 @@ def select_bandit_arm(
         "action": action,
         "ucb_score": ucb_score,
         "snell_thr_bp": snell_thr,
+        "tp_mult": round(float(tp_mult), 2),
+        "expected_arm_bp": round(float(expected_arm_bp), 2),
     }
 
 

@@ -1129,3 +1129,178 @@ def test_v9_scalp_barriers_rotation_3head_and_velocity(tmp_path, monkeypatch):
     assert perf["signals_1h"] == 6
     assert perf["signals_24h"] == 6
     assert perf["signals_per_hour_6h"] == 6.0
+
+
+def test_v10_ws_stoikov_microprice_l2_vpin_and_binance_parser():
+    from core import live_ws_stream as ws
+
+    # 1. Stoikov microprice shifts toward ask when bid queue dominates ask queue
+    mp, edge_bp = ws.compute_stoikov_microprice(100.0, 100.2, 80.0, 20.0)
+    assert mp is not None and 100.15 < mp < 100.20
+    assert edge_bp > 0.0
+
+    # 2. L2 distance-decayed imbalance
+    l2 = ws.compute_l2_book_metrics(
+        bids=[(100.0, 50.0), (99.9, 30.0)],
+        asks=[(100.2, 10.0), (100.3, 10.0)],
+        levels=2,
+    )
+    assert l2["l2_obi"] > 0.4
+    assert l2["depth_ratio"] > 2.0
+    assert l2["spread_bp"] > 0.0
+
+    # 3. Toxic VPIN detection and guard in decide_live_execution
+    sell_bars = [
+        {"volume": 100.0, "buy_volume": 5.0, "high": 100.1, "low": 99.8, "close": 99.85}
+        for _ in range(20)
+    ]
+    vpin, s_vpin = ws.compute_vpin(sell_bars, n_buckets=10)
+    assert vpin > 0.85 and s_vpin < -0.70
+
+    micro_toxic = {
+        "price": 100.0,
+        "vwap": 100.2,
+        "vwap_z": 0.4,
+        "ofi": 0.15,
+        "ofi_5m": 0.12,
+        "spread_bp": 2.0,
+        "rsi_14m": 50.0,
+        "vpin": vpin,
+        "signed_vpin": s_vpin,
+    }
+    v_tx, _, r_tx = lt.decide_live_execution(1, "EXECUTE NOW", 2.0, micro_toxic, confluence=3, market="CRYPTO")
+    assert v_tx == "WAIT PULLBACK"
+    assert "VPIN" in r_tx
+
+    # 4. Binance WS combined stream bookTicker + aggTrade ingestion
+    hub = ws.LiveWebSocketHub()
+    sym_map = {"BTCUSDT": "BTC"}
+    assert hub.ingest_binance_ws_message(
+        {"stream": "!bookTicker", "data": {"s": "BTCUSDT", "b": "50000.0", "B": "6.0", "a": "50010.0", "A": "2.0"}},
+        sym_map,
+        now_iso="2026-12-29T18:00:00Z",
+    ) == "BTC"
+    assert hub.ingest_binance_ws_message(
+        {"stream": "btcusdt@aggTrade", "data": {"e": "aggTrade", "s": "BTCUSDT", "p": "50008.0", "q": "1.5", "T": 1798567201000, "m": False}},
+        sym_map,
+    ) == "BTC"
+    snap = hub.get_snapshot("BTC", max_age_s=0.0)
+    assert snap is not None and snap["quote"] is not None
+    assert snap["quote"]["microprice"] is not None
+    assert len(snap["bars_1s"]) == 1 and snap["bars_1s"][0]["buy_volume"] == 1.5
+
+
+def test_v10_causal_tcn_torch_numpy_parity(tmp_path):
+    import numpy as np
+    import torch
+
+    from core import live_tcn
+
+    # 1. Exact PyTorch <-> pure-NumPy parity on exported .npz
+    rng = np.random.default_rng(7)
+    X_seq = rng.normal(size=(32, live_tcn.TCN_CHANNELS, live_tcn.TCN_SEQ_LEN)).astype(np.float32)
+    tcn_cls = live_tcn._build_torch_tcn_cls()
+    torch.manual_seed(11)
+    model = tcn_cls()
+    model.eval()
+    with torch.no_grad():
+        p_pt = torch.sigmoid(model(torch.from_numpy(X_seq))).numpy()
+
+    npz_p = str(tmp_path / "tcn_test.npz")
+    live_tcn.export_tcn_npz(model, npz_p)
+    np_mod = live_tcn.NumpyCausalLiveTCN.load(npz_p)
+    p_np = np_mod.predict_proba(X_seq)
+    np.testing.assert_allclose(p_pt, p_np, atol=1e-4)
+
+    # 2. Sequence extractor causality: changing future bar does not affect trailing window before it
+    bars_full = [
+        {"ts": f"2026-12-29T18:{i:02d}:00Z", "open": 100.0 + 0.05 * i, "high": 100.2 + 0.05 * i, "low": 99.8 + 0.05 * i, "close": 100.1 + 0.05 * i, "volume": 100.0, "buy_volume": 65.0}
+        for i in range(40)
+    ]
+    seq_a = live_tcn.extract_tcn_sequence(bars_full[:35], side=1)
+    bars_mut = [*bars_full[:35], {"ts": "2026-12-29T18:35:00Z", "open": 100.0, "high": 150.0, "low": 50.0, "close": 140.0, "volume": 9999.0, "buy_volume": 9000.0}]
+    seq_b = live_tcn.extract_tcn_sequence(bars_mut[:35], side=1)
+    assert seq_a is not None and seq_b is not None
+    assert seq_a.shape == (live_tcn.TCN_CHANNELS, live_tcn.TCN_SEQ_LEN)
+    np.testing.assert_allclose(seq_a, seq_b, atol=1e-6)
+
+
+def test_v10_dynamic_exit_early_scratch_and_momentum_trailing():
+    import numpy as np
+
+    from core import live_rl_online as lro
+
+    # 1. Underwater trade with hard opposing OFI3/OFI5 triggers EARLY SCRATCH well above full SL
+    n = 40
+    hi_s = np.full(n, 100.0)
+    lo_s = np.linspace(99.9, 98.2, n)
+    cl_s = np.linspace(99.95, 98.3, n)
+    o3_s = np.full(n, -0.45)
+    o5_s = np.full(n, -0.35)
+    r_sc, h_sc, _px_sc, tag_sc = lro.simulate_dynamic_60m_exit(
+        100.0, 1, "CRYPTO", 0.6, hi_s, lo_s, cl_s, o3_s, o5_s, peff_entry=0.5
+    )
+    assert tag_sc == "SCRATCH"
+    assert h_sc == 0
+    assert r_sc > -100.0  # cut far earlier than full -123 bp stop
+
+    # 2. Strong momentum winner with supportive OFI trails beyond TP1
+    hi_w = np.linspace(100.1, 101.6, n)
+    lo_w = np.linspace(99.95, 101.0, n)
+    cl_w = np.linspace(100.05, 101.4, n)
+    o3_w = np.full(n, 0.55)
+    o5_w = np.full(n, 0.45)
+    r_tr, h_tr, _px_tr, tag_tr = lro.simulate_dynamic_60m_exit(
+        100.0, 1, "CRYPTO", 0.6, hi_w, lo_w, cl_w, o3_w, o5_w, peff_entry=0.65
+    )
+    assert tag_tr in ("TRAIL_TP", "TRAIL_CAP")
+    assert h_tr == 1
+    assert r_tr > 30.0  # beats static +30 bp TP1
+
+
+def test_v10_lead_lag_and_thompson_contextual_bandit():
+    import numpy as np
+
+    from core import live_rl_online as lro
+
+    # 1. Lead-lag propagation: BTC jumps +25 bp over 3m with strong buying OFI while SOL is flat
+    btc_bars = [
+        {"close": 100.0, "volume": 100.0, "buy_volume": 80.0},
+        {"close": 100.08, "volume": 120.0, "buy_volume": 95.0},
+        {"close": 100.17, "volume": 130.0, "buy_volume": 105.0},
+        {"close": 100.25, "volume": 140.0, "buy_volume": 115.0},
+    ]
+    sol_bars = [
+        {"close": 50.0, "volume": 50.0, "buy_volume": 28.0},
+        {"close": 50.0, "volume": 50.0, "buy_volume": 28.0},
+        {"close": 50.01, "volume": 50.0, "buy_volume": 29.0},
+        {"close": 50.02, "volume": 50.0, "buy_volume": 30.0},
+    ]
+    ll = lt.compute_lead_lag_signal("SOL", "CRYPTO", 1, sol_bars, {"BTC": btc_bars})
+    assert ll["leader"] == "BTC"
+    assert ll["lead_imp_bp"] >= 20.0
+    assert ll["lag_gap_bp"] >= 15.0
+    assert ll["catchup_ready"] is True
+
+    # 2. Extended feature vector length = 27 vs default backward-compatible 23
+    fv27 = lro.build_live_exec_feature_vec(
+        "CRYPTO", 1, 0.5, 0.2, 0.2, 0.15, 0.1, 0.4, 2.0, 3.0, 5.0, 10.0, 52.0, 0.6, 0.4,
+        1.0, 2.0, 4.0, 0.4, 0.5, 3, 18.0, 2.0,
+        lead_imp_bp=25.0, lag_gap_bp=21.0, micro_edge_bp=1.8, signed_vpin=0.35, include_extended=True,
+    )
+    assert len(fv27) == 27
+
+    # 3. Linear Thompson Sampling posteriors steer regime choice & TP multiplier
+    obs = {
+        "LEAD_LAG_CATCHUP": [(lro.build_bandit_context_vec(0.7, 0.4, 0.4, 20.0, 18.0), 18.0, 1.0) for _ in range(20)],
+        "VWAP_PULLBACK": [(lro.build_bandit_context_vec(0.2, 0.8, 0.2, 0.0, 10.0), 9.0, 1.0) for _ in range(20)],
+    }
+    posts = lro.fit_bandit_posteriors(obs)
+    assert "LEAD_LAG_CATCHUP" in posts and "VWAP_PULLBACK" in posts
+    ctx_ll = lro.build_bandit_context_vec(0.7, 0.4, 0.4, 20.0, 18.0)
+    b_ll = lro.select_bandit_arm(
+        "EXECUTE NOW", side=1, exec_score=84.0, context_vec=ctx_ll, bandit_posteriors=posts, lead_lag_ready=True
+    )
+    assert b_ll["arm"] == "LEAD_LAG_CATCHUP"
+    assert b_ll["tp_mult"] >= 1.15
+    assert np.isfinite(b_ll["ucb_score"])
