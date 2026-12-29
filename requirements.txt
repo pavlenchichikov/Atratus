@@ -14,7 +14,7 @@ scipy>=1.10,<2  # auto_research adoption gate (Wilcoxon signed-rank)
 
 # Data
 pandas>=2.3,<3
-numpy>=2.4,<3
+numpy>=2.4,<2.6  # TensorFlow <=2.22 crashes on numpy 2.6 (np.issubdtype is a C builtin)
 sqlalchemy>=2.0,<3
 
 # Market data APIs
