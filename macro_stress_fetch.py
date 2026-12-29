@@ -327,23 +327,33 @@ def update(range_str: str = "15y", db_path: str | None = None, workers: int = 10
     """Fetch multi-year volatility surface, credit/yield stress, FRED liquidity, Deribit DVOL & MOEX RUSFAR."""
     target_db = db_path or DB_PATH
     all_rows: list[tuple[str, str, float]] = []
-    fng_limit = 90 if range_str in ("3mo", "6mo", "1y") else 0
+    short_rng = range_str in ("1mo", "3mo")
+    med_rng = range_str in ("6mo", "1y")
+    fng_limit = 30 if short_rng else (90 if med_rng else 0)
     rusfar_since = (
-        (dt.date.today() - dt.timedelta(days=365)).isoformat()
-        if range_str in ("3mo", "6mo", "1y")
-        else "2019-01-01"
+        (dt.date.today() - dt.timedelta(days=45)).isoformat()
+        if short_rng
+        else (
+            (dt.date.today() - dt.timedelta(days=365)).isoformat()
+            if med_rng
+            else "2019-01-01"
+        )
     )
     fred_cosd = (
-        (dt.date.today() - dt.timedelta(days=400)).isoformat()
-        if range_str in ("3mo", "6mo", "1y")
-        else "2015-01-01"
+        (dt.date.today() - dt.timedelta(days=90)).isoformat()
+        if short_rng
+        else (
+            (dt.date.today() - dt.timedelta(days=400)).isoformat()
+            if med_rng
+            else "2015-01-01"
+        )
     )
-    dvol_days = 180 if range_str in ("3mo", "6mo", "1y") else 730
+    dvol_days = 45 if short_rng else (180 if med_rng else 730)
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
         futs = []
         # Full CBOE official history first (Yahoo will top up the latest intraday/yesterday close)
-        if range_str not in ("3mo", "6mo"):
+        if range_str not in ("1mo", "3mo", "6mo"):
             for name, url in CBOE_SERIES.items():
                 futs.append(ex.submit(_fetch_cboe_csv, name, url))
         for name, sym in SERIES.items():

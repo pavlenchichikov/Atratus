@@ -555,6 +555,37 @@ def scored(log, closes):
     return log
 
 
+def latest_actions(db_path=None):
+    """Fast SQLite-only lookup of the latest timing action/pos/label per asset (~20ms)."""
+    from core import session_split as ss
+    path = db_path or ss.DB_PATH
+    out = {}
+    try:
+        with closing(sqlite3.connect(path, timeout=15.0)) as con:
+            rows = con.execute(
+                f"SELECT t.asset, t.market, t.date, t.action, t.reason, t.pos "
+                f"FROM {TABLE} t "
+                f"JOIN (SELECT asset, MAX(date) AS md FROM {TABLE} GROUP BY asset) m "
+                f"ON t.asset = m.asset AND t.date = m.md"
+            ).fetchall()
+    except sqlite3.Error:
+        return out
+    active = _active_markets({r[1] for r in rows if r[1]})
+    for asset, market, row_dt, action, reason, pos in rows:
+        if market and market not in active:
+            continue
+        lbl, _ = tp.display_label(action, reason)
+        out[str(asset)] = {
+            "date": row_dt,
+            "market": market,
+            "action": action,
+            "reason": reason,
+            "label": lbl,
+            "pos": int(pos or 0),
+        }
+    return out
+
+
 def split(db_path=None):
     """The Sessions page's LONG / SHORT / FLAT strip (the radar's breadth card, from this page's own source):
     the session policy's positions on each market's newest logged day, all markets first; before a policy is

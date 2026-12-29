@@ -4,7 +4,7 @@ import os
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -1475,13 +1475,13 @@ def main():
 
     def _run_macro_stress():
         import macro_stress_fetch
-        rng = '15y' if _table_needs_backfill('macro_stress', 2000) else '1y'
+        rng = '15y' if _table_needs_backfill('macro_stress', 2000) else '3mo'
         n = macro_stress_fetch.update(range_str=rng, log=None)
         return f'  Macro   : volatility curve & credit stress updated ({n} rows, range={rng})'
 
     def _run_crypto_perp():
         import crypto_perp_fetch
-        days = 90 if _table_needs_backfill('crypto_perp', 200) else 30
+        days = 90 if _table_needs_backfill('crypto_perp', 200) else 5
         n = crypto_perp_fetch.update(days=days, log=None)
         return f'  Crypto  : perpetual positioning updated ({n} rows, {days}d)'
 
@@ -1492,13 +1492,16 @@ def main():
 
     def _run_cftc_pro():
         import cftc_pro_fetch
-        since = '2010-01-01' if _table_needs_backfill('cot_pro', 1000) else '2025-01-01'
+        if _table_needs_backfill('cot_pro', 1000):
+            since = '2010-01-01'
+        else:
+            since = (datetime.now() - timedelta(days=21)).strftime('%Y-%m-%d')
         nc, ne = cftc_pro_fetch.update(since=since, log=None)
         return f'  CFTCPro : Disagg/TFF ({nc}) + ECB yields ({ne}) [since {since}]'
 
     def _run_crypto_ofi():
         import crypto_ofi_fetch
-        days = 2500 if _table_needs_backfill('crypto_ofi', 2000) else 30
+        days = 2500 if _table_needs_backfill('crypto_ofi', 2000) else 5
         n = crypto_ofi_fetch.update(days=days, log=None)
         return f'  CryOFI  : Binance OFI & Perp-Spot basis updated ({n} rows, {days}d)'
 
@@ -1537,43 +1540,35 @@ def main():
     print('  ANALYTICS & FORWARD RECORDS (parallel)')
     print('  ' + '-' * (W - 2))
 
-    def _run_rel_strength():
+    try:
         from core import rel_strength
-        month, n = rel_strength.record()
-        return f'  Relative strength ({month}): ' + (f'{n} assets ranked' if n else 'already stored')
+        ts_rs = time.time()
+        month, n_rs = rel_strength.record()
+        msg_rs = f'  Relative strength ({month}): ' + (f'{n_rs} assets ranked' if n_rs else 'already stored')
+        print(f'{msg_rs} ({time.time() - ts_rs:.1f}s)', flush=True)
+    except Exception as exc:
+        print(f'  !! Relative strength failed: {exc}', flush=True)
 
-    def _run_rel_model():
-        from core import rel_model
-        day, n = rel_model.record()
-        return f'  Model rank ({day}): {n} rows logged' if n else '  Model rank: today already logged'
-
-    def _run_hybrid():
-        from core import hybrid_rank
-        day, n = hybrid_rank.record(refit=False)
-        return f'  Hybrid rank ({day}): {n} rows logged' if n else '  Hybrid rank: today already logged'
-
-    def _run_vol_regime():
-        from core import vol_regime
-        day, n = vol_regime.record()
-        return f'  Volatility regime ({day}): {n} rows logged' if n else '  Volatility regime: today already logged'
-
-    def _run_session_split():
-        from core import session_split
-        day, n = session_split.record(refit=False)
-        return f'  Session split ({day}): {n} calls logged' if n else '  Session split: today already logged (or no calls)'
-
-    with ThreadPoolExecutor(max_workers=5) as ex_p2:
-        f_p2 = {
-            ex_p2.submit(_timed(_run_rel_strength)): 'Relative strength',
-            ex_p2.submit(_timed(_run_vol_regime)): 'Volatility regime',
-            ex_p2.submit(_timed(_run_rel_model)): 'Model rank',
-            ex_p2.submit(_timed(_run_hybrid)): 'Hybrid rank',
-            ex_p2.submit(_timed(_run_session_split)): 'Session split',
-        }
-        for fut in as_completed(f_p2):
-            lbl = f_p2[fut]
+    analytics_jobs = [
+        ('session_split', 'Session split'),
+        ('hybrid_rank', 'Hybrid rank'),
+        ('vol_regime', 'Volatility regime'),
+        ('rel_model', 'Model rank'),
+    ]
+    n_proc = max(1, min(len(analytics_jobs), os.cpu_count() or 2))
+    try:
+        with ProcessPoolExecutor(max_workers=n_proc) as ex_p2:
+            f_p2 = {ex_p2.submit(_run_analytics_worker, j): lbl for j, lbl in analytics_jobs}
+            for fut in as_completed(f_p2):
+                lbl = f_p2[fut]
+                try:
+                    print(fut.result(), flush=True)
+                except Exception as exc:
+                    print(f'  !! {lbl} failed: {exc}', flush=True)
+    except Exception:
+        for j, lbl in analytics_jobs:
             try:
-                print(fut.result(), flush=True)
+                print(_run_analytics_worker(j), flush=True)
             except Exception as exc:
                 print(f'  !! {lbl} failed: {exc}', flush=True)
 
@@ -1592,5 +1587,36 @@ def main():
     print(f'  Time    : {elapsed:.1f}s')
     print('=' * W)
     print()
+
+def _run_analytics_worker(job_name: str) -> str:
+    """Execute one heavy analytics job in an isolated worker process (bypasses Python GIL)."""
+    os.environ.setdefault("OMP_NUM_THREADS", "2")
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
+    os.environ.setdefault("MKL_NUM_THREADS", "2")
+    ts0 = time.time()
+    if job_name == "rel_model":
+        from core import rel_model
+        day, n = rel_model.record()
+        msg = f"  Model rank ({day}): {n} rows logged" if n else "  Model rank: today already logged"
+    elif job_name == "hybrid_rank":
+        from core import hybrid_rank
+        day, n = hybrid_rank.record(refit=False)
+        msg = f"  Hybrid rank ({day}): {n} rows logged" if n else "  Hybrid rank: today already logged"
+    elif job_name == "vol_regime":
+        from core import vol_regime
+        day, n = vol_regime.record()
+        msg = f"  Volatility regime ({day}): {n} rows logged" if n else "  Volatility regime: today already logged"
+    elif job_name == "session_split":
+        from core import session_split
+        day, n = session_split.record(refit=False)
+        msg = (
+            f"  Session split ({day}): {n} calls logged"
+            if n
+            else "  Session split: today already logged (or no calls)"
+        )
+    else:
+        raise ValueError(f"Unknown analytics job: {job_name}")
+    return f"{msg} ({time.time() - ts0:.1f}s)"
+
 
 if __name__ == "__main__": main()

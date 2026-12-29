@@ -409,8 +409,22 @@ def _journal_proven_ta_sessions(bar_dates):
                     by_asset.setdefault(asset, {}).setdefault(sig_name, {})[int(horizon)] = int(pol)
             if not by_asset:
                 return
+            try:
+                done_pairs = set(
+                    con.execute(
+                        "SELECT DISTINCT asset, date FROM ta_signal_log WHERE date >= date('now', '-7 days')"
+                    ).fetchall()
+                )
+            except sqlite3.Error:
+                done_pairs = set()
 
-        items = [(asset, bar_dates[asset], sig_map) for asset, sig_map in by_asset.items()]
+        items = [
+            (asset, bar_dates[asset], sig_map)
+            for asset, sig_map in by_asset.items()
+            if (asset, bar_dates[asset]) not in done_pairs
+        ]
+        if not items:
+            return
         tail_limit = int(TAIL) + 60
         needed_benches = sorted({
             benchmark_of(a)
@@ -631,7 +645,6 @@ def run_sessions_radar(names=None):
             update_intraday_reach,
             update_level_outcomes,
         )
-        update_actuals()
         update_level_outcomes()
         update_intraday_reach()
         _do_log = True
@@ -681,9 +694,9 @@ def run_sessions_radar(names=None):
     session_timing.step(today_df)
 
     dashboard.cache_clear("session_split", "latest_signals", "radar_table")
-    sessions_data = dashboard.session_split()
+    timing_assets = session_timing.latest_actions(DB_PATH)
+    split_data = session_timing.split(DB_PATH) or {}
     print(f"  Session timing & confluence ready ({time.time() - t_s:.1f}s).", flush=True)
-    timing_assets = (sessions_data.get("timing") or {}).get("assets") or {}
 
     picked = ss.apply_rules(today_df)
     strong_any = {}
@@ -707,7 +720,15 @@ def run_sessions_radar(names=None):
     mkt_r5_map = {}
     rl_map = {}
     try:
-        rl_map = dashboard.rl_recommendations(DB_PATH) or {}
+        _rl_cache = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "_rl_recommendations_cache.json")
+        if os.path.exists(_rl_cache) and (time.time() - os.path.getmtime(_rl_cache)) < 86400.0:
+            with open(_rl_cache, encoding="utf-8") as _rf:
+                _raw_rl = json.load(_rf)
+            if isinstance(_raw_rl, dict) and isinstance(_raw_rl.get("payload"), dict):
+                rl_map = _raw_rl["payload"]
+        if not rl_map:
+            os.environ.setdefault("ATRATUS_NO_TORCH", "1")
+            rl_map = dashboard.rl_recommendations(DB_PATH) or {}
     except Exception:
         rl_map = {}
     try:
@@ -968,7 +989,7 @@ def run_sessions_radar(names=None):
         except Exception as e:
             logger.debug("Pending session_v4 update failed: %s", e)
 
-    if _do_log and logged > 0:
+    if _do_log:
         try:
             update_actuals()
         except Exception as e:
@@ -1004,7 +1025,7 @@ def run_sessions_radar(names=None):
                 counts["WAIT"] += 1
         print()
 
-    split_cards = (sessions_data.get("split") or {}).get("cards") or []
+    split_cards = (split_data.get("cards") if isinstance(split_data, dict) else None) or []
     if split_cards:
         c0 = split_cards[0]
         print(f"  POLICY BREADTH: LONG {c0.get('LONG', 0)} | SHORT {c0.get('SHORT', 0)} | FLAT {c0.get('FLAT', 0)} (Total {c0.get('total', 0)})")
