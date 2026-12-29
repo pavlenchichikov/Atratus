@@ -70,7 +70,6 @@
             <a href="/guru" {% if request.url.path == '/guru' %}class="active" aria-current="page"{% endif %}>Guru Analysis</a>
             <a href="/whatif" {% if request.url.path == '/whatif' %}class="active" aria-current="page"{% endif %}>What-If Simulator</a>
             <a href="/analyst" {% if request.url.path == '/analyst' %}class="active" aria-current="page"{% endif %}>Analyst Dossier</a>
-            <a href="/setup" {% if request.url.path == '/setup' %}class="active" aria-current="page"{% endif %}>Setup Wizard</a>
           </div>
         </details>
       </nav>
@@ -114,6 +113,10 @@
               <button type="button" data-set-mode="simple">Simple</button>
               <button type="button" data-set-mode="pro">Pro</button>
             </div>
+          </div>
+          <div class="view-pop-row" style="padding-top:6px; border-top:1px solid var(--line);">
+            <span>Setup</span>
+            <a href="/setup" style="color:var(--amber); text-decoration:none; font-size:12px; font-weight:600;">Setup Wizard &rarr;</a>
           </div>
           <div class="view-pop-meta" id="tz-info">Local time</div>
         </div>
