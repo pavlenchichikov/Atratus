@@ -1488,13 +1488,23 @@ def ta_today_counts(dates_key):
     return res
 
 
+def _call_with_version(fn, model_version):
+    if model_version:
+        try:
+            return fn(model_version=model_version)
+        except TypeError:
+            pass
+    return fn()
+
+
 @ttl_cache(1800, stale_ok=True, db_keyed=True)
-def performance_extras():
+def performance_extras(model_version=None):
     """Cached SQLite summaries for /performance (meta shadow, levels, HAR range, recs)."""
     import performance_tracker
     from core import track_record
     path = track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_performance_extras_cache.json")
+    suf = f"_{model_version}" if model_version else ""
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), f"_performance_extras{suf}_cache.json")
     cached = _load_disk_cache(cache_file, path)
     if cached is not None:
         return cached
@@ -1502,7 +1512,7 @@ def performance_extras():
     for key, fn, fallback in (
         ("meta_shadow", lambda: performance_tracker.meta_shadow_report(days=30), {"rows": 0}),
         ("levels", performance_tracker.level_summary, {"issued": 0}),
-        ("har", performance_tracker.range_summary, {"n": 0}),
+        ("har", lambda: _call_with_version(performance_tracker.range_summary, model_version), {"n": 0}),
         ("recs", performance_tracker.recommendation_summary, {"n": 0, "rows": []}),
     ):
         try:
@@ -1514,20 +1524,21 @@ def performance_extras():
 
 
 @ttl_cache(1800, stale_ok=True, db_keyed=True)
-def accuracy_panels():
+def accuracy_panels(model_version=None):
     """Cached SQLite evidence panels for /performance (calibration, by_asset, level_outcomes, generations)."""
     import performance_tracker as pt
     from core import experience, track_record
     path = track_record.DB_PATH
-    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), "_accuracy_panels_cache.json")
+    suf = f"_{model_version}" if model_version else ""
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(path)), f"_accuracy_panels{suf}_cache.json")
     cached = _load_disk_cache(cache_file, path)
     if cached is not None:
         return cached
     out = {"calibration": [], "by_asset": [], "generations": [],
            "level_outcomes": {"rows": []},
            "panel_errors": []}
-    for key, call in (("calibration", pt.calibration),
-                      ("by_asset", pt.accuracy_by_asset),
+    for key, call in (("calibration", lambda: _call_with_version(pt.calibration, model_version)),
+                      ("by_asset", lambda: _call_with_version(pt.accuracy_by_asset, model_version)),
                       ("level_outcomes", pt.level_outcomes),
                       ("generations", experience.generations)):
         try:

@@ -6,8 +6,12 @@
 <p class="dim">Could not read: {{ panel_errors | join(", ") }}. Those panels are empty.</p>
 {% endif %}
 
-<h1 class="fade">Accuracy
+<h1 class="fade" style="display:flex; align-items:center; flex-wrap:wrap; gap:8px;">Accuracy
   <button class="fbtn" id="reconcile-btn" type="button">Reconcile</button>
+  <span class="seg-group" style="display:inline-flex; gap:4px; margin-left:6px;">
+    <a class="fbtn{% if scope != 'all' %} active{% endif %}" href="/performance?scope=current" style="text-decoration:none; font-size:0.46em; padding:4px 10px;">Current ({{ version }})</a>
+    <a class="fbtn{% if scope == 'all' %} active{% endif %}" href="/performance?scope=all" style="text-decoration:none; font-size:0.46em; padding:4px 10px;">All generations</a>
+  </span>
   <span id="reconcile-msg" class="dim mono"></span>
 </h1>
 <p class="lead fade">Rolling signal accuracy over time: the current model generation
@@ -250,6 +254,7 @@
   {% endif %}
 </section>
 
+{% if meta_shadow.rows and meta_shadow.rows > 0 %}
 <section class="panel fade">
   <div class="panel-head">
     <h2>Meta-sizing shadow</h2>
@@ -259,7 +264,6 @@
     <span class="mono">GTRADE_META_SIZING=shadow</span> (signals unchanged). If keeping only
     <span class="mono">meta_prob &gt;= thr</span> lifts the acted-on accuracy over baseline with
     enough coverage, flipping to <span class="mono">active</span> is worth it.</p>
-  {% if meta_shadow.rows and meta_shadow.rows > 0 %}
   {% set disc = meta_shadow.discrimination %}
   <p class="mono" style="padding: 0 16px;">
     {{ meta_shadow.rows }} signals &middot; baseline
@@ -283,10 +287,16 @@
       {% endfor %}
     </tbody>
   </table>
-  {% else %}
-  <p class="empty">No shadow data yet - runs accrue once predict.py logs meta_prob (shadow on) and those predictions reconcile.</p>
-  {% endif %}
 </section>
+{% else %}
+<details class="panel fade" style="padding:0;">
+  <summary class="panel-head" style="cursor:pointer; list-style:none;">
+    <h2>Meta-sizing shadow</h2>
+    <span class="dim mono">no shadow data logged (expand)</span>
+  </summary>
+  <p class="empty" style="margin:8px 16px 14px;">No shadow data yet - runs accrue once predict.py logs meta_prob (shadow on) and those predictions reconcile.</p>
+</details>
+{% endif %}
 
 <section class="panel fade">
   <div class="panel-head"><h2>Calibration</h2>

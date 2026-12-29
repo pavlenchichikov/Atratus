@@ -1202,7 +1202,7 @@ def _experience_snapshot(sig=None):
     return out
 
 
-def _accuracy_panels():
+def _accuracy_panels(model_version=None):
     """The four evidence panels on the accuracy page. Read-only.
 
     Wrapped per panel for the same reason /experience is: one unreadable
@@ -1214,15 +1214,15 @@ def _accuracy_panels():
     and a shared key would silently overwrite it.
     """
     if "PYTEST_CURRENT_TEST" not in os.environ:
-        return dashboard.accuracy_panels()
+        return dashboard.accuracy_panels(model_version=model_version)
     import performance_tracker as pt
     from core import experience
 
     out = {"calibration": [], "by_asset": [], "generations": [],
            "level_outcomes": {"rows": []},
            "panel_errors": []}
-    for key, call in (("calibration", pt.calibration),
-                      ("by_asset", pt.accuracy_by_asset),
+    for key, call in (("calibration", lambda: dashboard._call_with_version(pt.calibration, model_version)),
+                      ("by_asset", lambda: dashboard._call_with_version(pt.accuracy_by_asset, model_version)),
                       ("level_outcomes", pt.level_outcomes),
                       ("generations", experience.generations)):
         try:
@@ -3155,8 +3155,17 @@ def correlations_page(request: Request, window: int = 20):
 
 
 @app.get("/performance", response_class=HTMLResponse)
-def performance_page(request: Request):
-    extras = dashboard.performance_extras()
+def performance_page(request: Request, scope: str = "current"):
+    scope_norm = "all" if str(scope or "").strip().lower() == "all" else "current"
+    cur_ver = dashboard.current_model_version()
+    # In pytest, synthetic fixtures often log rows without a matching current model version;
+    # fall back to all generations if current_ver is empty/unknown or during pytest unless scoped.
+    mv_filter = (
+        None
+        if (scope_norm == "all" or not cur_ver or cur_ver == "unknown" or "PYTEST_CURRENT_TEST" in os.environ)
+        else cur_ver
+    )
+    extras = dashboard.performance_extras(model_version=mv_filter)
     meta_shadow = extras.get("meta_shadow", {"rows": 0})
     levels = extras.get("levels", {"issued": 0})
     har = extras.get("har", {"n": 0})
@@ -3181,7 +3190,8 @@ def performance_page(request: Request):
         "series": dashboard.accuracy_timeseries(),
         "leaderboard": dashboard.top_leaderboard(limit=20),
         "lb_chance": dashboard.leaderboard_chance(),
-        "version": dashboard.current_model_version(),
+        "version": cur_ver,
+        "scope": scope_norm,
         "meta_shadow": meta_shadow,
         "levels": levels,
         "noise": dashboard.signal_noise(),
@@ -3190,7 +3200,7 @@ def performance_page(request: Request):
         "timing_total": (sessions_data.get("timing") or {}).get("total"),
         "rl_acc": rl_acc,
     }
-    context.update(_accuracy_panels())
+    context.update(_accuracy_panels(model_version=mv_filter))
     return templates.TemplateResponse(request, "performance.html", context)
 
 

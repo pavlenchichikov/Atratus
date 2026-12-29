@@ -1354,24 +1354,30 @@ def intraday_reach_lines(s=None):
     return out
 
 
-def range_summary():
+def range_summary(model_version=None):
     """Live check of the HAR range forecast logged beside each signal.
 
     A calibrated forecast is exceeded on about half the days at `typical` and one
     day in ten at `q90`. Counts every logged asset-day with an outcome, signal
     or not, since the range forecast does not depend on the call."""
     _prepare()
+    mv_clause = " AND model_version = ?" if model_version else ""
+    mv_params = (model_version,) if model_version else ()
     with _conn() as con:
         try:
             rows = con.execute(
                 "SELECT har_typical, har_q90, actual_range FROM prediction_log "
-                "WHERE har_typical IS NOT NULL AND actual_range IS NOT NULL").fetchall()
+                "WHERE har_typical IS NOT NULL AND actual_range IS NOT NULL" + mv_clause,
+                mv_params,
+            ).fetchall()
         except sqlite3.OperationalError:
             rows = []
         try:
             calls = con.execute(
                 "SELECT har_ratio, correct FROM prediction_log WHERE har_ratio IS NOT NULL "
-                "AND correct IS NOT NULL AND signal IN ('BUY','SELL')").fetchall()
+                "AND correct IS NOT NULL AND signal IN ('BUY','SELL')" + mv_clause,
+                mv_params,
+            ).fetchall()
         except sqlite3.OperationalError:
             calls = []
     n = len(rows)
@@ -2054,7 +2060,7 @@ def ta_live_summary():
     return {"rows": out, "n": tot_n}
 
 
-def calibration(buckets=None, db_path=None):
+def calibration(buckets=None, db_path=None, model_version=None):
     """Accuracy per confidence bucket over reconciled predictions.
 
     Confidence is MAX(probability, 1 - probability): the same axis for a BUY
@@ -2067,13 +2073,17 @@ def calibration(buckets=None, db_path=None):
         con = sqlite3.connect("file:%s?mode=ro" % (db_path or DB_PATH), uri=True)
     except sqlite3.Error:
         return []
+    mv_clause = " AND model_version = ?" if model_version else ""
     try:
         for lo, hi in (buckets or CALIBRATION_BUCKETS):
+            params = (lo, hi, model_version) if model_version else (lo, hi)
             row = con.execute(
                 "SELECT COUNT(*), AVG(correct) FROM prediction_log "
                 "WHERE correct IS NOT NULL "
                 "AND MAX(probability, 1 - probability) >= ? "
-                "AND MAX(probability, 1 - probability) < ?", (lo, hi)).fetchone()
+                "AND MAX(probability, 1 - probability) < ?" + mv_clause,
+                params,
+            ).fetchone()
             out.append({"lo": lo, "hi": hi, "n": row[0], "accuracy": row[1]})
     except sqlite3.Error:
         return []
@@ -2082,17 +2092,26 @@ def calibration(buckets=None, db_path=None):
     return out
 
 
-def accuracy_by_asset(db_path=None):
+def accuracy_by_asset(db_path=None, model_version=None):
     """Per-asset accuracy over reconciled predictions, worst first."""
     try:
         con = sqlite3.connect("file:%s?mode=ro" % (db_path or DB_PATH), uri=True)
     except sqlite3.Error:
         return []
     try:
-        rows = con.execute(
-            "SELECT asset, COUNT(*), AVG(correct) FROM prediction_log "
-            "WHERE correct IS NOT NULL GROUP BY asset "
-            "ORDER BY AVG(correct) ASC").fetchall()
+        if model_version:
+            rows = con.execute(
+                "SELECT asset, COUNT(*), AVG(correct) FROM prediction_log "
+                "WHERE correct IS NOT NULL AND model_version = ? GROUP BY asset "
+                "ORDER BY AVG(correct) ASC",
+                (model_version,),
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT asset, COUNT(*), AVG(correct) FROM prediction_log "
+                "WHERE correct IS NOT NULL GROUP BY asset "
+                "ORDER BY AVG(correct) ASC"
+            ).fetchall()
     except sqlite3.Error:
         return []
     finally:
