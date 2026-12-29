@@ -672,7 +672,7 @@ class AtratusMacHub(tk.Tk):
         self.btn_update = RoundedButton(
             right_box,
             self._update_btn_label(),
-            108,
+            154,
             30,
             BG_SIDEBAR,
             BG_CARD,
@@ -2364,24 +2364,24 @@ class AtratusMacHub(tk.Tk):
         sb.pack(side=tk.RIGHT, fill=tk.Y)
 
     def _update_btn_label(self) -> str:
-        if self.update_available and self.latest_release_tag:
-            return self._t(f"Update {self.latest_release_tag}", f"Обн. {self.latest_release_tag}")
+        if self.update_available:
+            return self._t("Update available!", "Доступно обновление!")
         return self._t("Updates", "Обновление")
 
     def _style_update_btn(self) -> None:
         if self.update_available:
             self.btn_update.configure_style(
                 text=self._update_btn_label(),
-                bg="#103E2E",
-                bg_hover="#14523C",
+                fill="#103E2E",
+                hover_fill="#14523C",
                 border=ACCENT_EMERALD,
                 fg=ACCENT_EMERALD,
             )
         else:
             self.btn_update.configure_style(
                 text=self._update_btn_label(),
-                bg=BG_CARD,
-                bg_hover=BG_CARD_HOVER,
+                fill=BG_CARD,
+                hover_fill=BG_CARD_HOVER,
                 border=BORDER_COL,
                 fg=TEXT_SECONDARY,
             )

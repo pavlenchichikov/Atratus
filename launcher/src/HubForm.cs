@@ -351,7 +351,7 @@ namespace Atratus.Launcher
             topRightPanel = new Panel
             {
                 Dock = DockStyle.Right,
-                Width = 678,
+                Width = 716,
                 BackColor = BgSidebar
             };
 
@@ -384,7 +384,7 @@ namespace Atratus.Launcher
             };
 
             btnUpdate = CreatePillButton(
-                GetUpdateButtonLabel(), 116, 30, BgSidebar,
+                GetUpdateButtonLabel(), 154, 30, BgSidebar,
                 () => updateAvailable ? Color.FromArgb(16, 62, 46) : BgCard,
                 () => updateAvailable ? Color.FromArgb(20, 82, 60) : BgCardHover,
                 () => updateAvailable ? AccentEmerald : BorderCol,
@@ -400,15 +400,16 @@ namespace Atratus.Launcher
                 () => consoleOpen ? AccentIndigo : BorderCol,
                 () => consoleOpen ? TextPrimary : TextSecondary,
                 8, new Font("Segoe UI", 8.5f, FontStyle.Bold));
-            btnToggleConsole.Location = new Point(278, 16);
+            btnToggleConsole.Location = new Point(316, 16);
             btnToggleConsole.Click += delegate { ToggleConsoleDrawer(); };
 
             uiToolTip = new ToolTip { InitialDelay = 300, AutoPopDelay = 6000 };
+            UpdateUpdateButtonTooltip();
 
             modeSwitchPanel = new Panel
             {
                 Size = new Size(190, 30),
-                Location = new Point(390, 16),
+                Location = new Point(428, 16),
                 BackColor = BgSidebar
             };
             modeSwitchPanel.Paint += delegate(object s, PaintEventArgs e)
@@ -459,7 +460,7 @@ namespace Atratus.Launcher
                 Loc.LangToggleBtn, 82, 30, BgSidebar,
                 () => BgCard, () => BgCardHover, () => BorderCol, () => TextSecondary,
                 8, new Font("Segoe UI", 8.25f, FontStyle.Bold));
-            btnLang.Location = new Point(588, 16);
+            btnLang.Location = new Point(626, 16);
             btnLang.Click += delegate
             {
                 Loc.ToggleLanguage();
@@ -1080,6 +1081,7 @@ namespace Atratus.Launcher
             if (btnUpdate != null)
             {
                 btnUpdate.Text = GetUpdateButtonLabel();
+                UpdateUpdateButtonTooltip();
                 btnUpdate.Invalidate();
             }
             btnToggleConsole.Text = Loc.ConsoleToggleBtn(consoleOpen);
@@ -2421,11 +2423,28 @@ namespace Atratus.Launcher
         private string GetUpdateButtonLabel()
         {
             bool ru = (Loc.CurrentLanguage == AppLanguage.RU);
-            if (updateAvailable && !string.IsNullOrEmpty(latestReleaseTag))
+            if (updateAvailable)
             {
-                return ru ? ("Обн. " + latestReleaseTag) : ("Update " + latestReleaseTag);
+                return ru ? "Доступно обновление!" : "Update available!";
             }
             return ru ? "Обновление" : "Updates";
+        }
+
+        private void UpdateUpdateButtonTooltip()
+        {
+            if (uiToolTip == null || btnUpdate == null) return;
+            bool ru = (Loc.CurrentLanguage == AppLanguage.RU);
+            if (updateAvailable)
+            {
+                string tip = !string.IsNullOrEmpty(latestReleaseTag)
+                    ? (ru ? ("Доступно обновление: " + latestReleaseTag) : ("Update available: " + latestReleaseTag))
+                    : (ru ? "Доступно новое обновление Atratus" : "A new Atratus update is available");
+                uiToolTip.SetToolTip(btnUpdate, tip);
+            }
+            else
+            {
+                uiToolTip.SetToolTip(btnUpdate, ru ? "Проверить обновления Atratus" : "Check for Atratus updates");
+            }
         }
 
         private void CheckForUpdatesAsync(bool interactive)
@@ -2511,6 +2530,7 @@ namespace Atratus.Launcher
                         if (btnUpdate != null)
                         {
                             btnUpdate.Text = GetUpdateButtonLabel();
+                            UpdateUpdateButtonTooltip();
                             btnUpdate.Invalidate();
                         }
 
@@ -2608,6 +2628,7 @@ namespace Atratus.Launcher
             if (btnUpdate != null)
             {
                 btnUpdate.Text = GetUpdateButtonLabel();
+                UpdateUpdateButtonTooltip();
                 btnUpdate.Invalidate();
             }
 
