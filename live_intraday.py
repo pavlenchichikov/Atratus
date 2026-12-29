@@ -1994,14 +1994,14 @@ def prune_old_intraday_data(
 
 def refresh_pending_signal_assets(
     db_path: str | None = None,
-    max_assets: int = 8,
+    max_assets: int = 28,
     http=None,
 ) -> int:
-    """Targeted 1m bar refresh for matured (>15m old) pending signals when `/live` UI is closed."""
+    """Targeted 1m bar refresh for matured (>3m old) pending signals when `/live` UI is closed."""
     target = db_path or INTRADAY_DB
     if not os.path.exists(target):
         return 0
-    cutoff = (datetime.now(UTC) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cutoff = (datetime.now(UTC) - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
     with closing(connect_intraday(target, ro=True)) as con:
         if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_signals_log'").fetchone():
             return 0
@@ -2014,7 +2014,7 @@ def refresh_pending_signal_assets(
     assets = [str(r[0]).upper() for r in rows if r and r[0]]
     if not assets:
         return 0
-    refresh_live_universe(assets, include_1s=False, workers=min(4, len(assets)), db_path=target, http=http)
+    refresh_live_universe(assets, include_1s=False, workers=min(8, len(assets)), db_path=target, http=http)
     return len(assets)
 
 
@@ -2027,10 +2027,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--learn", action="store_true", help="Reconcile outcomes and update Trust-Region Online RL")
     parser.add_argument("--bootstrap-rl", action="store_true", help="Fast 100x accelerated Online RL training via causal 1m Experience Replay")
     parser.add_argument("--autolearn", action="store_true", help="Run autonomous local 24/7 feed + mistake-driven RL self-learning loop")
-    parser.add_argument("--target-precision", type=float, default=85.0, help="Target OOS precision pct for adaptive RL controller (default 85.0)")
+    parser.add_argument("--target-precision", type=float, default=80.0, help="Target OOS precision pct for adaptive RL controller (default 80.0)")
     parser.add_argument("--market", default="ALL", help="Filter by market (ALL, CRYPTO, RUS, US, EU, FOREX, COMMOD)")
     parser.add_argument("--interval", type=float, default=5.0, help="Refresh interval in seconds for --monitor / --autolearn")
-    parser.add_argument("--limit", type=int, default=180, help="Max active assets to stream simultaneously")
+    parser.add_argument("--limit", type=int, default=220, help="Max active assets to stream simultaneously")
     parser.add_argument("--telegram", action="store_true", help="Send fresh actionable Live RL signals to Telegram")
     args = parser.parse_args(argv)
 

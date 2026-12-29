@@ -982,3 +982,150 @@ def test_overnight_24x5_sessions_regional_indices_core_universe_and_bucket_guard
         now_utc=datetime(2026, 12, 29, 12, 0, tzinfo=UTC),
     )
     assert v_chase == "WAIT PULLBACK"
+
+
+def test_v9_scalp_barriers_rotation_3head_and_velocity(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    import numpy as np
+
+    from core import live_rl_online as lro
+
+    # 1. Stale daily entry zone 150 bp behind px is replaced around live px,
+    #    and is_live_60m_scalp=True prevents false TAKE PROFIT NEAR short-circuit.
+    bars_1m = [
+        {
+            "ts": f"2026-12-29T15:{i:02d}:00Z",
+            "open": 100.0,
+            "high": 100.25,
+            "low": 99.85,
+            "close": 100.0,
+            "volume": 500.0,
+            "buy_volume": 360.0,
+            "trades": 15,
+        }
+        for i in range(20)
+    ]
+    elo, ehi, sl, tp = lt._compute_live_60m_barriers(
+        bars_1m, 100.0, side=1, market="US", entry_lo=98.2, entry_hi=98.8
+    )
+    assert elo <= 100.0 <= ehi
+    assert sl < 100.0 < tp
+
+    monkeypatch.setattr(lro, "score_live_exec_prob", lambda _feat: (None, None))
+    micro_ok = {
+        "price": 100.0,
+        "vwap": 99.8,
+        "vwap_z": 0.45,
+        "ofi": 0.35,
+        "ofi_5m": 0.30,
+        "spread_bp": 1.0,
+        "rsi_14m": 54.0,
+        "ret_5m_bp": 3.0,
+        "ret_15m_bp": 5.0,
+        "ret_60m_bp": 8.0,
+        "swing_bp": 16.0,
+        "bars_30m_count": 25,
+    }
+    v_scalp, _, _ = lt.decide_live_execution(
+        side=1,
+        base_1h_decision="EXECUTE NOW",
+        live_wait_bp=1.0,
+        micro=micro_ok,
+        entry_low=98.2,
+        entry_high=98.8,
+        stop=sl,
+        target=tp,
+        confluence=3,
+        feed_age_min=1.0,
+        market="US",
+        enforce_session_hours=True,
+        bar_1m_age_min=1.0,
+        target_precision=85.0,
+        now_utc=datetime(2026, 12, 29, 15, 30, tzinfo=UTC),
+        is_live_60m_scalp=True,
+    )
+    assert v_scalp == "EXECUTE NOW"
+
+    # 2. build_live_board reserves rotating open LIQUID_CORE_UNIVERSE slots even when daily candidates > limit
+    db_cap = str(tmp_path / "cap_rot.db")
+    li.ensure_live_schema(db_cap)
+    fake_cands = [
+        {
+            "asset": f"FAKE{i}",
+            "market": "CRYPTO",
+            "cat": "crypto",
+            "side": 1,
+            "side_label": "LONG",
+            "consensus": "LONG",
+            "decision_1h": "EXECUTE NOW",
+            "live_verdict": "EXECUTE NOW",
+            "price": 10.0,
+            "last_ts": "2026-12-29T15:00:00Z",
+            "wait_adv_bp": 2.0,
+            "entry_low": 9.9,
+            "entry_high": 10.1,
+            "stop": 9.5,
+            "target": 10.5,
+            "dpg_action": "LONG",
+            "iql_action": "LONG",
+            "session_action": "BUY",
+            "sig_strength": 0.7,
+        }
+        for i in range(80)
+    ]
+    monkeypatch.setattr(
+        lt,
+        "build_active_intraday_signals",
+        lambda **_kw: {"counts": {"total": len(fake_cands)}, "rows": fake_cands, "updated_at": ""},
+    )
+    b_res = lt.build_live_board(limit=40, refresh_feeds=False, db_path=db_cap, intraday_db=db_cap)
+    auto_core_rows = [r for r in b_res["rows"] if r.get("_auto_core")]
+    assert len(auto_core_rows) >= 12
+
+    # 3. 3-head ensemble fit (LR + CatBoost + LightGBM) produces calibrated thresholds & weights
+    rng = np.random.default_rng(123)
+    n_syn = 240
+    X_syn = rng.normal(size=(n_syn, 23)).astype(np.float32)
+    X_syn[:, 0] = rng.integers(0, 6, size=n_syn).astype(np.float32)
+    logits = 1.1 + 1.3 * X_syn[:, 1] + 1.1 * X_syn[:, 3]
+    y_syn = (rng.uniform(size=n_syn) < (1.0 / (1.0 + np.exp(-logits)))).astype(np.int32)
+    ts_syn = [f"2026-12-29T{(i // 20) % 24:02d}:{i % 60:02d}:00Z" for i in range(n_syn)]
+    assets_syn = [f"SYM{i % 30}" for i in range(n_syn)]
+    mkts_syn = ["CRYPTO" if i % 2 == 0 else "US" for i in range(n_syn)]
+    sides_syn = [1 if i % 3 else -1 for i in range(n_syn)]
+    p_walk, meta_3h = lro.fit_live_exec_prob_model(
+        X_syn, y_syn, ts_syn, assets_syn, mkts_syn, sides_syn, save=False, target_hit_pct=85.0
+    )
+    assert len(p_walk) == n_syn
+    assert "blend_w_lgb" in meta_3h
+    assert meta_3h["calibrated_thresholds"]["85"] >= meta_3h["calibrated_thresholds"]["75"]
+
+    # 4. MKT_ARM bandit stats & hourly velocity telemetry in live_performance_summary
+    db_arm = str(tmp_path / "arm_vel.db")
+    li.ensure_live_schema(db_arm)
+    now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with li.connect_intraday(db_arm, ro=False) as con:
+        for i in range(6):
+            con.execute(
+                "INSERT INTO live_signals_log "
+                "(bucket_ts, recorded_at, asset, market, side, verdict, exec_score, "
+                "entry_price, vwap, ofi, wait_adv_bp, ret_60m_bp, hit_60m, engine_ver) "
+                "VALUES (?, ?, ?, 'CRYPTO', 1, 'PULLBACK HIT', 88.0, 100.0, 99.5, 0.35, 2.0, 22.0, 1, ?)",
+                (f"2026-12-29T15:{i:02d}:00Z", now_iso, f"COIN{i}", lt.LIVE_ENGINE_VER),
+            )
+        con.commit()
+    lro.update_online_rl_policies(intraday_db=db_arm, target_hit_pct=85.0)
+    guards = lro.load_mistake_guards(intraday_db=db_arm)
+    assert "CRYPTO:VWAP_PULLBACK" in guards["arms"]
+    arm_st = guards["arms"]["CRYPTO:VWAP_PULLBACK"]
+    assert arm_st["n_eval"] == 6 and arm_st["hit_rate_pct"] == 100.0
+    b_info = lro.select_bandit_arm(
+        "PULLBACK HIT", side=1, exec_score=85.0, arm_stats=guards["arms"], market="CRYPTO"
+    )
+    assert b_info["ucb_score"] > 85.0
+
+    perf = lt.live_performance_summary(intraday_db=db_arm)
+    assert perf["signals_1h"] == 6
+    assert perf["signals_24h"] == 6
+    assert perf["signals_per_hour_6h"] == 6.0

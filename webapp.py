@@ -1806,7 +1806,7 @@ def live_monitor_page(request: Request, market: str = "ALL", asset: str = ""):
     # fresh live quotes asynchronously right after first paint via /api/live/board.
     board = live_trading.build_live_board(
         market=None if market.upper() == "ALL" else market.upper(),
-        limit=180,
+        limit=220,
         refresh_feeds=False,
         db_path=track_record.DB_PATH,
         pinned_assets=pinned,
@@ -1837,23 +1837,24 @@ def _get_live_target_precision(intraday_db: str | None = None) -> float:
 
         logs = live_rl_online.latest_learning_log(limit=1, intraday_db=intraday_db)
         if logs and logs[0].get("target_hit_pct"):
-            tp = max(65.0, min(98.0, float(logs[0]["target_hit_pct"])))
-            _LIVE_TARGET_PRECISION_STATE["val"] = tp
-            return tp
+            logged_tp = float(logs[0]["target_hit_pct"])
+            if 65.0 <= logged_tp <= 86.0:
+                _LIVE_TARGET_PRECISION_STATE["val"] = logged_tp
+                return logged_tp
     except Exception:
         pass
-    return 85.0
+    return 80.0
 
 
 @app.get("/api/live/board")
 def api_live_board(
     market: str = "ALL",
     refresh: int = 1,
-    limit: int = 180,
+    limit: int = 220,
     assets: str = "",
     max_spread_bp: float = 45.0,
     online_rl: int = 1,
-    target_precision: float = 85.0,
+    target_precision: float = 80.0,
     workers: int = 24,
 ):
     from core import live_trading
@@ -1884,7 +1885,7 @@ def api_live_telegram_send(
     assets: str = "",
     max_spread_bp: float = 45.0,
     online_rl: int = 1,
-    target_precision: float = 85.0,
+    target_precision: float = 80.0,
     min_score: float = 60.0,
     force: int = 0,
 ):
@@ -1932,7 +1933,7 @@ def api_live_chart(asset: str, tf: str = "1m", refresh: int = 1, bars: int = 180
 
 
 @app.post("/api/live/bootstrap_rl")
-def api_live_bootstrap_rl(target_precision: float = 85.0):
+def api_live_bootstrap_rl(target_precision: float = 80.0):
     from core import live_rl_online, live_trading
     target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
     tp = _set_live_target_precision(target_precision)
@@ -1952,7 +1953,7 @@ def api_live_bootstrap_rl(target_precision: float = 85.0):
 
 
 @app.post("/api/live/reconcile")
-def api_live_reconcile(target_precision: float = 85.0):
+def api_live_reconcile(target_precision: float = 80.0):
     from core import live_rl_online, live_trading
     target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
     tp = _set_live_target_precision(target_precision)
@@ -2000,7 +2001,7 @@ def api_live_online_rl():
 
 
 def _start_live_rl_autolearn_daemon() -> None:
-    """Background loop that rotates open-market 1m scans, reconciles outcomes, and updates Online RL every 75s."""
+    """Background loop that rotates open-market 1m scans, reconciles outcomes, and updates Online RL every 32s."""
     if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("ATRATUS_NO_LIVE_DAEMON") == "1":
         return
 
@@ -2010,22 +2011,22 @@ def _start_live_rl_autolearn_daemon() -> None:
 
         while True:
             try:
-                time.sleep(75.0)
+                time.sleep(32.0)
                 target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
                 if not os.path.exists(target_intra):
                     continue
                 tp_cur = _get_live_target_precision(target_intra)
                 idle_s = time.time() - float(live_trading._LIVE_BOARD_CACHE.get("ts") or 0.0)
-                if idle_s >= 55.0:
+                if idle_s >= 24.0:
                     is_low_ram = os.environ.get("ATRATUS_LOW_RAM") == "1"
                     live_trading.build_live_board(
-                        limit=(100 if is_low_ram else 150),
+                        limit=(120 if is_low_ram else 220),
                         refresh_feeds=True,
                         db_path=track_record.DB_PATH,
                         target_precision=tp_cur,
-                        workers=(10 if is_low_ram else 16),
+                        workers=(12 if is_low_ram else 24),
                     )
-                li.refresh_pending_signal_assets(db_path=target_intra, max_assets=8)
+                li.refresh_pending_signal_assets(db_path=target_intra, max_assets=28)
                 rec = live_trading.reconcile_live_signals(intraday_db=target_intra, target_hit_pct=tp_cur)
                 if rec > 0:
                     live_rl_online.update_online_rl_policies(intraday_db=target_intra, target_hit_pct=tp_cur)

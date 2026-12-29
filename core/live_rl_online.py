@@ -39,7 +39,7 @@ RIDGE_LAMBDA = 10.0
 HARD_NEG_WEIGHT = 2.5
 MIN_FIT_SAMPLES = 6
 MIN_VER_SWITCH_SAMPLES = 25
-DEFAULT_TARGET_PRECISION_PCT = 85.0
+DEFAULT_TARGET_PRECISION_PCT = 80.0
 
 # Per-market one-way friction estimate (bp) used when scoring net online RL reward
 MARKET_FRICTION_BP = {
@@ -775,6 +775,7 @@ def _lookup_causal_bias(by_a: dict[str, list[tuple[str, int]]], asset_up: str, d
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIVE_EXEC_PROB_DIR = os.path.join(BASE_DIR, "models", "rl")
 LIVE_EXEC_CB_PATH = os.path.join(LIVE_EXEC_PROB_DIR, "live_exec_prob.cbm")
+LIVE_EXEC_LGB_PATH = os.path.join(LIVE_EXEC_PROB_DIR, "live_exec_lgb.txt")
 LIVE_EXEC_LR_PATH = os.path.join(LIVE_EXEC_PROB_DIR, "live_exec_lr.json")
 
 MKT_ID_MAP = {
@@ -788,7 +789,7 @@ MKT_ID_MAP = {
     "INDICES": 7,
 }
 
-_EXEC_PROB_CACHE: dict[str, object] = {"sig": None, "cb": None, "lr": None}
+_EXEC_PROB_CACHE: dict[str, object] = {"sig": None, "cb": None, "lgb": None, "lr": None}
 
 
 def exec_prob_threshold(
@@ -809,12 +810,12 @@ def exec_prob_threshold(
             base_thr = float(np.interp(tp, [p[0] for p in pts], [p[1] for p in pts]))
     else:
         anchors_tp = [75.0, 80.0, 85.0, 90.0]
-        anchors_th = [0.770, 0.795, 0.815, 0.855]
+        anchors_th = [0.710, 0.735, 0.760, 0.815]
         base_thr = float(np.interp(tp, anchors_tp, anchors_th))
 
     mkt_up = str(market or "US").upper()
     if mkt_up in ("RUS", "EU"):
-        base_thr += 0.020
+        base_thr += 0.012
     if mkt_up == "RUS" and is_weekend:
         base_thr += 0.035
     return round(float(np.clip(base_thr, 0.65, 0.94)), 4)
@@ -891,12 +892,13 @@ def _predict_lr_from_meta(X_all: np.ndarray, lr_meta: dict) -> np.ndarray:
 
 
 def _load_exec_prob_bundle():
-    """Load cached `(CatBoostClassifier, lr_meta_dict)` or `(None, None)` if artifacts are absent."""
+    """Load cached `(CatBoostClassifier, lgb_booster_or_None, lr_meta_dict)` or `(None, None, None)`."""
     if not (os.path.exists(LIVE_EXEC_CB_PATH) and os.path.exists(LIVE_EXEC_LR_PATH)):
-        return None, None
-    sig = (os.path.getmtime(LIVE_EXEC_CB_PATH), os.path.getmtime(LIVE_EXEC_LR_PATH))
+        return None, None, None
+    lgb_mtime = os.path.getmtime(LIVE_EXEC_LGB_PATH) if os.path.exists(LIVE_EXEC_LGB_PATH) else 0.0
+    sig = (os.path.getmtime(LIVE_EXEC_CB_PATH), os.path.getmtime(LIVE_EXEC_LR_PATH), lgb_mtime)
     if _EXEC_PROB_CACHE["sig"] == sig and _EXEC_PROB_CACHE["cb"] is not None:
-        return _EXEC_PROB_CACHE["cb"], _EXEC_PROB_CACHE["lr"]
+        return _EXEC_PROB_CACHE["cb"], _EXEC_PROB_CACHE["lgb"], _EXEC_PROB_CACHE["lr"]
     try:
         from catboost import CatBoostClassifier
 
@@ -904,26 +906,46 @@ def _load_exec_prob_bundle():
             lr_meta = json.load(fh)
         cb = CatBoostClassifier()
         cb.load_model(LIVE_EXEC_CB_PATH)
+        lgb_b = None
+        if lgb_mtime > 0.0 and float(lr_meta.get("blend_w_lgb", 0.0)) > 0.0:
+            try:
+                import lightgbm as lgb
+
+                with open(LIVE_EXEC_LGB_PATH, encoding="utf-8") as fh:
+                    lgb_str = fh.read()
+                lgb_b = lgb.Booster(model_str=lgb_str)
+            except Exception:
+                lgb_b = None
         _EXEC_PROB_CACHE["sig"] = sig
         _EXEC_PROB_CACHE["cb"] = cb
+        _EXEC_PROB_CACHE["lgb"] = lgb_b
         _EXEC_PROB_CACHE["lr"] = lr_meta
-        return cb, lr_meta
+        return cb, lgb_b, lr_meta
     except Exception:
-        return None, None
+        return None, None, None
+
+
+def _blend_exec_probs(X: np.ndarray, cb, lgb_b, lr_meta: dict) -> np.ndarray:
+    """Blend LR + CatBoost (+ optional LightGBM) probabilities with weight renormalization."""
+    w_lr = float(lr_meta.get("blend_w_lr", 0.45))
+    w_cb = float(lr_meta.get("blend_w_cb", 0.55))
+    w_lgb = float(lr_meta.get("blend_w_lgb", 0.0)) if lgb_b is not None else 0.0
+    w_sum = max(w_lr + w_cb + w_lgb, 1e-9)
+    p = (w_lr / w_sum) * _predict_lr_from_meta(X, lr_meta) + (w_cb / w_sum) * cb.predict_proba(X)[:, 1]
+    if lgb_b is not None and w_lgb > 0.0:
+        p = p + (w_lgb / w_sum) * np.asarray(lgb_b.predict(X, num_threads=1), dtype=np.float64).ravel()
+    return np.clip(p, 0.0, 1.0)
 
 
 def score_live_exec_prob(feat_vec: list[float]) -> tuple[float | None, dict | None]:
-    """Score one 23-element feature vector with the cached LR+CatBoost execution probability ensemble."""
-    cb, lr_meta = _load_exec_prob_bundle()
+    """Score one 23-element feature vector with the cached 3-head execution probability ensemble."""
+    cb, lgb_b, lr_meta = _load_exec_prob_bundle()
     if cb is None or lr_meta is None:
         return None, None
     try:
         X = np.asarray([feat_vec], dtype=np.float32)
-        w_lr = float(lr_meta.get("blend_w_lr", 0.45))
-        w_cb = float(lr_meta.get("blend_w_cb", 0.55))
-        p_lr = float(_predict_lr_from_meta(X, lr_meta)[0])
-        p_cb = float(cb.predict_proba(X)[0, 1])
-        return float(np.clip(w_lr * p_lr + w_cb * p_cb, 0.0, 1.0)), lr_meta
+        p_val = float(_blend_exec_probs(X, cb, lgb_b, lr_meta)[0])
+        return p_val, lr_meta
     except Exception:
         return None, None
 
@@ -937,24 +959,24 @@ def _calibrate_prob_cutoff_on_oos(
     sides_va: list[int],
     target_pct: float,
 ) -> tuple[float, float, int]:
-    """Select the lowest cutoff that reaches `target_pct` OOS hit rate on 10m-deduplicated trades."""
-    min_thr_guard = {75.0: 0.70, 80.0: 0.725, 85.0: 0.745, 90.0: 0.80}.get(round(target_pct), 0.74)
-    target_req = float(target_pct) + 0.35
+    """Select the lowest cutoff that reaches `target_pct` OOS hit rate on 5m-deduplicated trades."""
+    min_thr_guard = {75.0: 0.68, 80.0: 0.71, 85.0: 0.735, 90.0: 0.795}.get(round(target_pct), 0.73)
+    target_req = float(target_pct)
     best_found = None
-    best_fallback = (-1.0, 0.78, 0)
-    for thr in np.arange(0.70, 0.925, 0.005):
+    best_fallback = (-1.0, 0.76, 0)
+    for thr in np.arange(0.68, 0.925, 0.005):
         seen_a: dict[str, tuple[str, int]] = {}
         seen_ms: dict[tuple[str, int, tuple[str, int]], int] = {}
         hits = 0
         cnt = 0
         for idx in range(len(y_va)):
             m_k = mkts_va[idx]
-            m_thr = thr + (0.020 if m_k in ("RUS", "EU") else 0.0)
+            m_thr = thr + (0.012 if m_k in ("RUS", "EU") else 0.0)
             if p_va[idx] < m_thr:
                 continue
             ts_i = ts_va[idx]
             b_idx = int(ts_i[11:13]) * 60 + int(ts_i[14:16])
-            bk = (ts_i[:10], b_idx // 10)
+            bk = (ts_i[:10], b_idx // 5)
             a_u = assets_va[idx]
             if seen_a.get(a_u) == bk:
                 continue
@@ -987,35 +1009,79 @@ def fit_live_exec_prob_model(
     sides_list: list[int],
     save: bool = True,
     target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
+    sample_weight: np.ndarray | None = None,
+    last_live_eval_count: int = 0,
 ) -> tuple[np.ndarray, dict]:
-    """Chronologically validate and fit the 45% L2-LogisticRegression + 55% CatBoostClassifier ensemble."""
+    """Chronologically validate and fit the 3-head LR + CatBoost + LightGBM ensemble."""
     from catboost import CatBoostClassifier
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import StandardScaler
 
+    try:
+        from lightgbm import LGBMClassifier
+
+        has_lgb = True
+    except Exception:
+        LGBMClassifier = None  # type: ignore[assignment,misc]
+        has_lgb = False
+
     n = len(y_hit)
     split = max(80, min(n - 40, int(n * 0.70)))
     X_clean = np.nan_to_num(X_feat, nan=0.0).astype(np.float32)
+    sw_all = (
+        np.asarray(sample_weight, dtype=np.float64)
+        if sample_weight is not None and len(sample_weight) == n
+        else None
+    )
+    sw_tr = sw_all[:split] if sw_all is not None else None
+
+    if has_lgb:
+        w_lr, w_cb, w_lgb = 0.25, 0.45, 0.30
+    else:
+        w_lr, w_cb, w_lgb = 0.45, 0.55, 0.0
 
     # 1. Walk-forward validation on chronological newest 30%
     sc_va = StandardScaler()
     X_tr_lr = sc_va.fit_transform(X_clean[:split, 1:])
     X_va_lr = sc_va.transform(X_clean[split:, 1:])
     lr_va = LogisticRegression(C=0.05, max_iter=500)
-    lr_va.fit(X_tr_lr, y_hit[:split])
+    lr_va.fit(X_tr_lr, y_hit[:split], sample_weight=sw_tr)
+    p_lr_tr = lr_va.predict_proba(X_tr_lr)[:, 1]
     p_lr_va = lr_va.predict_proba(X_va_lr)[:, 1]
 
     cb_va = CatBoostClassifier(
-        iterations=240,
+        iterations=260,
         depth=4,
         learning_rate=0.035,
         l2_leaf_reg=14.0,
         random_seed=42,
+        thread_count=2,
         verbose=0,
     )
-    cb_va.fit(X_clean[:split], y_hit[:split])
+    cb_va.fit(X_clean[:split], y_hit[:split], sample_weight=sw_tr)
+    p_cb_tr = cb_va.predict_proba(X_clean[:split])[:, 1]
     p_cb_va = cb_va.predict_proba(X_clean[split:])[:, 1]
-    p_va = 0.45 * p_lr_va + 0.55 * p_cb_va
+
+    if has_lgb and LGBMClassifier is not None:
+        lgb_va = LGBMClassifier(
+            n_estimators=220,
+            max_depth=4,
+            num_leaves=12,
+            learning_rate=0.035,
+            reg_lambda=14.0,
+            min_child_samples=40,
+            random_state=42,
+            n_jobs=1,
+            verbose=-1,
+        )
+        lgb_va.fit(X_clean[:split], y_hit[:split], sample_weight=sw_tr)
+        p_lgb_tr = lgb_va.predict_proba(X_clean[:split])[:, 1]
+        p_lgb_va = lgb_va.predict_proba(X_clean[split:])[:, 1]
+        p_tr = w_lr * p_lr_tr + w_cb * p_cb_tr + w_lgb * p_lgb_tr
+        p_va = w_lr * p_lr_va + w_cb * p_cb_va + w_lgb * p_lgb_va
+    else:
+        p_tr = w_lr * p_lr_tr + w_cb * p_cb_tr
+        p_va = w_lr * p_lr_va + w_cb * p_cb_va
 
     cal_thrs: dict[str, float] = {}
     oos_stats: dict[str, dict] = {}
@@ -1032,25 +1098,37 @@ def fit_live_exec_prob_model(
         cal_thrs[str(int(tp))] = thr_tp
         oos_stats[str(int(tp))] = {"oos_hit_pct": hr_tp, "oos_n": cnt_tp}
 
-    # Build strict out-of-sample probabilities on the validation tail and in-sample on the train head
-    p_lr_tr = lr_va.predict_proba(X_tr_lr)[:, 1]
-    p_cb_tr = cb_va.predict_proba(X_clean[:split])[:, 1]
-    p_walk = np.concatenate([0.45 * p_lr_tr + 0.55 * p_cb_tr, p_va])
+    p_walk = np.concatenate([p_tr, p_va])
 
-    # 2. Fit final serving model on full verified sample
+    # 2. Fit final serving ensemble on full verified sample
     sc_full = StandardScaler()
     X_full_lr = sc_full.fit_transform(X_clean[:, 1:])
     lr_full = LogisticRegression(C=0.05, max_iter=500)
-    lr_full.fit(X_full_lr, y_hit)
+    lr_full.fit(X_full_lr, y_hit, sample_weight=sw_all)
     cb_full = CatBoostClassifier(
-        iterations=240,
+        iterations=260,
         depth=4,
         learning_rate=0.035,
         l2_leaf_reg=14.0,
         random_seed=42,
+        thread_count=2,
         verbose=0,
     )
-    cb_full.fit(X_clean, y_hit)
+    cb_full.fit(X_clean, y_hit, sample_weight=sw_all)
+    lgb_full = None
+    if has_lgb and LGBMClassifier is not None:
+        lgb_full = LGBMClassifier(
+            n_estimators=220,
+            max_depth=4,
+            num_leaves=12,
+            learning_rate=0.035,
+            reg_lambda=14.0,
+            min_child_samples=40,
+            random_state=42,
+            n_jobs=1,
+            verbose=-1,
+        )
+        lgb_full.fit(X_clean, y_hit, sample_weight=sw_all)
 
     tp_key = str(round(target_hit_pct))
     tp_stat = oos_stats.get(tp_key) or oos_stats["85"]
@@ -1059,8 +1137,10 @@ def fit_live_exec_prob_model(
         "n_samples": int(n),
         "n_train": int(split),
         "n_oos": int(n - split),
-        "blend_w_lr": 0.45,
-        "blend_w_cb": 0.55,
+        "last_live_eval_count": int(last_live_eval_count),
+        "blend_w_lr": w_lr,
+        "blend_w_cb": w_cb,
+        "blend_w_lgb": w_lgb,
         "coef": [round(float(v), 6) for v in lr_full.coef_[0]],
         "intercept": round(float(lr_full.intercept_[0]), 6),
         "scaler_mean": [round(float(v), 6) for v in sc_full.mean_],
@@ -1077,6 +1157,11 @@ def fit_live_exec_prob_model(
         lr_tmp = LIVE_EXEC_LR_PATH + ".tmp"
         cb_full.save_model(cb_tmp)
         os.replace(cb_tmp, LIVE_EXEC_CB_PATH)
+        if lgb_full is not None:
+            lgb_tmp = LIVE_EXEC_LGB_PATH + ".tmp"
+            with open(lgb_tmp, "w", encoding="utf-8") as fh:
+                fh.write(lgb_full.booster_.model_to_string())
+            os.replace(lgb_tmp, LIVE_EXEC_LGB_PATH)
         with open(lr_tmp, "w", encoding="utf-8") as fh:
             json.dump(meta, fh, indent=2)
         os.replace(lr_tmp, LIVE_EXEC_LR_PATH)
@@ -1168,6 +1253,7 @@ def bootstrap_replay_from_bars(
         SESSION_MINUTES,
         _load_intraday_policy_fast,
         _round_live_px,
+        is_liquid_session_utc,
     )
 
     conv_map = _load_conviction_map(target)
@@ -1212,7 +1298,7 @@ def bootstrap_replay_from_bars(
         for k, v in mkt_bkt_60.items() if len(v) >= 3
     }
 
-    step_n = max(2, int(step_bars))
+    step_n = max(1, int(step_bars))
     cand_X: list[list[float]] = []
     cand_meta: list[tuple] = []
 
@@ -1271,7 +1357,7 @@ def bootstrap_replay_from_bars(
         cs_dv = np.r_[0.0, np.cumsum(denom_vol)]
         cs_rng = np.r_[0.0, np.cumsum(hi - lo)]
         sess_tot = SESSION_MINUTES.get(mkt, 390.0)
-        min_sw_bp = 4.0 if mkt == "FOREX" else (7.5 if mkt in ("ETFS", "INDICES") else (9.5 if mkt in ("US", "EU") else 12.5))
+        min_sw_bp = 3.5 if mkt == "FOREX" else (6.5 if mkt in ("ETFS", "INDICES") else (8.0 if mkt in ("US", "EU") else 10.5))
         min_sw_fl = 0.0007 if mkt == "FOREX" else 0.0015
         fx_sign = -1.0 if (mkt == "FOREX" and not a_up.startswith("USD")) else 1.0
 
@@ -1281,7 +1367,7 @@ def bootstrap_replay_from_bars(
         for i in range(start_i, n_b - 61, step_n):
             try:
                 dt_bar = datetime.fromisoformat(ts_arr[i])
-                if not _is_regular_session_utc(mkt, dt_bar):
+                if not is_liquid_session_utc(mkt, now_utc=dt_bar, asset=a_up):
                     continue
                 if (dt_bar - datetime.fromisoformat(ts_arr[i - 10])).total_seconds() / 60.0 > 18.0:
                     continue
@@ -1336,9 +1422,15 @@ def bootstrap_replay_from_bars(
                 if mkt in ("RUS", "EU") and conv != 0 and (conv > 0) != (cand_s > 0):
                     continue
                 qc = float(cand_s)
+                if has_peers and (qc * mk15 < -2.5 or qc * mk60 < -4.0):
+                    continue
+                if qc * r15 < -10.0 and qc * r5 < -3.0 and qc * o15 < 0.12:
+                    continue
                 vz_c = float(np.clip(-qc * (px - vw) / vwap_std[i], -4.0, 4.0))
                 rsi_s = rsi if cand_s > 0 else (100.0 - rsi)
-                if -0.05 <= vz_c <= 2.35 and qc * o5 >= 0.05 and qc * o15 >= 0.03 and rsi_s <= 68.0 and -16.0 <= qc * r5 <= 15.0:
+                std_setup = (vz_c >= -0.04 and qc * o5 >= 0.04 and qc * o15 >= 0.02)
+                pb_inflect = (vz_c >= 0.28 and qc * o3 >= 0.08 and qc * o5 >= 0.04 and qc * o15 >= -0.05)
+                if vz_c <= 2.35 and (std_setup or pb_inflect) and rsi_s <= 68.0 and -16.0 <= qc * r5 <= 15.0:
                     tier = 2 if (has_peers or abs(conv) >= 2) else 1
                     cand_X.append([
                         1.0 if el_m <= 45.0 else 0.0,
@@ -1512,7 +1604,7 @@ def bootstrap_replay_from_bars(
             pos_mkts.append(mkt)
             pos_sides.append(side)
 
-    # Fit calibrated LR+CatBoost execution probability ensemble when enough real 1m samples exist
+    # Fit calibrated 3-head LR+CatBoost+LightGBM execution probability ensemble
     is_main_db = os.path.abspath(target) == os.path.abspath(li.INTRADAY_DB)
     should_fit = (
         fit_prob_model
@@ -1522,6 +1614,24 @@ def bootstrap_replay_from_bars(
     prob_map: dict[int, float] = {}
     prob_meta: dict | None = None
     if len(pos_feats) >= 200 and should_fit:
+        live_eval_lookup: dict[tuple[str, str, int], int] = {}
+        live_eval_total = 0
+        with closing(li.connect_intraday(target, ro=True)) as con_ev:
+            if _has_table(con_ev, "live_signals_log"):
+                try:
+                    ev_rows = con_ev.execute(
+                        "SELECT recorded_at, asset, side, hit_60m FROM live_signals_log "
+                        "WHERE hit_60m IS NOT NULL ORDER BY id DESC LIMIT 4000"
+                    ).fetchall()
+                    live_eval_total = len(ev_rows)
+                    for r_ts, r_a, r_s, r_h in ev_rows:
+                        live_eval_lookup[(str(r_ts or "")[:16], str(r_a or "").upper(), int(r_s or 1))] = int(r_h)
+                except sqlite3.Error:
+                    pass
+        for i_p in range(len(pos_feats)):
+            key_ev = (pos_ts[i_p][:16], pos_assets[i_p], pos_sides[i_p])
+            if key_ev in live_eval_lookup:
+                pos_hits[i_p] = live_eval_lookup[key_ev]
         p_walk, prob_meta = fit_live_exec_prob_model(
             np.asarray(pos_feats, dtype=np.float32),
             np.asarray(pos_hits, dtype=np.int32),
@@ -1531,16 +1641,16 @@ def bootstrap_replay_from_bars(
             pos_sides,
             save=(is_main_db and not os.getenv("PYTEST_CURRENT_TEST")),
             target_hit_pct=target_hit_pct,
+            sample_weight=None,
+            last_live_eval_count=live_eval_total,
         )
         for i_p, idx_c in enumerate(pos_indices):
             prob_map[idx_c] = float(p_walk[i_p])
     elif len(pos_feats) > 0:
-        cb, lr_m = _load_exec_prob_bundle()
+        cb, lgb_b, lr_m = _load_exec_prob_bundle()
         if cb is not None and lr_m is not None:
             X_p = np.asarray(pos_feats, dtype=np.float32)
-            w_lr = float(lr_m.get("blend_w_lr", 0.45))
-            w_cb = float(lr_m.get("blend_w_cb", 0.55))
-            p_all = w_lr * _predict_lr_from_meta(X_p, lr_m) + w_cb * cb.predict_proba(X_p)[:, 1]
+            p_all = _blend_exec_probs(X_p, cb, lgb_b, lr_m)
             prob_meta = lr_m
             for i_p, idx_c in enumerate(pos_indices):
                 prob_map[idx_c] = float(p_all[i_p])
@@ -1679,15 +1789,67 @@ def bootstrap_replay_from_bars(
     }
 
 
+def maybe_online_refit_exec_prob_model(
+    intraday_db: str | None = None,
+    target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
+    min_new_live: int = 25,
+    min_gap_min: float = 15.0,
+) -> bool:
+    """Incrementally refit the 3-head execution probability ensemble as new live trades close."""
+    target = intraday_db or li.INTRADAY_DB
+    if os.getenv("PYTEST_CURRENT_TEST") or os.path.abspath(target) != os.path.abspath(li.INTRADAY_DB):
+        return False
+    if not os.path.exists(target):
+        return False
+    with closing(li.connect_intraday(target, ro=True)) as con:
+        if not _has_table(con, "live_signals_log"):
+            return False
+        try:
+            row_cnt = con.execute(
+                "SELECT count(*) FROM live_signals_log WHERE hit_60m IS NOT NULL"
+            ).fetchone()
+            cur_eval_cnt = int(row_cnt[0] or 0) if row_cnt else 0
+        except sqlite3.Error:
+            return False
+    if cur_eval_cnt < min_new_live:
+        return False
+    last_eval_cnt = 0
+    elapsed_min = 9999.0
+    if os.path.exists(LIVE_EXEC_LR_PATH):
+        try:
+            with open(LIVE_EXEC_LR_PATH, encoding="utf-8") as fh:
+                meta = json.load(fh)
+            last_eval_cnt = int(meta.get("last_live_eval_count") or 0)
+            tr_at = str(meta.get("trained_at") or "")
+            if tr_at:
+                dt_tr = datetime.fromisoformat(tr_at)
+                if dt_tr.tzinfo is None:
+                    dt_tr = dt_tr.replace(tzinfo=UTC)
+                elapsed_min = max(0.0, (datetime.now(UTC) - dt_tr).total_seconds() / 60.0)
+        except Exception:
+            pass
+    if (cur_eval_cnt - last_eval_cnt) < min_new_live or elapsed_min < min_gap_min:
+        return False
+    bootstrap_replay_from_bars(
+        intraday_db=target,
+        step_bars=2,
+        max_per_asset=240,
+        target_hit_pct=target_hit_pct,
+        rebuild_live_log=False,
+        fit_prob_model=True,
+    )
+    return True
+
+
 def rebuild_live_precision_log(
     intraday_db: str | None = None,
-    target_hit_pct: float = 85.0,
+    target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
 ) -> dict:
     """Apply causal `LIVE_ENGINE_VER` precision gates & 60m scalp barriers to `live_signals_log` + `live_rl_replay`."""
     return bootstrap_replay_from_bars(
         intraday_db=intraday_db,
-        step_bars=2,
-        max_per_asset=300,
+        step_bars=1,
+        max_per_asset=900,
         target_hit_pct=target_hit_pct,
         rebuild_live_log=True,
     )
@@ -1726,7 +1888,7 @@ def update_online_rl_policies(
                     ver_filter = " AND engine_ver >= 3"
         rows = con.execute(
             "SELECT asset, market, side, exec_score, entry_price, vwap, ofi, wait_adv_bp, "
-            "ret_15m_bp, ret_60m_bp, hit_15m, hit_60m, recorded_at, bucket_ts "
+            "ret_15m_bp, ret_60m_bp, hit_15m, hit_60m, recorded_at, bucket_ts, verdict "
             "FROM live_signals_log "
             f"WHERE (hit_15m IS NOT NULL OR hit_60m IS NOT NULL){ver_filter} "
             "ORDER BY id ASC LIMIT 4000"
@@ -1735,7 +1897,7 @@ def update_online_rl_policies(
             try:
                 replay_rows = con.execute(
                     "SELECT asset, market, side, exec_score, entry_price, vwap, ofi, wait_adv_bp, "
-                    "ret_15m_bp, ret_60m_bp, hit_15m, hit_60m, ts, ts "
+                    "ret_15m_bp, ret_60m_bp, hit_15m, hit_60m, ts, ts, 'EXECUTE NOW' "
                     "FROM live_rl_replay ORDER BY ts ASC LIMIT 3000"
                 ).fetchall()
             except sqlite3.Error:
@@ -1754,10 +1916,12 @@ def update_online_rl_policies(
     # Sample tuple: (phi, net_bp, hit_v, exec_score, ofi_signed, cluster_w, is_live)
     by_mkt: dict[str, list[tuple[np.ndarray, float, float, float, float, float, bool]]] = {}
     all_samples: list[tuple[np.ndarray, float, float, float, float, float, bool]] = []
-    mistake_records: list[tuple[str, str, int, float, float, str]] = []
+    mistake_records: list[tuple[str, str, int, float, float, str, str]] = []
+    arm_records: dict[str, list[tuple[float, float]]] = {}
 
     for row_r, src_w, is_live in combined_tagged:
-        asset, mkt, side, escore, epx, vwap, ofi, wbp, r15, r60, h15, h60, rec_at, b_ts = row_r
+        asset, mkt, side, escore, epx, vwap, ofi, wbp, r15, r60, h15, h60, rec_at, b_ts = row_r[:14]
+        verdict_r = str(row_r[14] or "") if len(row_r) > 14 else ""
         a_key = str(asset or "").upper()
         m_key = str(mkt or "US").upper()
         s_int = int(side or 1)
@@ -1784,6 +1948,8 @@ def update_online_rl_policies(
         # Mistake guards track only actual live trades so replay never triggers false asset cooldowns
         if is_live and a_key:
             mistake_records.append((a_key, m_key, s_int, net_bp, hit_v, str(rec_at or b_ts or ""), str(b_ts or rec_at or "")))
+            arm_name = "VWAP_PULLBACK" if verdict_r.upper() == "PULLBACK HIT" else "TREND_SURGE"
+            arm_records.setdefault(f"{m_key}:{arm_name}", []).append((net_bp, hit_v))
 
     now_dt = datetime.now(UTC)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1825,6 +1991,29 @@ def update_online_rl_policies(
 
     cf_healed = _load_cf_healed_keys(target, now_dt)
     guard_rows, n_blk_assets, n_blk_sides = _compute_mistake_guards(mistake_records, now_iso, cf_healed=cf_healed)
+    for arm_key, vals in sorted(arm_records.items()):
+        rec_vals = vals[-120:]
+        n_ev_a = len(rec_vals)
+        if n_ev_a == 0:
+            continue
+        n_hits_a = int(sum(1 for _, h in rec_vals if h >= 0.5))
+        n_misses_a = n_ev_a - n_hits_a
+        hr_a = round(100.0 * n_hits_a / n_ev_a, 1)
+        mean_a = round(float(np.mean([v[0] for v in rec_vals])), 2)
+        guard_rows.append((
+            "MKT_ARM",
+            arm_key,
+            now_iso,
+            n_ev_a,
+            n_hits_a,
+            n_misses_a,
+            0,
+            hr_a,
+            mean_a,
+            0,
+            0.0,
+            f"Arm {hr_a:.0f}% ({mean_a:+.1f} bp, n={n_ev_a})",
+        ))
 
     to_write = [
         (
@@ -1909,6 +2098,11 @@ def update_online_rl_policies(
                 )
         con.commit()
 
+    try:
+        maybe_online_refit_exec_prob_model(intraday_db=target, target_hit_pct=target_hit_pct)
+    except Exception:
+        pass
+
     return {
         "updated": len(to_write),
         "blocked_assets": n_blk_assets,
@@ -1920,8 +2114,8 @@ def update_online_rl_policies(
 
 
 def load_mistake_guards(intraday_db: str | None = None) -> dict[str, dict[str, dict]]:
-    """Read per-asset & per-(market, side) mistake guards (read-only safe)."""
-    empty = {"assets": {}, "sides": {}, "blocked_list": []}
+    """Read per-asset, per-(market, side), and per-(market, arm) stats (read-only safe)."""
+    empty = {"assets": {}, "sides": {}, "arms": {}, "blocked_list": []}
     target = intraday_db or li.INTRADAY_DB
     if not os.path.exists(target):
         return empty
@@ -1939,6 +2133,7 @@ def load_mistake_guards(intraday_db: str | None = None) -> dict[str, dict[str, d
 
     assets_map: dict[str, dict] = {}
     sides_map: dict[str, dict] = {}
+    arms_map: dict[str, dict] = {}
     blocked_list: list[dict] = []
     for r in rows:
         item = {
@@ -1956,11 +2151,13 @@ def load_mistake_guards(intraday_db: str | None = None) -> dict[str, dict[str, d
         }
         if r[0] == "ASSET":
             assets_map[r[1]] = item
+        elif r[0] == "MKT_ARM":
+            arms_map[r[1]] = item
         else:
             sides_map[r[1]] = item
         if item["blocked"]:
             blocked_list.append(item)
-    return {"assets": assets_map, "sides": sides_map, "blocked_list": blocked_list}
+    return {"assets": assets_map, "sides": sides_map, "arms": arms_map, "blocked_list": blocked_list}
 
 
 def latest_learning_log(limit: int = 15, intraday_db: str | None = None) -> list[dict]:
@@ -2143,6 +2340,8 @@ def select_bandit_arm(
     online_q_bp: float = 0.0,
     online_policy: dict | None = None,
     is_pinned_live: bool = False,
+    arm_stats: dict | None = None,
+    market: str | None = None,
 ) -> dict:
     """Map live execution context + Online RL policy to a discrete contextual bandit arm & action.
 
@@ -2156,7 +2355,6 @@ def select_bandit_arm(
     mean_bp = float(pol.get("mean_net_bp") or 0.0)
     # Lightweight UCB exploration bonus decays as 1 / sqrt(n_eval + 1)
     ucb_explore = 4.0 / math.sqrt(n_eval + 1.0)
-    ucb_score = round(float(exec_score) + 0.4 * float(online_q_bp) + 0.15 * float(np.clip(mean_bp, -20.0, 20.0)) + ucb_explore, 1)
 
     if v in ("STOP BREACHED", "TAKE PROFIT NEAR"):
         arm = "DEFENSIVE_EXIT"
@@ -2173,6 +2371,22 @@ def select_bandit_arm(
     else:
         arm = "WAIT_PATIENCE"
         action = "WATCH"
+
+    arm_edge = 0.0
+    if arm_stats and market:
+        stat_key = f"{str(market).upper()}:{'VWAP_PULLBACK' if arm == 'VWAP_PULLBACK' else 'TREND_SURGE'}"
+        st = arm_stats.get(stat_key)
+        if st and int(st.get("n_eval") or 0) >= 4:
+            arm_edge = float(np.clip(float(st.get("mean_net_bp") or 0.0) * 0.25, -3.0, 3.0))
+
+    ucb_score = round(
+        float(exec_score)
+        + 0.4 * float(online_q_bp)
+        + 0.15 * float(np.clip(mean_bp, -20.0, 20.0))
+        + arm_edge
+        + ucb_explore,
+        1,
+    )
 
     return {
         "arm": arm,
