@@ -1875,11 +1875,53 @@ html.ui-simple .pro-only {
   font-weight: 600;
 }
 .topbar-inner {
-  max-width: 1380px;
-  gap: 12px;
+  width: 100%;
+  max-width: 1560px;
+  padding: 8px 16px;
+  gap: 10px;
+  box-sizing: border-box;
+}
+.topbar nav {
+  gap: 2px;
+  min-width: 0;
+}
+.topbar nav a,
+.nav-more > summary {
+  font-size: 13.5px;
+  letter-spacing: 0.8px;
+  padding: 4px 8px;
+}
+html[lang="ru"] .topbar-inner {
+  gap: 8px;
+}
+html[lang="ru"] .topbar nav a,
+html[lang="ru"] .nav-more > summary {
+  font-size: 13px;
+  letter-spacing: 0.3px;
+  padding: 4px 7px;
 }
 .topbar-right {
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
+}
+#webui-exit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: 30px;
+  padding: 0 9px;
+  width: auto;
+  gap: 4px;
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.4);
+  font-size: 12px;
+  font-weight: 600;
+}
+#webui-exit-btn:hover {
+  border-color: #f87171;
+  background: rgba(248, 113, 113, 0.12);
 }
 .tb-search {
   display: inline-flex;
@@ -2436,13 +2478,26 @@ th[aria-sort="descending"] .sort-btn::after {
 }
 
 /* Responsive layout */
-@media (max-width: 1100px) {
+@media (max-width: 1520px) {
+  .topbar-right .live {
+    display: none;
+  }
+}
+@media (max-width: 1420px) {
+  .topbar-right .leds {
+    display: none;
+  }
+}
+@media (max-width: 1320px) {
   .tb-search-label,
   .tb-search kbd {
     display: none;
   }
+  .tb-search {
+    padding: 0 8px;
+  }
 }
-@media (max-width: 960px) {
+@media (max-width: 1120px) {
   .topbar nav {
     display: none;
   }
