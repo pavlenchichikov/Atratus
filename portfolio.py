@@ -44,6 +44,7 @@ SECTOR_LIMITS: dict[str, float] = {
     "Theme ETFs":     0.20,
     "Commodity ETFs": 0.25,
     "US Broad":       0.40,
+    "Futures":        0.35,
     "OTHER":       0.20,
 }
 

@@ -41,11 +41,12 @@
         <a href="/performance" {% if request.url.path == '/performance' %}class="active" aria-current="page"{% endif %}>Performance</a>
 
         <details class="nav-more" data-pro-only>
-          <summary {% if request.url.path in ['/sessions', '/levels', '/rl'] %}class="active"{% endif %}>Execution</summary>
+          <summary {% if request.url.path in ['/sessions', '/levels', '/rl', '/derivatives', '/options'] %}class="active"{% endif %}>Execution</summary>
           <div class="nav-menu">
             <a href="/sessions" {% if request.url.path == '/sessions' %}class="active" aria-current="page"{% endif %}>Sessions & Confluence</a>
             <a href="/levels" {% if request.url.path == '/levels' %}class="active" aria-current="page"{% endif %}>Price Levels</a>
             <a href="/rl" {% if request.url.path == '/rl' %}class="active" aria-current="page"{% endif %}>Universal RL</a>
+            <a href="/derivatives" {% if request.url.path in ['/derivatives', '/options'] %}class="active" aria-current="page"{% endif %}>Derivatives &amp; Options</a>
           </div>
         </details>
 
@@ -139,6 +140,7 @@
     <a href="/sessions">Sessions & Confluence</a>
     <a href="/levels">Price Levels</a>
     <a href="/rl">Universal RL</a>
+    <a href="/derivatives">Derivatives &amp; Options</a>
     <a href="/market">Market Overview</a>
     <a href="/sectors">Sectors</a>
     <a href="/correlations">Correlations</a>

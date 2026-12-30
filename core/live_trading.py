@@ -56,14 +56,15 @@ SESSION_MINUTES = {
     "INDICES": 390.0,
 }
 
-LIVE_ENGINE_VER = 10
+LIVE_ENGINE_VER = 11
 LIVE_BUCKET_MINUTES = 5
 MAX_SIGNALS_PER_MARKET_SIDE_HOUR = 12
+MARKET_BUCKET_SIGNAL_CAP: dict[str, int] = {"FOREX": 6, "INDICES": 6}
 
 CORE_LEADER_SET: frozenset[str] = frozenset({
     "BTC", "ETH", "SOL",
     "SBER", "LKOH", "OIL", "BRENT",
-    "NVDA", "QQQ", "SPY",
+    "NVDA", "QQQ", "SPY", "ES_F", "NQ_F",
     "DAX", "ASML", "SAP",
     "EURUSD", "USDJPY", "GBPUSD",
     "GOLD",
@@ -72,12 +73,12 @@ CORE_LEADER_SET: frozenset[str] = frozenset({
 MARKET_LEADERS: dict[str, tuple[str, ...]] = {
     "CRYPTO": ("BTC", "ETH"),
     "RUS": ("SBER", "LKOH", "BRENT"),
-    "US": ("QQQ", "SPY", "NVDA"),
+    "US": ("ES_F", "NQ_F", "QQQ", "SPY", "NVDA"),
     "ETFS": ("SPY", "QQQ"),
     "EU": ("DAX", "ASML", "SAP"),
     "FOREX": ("EURUSD", "USDJPY", "GBPUSD"),
     "COMMOD": ("GOLD", "BRENT", "OIL"),
-    "INDICES": ("SPY", "QQQ", "DAX"),
+    "INDICES": ("ES_F", "NQ_F", "SPY", "QQQ", "DAX"),
 }
 
 
@@ -97,7 +98,14 @@ def compute_lead_lag_signal(
     bars_1m_cache: dict[str, list[dict]],
 ) -> dict:
     """Compute causal 3m leader-follower catch-up gap (`lead_imp_bp`, `lag_gap_bp`, `catchup_ready`)."""
-    zero = {"leader": "", "lead_imp_bp": 0.0, "lag_gap_bp": 0.0, "lead_ofi_3m": 0.0, "catchup_ready": False}
+    zero = {
+        "leader": "",
+        "lead_imp_bp": 0.0,
+        "lag_gap_bp": 0.0,
+        "lead_ofi_3m": 0.0,
+        "catchup_ready": False,
+        "opposing_veto": False,
+    }
     if len(b1m) < 4:
         return zero
     c0 = float(b1m[-1]["close"] or 0.0)
@@ -128,17 +136,22 @@ def compute_lead_lag_signal(
             bvs = sum(max(0.0, float(x.get("buy_volume") or 0.0)) for x in w3)
             if vs > 0.0:
                 lead_ofi = float(np.clip((2.0 * bvs - vs) / vs, -1.0, 1.0))
+            else:
+                path_abs = sum(abs(float(lb[k]["close"]) - float(lb[k - 1]["close"])) for k in range(len(lb) - 3, len(lb)))
+                lead_ofi = float(np.clip((lc0 - lc3) / max(path_abs, 1e-9), -1.0, 1.0))
 
     if not best_ld:
         return zero
     lag_gap = float(np.clip(lead_imp - own_r3, -150.0, 150.0))
     catchup = bool(q * lead_imp >= 10.0 and q * lag_gap >= 7.0 and q * lead_ofi >= 0.08)
+    opposing_veto = bool(q * lead_imp <= -11.0 and q * lead_ofi <= -0.15)
     return {
         "leader": best_ld,
         "lead_imp_bp": round(lead_imp, 1),
         "lag_gap_bp": round(lag_gap, 1),
         "lead_ofi_3m": round(lead_ofi, 3),
         "catchup_ready": catchup,
+        "opposing_veto": opposing_veto,
     }
 
 
@@ -199,6 +212,10 @@ _RAW_LIQUID_CORE: tuple[str, ...] = (
     "SPY", "QQQ", "IWM", "DIA", "GLD", "SLV", "TLT", "IEF", "HYG", "LQD",
     "XLF", "XLK", "XLE", "XLV", "XLI", "XLP", "XLU", "XLY", "XLB", "SMH",
     "SOXX", "ARKK", "EEM", "FXI", "GDX", "USO", "UPRO",
+    "TQQQ", "SQQQ", "SOXL", "SOXS", "SPXL", "SPXS", "SVIX", "UVXY", "TMF",
+    # CME 23/5 Futures & MOEX FORTS Perpetuals
+    "ES_F", "NQ_F", "YM_F", "RTY_F", "ZN_F", "ZB_F", "EUR_F", "JPY_F",
+    "USDRUBF", "EURRUBF", "CNYRUBF", "IMOEXF", "GLDRUBF", "SBERF", "GAZPF",
     # EU (exact FULL_ASSET_MAP keys)
     "SAP", "ASML", "LVMH", "SIEMENS", "ALLIANZ", "TOTAL", "SANOFI",
     "AIRBUS", "BNP", "SCHNEIDER", "AIRLIQUIDE", "MERCEDES", "BMW", "VW",
@@ -206,11 +223,17 @@ _RAW_LIQUID_CORE: tuple[str, ...] = (
     "AZN", "HSBC", "BP", "UNILEVER", "RIO", "GSK", "ZURICH", "UBS", "NOVO",
 )
 try:
+    from config import ASSET_TYPES as _AT
     from config import FULL_ASSET_MAP as _FAM
+    from config import MOEX_FORTS_ASSETS as _MFA
 
     LIQUID_CORE_UNIVERSE: tuple[str, ...] = tuple(dict.fromkeys(a for a in _RAW_LIQUID_CORE if a in _FAM))
+    CME_24X5_FUTURES: frozenset[str] = frozenset(_AT.get("CME FUTURES", ()))
+    MOEX_EVENING_FUTURES: frozenset[str] = frozenset(_MFA)
 except Exception:
     LIQUID_CORE_UNIVERSE = tuple(dict.fromkeys(_RAW_LIQUID_CORE))
+    CME_24X5_FUTURES = frozenset({"ES_F", "NQ_F", "YM_F", "RTY_F", "ZN_F", "ZB_F", "ZF_F", "ZT_F", "EUR_F", "JPY_F", "GBP_F", "AUD_F"})
+    MOEX_EVENING_FUTURES = frozenset({"USDRUBF", "EURRUBF", "CNYRUBF", "IMOEXF", "GLDRUBF", "SBERF", "GAZPF"})
 LIQUID_CORE_SET = frozenset(LIQUID_CORE_UNIVERSE)
 
 _LIVE_MARKET_FRICTION_BP = {
@@ -238,6 +261,21 @@ def is_liquid_session_utc(
         return True
     wd = now.weekday()  # 0=Mon .. 6=Sun
     hhmm = now.hour * 60 + now.minute
+    if a_up in CME_24X5_FUTURES:
+        # CME Globex 23/5: Sun 22:15 UTC .. Fri 21:00 UTC excluding daily 21:00..22:15 UTC maintenance
+        if wd == 5:
+            return False
+        if wd == 6:
+            return hhmm >= 22 * 60 + 15
+        if wd == 4:
+            return hhmm < 21 * 60
+        return not (21 * 60 <= hhmm < 22 * 60 + 15)
+    if a_up in MOEX_EVENING_FUTURES:
+        if wd >= 5:
+            return False
+        if 11 * 60 <= hhmm < 11 * 60 + 5 or 15 * 60 + 45 <= hhmm < 16 * 60 + 5:
+            return False  # MOEX FORTS clearing pauses
+        return 6 * 60 <= hhmm <= 20 * 60 + 45
     if m in ("FOREX", "COMMOD"):
         # True 24/5 markets: pause only for the thin daily rollover/maintenance window (21:00..22:15 UTC)
         # and weekend close (Fri 21:00 UTC .. Sun 22:15 UTC).
@@ -304,6 +342,21 @@ def is_market_open_utc(
             return True
         # Sunday evening futures/FX reopen after 21:00 UTC
         return bool(wd == 6 and m in ("FOREX", "COMMOD") and hhmm >= 21 * 60)
+    if a_up in CME_24X5_FUTURES:
+        # CME Globex 23/5: Sun 22:15 UTC .. Fri 21:00 UTC excluding daily 21:00..22:15 UTC maintenance
+        if wd == 5:
+            return False
+        if wd == 6:
+            return hhmm >= 22 * 60 + 15
+        if wd == 4:
+            return hhmm < 21 * 60
+        return not (21 * 60 <= hhmm < 22 * 60 + 15)
+    if a_up in MOEX_EVENING_FUTURES:
+        if wd >= 5:
+            return False
+        if 11 * 60 <= hhmm < 11 * 60 + 5 or 15 * 60 + 45 <= hhmm < 16 * 60 + 5:
+            return False  # MOEX FORTS clearing pauses
+        return 6 * 60 <= hhmm <= 20 * 60 + 45
     if m in ("FOREX", "COMMOD"):
         return True
     if m == "RUS":
@@ -928,10 +981,17 @@ def decide_live_execution(
         and ofi_5m_signed >= 0.12
         and ret_5m_signed >= 0.0
     )
+    asset_consec = int((asset_guard or {}).get("consec_losses") or 0)
+    asset_bypass = (
+        (score >= 90.0 and ofi_signed >= 0.35 and ofi_5m_signed >= 0.18)
+        if asset_consec >= 3
+        else (score >= 84.0 and ofi_signed >= 0.25 and ofi_5m_signed >= 0.12 and (in_zone or ret_5m_signed > 0.0))
+    )
     if side_guard and side_guard.get("blocked") and not high_conviction_recovery:
         return "WAIT PULLBACK", min(score, 54.0), f"RL side throttle (needs score>=86 & OFI>=0.28): {side_guard.get('reason') or 'recent misses'}"
-    if asset_guard and asset_guard.get("blocked") and not (score >= 84.0 and ofi_signed >= 0.25 and ofi_5m_signed >= 0.12 and (in_zone or ret_5m_signed > 0.0)):
-        return "WAIT PULLBACK", min(score, 54.0), f"RL asset cooldown (needs score>=84 & OFI>=0.25): {asset_guard.get('reason') or 'recent misses'}"
+    if asset_guard and asset_guard.get("blocked") and not asset_bypass:
+        req_lbl = "score>=90 & OFI>=0.35" if asset_consec >= 3 else "score>=84 & OFI>=0.25"
+        return "WAIT PULLBACK", min(score, 54.0), f"RL asset cooldown (needs {req_lbl}): {asset_guard.get('reason') or 'recent misses'}"
     guard_pen = float((asset_guard or {}).get("penalty_score") or 0.0) + float((side_guard or {}).get("penalty_score") or 0.0)
     if guard_pen > 0 and not high_conviction_recovery:
         score = round(float(np.clip(score - min(guard_pen, 10.0), 5.0, 96.0)), 1)
@@ -973,13 +1033,19 @@ def decide_live_execution(
     if vwap_z > 2.35:
         return "WAIT PULLBACK", min(score, 61.0), f"Overextended vs VWAP ({vwap_z:+.1f}z climax exhaustion guard)"
 
+    # Cross-asset leader opposing-impulse veto (avoid stepping against a breaking market driver)
+    if enforce_session_hours and bool((lead_lag or {}).get("opposing_veto")):
+        ld_name = str((lead_lag or {}).get("leader") or "leader")
+        ld_signed = q * float((lead_lag or {}).get("lead_imp_bp") or 0.0)
+        return "WAIT PULLBACK", min(score, 60.0), f"Leader {ld_name} moving against entry ({ld_signed:+.0f} bp 3m)"
+
     # Toxic informed-flow VPIN guard (blocks stepping directly into heavy opposing aggressor flow)
     vpin_val = float(micro.get("vpin") or 0.0)
     svpin_val = float(micro.get("signed_vpin") or 0.0)
     if vpin_val >= 0.68 and q * svpin_val <= -0.52 and not zero_vol_feed:
         return "WAIT PULLBACK", min(score, 58.0), f"Toxic VPIN opposing flow guard (VPIN {vpin_val:.2f}, signed {q*svpin_val:+.2f})"
 
-    # Calibrated v10 4-head LR+CatBoost+LightGBM+TCN execution probability frontier
+    # Calibrated v11 4-head LR+CatBoost+LightGBM+TCN execution probability frontier
     if enforce_session_hours:
         try:
             from core import live_rl_online as lro
@@ -1031,6 +1097,7 @@ def decide_live_execution(
                 target_precision=target_precision,
                 meta=p_meta,
                 is_weekend=(cur_dt.weekday() >= 5),
+                now_utc=cur_dt,
             )
             m_thr_eff = min(0.93, m_thr + 0.0035 * caution_score + 0.0020 * min(guard_pen, 10.0))
             o3_signed = q * o3_val
@@ -1038,7 +1105,7 @@ def decide_live_execution(
             pullback_arm_ok = (vwap_z >= min_vz_p) and (
                 (ofi_signed >= 0.02 and ofi_5m_signed >= 0.04)
                 or (vwap_z >= 0.25 and o3_signed >= 0.06 and ofi_5m_signed >= 0.04 and ofi_signed >= -0.06)
-                or zero_vol_feed
+                or (zero_vol_feed and o3_signed >= 0.04 and ofi_5m_signed >= 0.02 and ret_5m_signed >= -1.5)
             )
             surge_arm_ok = (
                 (base_1h_decision != "WAIT PULLBACK")
@@ -1057,13 +1124,38 @@ def decide_live_execution(
                 and (rsi_s <= 69.0)
             )
             if p_exec >= m_thr_eff and sanity_ok:
-                ml_score = round(float(np.clip(79.5 + (p_exec - m_thr_eff) * 95.0, 79.0, 96.0)), 1)
-                verdict_v10 = "PULLBACK HIT" if (base_1h_decision == "WAIT PULLBACK" or vwap_z >= 0.45) else "EXECUTE NOW"
+                tp_bp = (
+                    abs(float(target) - px) / px * 10000.0
+                    if (px > 0.0 and target and float(target) > 0.0)
+                    else max(4.5 if mkt_up == "FOREX" else 7.0, 0.50 * raw_sw_v)
+                )
+                sl_bp = (
+                    abs(px - float(stop)) / px * 10000.0
+                    if (px > 0.0 and stop and float(stop) > 0.0)
+                    else max(18.0 if mkt_up == "FOREX" else 35.0, 2.05 * raw_sw_v)
+                )
+                fric_bp = _LIVE_MARKET_FRICTION_BP.get(mkt_up, 3.0)
+                est_loss_bp = max(4.5 if mkt_up == "FOREX" else 6.5, 0.36 * min(sl_bp, 35.0))
+                eff_cost_bp = max(spread_bp, fric_bp * 0.55)
+                micro_bonus_bp = 0.35 * q * float(micro.get("micro_edge_bp") or 0.0)
+                exp_net_bp = float(p_exec) * tp_bp - (1.0 - float(p_exec)) * est_loss_bp - eff_cost_bp + micro_bonus_bp
+                min_hurdle_bp = 0.25 if mkt_up == "FOREX" else 0.50
+                if exp_net_bp < min_hurdle_bp:
+                    return (
+                        "WAIT PULLBACK",
+                        min(score, 66.0),
+                        f"Net expectancy {exp_net_bp:+.1f} bp below spread/risk hurdle (p={p_exec*100:.1f}%)",
+                    )
+                ml_score = round(
+                    float(np.clip(79.5 + (p_exec - m_thr_eff) * 90.0 + np.clip(exp_net_bp * 0.35, 0.0, 4.5), 79.0, 97.0)),
+                    1,
+                )
+                verdict_v11 = "PULLBACK HIT" if (base_1h_decision == "WAIT PULLBACK" or vwap_z >= 0.45) else "EXECUTE NOW"
                 ll_tag = f", lag {q*ll_gap:+.0f}bp" if abs(ll_gap) >= 5.0 else ""
                 return (
-                    verdict_v10,
+                    verdict_v11,
                     max(score, ml_score),
-                    f"Calibrated v10 exec prob {p_exec*100:.1f}% >= {m_thr_eff*100:.1f}% (VWAP {vwap_z:+.2f}z, OFI5 {ofi_5m_signed:+.2f}{ll_tag})",
+                    f"Calibrated v11 exec prob {p_exec*100:.1f}% >= {m_thr_eff*100:.1f}% (E {exp_net_bp:+.1f}bp, VWAP {vwap_z:+.2f}z, OFI5 {ofi_5m_signed:+.2f}{ll_tag})",
                 )
             if p_exec >= m_thr_eff:
                 return (
@@ -1465,7 +1557,8 @@ def record_live_signals(rows: list[dict], intraday_db: str | None = None) -> int
         mkt_k = str(r.get("market") or "US").upper()
         side_i = int(r["side"])
         ms_key = (mkt_k, side_i)
-        if existing_ms.get(ms_key, 0) >= MAX_SIGNALS_PER_MARKET_SIDE_HOUR:
+        mkt_cap = MARKET_BUCKET_SIGNAL_CAP.get(mkt_k, MAX_SIGNALS_PER_MARKET_SIDE_HOUR)
+        if existing_ms.get(ms_key, 0) >= mkt_cap:
             continue
         existing_assets.add(a_up)
         existing_ms[ms_key] = existing_ms.get(ms_key, 0) + 1
@@ -1539,11 +1632,13 @@ def reconcile_live_signals(
                 t0 = datetime.fromisoformat(rec_at)
             except ValueError:
                 continue
-            t0_iso = t0.strftime("%Y-%m-%dT%H:%M:%SZ")
-            t15 = (t0 + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            t15_max = (t0 + timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            t60 = (t0 + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            t60_max = (t0 + timedelta(minutes=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t0_utc = t0 if t0.tzinfo is not None else t0.replace(tzinfo=UTC)
+            elapsed_min = (datetime.now(UTC) - t0_utc).total_seconds() / 60.0
+            t0_iso = t0_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+            t15 = (t0_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t15_max = (t0_utc + timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t60 = (t0_utc + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t60_max = (t0_utc + timedelta(minutes=120)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
             p15 = r15 = h15 = None
             if h15_old is None:
@@ -1559,18 +1654,39 @@ def reconcile_live_signals(
             p60 = r60 = h60 = None
             if h60_old is None and entry_px > 0:
                 if int(eng_ver or 1) >= 10:
-                    dyn_bars = con.execute(
-                        "SELECT open, high, low, close, volume, buy_volume FROM bars_1m "
+                    raw_dyn = con.execute(
+                        "SELECT ts, open, high, low, close, volume, buy_volume FROM bars_1m "
                         "WHERE asset = ? AND ts > ? AND ts <= ? ORDER BY ts ASC",
                         (asset, t0_iso, t60),
                     ).fetchall()
+                    by_min_d: dict[str, list[float]] = {}
+                    for ts_b, op_b, hi_b, lo_b, cl_b, vl_b, bv_b in raw_dyn:
+                        mk_b = str(ts_b)[:16]
+                        cl_v = float(cl_b)
+                        op_v = float(op_b or cl_v)
+                        hi_v = float(hi_b or cl_v)
+                        lo_v = float(lo_b or cl_v)
+                        vl_v = max(0.0, float(vl_b or 0.0))
+                        bv_v = float(bv_b) if bv_b is not None else -1.0
+                        cur_b = by_min_d.get(mk_b)
+                        if cur_b is None:
+                            by_min_d[mk_b] = [op_v, hi_v, lo_v, cl_v, vl_v, bv_v]
+                        else:
+                            cur_b[1] = max(cur_b[1], hi_v)
+                            cur_b[2] = min(cur_b[2], lo_v)
+                            cur_b[3] = cl_v
+                            if vl_v >= cur_b[4]:
+                                cur_b[4] = vl_v
+                                if bv_v >= 0.0:
+                                    cur_b[5] = bv_v
+                    dyn_bars = [by_min_d[k] for k in sorted(by_min_d.keys())]
                     if len(dyn_bars) >= 6:
-                        op_d = np.array([float(x[0] or x[3]) for x in dyn_bars], dtype=float)
-                        hi_d = np.array([float(x[1] or x[3]) for x in dyn_bars], dtype=float)
-                        lo_d = np.array([float(x[2] or x[3]) for x in dyn_bars], dtype=float)
-                        cl_d = np.array([float(x[3]) for x in dyn_bars], dtype=float)
-                        vl_d = np.array([max(0.0, float(x[4] or 0.0)) for x in dyn_bars], dtype=float)
-                        bv_d = np.array([float(x[5]) if x[5] is not None else -1.0 for x in dyn_bars], dtype=float)
+                        op_d = np.array([x[0] for x in dyn_bars], dtype=float)
+                        hi_d = np.array([x[1] for x in dyn_bars], dtype=float)
+                        lo_d = np.array([x[2] for x in dyn_bars], dtype=float)
+                        cl_d = np.array([x[3] for x in dyn_bars], dtype=float)
+                        vl_d = np.array([x[4] for x in dyn_bars], dtype=float)
+                        bv_d = np.array([x[5] for x in dyn_bars], dtype=float)
                         rng_d = np.maximum(hi_d - lo_d, 1e-12)
                         pa_d = np.clip((cl_d - op_d) / rng_d, -1.0, 1.0)
                         sv_d = np.where((vl_d > 0.0) & (bv_d >= 0.0), 2.0 * bv_d - vl_d, pa_d * np.maximum(vl_d, 1.0))
@@ -1584,12 +1700,25 @@ def reconcile_live_signals(
                             s5 = max(0, kk - 4)
                             ofi3_d[kk] = float(np.clip((cs_sv_d[kk + 1] - cs_sv_d[s3]) / max(cs_dv_d[kk + 1] - cs_dv_d[s3], 1e-9), -1.0, 1.0))
                             ofi5_d[kk] = float(np.clip((cs_sv_d[kk + 1] - cs_sv_d[s5]) / max(cs_dv_d[kk + 1] - cs_dv_d[s5], 1e-9), -1.0, 1.0))
-                        atr_d = float(np.mean(hi_d[:min(15, len(hi_d))] - lo_d[:min(15, len(lo_d))]))
-                        sw_d = max(atr_d * 3.87, float(entry_px) * (0.0007 if str(mkt_row or "").upper() == "FOREX" else 0.0015))
+                        tp_dist = (
+                            float(side) * (float(target_px) - float(entry_px))
+                            if (target_px and float(target_px) > 0.0)
+                            else 0.0
+                        )
+                        if tp_dist > float(entry_px) * 0.00025:
+                            sw_d = tp_dist * 2.0
+                        else:
+                            n_tr = min(15, len(cl_d))
+                            trs_d = [
+                                max(hi_d[kk] - lo_d[kk], abs(cl_d[kk] - (cl_d[kk - 1] if kk > 0 else op_d[kk])))
+                                for kk in range(n_tr)
+                            ]
+                            atr_d = float(np.mean(trs_d))
+                            sw_d = max(atr_d * 3.87, float(entry_px) * (0.0007 if str(mkt_row or "").upper() == "FOREX" else 0.0015))
                         r_dyn, h_dyn, px_dyn, tag_dyn = lro.simulate_dynamic_60m_exit(
                             float(entry_px), int(side), str(mkt_row or "US"), sw_d, hi_d, lo_d, cl_d, ofi3_d, ofi5_d
                         )
-                        if tag_dyn != "CLOSE" or len(dyn_bars) >= 48:
+                        if tag_dyn != "CLOSE" or elapsed_min >= 58.0:
                             p60 = _round_live_px(px_dyn)
                             r60 = r_dyn
                             h60 = h_dyn
@@ -1801,7 +1930,12 @@ def _compute_live_60m_barriers(
     is_fx = mkt_up == "FOREX"
     if len(bars_1m) >= 5:
         win = bars_1m[-15:]
-        atr_1m = float(np.mean([max(float(b["high"]) - float(b["low"]), 0.0) for b in win]))
+        trs = []
+        for idx_w, b in enumerate(win):
+            hi_b, lo_b, cl_b = float(b["high"]), float(b["low"]), float(b["close"])
+            prev_c = float(win[idx_w - 1]["close"]) if idx_w > 0 else float(b.get("open") or cl_b)
+            trs.append(max(hi_b - lo_b, abs(cl_b - prev_c), 0.0))
+        atr_1m = float(np.mean(trs))
     else:
         atr_1m = px * (0.00025 if is_fx else 0.0005)
     min_sw_fl = 0.0007 if is_fx else 0.0015
@@ -1816,10 +1950,10 @@ def _compute_live_60m_barriers(
     sl = _round_live_px(px * (1.0 - s_dir * sl_d))
     tp = _round_live_px(px * (1.0 + s_dir * tp_d))
     # Strict micro-price non-inversion guard
-    if s_dir > 0 and tp <= px * 1.0006:
-        tp = float(f"{px * (1.0 + max(tp_d, 0.0010)):.10g}")
-    elif s_dir < 0 and tp >= px * 0.9994:
-        tp = float(f"{px * (1.0 - max(tp_d, 0.0010)):.10g}")
+    if s_dir > 0 and tp <= px * (1.0 + min_tp_d * 0.85):
+        tp = float(f"{px * (1.0 + max(tp_d, min_tp_d)):.10g}")
+    elif s_dir < 0 and tp >= px * (1.0 - min_tp_d * 0.85):
+        tp = float(f"{px * (1.0 - max(tp_d, min_tp_d)):.10g}")
     if s_dir > 0 and sl >= px * 0.9994:
         sl = float(f"{px * (1.0 - max(sl_d, 0.0035)):.10g}")
     elif s_dir < 0 and sl <= px * 1.0006:

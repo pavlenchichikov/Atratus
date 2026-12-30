@@ -1,0 +1,421 @@
+{% extends "base.html" %}
+{% block title %}Derivatives &amp; Options — Atratus{% endblock %}
+{% block topright %}derivatives{% endblock %}
+{% block content %}
+<style>
+  .deriv-tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
+  .deriv-tab {
+    background:var(--panel-2, rgba(255,255,255,0.04));
+    border:1px solid var(--line, rgba(148,163,184,0.28));
+    color:var(--fg, #e2e8f0);
+    padding:7px 14px;
+    border-radius:8px;
+    cursor:pointer;
+    font-weight:600;
+    font-size:13px;
+  }
+  .deriv-tab.active { border-color:#38bdf8; color:#38bdf8; background:rgba(56,189,248,0.10); }
+  .deriv-kpis {
+    display:grid;
+    grid-template-columns:repeat(auto-fit, minmax(150px, 1fr));
+    gap:10px;
+    margin-bottom:16px;
+  }
+  .deriv-kpi {
+    background:var(--panel-2, rgba(255,255,255,0.03));
+    border:1px solid var(--line, rgba(148,163,184,0.2));
+    border-radius:10px;
+    padding:10px 12px;
+  }
+  .deriv-kpi .lbl { font-size:11px; text-transform:uppercase; color:var(--muted,#94a3b8); letter-spacing:.04em; }
+  .deriv-kpi .val { font-size:16px; font-weight:700; margin-top:4px; }
+  .deriv-kpi .sub { font-size:11px; color:var(--muted,#94a3b8); margin-top:2px; }
+  .opt-strat-grid {
+    display:grid;
+    grid-template-columns:repeat(auto-fit, minmax(290px, 1fr));
+    gap:12px;
+    margin-bottom:16px;
+  }
+  .opt-strat-card {
+    background:var(--panel-2, rgba(255,255,255,0.03));
+    border:1px solid var(--line, rgba(148,163,184,0.25));
+    border-radius:12px;
+    padding:12px 14px;
+  }
+  .opt-strat-head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }
+  .opt-leg-line { display:flex; justify-content:space-between; font-size:12px; padding:3px 0; border-bottom:1px dashed rgba(148,163,184,0.16); }
+  .opt-atm-row { background:rgba(56,189,248,0.10) !important; font-weight:600; }
+  .gex-bar-wrap { width:84px; height:8px; background:rgba(148,163,184,0.15); border-radius:4px; overflow:hidden; display:inline-block; vertical-align:middle; margin-left:6px; }
+  .gex-bar { height:100%; display:block; }
+  .deriv-controls { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:14px; }
+  .deriv-controls select, .deriv-controls button {
+    background:var(--panel-2, #111827);
+    color:var(--fg, #e2e8f0);
+    border:1px solid var(--line, rgba(148,163,184,0.3));
+    border-radius:8px;
+    padding:6px 10px;
+    font-size:13px;
+  }
+  .deriv-controls button { cursor:pointer; font-weight:600; border-color:#38bdf8; color:#38bdf8; }
+</style>
+
+<section class="panel fade">
+  <div class="panel-head" style="flex-wrap:wrap; gap:10px;">
+    <div>
+      <h1 style="margin:0; font-size:20px;">Derivatives, Options, Fixed Income &amp; StatArb Desk</h1>
+      <span class="dim mono" id="deriv-updated" style="font-size:12px;">Loading live exchange feeds&hellip;</span>
+    </div>
+    <div class="deriv-tabs" role="tablist">
+      <button type="button" class="deriv-tab active" data-dtab="options">Options &amp; GEX</button>
+      <button type="button" class="deriv-tab" data-dtab="futures">Futures (FORTS / Binance / CME)</button>
+      <button type="button" class="deriv-tab" data-dtab="bonds">OFZ Bonds &amp; Curve</button>
+      <button type="button" class="deriv-tab" data-dtab="statarb">StatArb &amp; Basis</button>
+    </div>
+  </div>
+
+  <!-- TAB 1: OPTIONS & GEX DESK -->
+  <div class="dtab-pane" id="pane-options">
+    <div class="deriv-controls mono">
+      <label>Underlying
+        <select id="opt-underlying">
+          <optgroup label="Crypto (Deribit)">
+            <option value="BTC" selected>BTC</option>
+            <option value="ETH">ETH</option>
+            <option value="SOL">SOL</option>
+          </optgroup>
+          <optgroup label="US Equities / ETFs (Yahoo)">
+            <option value="SPY">SPY</option>
+            <option value="QQQ">QQQ</option>
+            <option value="NVDA">NVDA</option>
+            <option value="TSLA">TSLA</option>
+            <option value="AAPL">AAPL</option>
+            <option value="GLD">GLD</option>
+            <option value="TLT">TLT</option>
+            <option value="IBIT">IBIT</option>
+          </optgroup>
+          <optgroup label="MOEX FORTS (ROPD)">
+            <option value="Si">Si (USD/RUB)</option>
+            <option value="RI">RI (RTS)</option>
+            <option value="BR">BR (Brent)</option>
+            <option value="SBER">SBER</option>
+            <option value="GAZP">GAZP</option>
+            <option value="LKOH">LKOH</option>
+          </optgroup>
+        </select>
+      </label>
+      <label>Target DTE
+        <select id="opt-dte">
+          <option value="7">7d</option>
+          <option value="14">14d</option>
+          <option value="21" selected>21d</option>
+          <option value="35">35d</option>
+          <option value="60">60d</option>
+        </select>
+      </label>
+      <label>Bias
+        <select id="opt-bias">
+          <option value="AUTO" selected>AUTO (Model Signal)</option>
+          <option value="BULLISH">BULLISH</option>
+          <option value="BEARISH">BEARISH</option>
+          <option value="NEUTRAL">NEUTRAL (Range)</option>
+          <option value="VOL_BREAKOUT">VOL BREAKOUT</option>
+        </select>
+      </label>
+      <button type="button" id="opt-load-btn">Load Chain &amp; Strategies</button>
+      <span class="dim" id="opt-status" style="font-size:12px;"></span>
+    </div>
+
+    <div class="deriv-kpis mono" id="opt-kpis"></div>
+
+    <h3 style="margin:6px 0 8px;">Recommended Multi-Leg Option Strategies</h3>
+    <div class="opt-strat-grid" id="opt-strategies"></div>
+
+    <h3 style="margin:12px 0 8px;">ATM Option Chain &amp; Dealer GEX Profile</h3>
+    <div class="live-table-wrap">
+      <table class="grid mono" id="opt-chain-table">
+        <thead>
+          <tr>
+            <th>Call OI</th>
+            <th>Call IV</th>
+            <th>Call Bid/Ask</th>
+            <th>Call &Delta;</th>
+            <th style="text-align:center;">STRIKE</th>
+            <th>Put &Delta;</th>
+            <th>Put Bid/Ask</th>
+            <th>Put IV</th>
+            <th>Put OI</th>
+            <th>Net GEX</th>
+          </tr>
+        </thead>
+        <tbody id="opt-chain-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- TAB 2: FUTURES DESK -->
+  <div class="dtab-pane" id="pane-futures" style="display:none;">
+    <h3 style="margin:4px 0 8px;">MOEX FORTS &mdash; Perpetual Futures</h3>
+    <div class="live-table-wrap" style="margin-bottom:16px;">
+      <table class="grid mono">
+        <thead>
+          <tr>
+            <th>SECID</th><th>Last</th><th>Bid / Ask (Spr)</th><th>Chg%</th><th>Spot</th><th>Basis</th>
+            <th>Swap</th><th>IM (RUB)</th><th>Lev</th><th>OI</th><th>Vol (M RUB)</th>
+          </tr>
+        </thead>
+        <tbody id="forts-perp-tbody"></tbody>
+      </table>
+    </div>
+
+    <h3 style="margin:10px 0 8px;">MOEX FORTS &mdash; Active Front-Month Contracts</h3>
+    <div class="live-table-wrap" style="margin-bottom:16px;">
+      <table class="grid mono">
+        <thead>
+          <tr>
+            <th>Root</th><th>Contract</th><th>Expiry (DTE)</th><th>Last</th><th>Chg%</th>
+            <th>Basis</th><th>Impl. Rate/y</th><th>Lev</th><th>OI</th><th>Vol (M RUB)</th>
+          </tr>
+        </thead>
+        <tbody id="forts-front-tbody"></tbody>
+      </table>
+    </div>
+
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin:10px 0 8px;">
+      <h3 style="margin:0;">Binance USDT-M Perpetuals &mdash; Funding &amp; Basis</h3>
+      <span class="chip mono" id="liq-summary-chip">Liquidations 5m: $0</span>
+    </div>
+    <div class="live-table-wrap">
+      <table class="grid mono">
+        <thead>
+          <tr>
+            <th>Asset</th><th>Mark</th><th>Index</th><th>Basis (bp)</th><th>Fund 8h</th>
+            <th>Fund Ann</th><th>24h%</th><th>Vol (M USD)</th><th>Regime</th>
+          </tr>
+        </thead>
+        <tbody id="binance-perp-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- TAB 3: FIXED INCOME / OFZ -->
+  <div class="dtab-pane" id="pane-bonds" style="display:none;">
+    <div class="deriv-kpis mono" id="bonds-kpis"></div>
+    <div class="live-table-wrap">
+      <table class="grid mono">
+        <thead>
+          <tr>
+            <th>SECID</th><th>Name</th><th>Maturity</th><th>Clean%</th><th>ACI</th>
+            <th>Coupon%</th><th>YTM%</th><th>Duration (y)</th><th>Mod Dur</th><th>DV01 / 100k</th><th>Vol (M RUB)</th>
+          </tr>
+        </thead>
+        <tbody id="bonds-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- TAB 4: STATARB & BASIS -->
+  <div class="dtab-pane" id="pane-statarb" style="display:none;">
+    <div class="live-table-wrap">
+      <table class="grid mono">
+        <thead>
+          <tr>
+            <th>Type</th><th>Pair / Spread</th><th>Category</th><th>Hedge &beta;</th><th>Corr</th>
+            <th>Z-Score</th><th>Spread (bp)</th><th>Half-Life</th><th>Signal</th>
+          </tr>
+        </thead>
+        <tbody id="statarb-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<script>
+(function () {
+  function fmt(v, d) {
+    if (v === null || v === undefined || Number.isNaN(Number(v))) return "-";
+    return Number(v).toLocaleString(undefined, { maximumFractionDigits: d === undefined ? 2 : d, minimumFractionDigits: d === undefined ? 0 : d });
+  }
+  function fmtM(v) {
+    if (v === null || v === undefined) return "-";
+    return (Number(v) / 1e6).toFixed(1);
+  }
+  function esc(s) {
+    return String(s === null || s === undefined ? "" : s).replace(/[&<>"']/g, function (c) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
+    });
+  }
+
+  document.querySelectorAll(".deriv-tab").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      document.querySelectorAll(".deriv-tab").forEach(function (b) { b.classList.remove("active"); });
+      btn.classList.add("active");
+      var target = btn.getAttribute("data-dtab");
+      document.querySelectorAll(".dtab-pane").forEach(function (p) {
+        p.style.display = (p.id === "pane-" + target) ? "" : "none";
+      });
+    });
+  });
+
+  async function loadOverview() {
+    try {
+      var res = await fetch("/api/derivatives/overview");
+      if (!res.ok) return;
+      var d = await res.json();
+      document.getElementById("deriv-updated").textContent = "Updated " + (d.updated_at || "");
+
+      var perps = (d.forts && d.forts.perpetuals) || [];
+      document.getElementById("forts-perp-tbody").innerHTML = perps.map(function (p) {
+        var chgCls = p.change_pct > 0 ? "t-buy" : (p.change_pct < 0 ? "t-sell" : "dim");
+        var bCls = p.basis_bp !== null && Math.abs(p.basis_bp) >= 20 ? (p.basis_bp > 0 ? "t-buy" : "t-sell") : "dim";
+        return "<tr><td><b>" + esc(p.secid) + "</b></td><td>" + fmt(p.last, 4) + "</td>"
+          + "<td class='dim'>" + (p.bid ? fmt(p.bid, 4) : "-") + "/" + (p.ask ? fmt(p.ask, 4) : "-") + " (" + fmt(p.spread_bp, 1) + "bp)</td>"
+          + "<td class='" + chgCls + "'>" + (p.change_pct >= 0 ? "+" : "") + fmt(p.change_pct, 2) + "%</td>"
+          + "<td>" + (p.spot_price ? fmt(p.spot_price, 4) : "-") + "</td>"
+          + "<td class='" + bCls + "'>" + (p.basis_bp !== null ? (p.basis_bp >= 0 ? "+" : "") + fmt(p.basis_bp, 1) + " bp" : "-") + "</td>"
+          + "<td>" + fmt(p.swap_rate, 3) + "</td><td>" + fmt(p.initial_margin, 0) + "</td>"
+          + "<td>" + fmt(p.leverage_x, 1) + "x</td><td>" + fmt(p.open_interest, 0) + "</td><td>" + fmtM(p.valtoday_rub) + "</td></tr>";
+      }).join("") || "<tr><td colspan='11' class='dim'>No FORTS perpetual data available.</td></tr>";
+
+      var fms = (d.forts && d.forts.front_month) || [];
+      document.getElementById("forts-front-tbody").innerHTML = fms.map(function (f) {
+        var chgCls = f.change_pct > 0 ? "t-buy" : (f.change_pct < 0 ? "t-sell" : "dim");
+        return "<tr><td><b>" + esc(f.label || f.root) + "</b></td><td>" + esc(f.secid) + "</td>"
+          + "<td class='dim'>" + esc(f.expiry) + " (" + esc(f.dte) + "d)</td><td>" + fmt(f.last, 4) + "</td>"
+          + "<td class='" + chgCls + "'>" + (f.change_pct >= 0 ? "+" : "") + fmt(f.change_pct, 2) + "%</td>"
+          + "<td>" + (f.basis_bp !== null ? (f.basis_bp >= 0 ? "+" : "") + fmt(f.basis_bp, 1) + " bp" : "-") + "</td>"
+          + "<td>" + (f.implied_rate_ann_pct !== null ? fmt(f.implied_rate_ann_pct, 1) + "%" : "-") + "</td>"
+          + "<td>" + fmt(f.leverage_x, 1) + "x</td><td>" + fmt(f.open_interest, 0) + "</td><td>" + fmtM(f.valtoday_rub) + "</td></tr>";
+      }).join("") || "<tr><td colspan='10' class='dim'>No front-month FORTS data available.</td></tr>";
+
+      var liq = d.liquidations || {};
+      var lChip = document.getElementById("liq-summary-chip");
+      lChip.textContent = "Liquidations 5m: L $" + fmt(liq.long_liq_5m_usd || 0, 0) + " / S $" + fmt(liq.short_liq_5m_usd || 0, 0) + " (" + (liq.bias || "BALANCED") + ")";
+
+      var bPerps = d.binance_perps || [];
+      document.getElementById("binance-perp-tbody").innerHTML = bPerps.map(function (b) {
+        var fCls = b.funding_8h_pct <= -0.02 ? "t-buy" : (b.funding_8h_pct >= 0.03 ? "t-sell" : "");
+        var rCls = b.regime === "SHORT SQUEEZE RISK" ? "t-buy" : (b.regime === "CROWDED LONG CARRY" ? "t-sell" : "dim");
+        return "<tr><td><b>" + esc(b.asset) + "</b></td><td>" + fmt(b.mark_price, 4) + "</td><td>" + fmt(b.index_price, 4) + "</td>"
+          + "<td>" + (b.basis_bp >= 0 ? "+" : "") + fmt(b.basis_bp, 2) + "</td>"
+          + "<td class='" + fCls + "'>" + (b.funding_8h_pct >= 0 ? "+" : "") + fmt(b.funding_8h_pct, 4) + "%</td>"
+          + "<td>" + (b.funding_ann_pct >= 0 ? "+" : "") + fmt(b.funding_ann_pct, 1) + "%</td>"
+          + "<td class='" + (b.change_24h_pct >= 0 ? "t-buy" : "t-sell") + "'>" + (b.change_24h_pct >= 0 ? "+" : "") + fmt(b.change_24h_pct, 2) + "%</td>"
+          + "<td>" + fmtM(b.vol_usd_24h) + "</td><td><span class='chip " + rCls + "'>" + esc(b.regime) + "</span></td></tr>";
+      }).join("") || "<tr><td colspan='9' class='dim'>No Binance perp data available.</td></tr>";
+
+      var curve = (d.bonds && d.bonds.curve) || {};
+      document.getElementById("bonds-kpis").innerHTML = [
+        ["2Y Bucket YTM", curve.short_2y_ytm !== null && curve.short_2y_ytm !== undefined ? fmt(curve.short_2y_ytm, 2) + "%" : "-", "1.0-2.8y duration"],
+        ["5Y Belly YTM", curve.belly_5y_ytm !== null && curve.belly_5y_ytm !== undefined ? fmt(curve.belly_5y_ytm, 2) + "%" : "-", "3.5-5.8y duration"],
+        ["10Y Long YTM", curve.long_10y_ytm !== null && curve.long_10y_ytm !== undefined ? fmt(curve.long_10y_ytm, 2) + "%" : "-", "6.0-12y duration"],
+        ["2s10s Slope", curve.slope_2s10s_bp !== null && curve.slope_2s10s_bp !== undefined ? (curve.slope_2s10s_bp >= 0 ? "+" : "") + fmt(curve.slope_2s10s_bp, 0) + " bp" : "-", esc(curve.curve_regime || "")],
+      ].map(function (k) {
+        return "<div class='deriv-kpi'><div class='lbl'>" + k[0] + "</div><div class='val'>" + k[1] + "</div><div class='sub'>" + k[2] + "</div></div>";
+      }).join("");
+
+      var bonds = (d.bonds && d.bonds.bonds) || [];
+      document.getElementById("bonds-tbody").innerHTML = bonds.map(function (b) {
+        return "<tr><td><b>" + esc(b.secid) + "</b></td><td>" + esc(b.name) + "</td><td class='dim'>" + esc(b.maturity_date) + "</td>"
+          + "<td>" + fmt(b.clean_price_pct, 2) + "%</td><td>" + fmt(b.accrued_int, 2) + "</td><td>" + fmt(b.coupon_pct, 2) + "%</td>"
+          + "<td><b>" + fmt(b.ytm_pct, 2) + "%</b></td><td>" + fmt(b.duration_years, 2) + "</td><td>" + fmt(b.mod_duration, 2) + "</td>"
+          + "<td>" + fmt(b.dv01_per_100k_rub, 1) + "</td><td>" + fmtM(b.valtoday_rub) + "</td></tr>";
+      }).join("") || "<tr><td colspan='11' class='dim'>No OFZ bond data available.</td></tr>";
+
+      var pairs = d.statarb || [];
+      document.getElementById("statarb-tbody").innerHTML = pairs.map(function (s) {
+        var zCls = Math.abs(s.z_score) >= 1.8 ? (s.z_score > 0 ? "t-sell" : "t-buy") : "dim";
+        var sCls = (s.signal && s.signal !== "NEUTRAL" && s.signal !== "MEAN REVERTED") ? "t-buy" : "dim";
+        return "<tr><td><span class='chip dim'>" + esc(s.kind) + "</span></td><td><b>" + esc(s.pair) + "</b></td>"
+          + "<td class='dim'>" + esc(s.label) + "</td><td>" + fmt(s.beta, 3) + "</td><td>" + fmt(s.corr, 3) + "</td>"
+          + "<td class='" + zCls + "'><b>" + (s.z_score >= 0 ? "+" : "") + fmt(s.z_score, 2) + "z</b></td>"
+          + "<td>" + (s.spread_bp >= 0 ? "+" : "") + fmt(s.spread_bp, 1) + "</td>"
+          + "<td>" + (s.half_life_d !== null ? fmt(s.half_life_d, 1) + "d" : "&infin;") + "</td>"
+          + "<td><span class='chip " + sCls + "'>" + esc(s.signal) + "</span></td></tr>";
+      }).join("") || "<tr><td colspan='9' class='dim'>No StatArb pairs computed.</td></tr>";
+    } catch (e) {
+      document.getElementById("deriv-updated").textContent = "Feed load error: " + e;
+    }
+  }
+
+  async function loadOptions() {
+    var und = document.getElementById("opt-underlying").value;
+    var dte = document.getElementById("opt-dte").value;
+    var bias = document.getElementById("opt-bias").value;
+    var st = document.getElementById("opt-status");
+    st.textContent = "Loading " + und + "...";
+    try {
+      var res = await fetch("/api/options/chain/" + encodeURIComponent(und) + "?dte=" + encodeURIComponent(dte) + "&bias=" + encodeURIComponent(bias));
+      var d = await res.json();
+      if (d.error) {
+        st.textContent = d.error;
+        document.getElementById("opt-kpis").innerHTML = "";
+        document.getElementById("opt-strategies").innerHTML = "";
+        document.getElementById("opt-chain-tbody").innerHTML = "<tr><td colspan='10' class='dim'>" + esc(d.error) + "</td></tr>";
+        return;
+      }
+      st.textContent = esc(d.venue) + " · Exp " + esc(d.expiry) + " (" + fmt(d.dte, 1) + "d)";
+      var m = d.metrics || {};
+      var ms = d.model_signal || {};
+      document.getElementById("opt-kpis").innerHTML = [
+        ["Spot / Ref", fmt(d.spot, 2) + " " + esc(d.currency || ""), esc(d.venue || "")],
+        ["ATM IV / HV20", fmt(m.atm_iv_pct, 1) + "% / " + fmt(m.hv_20d_pct, 1) + "%", "VRP " + (m.vrp_pct >= 0 ? "+" : "") + fmt(m.vrp_pct, 1) + "% (" + fmt(m.iv_hv_ratio, 2) + "x)"],
+        ["25&Delta; Skew", (m.skew_25d_pct >= 0 ? "+" : "") + fmt(m.skew_25d_pct, 1) + "%", "PCR (OI) " + fmt(m.pcr_oi, 2)],
+        ["Net Dealer GEX", fmtM(m.net_gex) + "M", esc(m.gex_regime || "")],
+        ["Gamma Flip", m.gamma_flip_strike ? fmt(m.gamma_flip_strike, 2) : "-", "Max Pain " + fmt(m.max_pain_strike, 2)],
+        ["Call / Put Wall", fmt(m.call_wall_strike, 0) + " / " + fmt(m.put_wall_strike, 0), "OI walls"],
+        ["Active Bias", esc(d.active_bias || "NEUTRAL"), esc(ms.source || "") + " · " + esc(ms.signal || "") + " (" + fmt(ms.confidence_pct, 0) + "%)"],
+      ].map(function (k) {
+        return "<div class='deriv-kpi'><div class='lbl'>" + k[0] + "</div><div class='val'>" + k[1] + "</div><div class='sub'>" + k[2] + "</div></div>";
+      }).join("");
+
+      var strats = d.strategies || [];
+      document.getElementById("opt-strategies").innerHTML = strats.map(function (s) {
+        var legsHtml = (s.legs || []).map(function (l) {
+          var cls = l.action === "BUY" ? "t-buy" : "t-sell";
+          return "<div class='opt-leg-line mono'><span><b class='" + cls + "'>" + esc(l.action) + " " + l.qty + "x</b> " + esc(l.kind) + " " + fmt(l.strike, 2) + "</span>"
+            + "<span class='dim'>mid " + fmt(l.mid, 2) + " · &Delta;" + fmt(l.delta, 2) + " · IV " + fmt(l.iv_pct, 1) + "%</span></div>";
+        }).join("");
+        var beStr = (s.breakevens || []).map(function (b) { return fmt(b, 2); }).join(" / ") || "-";
+        return "<div class='opt-strat-card'><div class='opt-strat-head'><b>" + esc(s.name) + "</b>"
+          + "<span class='chip mono " + (s.price_type === "CREDIT" ? "t-buy" : "") + "'>" + esc(s.price_type) + " " + fmt(s.net_premium, 2) + "</span></div>"
+          + legsHtml
+          + "<div class='mono' style='display:grid; grid-template-columns:1fr 1fr; gap:4px; font-size:12px; margin-top:8px;'>"
+          + "<span>Max Profit: <b class='t-buy'>" + (s.max_profit === null ? "Uncapped" : fmt(s.max_profit, 2)) + "</b></span>"
+          + "<span>Max Loss: <b class='t-sell'>" + fmt(s.max_loss, 2) + "</b></span>"
+          + "<span>POP: <b>" + fmt(s.pop_pct, 1) + "%</b></span>"
+          + "<span>E[PnL]: <b>" + (s.expected_pnl >= 0 ? "+" : "") + fmt(s.expected_pnl, 2) + "</b></span>"
+          + "<span>BE: " + beStr + "</span>"
+          + "<span>&Delta;" + fmt(s.net_delta, 2) + " &Theta;" + fmt(s.net_theta_day, 2) + " V" + fmt(s.net_vega, 2) + "</span></div>"
+          + "<div class='dim' style='font-size:11px; margin-top:6px;'>" + esc(s.rationale) + "</div></div>";
+      }).join("") || "<div class='dim'>No valid multi-leg strategies found for this expiry.</div>";
+
+      var rows = d.rows || [];
+      var maxGex = Math.max.apply(null, rows.map(function (r) { return Math.abs(r.net_gex || 0); }).concat([1]));
+      document.getElementById("opt-chain-tbody").innerHTML = rows.map(function (r) {
+        var c = r.call || {};
+        var p = r.put || {};
+        var gPct = Math.min(100, Math.round(Math.abs(r.net_gex || 0) / maxGex * 100));
+        var gCol = (r.net_gex || 0) >= 0 ? "#22c55e" : "#ef4444";
+        return "<tr class='" + (r.is_atm ? "opt-atm-row" : "") + "'>"
+          + "<td class='dim'>" + fmt(c.oi, 0) + "</td><td>" + fmt(c.iv_pct, 1) + "%</td>"
+          + "<td>" + fmt(c.bid, 2) + "/" + fmt(c.ask, 2) + "</td><td class='t-buy'>" + fmt(c.delta, 2) + "</td>"
+          + "<td style='text-align:center;'><b>" + fmt(r.strike, 2) + "</b></td>"
+          + "<td class='t-sell'>" + fmt(p.delta, 2) + "</td><td>" + fmt(p.bid, 2) + "/" + fmt(p.ask, 2) + "</td>"
+          + "<td>" + fmt(p.iv_pct, 1) + "%</td><td class='dim'>" + fmt(p.oi, 0) + "</td>"
+          + "<td>" + fmtM(r.net_gex) + "M<span class='gex-bar-wrap'><i class='gex-bar' style='width:" + gPct + "%; background:" + gCol + ";'></i></span></td></tr>";
+      }).join("");
+    } catch (e) {
+      st.textContent = "Error: " + e;
+    }
+  }
+
+  document.getElementById("opt-load-btn").addEventListener("click", loadOptions);
+  document.getElementById("opt-underlying").addEventListener("change", loadOptions);
+  document.getElementById("opt-dte").addEventListener("change", loadOptions);
+  document.getElementById("opt-bias").addEventListener("change", loadOptions);
+
+  loadOptions();
+  loadOverview();
+})();
+</script>
+{% endblock %}

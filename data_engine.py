@@ -29,7 +29,7 @@ from core.logger import get_logger
 logger = get_logger("data_engine")
 
 try:
-    from config import FULL_ASSET_MAP, MOEX_ASSETS
+    from config import FULL_ASSET_MAP, MOEX_ASSETS, moex_iss_board
 except ImportError:
     sys.exit(f"[ERR] config.py not found in {BASE_DIR}")
 
@@ -509,9 +509,11 @@ def fetch_moex_smart(symbol, last_date):
     net_failed = False  # distinguish "connection died" from "no new data"
     # Download in chunks (in case the history is large)
     for offset in [0, 500, 1000]:
-        url = f"https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities/{clean}/candles.json?interval=24&from={start_str}&start={offset}"
-        if clean == "IMOEX":
-             url = f"https://iss.moex.com/iss/engines/stock/markets/index/boards/SNDX/securities/IMOEX/candles.json?interval=24&from={start_str}&start={offset}"
+        eng, mkt, brd = moex_iss_board(clean)
+        url = (
+            f"https://iss.moex.com/iss/engines/{eng}/markets/{mkt}/boards/{brd}/"
+            f"securities/{clean}/candles.json?interval=24&from={start_str}&start={offset}"
+        )
 
         try:
             r = net.http_get(url, route="auto", retries=MOEX_RETRIES)
@@ -640,14 +642,11 @@ def fetch_moex_weekly(symbol, last_date):
     all_data = []
     cols = None
     for offset in [0, 500, 1000, 1500]:
-        if clean == "IMOEX":
-            url = (f"https://iss.moex.com/iss/engines/stock/markets/index/"
-                   f"boards/SNDX/securities/IMOEX/candles.json"
-                   f"?interval=7&from={start_str}&start={offset}")
-        else:
-            url = (f"https://iss.moex.com/iss/engines/stock/markets/shares/"
-                   f"boards/TQBR/securities/{clean}/candles.json"
-                   f"?interval=7&from={start_str}&start={offset}")
+        eng, mkt, brd = moex_iss_board(clean)
+        url = (
+            f"https://iss.moex.com/iss/engines/{eng}/markets/{mkt}/boards/{brd}/"
+            f"securities/{clean}/candles.json?interval=7&from={start_str}&start={offset}"
+        )
         try:
             r = net.http_get(url, route="auto", retries=MOEX_RETRIES)
             payload = r.json()['candles']

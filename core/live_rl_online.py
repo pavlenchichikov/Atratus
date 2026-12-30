@@ -809,11 +809,22 @@ def exec_prob_threshold(
     target_precision: float = DEFAULT_TARGET_PRECISION_PCT,
     meta: dict | None = None,
     is_weekend: bool = False,
+    now_utc: datetime | None = None,
 ) -> float:
     """Resolve calibrated probability threshold for `market` and `target_precision`."""
     tp = float(target_precision)
-    if meta and isinstance(meta.get("calibrated_thresholds"), dict):
+    mkt_up = str(market or "US").upper()
+    used_market_curve = False
+    mkt_map = (meta or {}).get("market_thresholds") if isinstance(meta, dict) else None
+    if isinstance(mkt_map, dict) and isinstance(mkt_map.get(mkt_up), dict) and mkt_map[mkt_up]:
+        ct = mkt_map[mkt_up]
+        used_market_curve = True
+    elif meta and isinstance(meta.get("calibrated_thresholds"), dict):
         ct = meta["calibrated_thresholds"]
+    else:
+        ct = None
+
+    if ct is not None:
         key_exact = str(round(tp))
         if key_exact in ct:
             base_thr = float(ct[key_exact])
@@ -825,11 +836,20 @@ def exec_prob_threshold(
         anchors_th = [0.710, 0.735, 0.760, 0.815]
         base_thr = float(np.interp(tp, anchors_tp, anchors_th))
 
-    mkt_up = str(market or "US").upper()
-    if mkt_up in ("RUS", "EU"):
+    if not used_market_curve and mkt_up in ("RUS", "EU"):
         base_thr += 0.012
     if mkt_up == "RUS" and is_weekend:
         base_thr += 0.035
+
+    if now_utc is not None:
+        mins_utc = int(now_utc.hour) * 60 + int(now_utc.minute)
+        if mkt_up in ("FOREX", "COMMOD") and (mins_utc >= 22 * 60 + 50 or mins_utc <= 45):
+            base_thr += 0.028  # rollover spread expansion guard
+        elif mkt_up in ("EU", "FOREX") and (7 * 60 <= mins_utc <= 7 * 60 + 20):
+            base_thr += 0.020  # European cash open auction guard
+        elif mkt_up in ("US", "INDICES") and (14 * 60 + 30 <= mins_utc <= 14 * 60 + 42):
+            base_thr += 0.018  # NY cash open auction guard
+
     return round(float(np.clip(base_thr, 0.65, 0.94)), 4)
 
 
@@ -1123,6 +1143,8 @@ def _calibrate_prob_cutoff_on_oos(
     mkts_va: list[str],
     sides_va: list[int],
     target_pct: float,
+    min_cnt: int = 20,
+    apply_mkt_offset: bool = True,
 ) -> tuple[float, float, int]:
     """Select the lowest cutoff that reaches `target_pct` OOS hit rate on 5m-deduplicated trades."""
     min_thr_guard = {75.0: 0.68, 80.0: 0.71, 85.0: 0.735, 90.0: 0.795}.get(round(target_pct), 0.73)
@@ -1136,7 +1158,7 @@ def _calibrate_prob_cutoff_on_oos(
         cnt = 0
         for idx in range(len(y_va)):
             m_k = mkts_va[idx]
-            m_thr = thr + (0.012 if m_k in ("RUS", "EU") else 0.0)
+            m_thr = thr + (0.012 if (apply_mkt_offset and m_k in ("RUS", "EU")) else 0.0)
             if p_va[idx] < m_thr:
                 continue
             ts_i = ts_va[idx]
@@ -1152,7 +1174,7 @@ def _calibrate_prob_cutoff_on_oos(
             seen_ms[ms_k] = seen_ms.get(ms_k, 0) + 1
             cnt += 1
             hits += int(y_va[idx])
-        if cnt < 20:
+        if cnt < min_cnt:
             continue
         hr = 100.0 * hits / cnt
         if hr > best_fallback[0]:
@@ -1178,6 +1200,7 @@ def fit_live_exec_prob_model(
     last_live_eval_count: int = 0,
     p_tcn_walk: np.ndarray | None = None,
     tcn_meta: dict | None = None,
+    champion_gate: bool = False,
 ) -> tuple[np.ndarray, dict]:
     """Chronologically validate and fit the 4-head LR + CatBoost + LightGBM (+ TCN) ensemble."""
     from catboost import CatBoostClassifier
@@ -1272,6 +1295,46 @@ def fit_live_exec_prob_model(
         cal_thrs[str(int(tp))] = thr_tp
         oos_stats[str(int(tp))] = {"oos_hit_pct": hr_tp, "oos_n": cnt_tp}
 
+    oos_brier = round(float(np.mean((p_va - y_hit[split:]) ** 2)), 5)
+
+    # Empirical Bayes per-market threshold curves shrunk toward global cutoffs
+    market_thrs: dict[str, dict[str, float]] = {}
+    va_mkts = mkts_list[split:]
+    va_ts = ts_list[split:]
+    va_assets = assets_list[split:]
+    va_sides = sides_list[split:]
+    va_y = y_hit[split:]
+    for m_u in sorted({str(m).upper() for m in va_mkts}):
+        m_idx = [k for k, mv in enumerate(va_mkts) if str(mv).upper() == m_u]
+        if len(m_idx) < 40:
+            continue
+        w_m = len(m_idx) / (len(m_idx) + 180.0)
+        p_m = p_va[m_idx]
+        y_m = va_y[m_idx]
+        ts_m = [va_ts[k] for k in m_idx]
+        as_m = [va_assets[k] for k in m_idx]
+        mk_m = [m_u] * len(m_idx)
+        sd_m = [va_sides[k] for k in m_idx]
+        m_dict: dict[str, float] = {}
+        prev_t = 0.0
+        for tp in (75.0, 80.0, 85.0, 90.0):
+            k_tp = str(int(tp))
+            g_thr = float(cal_thrs[k_tp])
+            raw_m_thr, _hr_m, cnt_m = _calibrate_prob_cutoff_on_oos(
+                p_m, y_m, ts_m, as_m, mk_m, sd_m,
+                target_pct=tp, min_cnt=10, apply_mkt_offset=False,
+            )
+            if cnt_m >= 10:
+                eb_thr = w_m * float(raw_m_thr) + (1.0 - w_m) * g_thr
+            else:
+                eb_thr = g_thr
+            eb_thr = float(np.clip(eb_thr, g_thr - 0.025, g_thr + 0.060))
+            if prev_t > 0.0:
+                eb_thr = max(eb_thr, prev_t + 0.005)
+            m_dict[k_tp] = round(float(np.clip(eb_thr, 0.65, 0.94)), 4)
+            prev_t = m_dict[k_tp]
+        market_thrs[m_u] = m_dict
+
     p_walk = np.concatenate([p_tr, p_va])
 
     # 2. Fit final serving ensemble on full verified sample
@@ -1323,10 +1386,38 @@ def fit_live_exec_prob_model(
         "scaler_mean": [round(float(v), 6) for v in sc_full.mean_],
         "scaler_scale": [round(float(v), 6) for v in sc_full.scale_],
         "calibrated_thresholds": cal_thrs,
+        "market_thresholds": market_thrs,
         "oos_by_target": oos_stats,
+        "oos_brier": oos_brier,
         "oos_hit_pct": tp_stat["oos_hit_pct"],
         "oos_n": tp_stat["oos_n"],
     }
+
+    if save and champion_gate and os.path.exists(LIVE_EXEC_LR_PATH):
+        try:
+            with open(LIVE_EXEC_LR_PATH, encoding="utf-8") as fh:
+                prev_meta = json.load(fh)
+            if int(prev_meta.get("n_features") or 0) == n_features:
+                prev_brier = float(prev_meta.get("oos_brier") or 1.0)
+                prev_hit = float(prev_meta.get("oos_hit_pct") or 0.0)
+                prev_n = int(prev_meta.get("n_samples") or 0)
+                degraded = (
+                    (oos_brier > prev_brier + 0.008)
+                    or (float(tp_stat["oos_hit_pct"]) < prev_hit - 1.5)
+                    or (int(n) < int(prev_n * 0.65))
+                )
+                if degraded:
+                    prev_meta["last_live_eval_count"] = int(last_live_eval_count)
+                    prev_meta["challenger_rejected_at"] = meta["trained_at"]
+                    lr_tmp = LIVE_EXEC_LR_PATH + ".tmp"
+                    with open(lr_tmp, "w", encoding="utf-8") as fh:
+                        json.dump(prev_meta, fh, indent=2)
+                    os.replace(lr_tmp, LIVE_EXEC_LR_PATH)
+                    _EXEC_PROB_CACHE["sig"] = None
+                    meta["champion_kept"] = True
+                    return p_walk, meta
+        except Exception:
+            pass
 
     if save:
         os.makedirs(LIVE_EXEC_PROB_DIR, exist_ok=True)
@@ -1399,6 +1490,7 @@ def bootstrap_replay_from_bars(
     target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
     rebuild_live_log: bool = False,
     fit_prob_model: bool | None = None,
+    champion_gate: bool = False,
 ) -> dict:
     """Vectorized local Experience Replay aligned 1-to-1 with `LIVE_ENGINE_VER = 8`.
 
@@ -1543,7 +1635,8 @@ def bootstrap_replay_from_bars(
         denom_vol = np.where(vol > 0.0, vol, 1.0)
         cs_sv = np.r_[0.0, np.cumsum(signed_vol)]
         cs_dv = np.r_[0.0, np.cumsum(denom_vol)]
-        cs_rng = np.r_[0.0, np.cumsum(hi - lo)]
+        tr_arr = np.maximum(hi - lo, np.r_[0.0, np.abs(cl[1:] - cl[:-1])])
+        cs_rng = np.r_[0.0, np.cumsum(tr_arr)]
         ofi3_arr = np.zeros(n_b, dtype=np.float32)
         ofi5_arr = np.zeros(n_b, dtype=np.float32)
         if n_b >= 5:
@@ -1851,6 +1944,13 @@ def bootstrap_replay_from_bars(
                 pos_hits[i_p] = live_eval_lookup[key_ev]
 
         split_idx = max(80, min(len(pos_hits) - 40, int(len(pos_hits) * 0.70)))
+        tcn_backup_bytes: bytes | None = None
+        if champion_gate and is_main_db and os.path.exists(live_tcn.LIVE_TCN_PATH):
+            try:
+                with open(live_tcn.LIVE_TCN_PATH, "rb") as fh_bak:
+                    tcn_backup_bytes = fh_bak.read()
+            except OSError:
+                tcn_backup_bytes = None
         p_tcn_walk = None
         tcn_meta = None
         if len(all_cand_seqs) == len(cand_meta) and len(pos_indices) >= 200:
@@ -1880,7 +1980,16 @@ def bootstrap_replay_from_bars(
             last_live_eval_count=live_eval_total,
             p_tcn_walk=p_tcn_walk,
             tcn_meta=tcn_meta,
+            champion_gate=champion_gate,
         )
+        if prob_meta.get("champion_kept") and tcn_backup_bytes is not None:
+            try:
+                tmp_tcn = live_tcn.LIVE_TCN_PATH + ".bak"
+                with open(tmp_tcn, "wb") as fh_res:
+                    fh_res.write(tcn_backup_bytes)
+                os.replace(tmp_tcn, live_tcn.LIVE_TCN_PATH)
+            except OSError:
+                pass
         for i_p, idx_c in enumerate(pos_indices):
             prob_map[idx_c] = float(p_walk[i_p])
     elif len(pos_feats) > 0:
@@ -1923,7 +2032,13 @@ def bootstrap_replay_from_bars(
         ofi_eff = 0.55 * o5 + 0.45 * o15
 
         p_exec = prob_map.get(idx_c)
-        m_thr = exec_prob_threshold(mkt, target_hit_pct, meta=prob_meta)
+        try:
+            dt_sig = datetime.fromisoformat(ts_i)
+            is_wknd_sig = dt_sig.weekday() >= 5
+        except ValueError:
+            dt_sig = None
+            is_wknd_sig = False
+        m_thr = exec_prob_threshold(mkt, target_hit_pct, meta=prob_meta, is_weekend=is_wknd_sig, now_utc=dt_sig)
         is_journal_hit = False
         if tier >= 1 and p_exec is not None:
             is_journal_hit = p_exec >= m_thr
@@ -2118,6 +2233,7 @@ def maybe_online_refit_exec_prob_model(
         target_hit_pct=target_hit_pct,
         rebuild_live_log=False,
         fit_prob_model=True,
+        champion_gate=True,
     )
     return True
 

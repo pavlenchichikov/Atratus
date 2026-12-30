@@ -55,6 +55,19 @@ MOEX_INDEX_1M_URL = (
     "https://iss.moex.com/iss/engines/stock/markets/index/boards/SNDX/"
     "securities/{sym}/candles.json?iss.meta=off&interval=1&from={start}&iss.reverse=true&start={offset}"
 )
+MOEX_FORTS_SNAPSHOT_URL = (
+    "https://iss.moex.com/iss/engines/futures/markets/forts/boards/RFUD/securities.json"
+    "?iss.meta=off&iss.only=marketdata"
+    "&marketdata.columns=SECID,LAST,BID,OFFER,SPREAD,UPDATETIME,VOLTODAY,NUMTRADES,OPEN,HIGH,LOW,SETTLEPRICE"
+)
+MOEX_DYNAMIC_1M_URL = (
+    "https://iss.moex.com/iss/engines/{eng}/markets/{mkt}/boards/{brd}/"
+    "securities/{sym}/candles.json?iss.meta=off&interval=1&from={start}&iss.reverse=true&start={offset}"
+)
+MOEX_DYNAMIC_TRADES_URL = (
+    "https://iss.moex.com/iss/engines/{eng}/markets/{mkt}/boards/{brd}/"
+    "securities/{sym}/trades.json?iss.meta=off&reversed=1&limit={limit}"
+)
 MOEX_TRADES_URL = (
     "https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/"
     "securities/{sym}/trades.json?iss.meta=off&reversed=1&limit={limit}"
@@ -242,6 +255,18 @@ def classify_feed(asset: str) -> tuple[str, str, str]:
         return "binance", c_map[asset], "CRYPTO"
     if asset in getattr(config, "MOEX_ASSETS", ()):
         return "moex", config.FULL_ASSET_MAP.get(asset, asset), "RUS"
+
+    cme_set = set(getattr(config, "ASSET_TYPES", {}).get("CME FUTURES", ()))
+    if asset in cme_set:
+        sym = config.FULL_ASSET_MAP.get(asset, asset)
+        if asset in ("EUR_F", "JPY_F", "GBP_F", "AUD_F"):
+            return "yahoo", sym, "FOREX"
+        if asset in ("ZN_F", "ZB_F", "ZF_F", "ZT_F"):
+            return "yahoo", sym, "ETFS"
+        return "yahoo", sym, "INDICES"
+    tact_set = set(getattr(config, "ASSET_TYPES", {}).get("TACTICAL ETFS", ()))
+    if asset in tact_set:
+        return "yahoo", config.FULL_ASSET_MAP.get(asset, asset), "ETFS"
 
     mkt = "US"
     try:
@@ -1525,7 +1550,15 @@ def parse_moex_snapshot(payload: dict, secid_to_asset: dict[str, str], today_msk
                 "day_high": float(row[idx["HIGH"]]) if idx.get("HIGH") is not None and row[idx["HIGH"]] is not None else None,
                 "day_low": float(row[idx["LOW"]]) if idx.get("LOW") is not None and row[idx["LOW"]] is not None else None,
                 "day_vol": float(row[idx["VOLTODAY"]]) if idx.get("VOLTODAY") is not None and row[idx["VOLTODAY"]] is not None else None,
-                "waprice": float(row[idx["WAPRICE"]]) if idx.get("WAPRICE") is not None and row[idx["WAPRICE"]] is not None else None,
+                "waprice": (
+                    float(row[idx["WAPRICE"]])
+                    if idx.get("WAPRICE") is not None and row[idx["WAPRICE"]] is not None
+                    else (
+                        float(row[idx["SETTLEPRICE"]])
+                        if idx.get("SETTLEPRICE") is not None and row[idx["SETTLEPRICE"]] is not None
+                        else None
+                    )
+                ),
             })
         except (ValueError, TypeError, KeyError, IndexError):
             continue
@@ -1548,7 +1581,7 @@ def parse_yahoo_1m(payload: dict, asset: str, market: str) -> tuple[list[dict], 
     closes = q.get("close") or []
     vols = q.get("volume") or []
 
-    bars = []
+    by_min: dict[str, dict] = {}
     for i, t in enumerate(stamps):
         try:
             cl = closes[i] if i < len(closes) else None
@@ -1559,21 +1592,33 @@ def parse_yahoo_1m(payload: dict, asset: str, market: str) -> tuple[list[dict], 
             hi_f = float(highs[i]) if i < len(highs) and highs[i] is not None else max(op_f, cl_f)
             lo_f = float(lows[i]) if i < len(lows) and lows[i] is not None else min(op_f, cl_f)
             vol_f = float(vols[i]) if i < len(vols) and vols[i] is not None else 0.0
-            rng = max(hi_f - lo_f, 1e-12)
-            buy_share = max(0.0, min(1.0, (cl_f - lo_f) / rng)) if hi_f > lo_f else 0.5
-            ts = datetime.fromtimestamp(int(t), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-            bars.append({
-                "ts": ts,
-                "open": op_f,
-                "high": hi_f,
-                "low": lo_f,
-                "close": cl_f,
-                "volume": vol_f,
-                "buy_volume": vol_f * buy_share,
-                "trades": 0,
-            })
+            t_min = (int(t) // 60) * 60
+            ts = datetime.fromtimestamp(t_min, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            cur = by_min.get(ts)
+            if cur is None:
+                rng = max(hi_f - lo_f, 1e-12)
+                buy_share = max(0.0, min(1.0, (cl_f - lo_f) / rng)) if hi_f > lo_f else 0.5
+                by_min[ts] = {
+                    "ts": ts,
+                    "open": op_f,
+                    "high": hi_f,
+                    "low": lo_f,
+                    "close": cl_f,
+                    "volume": vol_f,
+                    "buy_volume": vol_f * buy_share,
+                    "trades": 0,
+                }
+            else:
+                cur["high"] = max(cur["high"], hi_f)
+                cur["low"] = min(cur["low"], lo_f)
+                cur["close"] = cl_f
+                cur["volume"] = max(vol_f, cur["volume"])
+                rng = max(cur["high"] - cur["low"], 1e-12)
+                buy_share = max(0.0, min(1.0, (cur["close"] - cur["low"]) / rng)) if cur["high"] > cur["low"] else 0.5
+                cur["buy_volume"] = cur["volume"] * buy_share
         except (ValueError, TypeError, IndexError):
             continue
+    bars = [by_min[k] for k in sorted(by_min.keys())]
 
     quote = None
     rmp = meta.get("regularMarketPrice")
@@ -1620,17 +1665,45 @@ def store_live_batch(
     n1m = n1s = nq = 0
     with _WRITE_LOCK, closing(connect_intraday(db_path, ro=False)) as con:
         if bars_1m_by_asset:
-            rows_1m = [
-                (a, b["ts"], b["open"], b["high"], b["low"], b["close"],
-                 b.get("volume", 0.0), b.get("buy_volume", 0.0), b.get("trades", 0))
-                for a, blist in bars_1m_by_asset.items()
-                for b in blist
-            ]
+            merged_1m: dict[tuple[str, str], list] = {}
+            for a, blist in bars_1m_by_asset.items():
+                for b in blist:
+                    ts_s = str(b["ts"])
+                    if len(ts_s) >= 19 and ts_s[10] == "T" and ts_s.endswith("Z"):
+                        ts_s = ts_s[:17] + "00Z"
+                    op_v = float(b["open"])
+                    hi_v = float(b["high"])
+                    lo_v = float(b["low"])
+                    cl_v = float(b["close"])
+                    vl_v = float(b.get("volume", 0.0) or 0.0)
+                    bv_v = float(b.get("buy_volume", 0.0) or 0.0)
+                    tr_v = int(b.get("trades", 0) or 0)
+                    key = (str(a), ts_s)
+                    cur = merged_1m.get(key)
+                    if cur is None:
+                        merged_1m[key] = [str(a), ts_s, op_v, hi_v, lo_v, cl_v, vl_v, bv_v, tr_v]
+                    else:
+                        cur[3] = max(cur[3], hi_v)
+                        cur[4] = min(cur[4], lo_v)
+                        cur[5] = cl_v
+                        if vl_v >= cur[6]:
+                            cur[6] = vl_v
+                            cur[7] = bv_v
+                        cur[8] = max(cur[8], tr_v)
+            rows_1m = [tuple(merged_1m[k]) for k in sorted(merged_1m.keys())]
             if rows_1m:
                 con.executemany(
-                    "INSERT OR REPLACE INTO bars_1m "
+                    "INSERT INTO bars_1m "
                     "(asset, ts, open, high, low, close, volume, buy_volume, trades) "
-                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    "VALUES (?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(asset, ts) DO UPDATE SET "
+                    "high = MAX(bars_1m.high, excluded.high), "
+                    "low = MIN(bars_1m.low, excluded.low), "
+                    "close = excluded.close, "
+                    "volume = MAX(bars_1m.volume, excluded.volume), "
+                    "buy_volume = CASE WHEN excluded.volume >= bars_1m.volume "
+                    "THEN excluded.buy_volume ELSE bars_1m.buy_volume END, "
+                    "trades = MAX(bars_1m.trades, excluded.trades)",
                     rows_1m,
                 )
                 n1m = len(rows_1m)
@@ -1673,6 +1746,84 @@ def store_live_batch(
                 nq = len(q_rows)
         con.commit()
     return {"bars_1m": n1m, "bars_1s": n1s, "quotes": nq}
+
+
+def deduplicate_bars_1m(db_path: str | None = None) -> dict[str, int]:
+    """Merge sub-minute `bars_1m` rows (`sec != '00'`) into exact `:00Z` minute candles."""
+    ensure_live_schema(db_path)
+    n_del = 0
+    n_merged = 0
+    with _WRITE_LOCK, closing(connect_intraday(db_path, ro=False)) as con:
+        sub_assets = [
+            str(r[0])
+            for r in con.execute(
+                "SELECT DISTINCT asset FROM bars_1m WHERE SUBSTR(ts, 18, 2) != '00'"
+            ).fetchall()
+        ]
+        for asset in sub_assets:
+            sub_mins = [
+                str(r[0])
+                for r in con.execute(
+                    "SELECT DISTINCT SUBSTR(ts, 1, 16) FROM bars_1m "
+                    "WHERE asset = ? AND SUBSTR(ts, 18, 2) != '00'",
+                    (asset,),
+                ).fetchall()
+            ]
+            if not sub_mins:
+                continue
+            sub_min_set = set(sub_mins)
+            min_prefix = min(sub_mins) + ":00Z"
+            max_prefix = max(sub_mins) + ":59Z"
+            rows = con.execute(
+                "SELECT ts, open, high, low, close, volume, buy_volume, trades "
+                "FROM bars_1m WHERE asset = ? AND ts >= ? AND ts <= ? ORDER BY ts ASC",
+                (asset, min_prefix, max_prefix),
+            ).fetchall()
+            grouped: dict[str, list] = {}
+            for ts_r, op_r, hi_r, lo_r, cl_r, vl_r, bv_r, tr_r in rows:
+                mk = str(ts_r)[:16]
+                if mk not in sub_min_set:
+                    continue
+                op_v = float(op_r or cl_r or 0.0)
+                hi_v = float(hi_r or cl_r or 0.0)
+                lo_v = float(lo_r or cl_r or 0.0)
+                cl_v = float(cl_r or 0.0)
+                vl_v = float(vl_r or 0.0)
+                bv_v = float(bv_r or 0.0)
+                tr_v = int(tr_r or 0)
+                if mk not in grouped:
+                    grouped[mk] = [asset, mk + ":00Z", op_v, hi_v, lo_v, cl_v, vl_v, bv_v, tr_v]
+                else:
+                    cur = grouped[mk]
+                    cur[3] = max(cur[3], hi_v)
+                    cur[4] = min(cur[4], lo_v)
+                    cur[5] = cl_v
+                    if vl_v >= cur[6]:
+                        cur[6] = vl_v
+                        cur[7] = bv_v
+                    cur[8] = max(cur[8], tr_v)
+            del_cur = con.execute(
+                "DELETE FROM bars_1m WHERE asset = ? AND SUBSTR(ts, 18, 2) != '00'",
+                (asset,),
+            )
+            n_del += max(0, int(del_cur.rowcount or 0))
+            if grouped:
+                merged_rows = [tuple(grouped[k]) for k in sorted(grouped.keys())]
+                con.executemany(
+                    "INSERT OR REPLACE INTO bars_1m "
+                    "(asset, ts, open, high, low, close, volume, buy_volume, trades) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    merged_rows,
+                )
+                n_merged += len(merged_rows)
+        remaining = int(
+            con.execute(
+                "SELECT COUNT(*) FROM bars_1m WHERE SUBSTR(ts, 18, 2) != '00'"
+            ).fetchone()[0]
+            or 0
+        )
+        con.commit()
+    return {"subminute_deleted": n_del, "minutes_merged": n_merged, "remaining": remaining}
 
 
 def fetch_live_asset(
@@ -1728,12 +1879,23 @@ def fetch_live_asset(
                 return rt_1m, rt_1s, rt_q
 
         start_msk = (datetime.now(MOEX_TZ) - timedelta(days=3)).strftime("%Y-%m-%d")
-        url_tpl = MOEX_INDEX_1M_URL if asset == "IMOEX" else MOEX_1M_URL
-        r1m = get(url_tpl.format(sym=sym, start=start_msk, offset=0))
+        import config
+
+        eng, mkt_m, brd = config.moex_iss_board(sym)
+        if eng == "stock" and mkt_m == "shares":
+            url_1m = MOEX_1M_URL.format(sym=sym, start=start_msk, offset=0)
+        elif eng == "stock" and mkt_m == "index" and asset == "IMOEX":
+            url_1m = MOEX_INDEX_1M_URL.format(sym=sym, start=start_msk, offset=0)
+        else:
+            url_1m = MOEX_DYNAMIC_1M_URL.format(eng=eng, mkt=mkt_m, brd=brd, sym=sym, start=start_msk, offset=0)
+        r1m = get(url_1m)
         if getattr(r1m, "status_code", 0) == 200:
             bars_1m = parse_moex_1m(r1m.json())[-limit_1m:]
-        if include_1s and asset != "IMOEX":
-            rtr = get(MOEX_TRADES_URL.format(sym=sym, limit=min(500, max(60, limit_1s * 3))))
+        if include_1s and brd != "SNDX":
+            url_tr = MOEX_DYNAMIC_TRADES_URL.format(
+                eng=eng, mkt=mkt_m, brd=brd, sym=sym, limit=min(500, max(60, limit_1s * 3))
+            )
+            rtr = get(url_tr)
             if getattr(rtr, "status_code", 0) == 200:
                 bars_1s = parse_moex_trades_to_1s(rtr.json())[-limit_1s:]
         if bars_1s or bars_1m:
@@ -1821,6 +1983,15 @@ def refresh_live_universe(
                 rm = get(MOEX_SNAPSHOT_URL)
                 if getattr(rm, "status_code", 0) == 200:
                     for q in parse_moex_snapshot(rm.json(), moex_sec_to_asset):
+                        quotes_map[q["asset"]] = q
+            except Exception:
+                pass
+        if any(a in getattr(config, "MOEX_FORTS_ASSETS", ()) for a in assets):
+            try:
+                rf = get(MOEX_FORTS_SNAPSHOT_URL)
+                if getattr(rf, "status_code", 0) == 200:
+                    for q in parse_moex_snapshot(rf.json(), moex_sec_to_asset):
+                        q["source"] = "moex_forts_l1"
                         quotes_map[q["asset"]] = q
             except Exception:
                 pass

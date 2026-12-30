@@ -2002,6 +2002,37 @@ def api_live_online_rl():
     }
 
 
+@app.get("/derivatives", response_class=HTMLResponse)
+@app.get("/options", response_class=HTMLResponse)
+def page_derivatives(request: Request):
+    return templates.TemplateResponse(request, "derivatives.html", {"request": request})
+
+
+@app.get("/api/derivatives/overview")
+def api_derivatives_overview(refresh: bool = False):
+    from core import derivatives_engine
+
+    return derivatives_engine.get_derivatives_overview(force_refresh=bool(refresh))
+
+
+@app.get("/api/options/chain/{underlying}")
+def api_options_chain(
+    underlying: str,
+    dte: int = 21,
+    venue: str = "auto",
+    bias: str = "AUTO",
+):
+    from core import options_engine
+
+    return options_engine.get_option_analytics(
+        underlying=underlying,
+        dte_target=dte,
+        venue=venue,
+        bias=bias,
+        db_path=track_record.DB_PATH,
+    )
+
+
 def _start_live_rl_autolearn_daemon() -> None:
     """Background loop that starts the WS hub, rotates open-market 1m scans, reconciles outcomes, and updates Online RL every 32s."""
     if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("ATRATUS_NO_LIVE_DAEMON") == "1":

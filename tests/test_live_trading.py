@@ -1413,3 +1413,178 @@ def test_ws_hub_inner_recv_timeout_keeps_socket_open_and_logs_reconnect(monkeypa
     assert "reconnecting in" in warn_lines[0]
     assert any("Binance WS connected" in r.message for r in caplog.records)
     assert any("Binance WS reconnected (#1" in r.message for r in caplog.records)
+
+
+def test_v11_yahoo_subminute_coalescing_and_db_deduplication(tmp_path):
+    # 1. parse_yahoo_1m coalesces :00, :18, :43 ticks inside the same minute to one :00Z candle
+    base_ts = 1797846000  # exact minute boundary
+    payload = {
+        "chart": {
+            "result": [
+                {
+                    "meta": {"regularMarketPrice": 100.7, "regularMarketTime": base_ts + 103},
+                    "timestamp": [base_ts, base_ts + 18, base_ts + 43, base_ts + 60],
+                    "indicators": {
+                        "quote": [
+                            {
+                                "open": [100.0, 100.1, 100.2, 100.5],
+                                "high": [100.3, 100.8, 100.4, 100.9],
+                                "low": [99.9, 100.0, 99.6, 100.3],
+                                "close": [100.1, 100.3, 100.4, 100.7],
+                                "volume": [10.0, 25.0, 40.0, 15.0],
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+    }
+    bars, quote = li.parse_yahoo_1m(payload, "AAPL", "US")
+    assert len(bars) == 2
+    assert bars[0]["ts"].endswith(":00Z")
+    assert bars[0]["open"] == 100.0
+    assert bars[0]["high"] == 100.8
+    assert bars[0]["low"] == 99.6
+    assert bars[0]["close"] == 100.4
+    assert bars[0]["volume"] == 40.0
+    assert quote is not None and quote["ts"].endswith(":43Z")
+
+    # 2. deduplicate_bars_1m merges legacy sub-minute rows already stored in SQLite
+    db = str(tmp_path / "dedup_1m.db")
+    li.ensure_live_schema(db)
+    with li.connect_intraday(db, ro=False) as con:
+        con.executemany(
+            "INSERT INTO bars_1m (asset, ts, open, high, low, close, volume, buy_volume, trades) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            [
+                ("EURUSD", "2026-12-30T05:00:00Z", 1.1000, 1.1002, 1.0999, 1.1001, 0.0, 0.0, 0),
+                ("EURUSD", "2026-12-30T05:00:43Z", 1.1001, 1.1006, 1.0995, 1.1004, 0.0, 0.0, 0),
+                ("EURUSD", "2026-12-30T05:01:15Z", 1.1005, 1.1005, 1.1005, 1.1005, 0.0, 0.0, 0),
+            ],
+        )
+        con.commit()
+    rep = li.deduplicate_bars_1m(db)
+    assert rep["subminute_deleted"] == 2
+    assert rep["remaining"] == 0
+    merged = li.load_bars("EURUSD", "1m", limit=10, db_path=db)
+    assert len(merged) == 2
+    assert merged[0]["ts"] == "2026-12-30T05:00:00Z"
+    assert merged[0]["high"] == 1.1006 and merged[0]["low"] == 1.0995 and merged[0]["close"] == 1.1004
+    assert merged[1]["ts"] == "2026-12-30T05:01:00Z"
+
+
+def test_v11_reconcile_waits_full_60m_for_close_and_uses_logged_target(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    db = str(tmp_path / "reconcile_v11.db")
+    li.ensure_live_schema(db)
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    t_recent = now - timedelta(minutes=20)
+    t_old = now - timedelta(minutes=65)
+
+    bars = []
+    for k in range(21):
+        ts = (t_recent + timedelta(minutes=k)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        bars.append({"ts": ts, "open": 100.0, "high": 100.08, "low": 99.96, "close": 100.03, "volume": 10.0, "buy_volume": 6.0, "trades": 2})
+    for k in range(61):
+        ts = (t_old + timedelta(minutes=k)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        px_h = 100.28 if k == 25 else 100.08
+        bars.append({"ts": ts, "open": 100.0, "high": px_h, "low": 99.95, "close": 100.05, "volume": 10.0, "buy_volume": 6.0, "trades": 2})
+    li.store_live_batch(bars_1m_by_asset={"AAPL": bars, "MSFT": bars[21:]}, db_path=db)
+
+    with li.connect_intraday(db, ro=False) as con:
+        con.execute(
+            "INSERT INTO live_signals_log "
+            "(bucket_ts, recorded_at, asset, market, side, verdict, exec_score, entry_price, stop_price, target_price, engine_ver) "
+            "VALUES (?, ?, 'AAPL', 'US', 1, 'EXECUTE NOW', 84.0, 100.0, 99.2, 100.25, ?)",
+            (t_recent.strftime("%Y-%m-%dT%H:%M:%SZ"), t_recent.strftime("%Y-%m-%dT%H:%M:%SZ"), lt.LIVE_ENGINE_VER),
+        )
+        con.execute(
+            "INSERT INTO live_signals_log "
+            "(bucket_ts, recorded_at, asset, market, side, verdict, exec_score, entry_price, stop_price, target_price, engine_ver) "
+            "VALUES (?, ?, 'MSFT', 'US', 1, 'EXECUTE NOW', 84.0, 100.0, 99.2, 100.25, ?)",
+            (t_old.strftime("%Y-%m-%dT%H:%M:%SZ"), t_old.strftime("%Y-%m-%dT%H:%M:%SZ"), lt.LIVE_ENGINE_VER),
+        )
+        con.commit()
+
+    lt.reconcile_live_signals(intraday_db=db)
+    with li.connect_intraday(db, ro=True) as con:
+        r_rec = con.execute("SELECT hit_15m, hit_60m FROM live_signals_log WHERE asset='AAPL'").fetchone()
+        r_old = con.execute("SELECT hit_15m, hit_60m, ret_60m_bp FROM live_signals_log WHERE asset='MSFT'").fetchone()
+    assert r_rec[0] is not None and r_rec[1] is None  # no premature CLOSE before 58m
+    assert r_old[1] == 1 and r_old[2] >= 20.0  # hits logged +25 bp target
+
+
+def test_v11_leader_veto_zero_vol_flow_rollover_and_champion_gate(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    import numpy as np
+
+    from core import live_rl_online as lro
+
+    # 1. Leader opposing-impulse veto blocks stepping against a falling BTC
+    btc_down = [
+        {"close": 100.0, "volume": 100.0, "buy_volume": 20.0},
+        {"close": 99.94, "volume": 120.0, "buy_volume": 20.0},
+        {"close": 99.88, "volume": 130.0, "buy_volume": 20.0},
+        {"close": 99.82, "volume": 150.0, "buy_volume": 20.0},
+    ]
+    sol_flat = [
+        {"close": 50.0, "volume": 50.0, "buy_volume": 30.0},
+        {"close": 50.0, "volume": 50.0, "buy_volume": 30.0},
+        {"close": 50.01, "volume": 50.0, "buy_volume": 30.0},
+        {"close": 50.02, "volume": 50.0, "buy_volume": 30.0},
+    ]
+    ll = lt.compute_lead_lag_signal("SOL", "CRYPTO", 1, sol_flat, {"BTC": btc_down})
+    assert ll["opposing_veto"] is True
+    micro = {
+        "price": 50.02, "vwap": 50.1, "vwap_z": 0.4, "ofi": 0.25, "ofi_5m": 0.20, "ofi_3m": 0.20,
+        "spread_bp": 2.0, "rsi_14m": 50.0, "ret_5m_bp": 3.0, "ret_15m_bp": 4.0, "swing_bp": 18.0,
+    }
+    v_veto, _, r_veto = lt.decide_live_execution(
+        1, "EXECUTE NOW", 0.0, micro, market="CRYPTO", enforce_session_hours=True,
+        lead_lag=ll, now_utc=datetime(2026, 12, 30, 10, 0, tzinfo=UTC),
+    )
+    assert v_veto == "WAIT PULLBACK"
+    assert "Leader BTC moving against entry" in r_veto
+
+    # 2. Rollover threshold lift for FOREX (23:15 UTC vs 10:00 UTC)
+    meta_m = {
+        "calibrated_thresholds": {"75": 0.69, "80": 0.72, "85": 0.76, "90": 0.82},
+        "market_thresholds": {"FOREX": {"75": 0.70, "80": 0.73, "85": 0.77, "90": 0.83}},
+    }
+    thr_day = lro.exec_prob_threshold("FOREX", 80.0, meta=meta_m, now_utc=datetime(2026, 12, 30, 10, 0, tzinfo=UTC))
+    thr_roll = lro.exec_prob_threshold("FOREX", 80.0, meta=meta_m, now_utc=datetime(2026, 12, 30, 23, 15, tzinfo=UTC))
+    assert thr_roll > thr_day
+
+    # 3. Champion/Challenger gate preserves champion weights when challenger degrades OOS
+    p_dir = tmp_path / "rl_champ"
+    p_dir.mkdir()
+    monkeypatch.setattr(lro, "LIVE_EXEC_PROB_DIR", str(p_dir))
+    monkeypatch.setattr(lro, "LIVE_EXEC_CB_PATH", str(p_dir / "cb.cbm"))
+    monkeypatch.setattr(lro, "LIVE_EXEC_LGB_PATH", str(p_dir / "lgb.txt"))
+    monkeypatch.setattr(lro, "LIVE_EXEC_LR_PATH", str(p_dir / "lr.json"))
+    rng = np.random.default_rng(7)
+    n_good = 260
+    X_good = rng.normal(0.0, 1.0, size=(n_good, 27)).astype(np.float32)
+    X_good[:, 0] = 1.0
+    y_good = (X_good[:, 3] > -0.6).astype(np.int32)
+    ts_good = [f"2026-12-30T10:{i % 60:02d}:00Z" for i in range(n_good)]
+    as_good = [f"A{i % 30}" for i in range(n_good)]
+    mk_good = ["CRYPTO"] * n_good
+    sd_good = [1] * n_good
+    _, m_champ = lro.fit_live_exec_prob_model(
+        X_good, y_good, ts_good, as_good, mk_good, sd_good, save=True, target_hit_pct=80.0,
+    )
+    cb_bytes_before = (p_dir / "cb.cbm").read_bytes()
+    n_bad = 140
+    X_bad = rng.normal(0.0, 1.0, size=(n_bad, 27)).astype(np.float32)
+    X_bad[:, 0] = 1.0
+    y_bad = rng.integers(0, 2, size=n_bad, dtype=np.int32)
+    _, m_chal = lro.fit_live_exec_prob_model(
+        X_bad, y_bad, ts_good[:n_bad], as_good[:n_bad], mk_good[:n_bad], sd_good[:n_bad],
+        save=True, target_hit_pct=80.0, champion_gate=True,
+    )
+    assert m_chal.get("champion_kept") is True
+    assert (p_dir / "cb.cbm").read_bytes() == cb_bytes_before
+    assert m_champ["n_samples"] == n_good

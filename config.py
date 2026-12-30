@@ -416,7 +416,33 @@ FULL_ASSET_MAP = {
     'VLHZ': 'VLHZ', 'VRSB': 'VRSB', 'VSEH': 'VSEH', 'VSMO': 'VSMO',
     'YAKG': 'YAKG', 'YKEN': 'YKEN', 'YRSB': 'YRSB', 'ZAYM': 'ZAYM',
     'ZILL': 'ZILL', 'ZVEZ': 'ZVEZ',
+
+    # MOEX FORTS PERPETUAL FUTURES (zero expiration gaps, evening session)
+    'USDRUBF': 'USDRUBF', 'EURRUBF': 'EURRUBF', 'CNYRUBF': 'CNYRUBF',
+    'IMOEXF': 'IMOEXF', 'GLDRUBF': 'GLDRUBF', 'SBERF': 'SBERF', 'GAZPF': 'GAZPF',
+
+    # MOEX GOVERNMENT BONDS & INDEX (TQOB / SNDX)
+    'RGBI': 'RGBI',
+    'OFZ26238': 'SU26238RMFS4', 'OFZ26243': 'SU26243RMFS4',
+    'OFZ26244': 'SU26244RMFS2', 'OFZ26248': 'SU26248RMFS3',
+
+    # CME 23/5 EQUITY, TREASURY & FX FUTURES
+    'ES_F': 'ES=F', 'NQ_F': 'NQ=F', 'YM_F': 'YM=F', 'RTY_F': 'RTY=F',
+    'ZN_F': 'ZN=F', 'ZB_F': 'ZB=F', 'ZF_F': 'ZF=F', 'ZT_F': 'ZT=F',
+    'EUR_F': '6E=F', 'JPY_F': '6J=F', 'GBP_F': '6B=F', 'AUD_F': '6A=F',
+
+    # TACTICAL VOLATILITY & LEVERAGED ETFS
+    'TQQQ': 'TQQQ', 'SQQQ': 'SQQQ', 'SOXL': 'SOXL', 'SOXS': 'SOXS',
+    'SPXL': 'SPXL', 'SPXS': 'SPXS', 'SVIX': 'SVIX', 'UVXY': 'UVXY',
+    'TMF': 'TMF', 'BOIL': 'BOIL',
 }
+
+MOEX_FORTS_ASSETS = [
+    "USDRUBF", "EURRUBF", "CNYRUBF", "IMOEXF", "GLDRUBF", "SBERF", "GAZPF",
+]
+MOEX_BONDS_ASSETS = [
+    "RGBI", "OFZ26238", "OFZ26243", "OFZ26244", "OFZ26248",
+]
 
 # Keys fetched from MOEX rather than Yahoo. data_engine reads this; it used to
 # keep a second copy of the list, and a ticker added to FULL_ASSET_MAP but not
@@ -443,7 +469,21 @@ MOEX_ASSETS = [
     "TTLK", "UGLD", "UKUZ", "UNAC", "URKZ", "USBN", "UWGN", "VGSB", "VJGZ",
     "VLHZ", "VRSB", "VSEH", "VSMO", "YAKG", "YKEN", "YRSB", "ZAYM", "ZILL",
     "ZVEZ",
-]
+] + MOEX_FORTS_ASSETS + MOEX_BONDS_ASSETS
+
+
+def moex_iss_board(symbol_or_asset: str) -> tuple[str, str, str]:
+    """Return `(engine, market, board)` for a MOEX ISS security identifier."""
+    s = str(symbol_or_asset or "").split(".")[0].upper()
+    if s in ("IMOEX", "RGBI"):
+        return "stock", "index", "SNDX"
+    if s in set(MOEX_FORTS_ASSETS) or (
+        s.endswith("F") and s[:-1] in ("USDRUB", "EURRUB", "CNYRUB", "IMOEX", "GLDRUB", "SBER", "GAZP", "BTCUSD")
+    ):
+        return "futures", "forts", "RFUD"
+    if s.startswith(("SU2", "OFZ")):
+        return "stock", "bonds", "TQOB"
+    return "stock", "shares", "TQBR"
 
 # --- 3. GROUPING ---
 ASSET_TYPES = {
@@ -588,6 +628,15 @@ ASSET_TYPES = {
         "UGLD", "UKUZ", "UNAC", "URKZ", "USBN", "UWGN", "VGSB", "VJGZ",
         "VLHZ", "VRSB", "VSEH", "VSMO", "YAKG", "YKEN", "YRSB", "ZAYM",
         "ZILL", "ZVEZ"],
+    "RUS FUTURES": list(MOEX_FORTS_ASSETS),
+    "RUS BONDS": list(MOEX_BONDS_ASSETS),
+    "CME FUTURES": [
+        "ES_F", "NQ_F", "YM_F", "RTY_F",
+        "ZN_F", "ZB_F", "ZF_F", "ZT_F",
+        "EUR_F", "JPY_F", "GBP_F", "AUD_F"],
+    "TACTICAL ETFS": [
+        "TQQQ", "SQQQ", "SOXL", "SOXS", "SPXL", "SPXS",
+        "SVIX", "UVXY", "TMF", "BOIL"],
 }
 
 
@@ -623,7 +672,10 @@ RADAR_GROUPS = {
     # their Smart-Lab fundamentals and wore the wrong accent on the radar.
     "MOEX":            ["IMOEX"] + _merge_types(
         "RUS BLUE CHIPS", "RUS FINANCE", "RUS TECH", "RUS METALS",
-        "RUS INFRA", "RUS CONSUMER", "RUS PROPERTY", "RUS EXTRA"),
+        "RUS INFRA", "RUS CONSUMER", "RUS PROPERTY", "RUS EXTRA",
+        "RUS FUTURES", "RUS BONDS"),
+    "FUTURES 23/5":    ASSET_TYPES["CME FUTURES"],
+    "TACTICAL ETFS":   ASSET_TYPES["TACTICAL ETFS"],
     "FOREX":           _merge_types("FOREX MAJORS", "FOREX CROSSES", "FOREX EXOTIC"),
 }
 
@@ -680,10 +732,17 @@ SECTOR_MAP = {
     # membership nobody wrote down, and inventing it would make the rotation
     # reading confidently wrong instead of coarse.
     "US Broad":      ASSET_TYPES["US EXTRA"],
+    "Futures":       ASSET_TYPES["CME FUTURES"],
 }
 SECTOR_MAP["Commodities"] = SECTOR_MAP["Commodities"] + ASSET_TYPES["COMMODITIES EXTRA"]
 SECTOR_MAP["Europe"] = SECTOR_MAP["Europe"] + ASSET_TYPES["EU EXTRA"]
-SECTOR_MAP["Russia"] = SECTOR_MAP["Russia"] + ASSET_TYPES["RUS EXTRA"]
+SECTOR_MAP["Russia"] = (
+    SECTOR_MAP["Russia"]
+    + ASSET_TYPES["RUS EXTRA"]
+    + ASSET_TYPES["RUS FUTURES"]
+    + ASSET_TYPES["RUS BONDS"]
+)
+SECTOR_MAP["Theme ETFs"] = SECTOR_MAP["Theme ETFs"] + ASSET_TYPES["TACTICAL ETFS"]
 
 
 # --- 4. ENVIRONMENT VALIDATION ---

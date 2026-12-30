@@ -176,6 +176,7 @@ class LiveWebSocketHub:
         self._quotes: dict[str, dict] = {}
         self._trades_1s: dict[str, deque[dict]] = {}
         self._l2_books: dict[str, dict] = {}
+        self._liquidations: deque[dict] = deque(maxlen=250)
         self._dirty_quotes: set[str] = set()
         self._dirty_1s: set[str] = set()
         self._running = False
@@ -371,6 +372,69 @@ class LiveWebSocketHub:
             }
         return bars_1s, quotes
 
+    def ingest_binance_liquidation(self, payload: dict, sym_to_asset: dict[str, str]) -> dict | None:
+        """Parse and buffer a Binance USDT-M Futures `@forceOrder` liquidation event."""
+        if not isinstance(payload, dict):
+            return None
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        order = data.get("o") if isinstance(data.get("o"), dict) else data
+        sym = str(order.get("s") or "").upper()
+        if not sym:
+            return None
+        asset = sym_to_asset.get(sym) or sym.replace("USDT", "")
+        side_raw = str(order.get("S") or "").upper()
+        if side_raw not in ("BUY", "SELL"):
+            return None
+        try:
+            px = float(order.get("ap") or order.get("p") or 0.0)
+            qty = float(order.get("z") or order.get("q") or 0.0)
+        except (TypeError, ValueError):
+            return None
+        if px <= 0.0 or qty <= 0.0:
+            return None
+        ev_ms = order.get("T") or data.get("E")
+        now_s = time.time()
+        ts_iso = (
+            datetime.fromtimestamp(float(ev_ms) / 1000.0, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if ev_ms
+            else datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
+        evt = {
+            "asset": asset,
+            "symbol": sym,
+            "order_side": side_raw,
+            "liquidated": "SHORT" if side_raw == "BUY" else "LONG",
+            "price": px,
+            "qty": qty,
+            "usd_notional": round(px * qty, 2),
+            "ts": ts_iso,
+            "_epoch": now_s,
+        }
+        with self._lock:
+            self._liquidations.append(evt)
+            self._msgs_received += 1
+            self._last_msg_ts = ts_iso
+        return {k: v for k, v in evt.items() if k != "_epoch"}
+
+    def recent_liquidations(self, limit: int = 40, window_s: float = 300.0) -> dict:
+        cutoff = time.time() - float(window_s)
+        with self._lock:
+            items = list(self._liquidations)
+        long_usd = sum(x["usd_notional"] for x in items if x.get("_epoch", 0.0) >= cutoff and x["liquidated"] == "LONG")
+        short_usd = sum(x["usd_notional"] for x in items if x.get("_epoch", 0.0) >= cutoff and x["liquidated"] == "SHORT")
+        clean = [{k: v for k, v in x.items() if k != "_epoch"} for x in reversed(items[-max(1, int(limit)):])]
+        return {
+            "events": clean,
+            "long_liq_5m_usd": round(long_usd, 2),
+            "short_liq_5m_usd": round(short_usd, 2),
+            "total_5m_usd": round(long_usd + short_usd, 2),
+            "bias": (
+                "LONG FLUSH"
+                if long_usd > short_usd * 1.5 and long_usd >= 50000.0
+                else ("SHORT SQUEEZE" if short_usd > long_usd * 1.5 and short_usd >= 50000.0 else "BALANCED")
+            ),
+        }
+
     def status(self) -> dict:
         with self._lock:
             return {
@@ -381,6 +445,7 @@ class LiveWebSocketHub:
                 "reconnects": self._reconnects,
                 "assets_live": len(self._quotes),
                 "assets_1s_tape": len(self._trades_1s),
+                "liquidations_buffered": len(self._liquidations),
                 "last_msg_ts": self._last_msg_ts,
                 "last_error": self._last_error,
             }
@@ -530,3 +595,13 @@ def ingest_l1_or_l2_quote(
 ) -> None:
     """Enrich the in-memory WS hub with an external L1/L2 broker quote."""
     _HUB.ingest_l1_or_l2_quote(asset, quote, bids=bids, asks=asks, mark_dirty=mark_dirty)
+
+
+def ingest_binance_liquidation(payload: dict, sym_to_asset: dict[str, str] | None = None) -> dict | None:
+    """Parse and buffer a Binance USDT-M Futures `@forceOrder` liquidation message."""
+    return _HUB.ingest_binance_liquidation(payload, sym_to_asset or {})
+
+
+def recent_liquidations(limit: int = 40, window_s: float = 300.0) -> dict:
+    """Return buffered Binance Futures liquidation events and 5m USD totals."""
+    return _HUB.recent_liquidations(limit=limit, window_s=window_s)
