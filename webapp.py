@@ -223,7 +223,15 @@ async def _warm_html_on_loop(tier1_flag: threading.Event, all_done_flag: threadi
             await _wait_http_idle_async()
         await _render_path(path)
     if low_ram:
-        dashboard.trim_process_memory(min_gap_s=0.0)
+        # gzipped pages only (a few tens of KB each): pre-render the everyday tabs so the first
+        # click after launch is a cache hit, yielding to the user between pages
+        for path in (
+            "/today", "/sessions", "/rl", "/intraday", "/portfolio", "/performance",
+            "/levels", "/ta", "/hybrid", "/market", "/sectors", "/risk", "/derivatives",
+        ):
+            await _wait_http_idle_async()
+            await _render_path(path)
+            dashboard.trim_process_memory(min_gap_s=30.0)
         return
 
     while not all_done_flag.is_set():
@@ -282,7 +290,7 @@ _CACHED_HTML_PATHS = frozenset({
     "/", "/radar", "/today", "/sessions", "/rl", "/intraday", "/hybrid",
     "/strength", "/guru", "/performance", "/models", "/news", "/levels",
     "/portfolio", "/ta", "/analyst", "/market", "/risk", "/research",
-    "/experience", "/sectors", "/correlations", "/whatif",
+    "/experience", "/sectors", "/correlations", "/whatif", "/derivatives", "/options",
 })
 # key: (path, query) -> (ts, sig, raw_body, gz_body)
 _HTML_CACHE: dict[tuple[str, str], tuple[float, tuple, bytes, bytes | None]] = {}
@@ -397,7 +405,8 @@ async def _html_page_cache_middleware(request: Request, call_next):
     if request.method == "GET" and (path in _CACHED_HTML_PATHS or is_asset_card):
         db_mt = dashboard._disk_cache_mtime(track_record.DB_PATH)
         if path in ("/", "/rl", "/today", "/sessions", "/intraday") or is_asset_card:
-            intra_mt = dashboard._disk_cache_mtime(os.path.join(BASE_DIR, "intraday.db"))
+            # tick flushes touch intraday.db every few seconds: a 5-minute bucket keeps pages warm
+            intra_mt = int(dashboard._disk_cache_mtime(os.path.join(BASE_DIR, "intraday.db")) // 300)
             sig = (db_mt, intra_mt)
         else:
             sig = (db_mt,)
@@ -436,8 +445,8 @@ async def _html_page_cache_middleware(request: Request, call_next):
             if not skip_cache:
                 raw_to_keep = None if (low_ram_mode and gz_body is not None) else body
                 _HTML_CACHE[key] = (time.time(), sig, raw_to_keep, gz_body)
-                cap = 8 if low_ram_mode else 160
-                drop_n = 3 if low_ram_mode else 32
+                cap = 96 if low_ram_mode else 160
+                drop_n = 16 if low_ram_mode else 32
                 if len(_HTML_CACHE) > cap:
                     oldest = sorted(_HTML_CACHE.items(), key=lambda kv: kv[1][0])[:drop_n]
                     for k, _ in oldest:

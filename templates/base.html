@@ -176,21 +176,31 @@
   (function () {
     const prefetched = new Set();
     let hoverTimer = null;
-    let inFlight = false;
+    let active = 0;
+    const MAX_ACTIVE = 2;
+    document.addEventListener("pointerdown", function (e) {
+      const a = e.target && e.target.closest && e.target.closest('a[href^="/asset/"], nav a[href^="/"]');
+      if (!a || prefetched.has(a.pathname) || active >= MAX_ACTIVE) return;
+      prefetched.add(a.pathname);
+      active++;
+      fetch(a.pathname, { credentials: "same-origin", priority: "high" })
+        .catch(function () {})
+        .finally(function () { active--; });
+    }, true);
     document.addEventListener("mouseenter", function (e) {
       const a = e.target && e.target.closest && e.target.closest('a[href^="/asset/"], nav a[href^="/"]');
-      if (!a || prefetched.has(a.pathname) || inFlight) return;
+      if (!a || prefetched.has(a.pathname) || active >= MAX_ACTIVE) return;
       if (hoverTimer) clearTimeout(hoverTimer);
       const targetPath = a.pathname;
       const delay = targetPath.startsWith("/asset/") ? 180 : 90;
       hoverTimer = setTimeout(function () {
         hoverTimer = null;
-        if (prefetched.has(targetPath) || inFlight) return;
+        if (prefetched.has(targetPath) || active >= MAX_ACTIVE) return;
         prefetched.add(targetPath);
-        inFlight = true;
+        active++;
         fetch(targetPath, { credentials: "same-origin", priority: "low" })
           .catch(function () {})
-          .finally(function () { inFlight = false; });
+          .finally(function () { active--; });
       }, delay);
     }, true);
     document.addEventListener("mouseleave", function (e) {

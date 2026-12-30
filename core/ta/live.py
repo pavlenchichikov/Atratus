@@ -252,7 +252,33 @@ def proven_map(con, asset):
         return {}
 
 
+_PANEL_MEMO: dict = {}
+_PANEL_MEMO_MAX = 48
+
+
 def asset_panel(asset, db_path=None):
+    """asset_panel memoised per (asset, scan database state): the panel is ~1 s of pure
+    pandas work and only changes when the scan or the bars do."""
+    import copy
+    import os
+    path = _db(db_path)
+    try:
+        st = os.stat(path)
+        key = (asset, path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return _asset_panel(asset, db_path)
+    hit = _PANEL_MEMO.get(key)
+    if hit is None:
+        hit = _asset_panel(asset, db_path)
+        for k in [k for k in _PANEL_MEMO if k[:2] == key[:2]]:
+            _PANEL_MEMO.pop(k, None)
+        if len(_PANEL_MEMO) >= _PANEL_MEMO_MAX:
+            _PANEL_MEMO.pop(next(iter(_PANEL_MEMO)), None)
+        _PANEL_MEMO[key] = hit
+    return copy.deepcopy(hit)
+
+
+def _asset_panel(asset, db_path=None):
     import ta_scan
     from core.ta import levels as levels_mod
     from core.ta.indicators import atr

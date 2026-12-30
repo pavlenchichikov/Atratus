@@ -2489,7 +2489,8 @@ def _rl_disk_sig(path):
     base_dir = os.path.dirname(os.path.abspath(path))
     base_mt = _disk_cache_mtime(path) if os.path.exists(path) else 0
     intra_p = os.path.join(base_dir, "intraday.db")
-    intra_mt = _disk_cache_mtime(intra_p) if os.path.exists(intra_p) else 0
+    # the tick writer touches intraday.db every few seconds: bucket it so it cannot churn the cache
+    intra_mt = int(_disk_cache_mtime(intra_p) // 300) if os.path.exists(intra_p) else 0
     rl_st_p = os.path.join(base_dir, "models", "rl", "rl_status.json")
     rl_mt = int(os.path.getmtime(rl_st_p)) if os.path.exists(rl_st_p) else 0
     return f"{base_mt}:{intra_mt}:{rl_mt}"
@@ -2652,10 +2653,27 @@ def macro_stress(db_path=None):
     from core import track_record
     from core import vol_regime as vr_mod
     path = db_path or track_record.DB_PATH
+    cache_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "_macro_stress_cache.json")
     try:
-        return vr_mod.leading_stress_summary(path)
+        if os.path.exists(cache_file) and time.time() - os.path.getmtime(cache_file) < 900:
+            with open(cache_file, encoding="utf-8") as f:
+                rec = json.load(f)
+            if rec.get("db") == os.path.abspath(path):
+                return rec["payload"]
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        res = vr_mod.leading_stress_summary(path)
     except Exception:
         return {"global": {"available": False}, "moex": {"available": False}}
+    try:
+        tmp = f"{cache_file}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"db": os.path.abspath(path), "payload": res}, f, default=str)
+        os.replace(tmp, cache_file)
+    except (OSError, TypeError, ValueError):
+        pass
+    return res
 
 
 @ttl_cache(120, stale_ok=True, db_keyed=True)
