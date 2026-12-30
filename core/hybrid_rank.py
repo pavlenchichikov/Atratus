@@ -110,7 +110,7 @@ def _group(cls):
         return "EU"
     if cls.endswith("ETFS"):
         return "ETFS"
-    if cls in ("INDICES & MACRO", "EU INDICES", "WORLD INDICES"):
+    if cls in ("INDICES & MACRO", "EU INDICES", "WORLD INDICES", "CME FUTURES"):
         return "INDICES"
     return "CRYPTO" if cls == "CRYPTO" else None
 
