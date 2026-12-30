@@ -218,6 +218,32 @@ def test_currency_model_pieces(tmp_path, monkeypatch):
     assert ranks["carry"].iloc[-1].to_dict() == {"EUR": 1.0, "JPY": 0.5}         # EUR -2.0 vs JPY -3.5 over the Fed
 
 
+def test_refresh_rates_logs_clear_fallback_on_bis_503_html(tmp_path, monkeypatch):
+    import net
+
+    path = str(tmp_path / "r503.db")
+
+    class GoodReply:
+        status_code = 200
+        text = "REF_AREA,TIME_PERIOD,OBS_VALUE\nUS,2025-12-01,4.0\nUS,2025-12-02,4.0\nUS,2025-12-03,4.0\n"
+
+    class DownReply:
+        status_code = 503
+        text = "<html><body>503 Service Unavailable</body></html>"
+
+    monkeypatch.setattr(net, "http_get", lambda url, **kw: GoodReply())
+    ss.refresh_rates(path, log=None)
+
+    logs = []
+    monkeypatch.setattr(net, "http_get", lambda url, **kw: DownReply())
+    ss.refresh_rates(path, log=logs.append)
+    assert len(logs) == 1
+    assert "HTTP 503" in logs[0]
+    assert "keeping stored cb_rates through 2025-12-03" in logs[0]
+    rt = ss.rates(path)
+    assert list(rt.index.strftime("%Y-%m-%d")) == ["2025-12-01", "2025-12-02", "2025-12-03"]
+
+
 def test_vs_old_compares_both_on_the_same_names_and_days(tmp_path):
     db = str(tmp_path / "m.db")
     with sqlite3.connect(db) as con:

@@ -1346,3 +1346,70 @@ def test_online_rl_rolling_window_takes_newest_and_counts_all_verified(tmp_path)
     assert "US" in res["markets"]
     assert res["markets"]["US"]["n_eval"] == 20
     assert "4020 verified (rolling 4000" in res["summary"]
+
+
+def test_ws_hub_inner_recv_timeout_keeps_socket_open_and_logs_reconnect(monkeypatch, caplog):
+    import json
+    import logging
+    import sys
+    import types
+
+    from core import live_ws_stream as lws
+
+    hub = lws.LiveWebSocketHub()
+    connect_calls = []
+
+    class FakeWS:
+        def __init__(self, idx, events):
+            self.idx = idx
+            self.events = list(events)
+            self.closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            self.closed = True
+            return False
+
+        def recv(self, timeout=2.0):
+            ev = self.events.pop(0)
+            if isinstance(ev, BaseException):
+                raise ev
+            if ev == "STOP":
+                hub._stop_evt.set()
+                return None
+            return ev
+
+    msg = json.dumps({"stream": "!bookTicker", "data": {"s": "BTCUSDT", "b": "100", "a": "100.1", "B": "5", "A": "5"}})
+    sessions = [
+        [TimeoutError("quiet pause"), msg, ConnectionError("keepalive ping timeout")],
+        [msg, "STOP"],
+    ]
+
+    def fake_connect(url, **kw):
+        idx = len(connect_calls)
+        connect_calls.append(kw)
+        return FakeWS(idx, sessions[idx])
+
+    fake_ws_mod = types.ModuleType("websockets.sync.client")
+    fake_ws_mod.connect = fake_connect
+    monkeypatch.setitem(sys.modules, "websockets.sync.client", fake_ws_mod)
+    monkeypatch.setattr(li, "crypto_symbol_map", lambda: {"BTC": "BTCUSDT"})
+    monkeypatch.setattr(li, "store_live_batch", lambda **kw: None)
+    monkeypatch.setattr(hub._stop_evt, "wait", lambda secs: False)
+
+    with caplog.at_level(logging.INFO, logger="live_ws_stream"):
+        hub._run_binance_loop()
+
+    assert len(connect_calls) == 2  # TimeoutError did NOT drop the first socket
+    assert connect_calls[0]["ping_timeout"] == 45
+    st = hub.status()
+    assert st["reconnects"] == 1
+    assert st["msgs_received"] == 2
+    warn_lines = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warn_lines) == 1
+    assert "Binance WS disconnected" in warn_lines[0]
+    assert "reconnecting in" in warn_lines[0]
+    assert any("Binance WS connected" in r.message for r in caplog.records)
+    assert any("Binance WS reconnected (#1" in r.message for r in caplog.records)

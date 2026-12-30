@@ -1351,10 +1351,24 @@ def refresh_rates(db_path=None, log=print):
     try:
         import net
         r = net.http_get(BIS_URL % ("+".join(BIS_AREA), start), timeout=(10, 120))
-        d = pd.read_csv(io.StringIO(r.text), usecols=["REF_AREA", "TIME_PERIOD", "OBS_VALUE"])
+        status = int(getattr(r, "status_code", 200) or 200)
+        body = getattr(r, "text", "") or ""
+        if status != 200 or body.lstrip().startswith("<"):
+            kind = f"HTTP {status}" if status != 200 else "HTML response"
+            if log:
+                log(
+                    f"  session split: BIS policy-rates API unavailable ({kind}); "
+                    f"keeping stored cb_rates through {last or 'empty'} (ffill)"
+                )
+            return
+        d = pd.read_csv(io.StringIO(body), usecols=["REF_AREA", "TIME_PERIOD", "OBS_VALUE"])
     except Exception as exc:
         if log:
-            log("  session split: policy rates not refreshed (%s)" % str(exc)[:80])
+            reason = str(exc).replace("\n", " ")[:140]
+            log(
+                f"  session split: policy rates not refreshed ({reason}); "
+                f"keeping stored cb_rates through {last or 'empty'} (ffill)"
+            )
         return
     d["cur"] = d.REF_AREA.map(BIS_AREA)
     d = d.dropna(subset=["cur", "OBS_VALUE"])

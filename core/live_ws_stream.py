@@ -14,6 +14,7 @@ or when `ATRATUS_NO_LIVE_WS=1`.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import threading
@@ -23,9 +24,15 @@ from datetime import UTC, datetime
 
 import numpy as np
 
+from core.logger import get_logger
+
 BINANCE_WS_BASE = "wss://stream.binance.com:9443/stream?streams="
 MAX_TRADES_1S_LEN = 180
 FLUSH_INTERVAL_S = 8.0
+
+_LOG = get_logger("live_ws_stream")
+# Suppress multi-line internal keepalive tracebacks; lifecycle events are logged cleanly below
+logging.getLogger("websockets.client").setLevel(logging.CRITICAL)
 
 
 def compute_stoikov_microprice(
@@ -174,6 +181,7 @@ class LiveWebSocketHub:
         self._running = False
         self._connected = False
         self._msgs_received = 0
+        self._reconnects = 0
         self._last_msg_ts = ""
         self._provider = "idle"
         self._last_error = ""
@@ -370,6 +378,7 @@ class LiveWebSocketHub:
                 "connected": self._connected,
                 "provider": self._provider,
                 "msgs_received": self._msgs_received,
+                "reconnects": self._reconnects,
                 "assets_live": len(self._quotes),
                 "assets_1s_tape": len(self._trades_1s),
                 "last_msg_ts": self._last_msg_ts,
@@ -388,19 +397,59 @@ class LiveWebSocketHub:
 
         backoff = 3.0
         last_flush = time.time()
+        ever_connected = False
         self._provider = "binance_ws"
+
+        def _flush_dirty() -> None:
+            nonlocal last_flush
+            last_flush = time.time()
+            b1s, qts = self.drain_dirty_for_db()
+            if b1s or qts:
+                try:
+                    li.store_live_batch(
+                        bars_1s_by_asset=b1s or None,
+                        quotes=qts or None,
+                        db_path=intraday_db,
+                    )
+                except Exception:
+                    pass
 
         while not self._stop_evt.is_set():
             try:
                 from websockets.sync.client import connect as ws_connect
 
-                with ws_connect(url, open_timeout=10, ping_interval=20, ping_timeout=20) as ws:
+                with ws_connect(
+                    url,
+                    open_timeout=12,
+                    ping_interval=25,
+                    ping_timeout=45,
+                    close_timeout=4,
+                ) as ws:
                     with self._lock:
                         self._connected = True
                         self._last_error = ""
+                        msgs_now = self._msgs_received
+                        rec_now = self._reconnects
+                    if not ever_connected:
+                        _LOG.info(
+                            "Binance WS connected (%d streams: !bookTicker + %d @aggTrade)",
+                            len(streams),
+                            len(top_syms),
+                        )
+                        ever_connected = True
+                    else:
+                        _LOG.info(
+                            "Binance WS reconnected (#%d, %d streams, msgs=%d)",
+                            rec_now,
+                            len(streams),
+                            msgs_now,
+                        )
                     backoff = 3.0
                     while not self._stop_evt.is_set():
-                        raw = ws.recv(timeout=2.0)
+                        try:
+                            raw = ws.recv(timeout=2.0)
+                        except TimeoutError:
+                            raw = None
                         if raw:
                             try:
                                 payload = json.loads(raw)
@@ -408,35 +457,22 @@ class LiveWebSocketHub:
                             except Exception:
                                 pass
                         if (time.time() - last_flush) >= FLUSH_INTERVAL_S:
-                            last_flush = time.time()
-                            b1s, qts = self.drain_dirty_for_db()
-                            if b1s or qts:
-                                try:
-                                    li.store_live_batch(
-                                        bars_1s_by_asset=b1s or None,
-                                        quotes=qts or None,
-                                        db_path=intraday_db,
-                                    )
-                                except Exception:
-                                    pass
-            except TimeoutError:
-                if (time.time() - last_flush) >= FLUSH_INTERVAL_S:
-                    last_flush = time.time()
-                    b1s, qts = self.drain_dirty_for_db()
-                    if b1s or qts:
-                        try:
-                            li.store_live_batch(
-                                bars_1s_by_asset=b1s or None,
-                                quotes=qts or None,
-                                db_path=intraday_db,
-                            )
-                        except Exception:
-                            pass
-                continue
+                            _flush_dirty()
             except Exception as exc:
+                _flush_dirty()
                 with self._lock:
                     self._connected = False
-                    self._last_error = str(exc)[:140]
+                    self._reconnects += 1
+                    rec_n = self._reconnects
+                    err_msg = f"{type(exc).__name__}: {exc}".replace("\n", " ")[:140]
+                    self._last_error = err_msg
+                if not self._stop_evt.is_set():
+                    _LOG.warning(
+                        "Binance WS disconnected (%s); reconnecting in %.1fs (attempt #%d)",
+                        err_msg,
+                        backoff,
+                        rec_n,
+                    )
                 if self._stop_evt.wait(backoff):
                     break
                 backoff = min(15.0, backoff * 1.6)
