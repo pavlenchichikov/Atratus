@@ -202,6 +202,8 @@ _RAW_LIQUID_CORE: tuple[str, ...] = (
     "AFLT", "MTSS", "MGNT", "IRAO", "PHOR", "RUAL", "MAGN", "PIKK", "VKCO", "POSI",
     "ASTR", "SOFL", "HHRU", "TCSG", "TRNFP", "BSPB", "FLOT", "SVCB", "AFKS", "FEES",
     "HYDR", "TRMK", "SMLT", "WUSH", "RNFT", "SIBN",
+    "CBOM", "RTKM", "MTLR", "RASP", "MSNG", "NMTP", "FIVE", "FIXP", "LENT", "MVID",
+    "LSRG", "SGZH", "AKRN", "AQUA", "BANE", "BANEP", "BELU", "BSPBP", "MTLRP", "OGKB",
     # US (exact FULL_ASSET_MAP keys)
     "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AMD", "NFLX", "AVGO",
     "JPM", "V", "MA", "XOM", "CVX", "LLY", "UNH", "JNJ", "WMT", "COST",
@@ -225,6 +227,9 @@ _RAW_LIQUID_CORE: tuple[str, ...] = (
     "AIRBUS", "BNP", "SCHNEIDER", "AIRLIQUIDE", "MERCEDES", "BMW", "VW",
     "ADIDAS", "DTELEKOM", "BAYER", "INFINEON", "ADYEN", "ING", "SHELL",
     "AZN", "HSBC", "BP", "UNILEVER", "RIO", "GSK", "ZURICH", "UBS", "NOVO",
+    "NESTLE", "LOREAL", "HERMES", "SANTANDER", "ENEL", "IBERDROLA", "PORSCHE", "KERING",
+    "RICHEMONT", "DIAGEO", "ABINBEV", "ABB", "AENA", "AHOLD", "ANGLO", "ASSAABLOY",
+    "ATLASCOPCO", "BARCLAYS", "BASF", "BAT", "BBVA",
 )
 try:
     from config import ASSET_TYPES as _AT
@@ -405,10 +410,25 @@ def compute_microstructure(
     ts_1s = bars_1s[-1]["ts"] if bars_1s else ""
     ts_q = str(quote.get("ts") or "") if quote else ""
 
-    best_ts = max(ts_1m, ts_1s, ts_q)
+    # Guard against stale/corrupt quote timestamps jumping far ahead of the 1m candle tape
+    use_quote_ts = bool(ts_q)
+    if ts_q and ts_1m and ts_q > ts_1m:
+        try:
+            dt_q = datetime.fromisoformat(ts_q)
+            dt_1m = datetime.fromisoformat(ts_1m)
+            if dt_q.tzinfo is None:
+                dt_q = dt_q.replace(tzinfo=UTC)
+            if dt_1m.tzinfo is None:
+                dt_1m = dt_1m.replace(tzinfo=UTC)
+            if (dt_q - dt_1m).total_seconds() > 1800.0:
+                use_quote_ts = False
+        except Exception:
+            pass
+
+    best_ts = max(ts_1m, ts_1s, ts_q if use_quote_ts else "")
     if ts_1s and ts_1s >= ts_1m and last_1s_px > 0:
         price = last_1s_px
-    elif ts_q and ts_q >= ts_1m and q_px > 0:
+    elif use_quote_ts and ts_q >= ts_1m and q_px > 0:
         price = q_px
     else:
         price = last_1m_px or q_px or last_1s_px
@@ -486,7 +506,8 @@ def compute_microstructure(
             vwap = float(np.sum(tp_arr * vol_arr) / tot_v)
             var_vwap = float(np.sum(vol_arr * (tp_arr - vwap) ** 2) / tot_v)
             std_vwap = max(math.sqrt(max(var_vwap, 0.0)), price * min_std_frac)
-            med_1m_turnover = float(np.median(tp_arr * vol_arr))
+            turn_arr = tp_arr * vol_arr
+            med_1m_turnover = float(max(np.median(turn_arr), 0.45 * np.mean(turn_arr)))
         else:
             vwap = float(np.mean(tp_arr))
             std_vwap = max(float(np.std(tp_arr)), price * min_std_frac)
@@ -952,13 +973,13 @@ def decide_live_execution(
         if bar_1m_age_min is not None and bar_1m_age_min > 16.0:
             return "WAIT PULLBACK", min(score, 50.0), f"Illiquid or stale 1m trade tape ({bar_1m_age_min:.0f}m since last trade)"
         nb30 = micro.get("bars_30m_count")
-        min_b30 = 6 if mkt_up == "RUS" else 10
+        min_b30 = 4 if mkt_up == "RUS" else (6 if mkt_up in ("EU", "COMMOD") else 10)
         if nb30 is not None and int(nb30) < min_b30 and mkt_up not in ("FOREX", "INDICES"):
             return "WAIT PULLBACK", min(score, 52.0), f"Thin 1m liquidity ({int(nb30)}/30m active bars)"
         if mkt_up == "RUS" and asset and asset.upper() not in LIQUID_CORE_SET:
             med_turn = float(micro.get("med_1m_turnover") or 0.0)
             flat_sh = float(micro.get("flat_1m_share") or 0.0)
-            if (med_turn > 0.0 and med_turn < 60000.0) or flat_sh > 0.48:
+            if (med_turn > 0.0 and med_turn < 15000.0) or flat_sh > 0.68:
                 return "WAIT PULLBACK", min(score, 51.0), f"Thin MOEX 1m turnover ({med_turn:.0f} RUB/m, flat {flat_sh*100:.0f}%)"
         sw_bp_val = micro.get("swing_bp")
         if mkt_up == "FOREX":
@@ -1031,13 +1052,24 @@ def decide_live_execution(
                 f"Counter-trend short guard in strong 60m uptrend (60m {asset_r60:+.0f} bp, mkt {mkt_r60:+.0f} bp)",
             )
 
-    # Counter-trend fade & exhaustion climax guards
-    counter_trend_15m = (ret_15m_signed < -10.0 and ret_5m_signed < -3.0 and ofi_signed < 0.12)
+    # Counter-trend fade & exhaustion climax guards (allow VWAP pullbacks once 3m flow turns)
+    o3_signed = q * float(micro.get("ofi_3m") if micro.get("ofi_3m") is not None else ofi_5m_raw or ofi_raw)
+    counter_trend_15m = (
+        ret_15m_signed < -10.0
+        and ret_5m_signed < -3.0
+        and ofi_signed < 0.12
+        and not (vwap_z >= 0.40 and o3_signed >= 0.06 and ofi_5m_signed >= 0.02)
+    )
     fx_fade_risk = (
         mkt_up == "FOREX"
         and (
-            (zero_vol_feed and (ret_5m_signed <= 0.0 or ret_15m_signed < -2.0))
-            or (side < 0 and ret_sess_signed < -8.0 and ofi_signed < 0.10)
+            (
+                zero_vol_feed
+                and ret_15m_signed < -6.0
+                and ret_5m_signed < -2.5
+                and not (vwap_z >= 0.30 and o3_signed >= 0.0)
+            )
+            or (side < 0 and ret_sess_signed < -12.0 and ofi_signed < 0.08)
         )
     )
     if counter_trend_15m or fx_fade_risk:
@@ -2285,11 +2317,14 @@ def _synthesize_pinned_signal(
             for cand_s in (1, -1):
                 qc = float(cand_s)
                 vz_c = qc * vw_z_long if vwap else 0.0
+                o3_s = qc * ofi_3m
                 o5_s = qc * ofi_5m
                 o15_s = qc * ofi_1m
                 r5_s = qc * r5
-                if 0.06 <= vz_c <= 2.20 and o5_s >= 0.03 and o15_s >= 0.02 and 0.5 <= r5_s <= 16.0 and qc * r15 >= -3.0:
-                    qual = o5_s + 0.5 * o15_s + 0.25 * max(0.0, vz_c)
+                pullback_ok = (0.20 <= vz_c <= 2.20 and o3_s >= 0.02 and -6.0 <= r5_s <= 16.0 and qc * r15 >= -6.0)
+                cont_ok = (0.06 <= vz_c <= 2.20 and o5_s >= 0.03 and o15_s >= 0.02 and 0.5 <= r5_s <= 16.0 and qc * r15 >= -3.0)
+                if pullback_ok or cont_ok:
+                    qual = o5_s + 0.5 * o15_s + 0.25 * max(0.0, vz_c) + 0.25 * max(0.0, o3_s)
                     if best_flow is None or qual > best_flow[0]:
                         best_flow = (qual, cand_s, 2, min(0.78, 0.52 + 0.35 * o5_s + 0.10 * vz_c))
         if best_flow is None:
@@ -2793,7 +2828,7 @@ def build_live_board(
             q_u = quotes_rot.get(ua)
             if q_u and float(q_u.get("spread_bp") or 0.0) > float(max_spread_bp):
                 continue
-            if umkt == "RUS" and ua not in LIQUID_CORE_SET and (not q_u or float(q_u.get("day_vol") or 0.0) <= 0.0):
+            if umkt == "RUS" and ua not in LIQUID_CORE_SET and q_u and float(q_u.get("last") or 0.0) <= 0.0:
                 continue
             rot_pool.append((ua, umkt))
         if rot_pool:
@@ -2890,12 +2925,12 @@ def build_live_board(
                         })
             except sqlite3.Error:
                 bulk_1m = {}
-        # Expand watch_rows with ALL other open-session fresh assets already in intraday.db (up to 680)
+        # Expand watch_rows with ALL other open-session fresh assets already in intraday.db (up to 680),
+        # interleaved round-robin by market so US tickers never starve RUS/EU/FOREX/COMMOD.
         if bulk_1m and len(watch_rows) < 680:
             m_filter_pre = market.upper() if (market and market.upper() != "ALL") else None
+            open_by_mkt: dict[str, list[tuple[str, str, list[dict]]]] = {}
             for ua in sorted(bulk_1m.keys()):
-                if len(watch_rows) >= 680:
-                    break
                 if ua in seen:
                     continue
                 b_pre = bulk_1m[ua]
@@ -2909,30 +2944,45 @@ def build_live_board(
                     continue
                 if not is_liquid_session_utc(umkt, now_utc=now_board_utc, asset=ua):
                     continue
-                seen.add(ua)
-                watch_rows.append({
-                    "asset": ua,
-                    "market": umkt,
-                    "cat": umkt.lower(),
-                    "side": 1,
-                    "side_label": "WATCH",
-                    "consensus": "WATCH",
-                    "decision_1h": "WATCH",
-                    "live_verdict": "WATCH",
-                    "price": float(b_pre[-1]["close"] or 0.0),
-                    "last_ts": b_pre[-1]["ts"],
-                    "wait_adv_bp": 0.0,
-                    "entry_low": None,
-                    "entry_high": None,
-                    "stop": None,
-                    "target": None,
-                    "dpg_action": "-",
-                    "iql_action": "-",
-                    "session_action": "-",
-                    "sig_strength": 0.0,
-                    "pinned": False,
-                    "_auto_core": True,
-                })
+                open_by_mkt.setdefault(umkt, []).append((ua, umkt, b_pre))
+            rr_keys = sorted(open_by_mkt.keys())
+            rr_idx = 0
+            while rr_keys and len(watch_rows) < 680:
+                added_rr = False
+                for mk_k in rr_keys:
+                    lst_k = open_by_mkt[mk_k]
+                    if rr_idx < len(lst_k):
+                        ua, umkt, b_pre = lst_k[rr_idx]
+                        seen.add(ua)
+                        watch_rows.append({
+                            "asset": ua,
+                            "market": umkt,
+                            "cat": umkt.lower(),
+                            "side": 1,
+                            "side_label": "WATCH",
+                            "consensus": "WATCH",
+                            "decision_1h": "WATCH",
+                            "live_verdict": "WATCH",
+                            "price": float(b_pre[-1]["close"] or 0.0),
+                            "last_ts": b_pre[-1]["ts"],
+                            "wait_adv_bp": 0.0,
+                            "entry_low": None,
+                            "entry_high": None,
+                            "stop": None,
+                            "target": None,
+                            "dpg_action": "-",
+                            "iql_action": "-",
+                            "session_action": "-",
+                            "sig_strength": 0.0,
+                            "pinned": False,
+                            "_auto_core": True,
+                        })
+                        added_rr = True
+                        if len(watch_rows) >= 680:
+                            break
+                if not added_rr:
+                    break
+                rr_idx += 1
 
     for wr in watch_rows:
         wa = wr["asset"]

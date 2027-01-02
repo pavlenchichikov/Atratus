@@ -1047,9 +1047,10 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
     eval_series = {a: s for a, s in series_by_asset.items() if a not in SKIP_RL_DIRECTIONAL}
     per_asset_acc = (_eval_sides_over_series(all_sides, eval_series).get("by_asset") or {}) if eval_series else {}
 
-    # Load session timing policy actions & Session Split calls to condition intraday execution
+    # Load session timing policy actions, Session Split calls, & Hybrid 5d ranks for independent consensus
     session_timing_map = {}
     session_assets_map = {}
+    hyb_side_map = {}
     try:
         from core import dashboard
         sessions_data = dashboard.session_split(mkt_db) or {}
@@ -1058,6 +1059,26 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
     except Exception:
         session_timing_map = {}
         session_assets_map = {}
+    try:
+        from core import hybrid_rank as hr_mod
+        raw_hr = hr_mod.latest(mkt_db) or {}
+        if isinstance(raw_hr, dict):
+            for rows_hr in raw_hr.values():
+                if not isinstance(rows_hr, list) or not rows_hr:
+                    continue
+                n_grp = int(rows_hr[0].get("n") or len(rows_hr))
+                k_cut = max(3, round(n_grp * 0.15))
+                for rh in rows_hr:
+                    rk_h = int(rh.get("rank") or 0)
+                    a_h = str(rh.get("asset") or "")
+                    if not a_h:
+                        continue
+                    if rh.get("pick") == 1 or (rh.get("third") == "top" and 1 <= rk_h <= k_cut):
+                        hyb_side_map[a_h] = 1
+                    elif rh.get("third") == "bottom" and rk_h > (n_grp - k_cut):
+                        hyb_side_map[a_h] = -1
+    except Exception:
+        hyb_side_map = {}
 
     # Determine execution order direction `q` for Algorithm 3 across ALL assets uniformly
     asset_orders = {}
@@ -1108,72 +1129,86 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
 
         prob_now = latest_meta[asset]["prob"]
 
-        # Unified Consensus and Execution Direction across RL and Sessions
-        if session_q == 1:
-            if s_dpg == -1 and s_iql == -1:
-                cons, cons_side, rank = "CONFLICT", 0, 3
-                exec_src, exec_q = "flat", 0
-            elif s_dpg == 1 and s_iql == 1:
+        # Independent Multi-Model Quorum & Unanimity Consensus across Timing, Session Split, DPG, IQL, Hybrid 5d
+        v_timing = session_q
+        v_split = ss_call_q
+        v_dpg = s_dpg
+        v_iql = s_iql
+        v_hyb = int(hyb_side_map.get(asset, 0)) if asset not in SKIP_RL_DIRECTIONAL else 0
+
+        core_votes = [
+            ("Timing", v_timing),
+            ("Session", v_split if ss_call_strong else 0),
+            ("DPG", v_dpg),
+            ("IQL", v_iql),
+        ]
+        all_votes = [
+            ("Timing", v_timing),
+            ("Session", v_split),
+            ("DPG", v_dpg),
+            ("IQL", v_iql),
+            ("Hybrid", v_hyb),
+        ]
+        core_pos = [name for name, v in core_votes if v > 0]
+        core_neg = [name for name, v in core_votes if v < 0]
+        all_pos = [name for name, v in all_votes if v > 0]
+        all_neg = [name for name, v in all_votes if v < 0]
+        has_core_conflict = bool(core_pos and core_neg)
+        has_any_conflict = bool(all_pos and all_neg and (len(all_pos) >= 2 and len(all_neg) >= 2))
+
+        if has_core_conflict or has_any_conflict:
+            cons, cons_side, rank = "CONFLICT", 0, 3
+            exec_src, exec_q = "flat", 0
+            agreed_models: list[str] = []
+        elif len(all_pos) >= 2 and not core_neg:
+            agreed_models = list(all_pos)
+            n_ok = len(all_pos)
+            both_rl = (v_dpg == 1 and v_iql == 1)
+            if n_ok >= 3 or both_rl:
                 cons, cons_side, rank = "STRONG LONG", 1, 0
-                exec_src, exec_q = "confluence", 1
-            elif s_dpg == 1 or s_iql == 1:
-                src_tag = "DPG" if s_dpg == 1 else "IQL"
-                cons, cons_side, rank = f"RL LONG ({src_tag})", 1, 1
-                # Eligible for strong confluence when neither RL model opposes session_q
-                exec_src = "confluence" if (s_dpg >= 0 and s_iql >= 0) else "rl_order"
-                exec_q = 1
+                exec_src = "confluence" if (v_timing == 1 or v_split == 1) else "strong_rl"
             else:
-                cons, cons_side, rank = "LONG (Session)", 1, 2
-                exec_src, exec_q = "session_timing", 1
-        elif session_q == -1:
-            if s_dpg == 1 and s_iql == 1:
-                cons, cons_side, rank = "CONFLICT", 0, 3
-                exec_src, exec_q = "flat", 0
-            elif s_dpg == -1 and s_iql == -1:
+                cons, cons_side, rank = f"CONFIRMED LONG ({'+'.join(all_pos[:2])})", 1, 1
+                exec_src = "confluence" if (v_timing == 1 or (v_split == 1 and ss_call_strong)) else "strong_rl"
+            exec_q = 1
+        elif len(all_neg) >= 2 and not core_pos:
+            agreed_models = list(all_neg)
+            n_ok = len(all_neg)
+            both_rl = (v_dpg == -1 and v_iql == -1)
+            if n_ok >= 3 or both_rl:
                 cons, cons_side, rank = "STRONG SHORT", -1, 0
-                exec_src, exec_q = "confluence", -1
-            elif s_dpg == -1 or s_iql == -1:
-                src_tag = "DPG" if s_dpg == -1 else "IQL"
-                cons, cons_side, rank = f"RL SHORT ({src_tag})", -1, 1
-                exec_src = "confluence" if (s_dpg <= 0 and s_iql <= 0) else "rl_order"
-                exec_q = -1
+                exec_src = "confluence" if (v_timing == -1 or v_split == -1) else "strong_rl"
             else:
-                cons, cons_side, rank = "SHORT (Session)", -1, 2
-                exec_src, exec_q = "session_timing", -1
+                cons, cons_side, rank = f"CONFIRMED SHORT ({'+'.join(all_neg[:2])})", -1, 1
+                exec_src = "confluence" if (v_timing == -1 or (v_split == -1 and ss_call_strong)) else "strong_rl"
+            exec_q = -1
+        elif st_act == "EXIT" or dpg_act == "EXIT" or iql_act == "EXIT":
+            cons, cons_side, rank = "EXIT", 0, 2
+            exec_src, exec_q = ("session_exit" if st_act == "EXIT" else "rl_exit"), 0
+            agreed_models = []
+        elif len(core_pos) == 1 or len(core_neg) == 1:
+            # Solo single-model signal without independent confirmation: demote to WATCH (non-actionable)
+            solo_dir = 1 if core_pos else -1
+            solo_src = core_pos[0] if core_pos else core_neg[0]
+            cons = f"WATCH {'LONG' if solo_dir > 0 else 'SHORT'} ({solo_src})"
+            cons_side, rank = 0, 3
+            exec_src, exec_q = "flat", 0
+            agreed_models = [solo_src]
         else:
-            # Session timing has no active leg (STAY_OUT, EXIT, or unmapped): preserve genuine RL signals
-            if s_dpg == 1 and s_iql == 1:
-                cons, cons_side, rank = "STRONG LONG", 1, 0
-            elif s_dpg == -1 and s_iql == -1:
-                cons, cons_side, rank = "STRONG SHORT", -1, 0
-            elif s_dpg * s_iql == -1:
-                cons, cons_side, rank = "CONFLICT", 0, 3
-            elif s_dpg == 1 or s_iql == 1:
-                src_tag = "DPG" if s_dpg == 1 else "IQL"
-                cons, cons_side, rank = f"RL LONG ({src_tag})", 1, 1
-            elif s_dpg == -1 or s_iql == -1:
-                src_tag = "DPG" if s_dpg == -1 else "IQL"
-                cons, cons_side, rank = f"RL SHORT ({src_tag})", -1, 1
-            elif st_act == "EXIT" or dpg_act == "EXIT" or iql_act == "EXIT":
-                cons, cons_side, rank = "EXIT", 0, 2
-            else:
-                cons, cons_side, rank = "FLAT", 0, 4
-            if cons_side != 0:
-                exec_q = cons_side
-                exec_src = "strong_rl" if cons in ("STRONG LONG", "STRONG SHORT") else "rl_order"
-            elif cons == "EXIT":
-                exec_q = 0
-                exec_src = "session_exit" if st_act == "EXIT" else "rl_exit"
-            elif ss_call_q != 0 and (s_dpg * ss_call_q >= 0) and (s_iql * ss_call_q >= 0):
-                exec_q = ss_call_q
-                exec_src = "session_strong" if ss_call_strong else "session_split"
-            else:
-                exec_q = 0
-                exec_src = "flat"
+            cons, cons_side, rank = "FLAT", 0, 4
+            exec_src, exec_q = "flat", 0
+            agreed_models = []
 
         if exec_src not in ("confluence", "strong_rl", "session_timing", "session_strong"):
             exec_q = 0
             exec_src = "flat"
+
+        agreement_info = {
+            "long_votes": len(all_pos),
+            "short_votes": len(all_neg),
+            "models": agreed_models,
+            "unanimous": bool(cons_side != 0 and len(agreed_models) >= 2 and not (core_pos and core_neg)),
+        }
 
         asset_orders[asset] = {
             "q": exec_q,
@@ -1201,6 +1236,7 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
             "consensus": cons,
             "side": cons_side,
             "rank": rank,
+            "agreement": agreement_info,
         }
 
     # 4. Batched Algorithm 3: Intraday 1H Optimal Stopping across ALL assets
@@ -1221,6 +1257,7 @@ def build_live_rl_recommendations(db_path=None, intraday_db_path=None, model_dir
             "consensus": dt["consensus"],
             "side": dt["side"],
             "rank": dt["rank"],
+            "agreement": dt["agreement"],
             "dpg": dt["dpg"],
             "iql": dt["iql"],
             "intraday": im,

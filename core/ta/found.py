@@ -3,7 +3,6 @@ whose breakout came within the last `days` bars, with what it takes to draw it, 
 stop and target, what price did since, and whether history proves its signal here."""
 import sqlite3
 import threading
-import time
 from contextlib import closing
 
 import numpy as np
@@ -98,18 +97,51 @@ def found_for(df, has_volume, days, proven=frozenset(), edges=None, stamps=None,
     return out
 
 
-def _proofs(con, asset):
-    """{proven signal of the asset: the scope that proved it ("universe" = ALL, or its
-    class)} from the last scan."""
+def _pooled_pattern_proofs(con):
+    """{scope: {signal: (scope_label, edge)}} for pooled Stage-2 proven patterns in ta_pattern_stats."""
+    out = {}
     try:
-        return dict(con.execute(
-            "SELECT signal, scope FROM ta_signal_stats WHERE asset=? AND proven=1", (asset,)))
+        rows = con.execute(
+            "SELECT scope, signal, edge FROM ta_pattern_stats WHERE proven=1 AND kind='pattern'"
+        ).fetchall()
     except sqlite3.Error:
-        try:        # a scan from before wave 4 has no scope
-            return {s: "universe" for (s,) in con.execute(
-                "SELECT signal FROM ta_signal_stats WHERE asset=? AND proven=1", (asset,))}
+        try:
+            rows = con.execute(
+                "SELECT 'ALL', signal, edge FROM ta_pattern_stats WHERE proven=1"
+            ).fetchall()
         except sqlite3.Error:
-            return {}
+            return out
+    for sc, sig, edge in rows:
+        sc_k = sc or "ALL"
+        lbl = "universe" if sc_k == "ALL" else sc_k
+        out.setdefault(sc_k, {})[sig] = (lbl, edge)
+    return out
+
+
+def _proofs(con, asset, cls=None, pooled_pats=None, sig_rows=None):
+    """{proven signal of the asset: the scope that proved it ("universe" = ALL, or its
+    class)} combining per-asset ta_signal_stats proofs with pooled Stage-2 ta_pattern_stats
+    proofs covering ALL assets or the asset's class."""
+    if sig_rows is not None:
+        out = dict(sig_rows)
+    else:
+        try:
+            out = dict(con.execute(
+                "SELECT signal, scope FROM ta_signal_stats WHERE asset=? AND proven=1", (asset,)))
+        except sqlite3.Error:
+            try:        # a scan from before wave 4 has no scope
+                out = {s: "universe" for (s,) in con.execute(
+                    "SELECT signal FROM ta_signal_stats WHERE asset=? AND proven=1", (asset,))}
+            except sqlite3.Error:
+                out = {}
+    pp = pooled_pats if pooled_pats is not None else _pooled_pattern_proofs(con)
+    if pp:
+        for sig, (sc_lbl, _edge) in pp.get("ALL", {}).items():
+            out.setdefault(sig, sc_lbl)
+        if cls and cls in pp:
+            for sig, (sc_lbl, _edge) in pp[cls].items():
+                out[sig] = sc_lbl
+    return out
 
 
 def _edges(con):
@@ -185,7 +217,8 @@ def chart(asset, days=None, db_path=None, timeframe="d"):
         df = ta_scan._load_with_bench(con, asset)
         if df is None:
             return {"bars": [], "found": []}
-        proven = _proofs(con, asset)
+        cls = ta_scan._class_of(asset)
+        proven = _proofs(con, asset, cls=cls)
         edges = _edges_for(_edges(con), proven)
     d = signals_mod.prepare(df)
     has_vol = float((d["volume"] > 0).mean()) >= 0.9
@@ -197,23 +230,69 @@ _CACHE = {tf: {"key": None, "rows": None, "busy": False, "error": None} for tf i
 _LOCK = threading.Lock()
 
 
-def _universe_key(db_path, timeframe):
-    if timeframe == "1h":
-        import os
+def _disk_cache_path(db_path, timeframe):
+    import os
+    base_dir = os.path.dirname(os.path.abspath(_db(db_path)))
+    return os.path.join(base_dir, f"_ta_found_{timeframe}_cache.json")
 
+
+def _load_disk_rows(db_path, key, timeframe):
+    import json
+    import os
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return None
+    p = _disk_cache_path(db_path, timeframe)
+    if not os.path.exists(p):
+        return None
+    try:
+        with open(p, encoding="utf-8") as fh:
+            blob = json.load(fh)
+        if blob.get("key") == list(key) and isinstance(blob.get("rows"), list):
+            return blob["rows"]
+    except Exception:
+        return None
+    return None
+
+
+def _save_disk_rows(db_path, key, timeframe, rows):
+    import json
+    import os
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return
+    p = _disk_cache_path(db_path, timeframe)
+    tmp = f"{p}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"key": list(key), "rows": rows}, fh, ensure_ascii=False)
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _universe_key(db_path, timeframe):
+    import os
+    if timeframe == "1h":
         from core.ta import hourly, scan_runner
         lock, log = scan_runner._paths("topup")
-        # a finished bar update brings new bars within the hour: its log's time is in the key
-        # (not while it runs, or every request would start another pass)
         topped = os.path.getmtime(log) if os.path.exists(log) and not os.path.exists(lock) else None
-        return (hourly._db(db_path), hourly.meta(db_path).get("scanned_at"), topped,
-                time.strftime("%Y-%m-%d %H"))
-    with closing(sqlite3.connect(_db(db_path))) as con:
+        return (hourly._db(db_path), hourly.meta(db_path).get("scanned_at"), topped)
+    db_file = _db(db_path)
+    scanned = latest_day = None
+    with closing(sqlite3.connect(db_file)) as con:
         try:
             scanned = con.execute("SELECT max(scanned_at) FROM ta_signal_stats").fetchone()[0]
         except sqlite3.Error:
             scanned = None
-    return _db(db_path), scanned, time.strftime("%Y-%m-%d %H")      # new bars arrive at most hourly
+        try:
+            latest_day = con.execute("SELECT max(date) FROM prediction_log").fetchone()[0]
+        except sqlite3.Error:
+            latest_day = None
+    db_mt = int(os.path.getmtime(db_file)) if os.path.exists(db_file) else 0
+    return (db_file, scanned, latest_day, db_mt)
 
 
 def _rows_daily(db_path):
@@ -223,13 +302,24 @@ def _rows_daily(db_path):
     rows = []
     with closing(sqlite3.connect(_db(db_path))) as con:
         edges = _edges(con)
+        pooled_pats = _pooled_pattern_proofs(con)
+        by_asset_sig = {}
+        try:
+            for a, s, sc in con.execute(
+                "SELECT asset, signal, scope FROM ta_signal_stats WHERE proven=1"
+            ).fetchall():
+                by_asset_sig.setdefault(a, {})[s] = sc
+        except sqlite3.Error:
+            pass
         for asset in FULL_ASSET_MAP:
             df = ta_scan._load_with_bench(con, asset)
             if df is None or len(df) < 260 or clean_parts(df)[0] is None:
                 continue       # too short, or refused by the scan as broken history
             d = signals_mod.prepare(df)
             has_vol = float((d["volume"] > 0).mean()) >= 0.9
-            cls, proven = ta_scan._class_of(asset), _proofs(con, asset)
+            cls = ta_scan._class_of(asset)
+            proven = _proofs(con, asset, cls=cls, pooled_pats=pooled_pats,
+                             sig_rows=by_asset_sig.get(asset, {}))
             for f in found_for(df, has_vol, max(WINDOWS["d"]), proven, _edges_for(edges, proven)):
                 rows.append({"asset": asset, "class": cls, **f})
     return rows
@@ -271,6 +361,7 @@ def _compute(db_path, key, timeframe):
         else:
             rows = _rows(db_path, timeframe)
         ok = True
+        _save_disk_rows(db_path, key, timeframe, rows)
     except Exception as e:      # shown on the page; the next request tries again
         err = f"{type(e).__name__}: {e}"
     finally:
@@ -296,13 +387,20 @@ def last_error(timeframe="d"):
 
 
 def found_universe(days=None, db_path=None, wait=False, timeframe="d"):
-    """(rows of the last `days` bars over all assets, ready). Computed in a background
-    thread once per scan and hour (a minute or two); until then ready is False."""
+    """(rows of the last `days` bars over all assets, ready). Cached in memory and on disk
+    by actual DB scan/bar version (never wiped on an arbitrary clock hour)."""
     days = days or WINDOWS[timeframe][1]
     key = _universe_key(db_path, timeframe)
     cache = _CACHE[timeframe]
     with _LOCK:
         fresh = cache["key"] == key and cache["rows"] is not None
+        if not fresh:
+            disk_rows = _load_disk_rows(db_path, key, timeframe)
+            if disk_rows is not None:
+                cache["key"] = key
+                cache["rows"] = disk_rows
+                cache["error"] = None
+                fresh = True
         start = not fresh and not cache["busy"]
         if start:
             cache["busy"] = True

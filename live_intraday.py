@@ -38,6 +38,21 @@ MARKET_DB = os.path.join(BASE_DIR, "market.db")
 MOEX_TZ = ZoneInfo("Europe/Moscow")
 
 _WRITE_LOCK = threading.Lock()
+_LIVE_FETCH_POOL_LOCK = threading.Lock()
+_LIVE_FETCH_POOL: ThreadPoolExecutor | None = None
+
+
+def _get_live_fetch_pool(max_workers: int = 16) -> ThreadPoolExecutor:
+    """Return persistent bounded worker pool so periodic refreshes do not churn OS threads."""
+    global _LIVE_FETCH_POOL
+    with _LIVE_FETCH_POOL_LOCK:
+        if _LIVE_FETCH_POOL is None:
+            cap = 12 if os.environ.get("ATRATUS_LOW_RAM") == "1" else 18
+            _LIVE_FETCH_POOL = ThreadPoolExecutor(
+                max_workers=max(2, min(cap, int(max_workers))),
+                thread_name_prefix="live-fetch",
+            )
+        return _LIVE_FETCH_POOL
 
 BINANCE_KLINES_URL = "https://api.binance.com/api/v3/klines?symbol={sym}&interval={iv}&limit={limit}"
 BINANCE_BOOK_ALL_URL = "https://api.binance.com/api/v3/ticker/bookTicker"
@@ -45,7 +60,7 @@ BINANCE_BOOK_ALL_URL = "https://api.binance.com/api/v3/ticker/bookTicker"
 MOEX_SNAPSHOT_URL = (
     "https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities.json"
     "?iss.meta=off&iss.only=marketdata"
-    "&marketdata.columns=SECID,LAST,BID,OFFER,SPREAD,UPDATETIME,VOLTODAY,NUMTRADES,OPEN,HIGH,LOW,WAPRICE"
+    "&marketdata.columns=SECID,LAST,BID,OFFER,SPREAD,UPDATETIME,SYSTIME,VOLTODAY,NUMTRADES,OPEN,HIGH,LOW,WAPRICE"
 )
 MOEX_1M_URL = (
     "https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/"
@@ -58,7 +73,7 @@ MOEX_INDEX_1M_URL = (
 MOEX_FORTS_SNAPSHOT_URL = (
     "https://iss.moex.com/iss/engines/futures/markets/forts/boards/RFUD/securities.json"
     "?iss.meta=off&iss.only=marketdata"
-    "&marketdata.columns=SECID,LAST,BID,OFFER,SPREAD,UPDATETIME,VOLTODAY,NUMTRADES,OPEN,HIGH,LOW,SETTLEPRICE"
+    "&marketdata.columns=SECID,LAST,BID,OFFER,SPREAD,UPDATETIME,SYSTIME,VOLTODAY,NUMTRADES,OPEN,HIGH,LOW,SETTLEPRICE"
 )
 MOEX_DYNAMIC_1M_URL = (
     "https://iss.moex.com/iss/engines/{eng}/markets/{mkt}/boards/{brd}/"
@@ -1529,11 +1544,24 @@ def parse_moex_snapshot(payload: dict, secid_to_asset: dict[str, str], today_msk
             )
             if px <= 0:
                 continue
-            upd = str(row[idx.get("UPDATETIME", -1)] or "") if "UPDATETIME" in idx else ""
-            if len(upd) == 8 and ":" in upd:
-                dt_msk = datetime.strptime(f"{day_str} {upd}", "%Y-%m-%d %H:%M:%S")
-                ts_utc = dt_msk.replace(tzinfo=MOEX_TZ).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-            else:
+            systime_raw = str(row[idx.get("SYSTIME", -1)] or "").strip() if "SYSTIME" in idx else ""
+            upd = str(row[idx.get("UPDATETIME", -1)] or "").strip() if "UPDATETIME" in idx else ""
+            ts_utc = ""
+            if len(systime_raw) >= 19 and systime_raw[4] == "-" and systime_raw[10] == " ":
+                try:
+                    dt_msk = datetime.strptime(systime_raw[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=MOEX_TZ)
+                    ts_utc = dt_msk.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                except ValueError:
+                    ts_utc = ""
+            if not ts_utc and len(upd) == 8 and ":" in upd:
+                dt_msk = datetime.strptime(f"{day_str} {upd}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=MOEX_TZ)
+                if today_msk is None:
+                    now_msk = datetime.now(MOEX_TZ)
+                    # Roll back overnight/holiday UPDATETIME so previous-session quotes are never stamped in the future
+                    while dt_msk > now_msk + timedelta(minutes=5):
+                        dt_msk -= timedelta(days=1)
+                ts_utc = dt_msk.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if not ts_utc:
                 ts_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             bid_f = float(bid) if bid is not None and float(bid) > 0 else None
             ask_f = float(ask) if ask is not None and float(ask) > 0 else None
@@ -2002,9 +2030,9 @@ def refresh_live_universe(
     # 2. Parallel 1m & 1s bar fetch for the requested active watch-universe
     unique_assets = list(dict.fromkeys(assets))
     if unique_assets:
-        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(unique_assets)))) as ex:
+        def _collect_futs(pool: ThreadPoolExecutor) -> None:
             futs = {
-                ex.submit(fetch_live_asset, a, include_1s=include_1s, http=get): a
+                pool.submit(fetch_live_asset, a, include_1s=include_1s, http=get): a
                 for a in unique_assets
             }
             for fut in as_completed(futs):
@@ -2031,6 +2059,12 @@ def refresh_live_universe(
                             quotes_map[a] = q
                 except Exception:
                     continue
+
+        if http is None:
+            _collect_futs(_get_live_fetch_pool(workers))
+        else:
+            with ThreadPoolExecutor(max_workers=max(1, min(workers, len(unique_assets)))) as ex:
+                _collect_futs(ex)
 
     return store_live_batch(
         bars_1m_by_asset=bars_1m_all,
@@ -2200,6 +2234,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reconcile", action="store_true", help="Reconcile logged live signals against 1m bars")
     parser.add_argument("--learn", action="store_true", help="Reconcile outcomes and update Trust-Region Online RL")
     parser.add_argument("--bootstrap-rl", action="store_true", help="Fast 100x accelerated Online RL training via causal 1m Experience Replay")
+    parser.add_argument("--refit-prob-model", action="store_true", help="Run isolated incremental 4-head execution probability refit and exit")
     parser.add_argument("--autolearn", action="store_true", help="Run autonomous local 24/7 feed + mistake-driven RL self-learning loop")
     parser.add_argument("--target-precision", type=float, default=80.0, help="Target OOS precision pct for adaptive RL controller (default 80.0)")
     parser.add_argument("--market", default="ALL", help="Filter by market (ALL, CRYPTO, RUS, US, EU, FOREX, COMMOD)")
@@ -2212,6 +2247,12 @@ def main(argv: list[str] | None = None) -> int:
     from core import live_trading as lt
 
     tp = max(65.0, min(98.0, float(args.target_precision)))
+
+    if args.refit_prob_model:
+        t0 = time.time()
+        ran = lro.maybe_online_refit_exec_prob_model(target_hit_pct=tp, in_process=True)
+        print(f"[Refit Prob Model] ran={ran} target={tp:.1f}% elapsed={time.time() - t0:.1f}s")
+        return 0
 
     if args.bootstrap_rl:
         t0 = time.time()

@@ -315,12 +315,26 @@ def test_multi_engine_synthesis_uses_session_rl_and_fundamentals_not_only_ta(tmp
     closes = [100 * (1.01 if i % 2 else 1.0) for i in range(200)]
     path, _ = _journal_db(tmp_path, "XX", closes, ["STAY_OUT"] * 200)
 
-    # 1. Session timing policy enter long without any TA
-    ctx_sp = {
+    # 1a. Session timing policy enter long alone (no confirming pillar) is held back
+    ctx_sp_solo = {
         "session_timing_assets": {"XX": {"action": "ENTER:+1", "pos": 1}},
         "session_timing_mkts": {"US": {"trade_hit": 0.908, "trades": 87}},
         "asset_market": {"XX": "US"},
         "session_assets": {}, "hybrid": {}, "guru": {}, "analyst": {},
+        "storm": {}, "tail": {},
+    }
+    t_sp_solo = rec.build_tickets(path, levels_fn=_no_levels, ta_fn=lambda a: [],
+                                  multi_ctx=ctx_sp_solo)["XX"]
+    assert t_sp_solo["headline"] == "FLAT"
+
+    # 1b. Session timing policy enter long confirmed by an independent pillar (no opposition)
+    ctx_sp = {
+        "session_timing_assets": {"XX": {"action": "ENTER:+1", "pos": 1}},
+        "session_timing_mkts": {"US": {"trade_hit": 0.908, "trades": 87}},
+        "asset_market": {"XX": "US"},
+        "session_assets": {},
+        "hybrid": {"XX": {"pick": "TOP", "side": 1, "prob": 0.65}},
+        "guru": {}, "analyst": {},
         "storm": {}, "tail": {},
     }
     t_sp = rec.build_tickets(path, levels_fn=_no_levels, ta_fn=lambda a: [],
@@ -328,6 +342,15 @@ def test_multi_engine_synthesis_uses_session_rl_and_fundamentals_not_only_ta(tmp
     assert t_sp["headline"] == "ENTER LONG"
     assert t_sp["source_tag"] == "session_policy"
     assert "Session Policy" in t_sp["reason"]
+
+    # 1c. Session timing policy enter long opposed by strong pillar is blocked
+    ctx_sp_opp = {
+        **ctx_sp,
+        "session_assets": {"XX": {"today": [{"side": "SELL", "target": "day", "strong": 1, "q": 0.05}]}},
+    }
+    t_sp_opp = rec.build_tickets(path, levels_fn=_no_levels, ta_fn=lambda a: [],
+                                 multi_ctx=ctx_sp_opp)["XX"]
+    assert t_sp_opp["headline"] == "FLAT"
 
     # 2. Universal RL Suite consensus without TA
     rl_rec = {

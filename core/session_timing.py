@@ -338,6 +338,29 @@ def step(today, db_path=None, log=print, frames_by_market=None):
                     (market, day),
                 ).fetchall()
             }
+            hyb_q_map = {}
+            rm_q_map = {}
+            min_d_cf = (pd.Timestamp(day) - pd.Timedelta(days=6)).strftime("%Y-%m-%d")
+            try:
+                for a_h, rk_h, n_h in con.execute(
+                    "SELECT h.asset, h.rank, h.n FROM hybrid_rank_log h "
+                    "JOIN (SELECT asset, MAX(date) AS md FROM hybrid_rank_log WHERE date <= ? AND date >= ? GROUP BY asset) m "
+                    "ON h.asset = m.asset AND h.date = m.md",
+                    (day, min_d_cf),
+                ):
+                    hyb_q_map[str(a_h)] = 1.0 - float(int(rk_h or 1) - 1) / max(1.0, float(int(n_h or 1) - 1))
+            except sqlite3.Error:
+                pass
+            try:
+                for a_r, rk_r, n_r in con.execute(
+                    "SELECT r.asset, r.rank, r.n FROM rel_model_log r "
+                    "JOIN (SELECT asset, MAX(date) AS md FROM rel_model_log WHERE h = 5 AND date <= ? AND date >= ? GROUP BY asset) m "
+                    "ON r.asset = m.asset AND r.date = m.md WHERE r.h = 5",
+                    (day, min_d_cf),
+                ):
+                    rm_q_map[str(a_r)] = 1.0 - float(int(rk_r or 1) - 1) / max(1.0, float(int(n_r or 1) - 1))
+            except sqlite3.Error:
+                pass
             mkt_cands = []
             for r in part.itertuples():
                 if r.asset not in C or day not in C.index:
@@ -451,6 +474,23 @@ def step(today, db_path=None, log=print, frames_by_market=None):
                                                   mkt_above_ma50=mkt_a50_now, mkt_above_ma200=mkt_a200_now,
                                                   mkt_breadth50=br50_now, breakout_ok=breakout_ok,
                                                   confirmed_signal=is_confirmed)
+                # Consensus-flip exit: do not leave stale HOLD open when >= 2 independent signals flip opposite
+                if prev_pos != 0 and act == "HOLD":
+                    hq_cur = hyb_q_map.get(a_str)
+                    rq_cur = rm_q_map.get(a_str)
+                    opp_votes = 0
+                    if c_side == -prev_pos:
+                        opp_votes += 1
+                    if (prev_pos == 1 and q_now <= 0.36) or (prev_pos == -1 and q_now >= 0.64):
+                        opp_votes += 1
+                    if hq_cur is not None and ((prev_pos == 1 and hq_cur <= 0.20) or (prev_pos == -1 and hq_cur >= 0.80)):
+                        opp_votes += 1
+                    if rq_cur is not None and ((prev_pos == 1 and rq_cur <= 0.20) or (prev_pos == -1 and rq_cur >= 0.80)):
+                        opp_votes += 1
+                    if opp_votes >= 2:
+                        act = "EXIT"
+                        reason = "consensus_flip"
+                        st2 = dict(tp.FRESH_STATE)
                 label = ("ENTER:%+d" % st2["pos"]) if act == "ENTER" else act
                 mkt_cands.append({
                     "asset": r.asset, "prob": float(r.prob), "act": act,

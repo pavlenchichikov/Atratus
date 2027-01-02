@@ -2060,30 +2060,36 @@ def _start_live_rl_autolearn_daemon() -> None:
         tick_i = 0
         while True:
             try:
-                time.sleep(6.0)
+                is_low_ram = os.environ.get("ATRATUS_LOW_RAM") == "1"
+                time.sleep(15.0 if is_low_ram else 10.0)
                 tick_i += 1
+                commit_mb = dashboard.process_commit_mb()
+                soft_limit_mb = 1700.0 if is_low_ram else 2600.0
+                if commit_mb > soft_limit_mb:
+                    _clear_html_cache()
+                    dashboard.trim_process_memory(min_gap_s=0.0, force=True)
+                    continue
                 target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
                 if not os.path.exists(target_intra):
                     continue
                 tp_cur = _get_live_target_precision(target_intra)
                 idle_s = time.time() - float(live_trading._LIVE_BOARD_CACHE.get("ts") or 0.0)
-                if idle_s >= 4.5:
-                    is_low_ram = os.environ.get("ATRATUS_LOW_RAM") == "1"
+                if idle_s >= 8.0:
                     live_trading.build_live_board(
-                        limit=(240 if is_low_ram else 340),
+                        limit=(180 if is_low_ram else 280),
                         refresh_feeds=True,
                         db_path=track_record.DB_PATH,
                         target_precision=tp_cur,
-                        workers=(22 if is_low_ram else 28),
+                        workers=(10 if is_low_ram else 16),
                         include_1s=False,
                     )
                 if tick_i % 3 == 0:
-                    li.refresh_pending_signal_assets(db_path=target_intra, max_assets=28)
+                    li.refresh_pending_signal_assets(db_path=target_intra, max_assets=24)
                     rec = live_trading.reconcile_live_signals(intraday_db=target_intra, target_hit_pct=tp_cur)
                     if rec > 0:
                         live_rl_online.update_online_rl_policies(intraday_db=target_intra, target_hit_pct=tp_cur)
                     li.prune_old_intraday_data(db_path=target_intra)
-                    dashboard.trim_process_memory(min_gap_s=60.0)
+                    dashboard.trim_process_memory(min_gap_s=45.0)
             except Exception:
                 pass
 

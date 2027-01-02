@@ -26,12 +26,18 @@ import json
 import math
 import os
 import sqlite3
+import subprocess
+import sys
+import threading
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
 
 import live_intraday as li
+
+_REFIT_PROC_LOCK = threading.Lock()
+_REFIT_SUBPROC: subprocess.Popen | None = None
 
 BASE_SNELL_THR_BP = 14.0
 TRUST_MAX_DELTA_Q_BP = 12.0
@@ -875,7 +881,9 @@ def exec_prob_threshold(
         anchors_th = [0.710, 0.735, 0.760, 0.815]
         base_thr = float(np.interp(tp, anchors_tp, anchors_th))
 
-    if not used_market_curve and not used_horizon_curve and mkt_up in ("RUS", "EU"):
+    if not used_market_curve and not used_horizon_curve and mkt_up in ("RUS", "EU") and not (
+        isinstance(mkt_map, dict) and mkt_up in mkt_map
+    ):
         base_thr += 0.012
     if mkt_up == "RUS" and is_weekend:
         base_thr += 0.035
@@ -1221,7 +1229,7 @@ def _calibrate_prob_cutoff_on_oos(
         cnt = 0
         for idx in range(len(y_va)):
             m_k = mkts_va[idx]
-            m_thr = thr + (0.012 if (apply_mkt_offset and m_k in ("RUS", "EU")) else 0.0)
+            m_thr = thr + (0.008 if (apply_mkt_offset and m_k in ("RUS", "EU")) else 0.0)
             if p_va[idx] < m_thr:
                 continue
             ts_i = ts_va[idx]
@@ -2322,8 +2330,15 @@ def maybe_online_refit_exec_prob_model(
     target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
     min_new_live: int = 80,
     min_gap_min: float = 30.0,
+    in_process: bool = False,
 ) -> bool:
-    """Incrementally refit the 3-head execution probability ensemble as new live trades close."""
+    """Incrementally refit the 4-head execution probability ensemble in an isolated child process.
+
+    Running PyTorch CUDA + CatBoost + LightGBM refits inside the long-running WebUI server
+    leaks virtual memory arenas on Windows; spawning a single short-lived subprocess returns
+    100% of training/CUDA commit charge to the OS on exit.
+    """
+    global _REFIT_SUBPROC
     target = intraday_db or li.INTRADAY_DB
     if os.getenv("PYTEST_CURRENT_TEST") or os.path.abspath(target) != os.path.abspath(li.INTRADAY_DB):
         return False
@@ -2358,6 +2373,45 @@ def maybe_online_refit_exec_prob_model(
             pass
     if (cur_eval_cnt - last_eval_cnt) < min_new_live or elapsed_min < min_gap_min:
         return False
+
+    # Isolate heavy TCN/CatBoost/LightGBM training outside the long-running WebUI process
+    if not in_process and ("webapp" in sys.modules or os.environ.get("ATRATUS_NO_TORCH") == "1"):
+        if os.environ.get("ATRATUS_LOW_RAM") == "1":
+            try:
+                from core import dashboard as _dash
+
+                if _dash.process_commit_mb() > 1400.0:
+                    return False
+            except Exception:
+                pass
+        with _REFIT_PROC_LOCK:
+            if _REFIT_SUBPROC is not None and _REFIT_SUBPROC.poll() is None:
+                return False
+            child_env = os.environ.copy()
+            child_env.pop("ATRATUS_NO_TORCH", None)
+            child_env["PYTHONUNBUFFERED"] = "1"
+            cmd = [
+                sys.executable,
+                os.path.join(li.BASE_DIR, "live_intraday.py"),
+                "--refit-prob-model",
+                "--target-precision",
+                f"{float(target_hit_pct):.1f}",
+            ]
+            kwargs: dict = {
+                "cwd": li.BASE_DIR,
+                "env": child_env,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+            }
+            if os.name == "nt":
+                # BELOW_NORMAL_PRIORITY_CLASS + CREATE_NO_WINDOW keeps UI responsive
+                kwargs["creationflags"] = 0x00004000 | 0x08000000
+            try:
+                _REFIT_SUBPROC = subprocess.Popen(cmd, **kwargs)
+                return True
+            except Exception:
+                return False
+
     bootstrap_replay_from_bars(
         intraday_db=target,
         step_bars=1,

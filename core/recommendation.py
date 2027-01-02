@@ -698,23 +698,44 @@ def synthesize_multi_engine(asset, ta_events, rl_rec, multi_ctx):
     long_p = [p for p in pillars if p["side"] > 0]
     short_p = [p for p in pillars if p["side"] < 0]
 
-    # Priority 1: Session Timing Policy (ENTER / active HOLD) or Session Split strong call (87.6% live win)
+    # Priority 1: Session Timing Policy (ENTER / active HOLD) with independent agreement guard
     if sp_act.startswith("ENTER") and sp_side != 0 and not risk_veto:
-        same = [p["label"] for p in (long_p if sp_side > 0 else short_p) if p["key"] != "session_policy"]
-        extra = (" + " + " + ".join(same[:3])) if same else ""
-        w_str = ("%.1f%% win (n=%d)" % (sp_hit * 100, sp_n)) if sp_hit is not None and sp_n else "verified market gate"
-        return {
-            "headline": "ENTER LONG" if sp_side > 0 else "ENTER SHORT",
-            "reason": "Session Policy: %s (%s)%s" % (sp_act, w_str, extra),
-            "side": sp_side,
-            "hold": 5,
-            "record": {"hit": sp_hit or 0.892, "n": sp_n or 342, "lower": None, "pooled": True, "source": "session_policy"},
-            "source_tag": "session_policy",
-        }, sources_summary
+        same_list = long_p if sp_side > 0 else short_p
+        opp_list = short_p if sp_side > 0 else long_p
+        opp_strong = [p for p in opp_list if p["strong"]]
+        same_other = [p["label"] for p in same_list if p["key"] != "session_policy"]
+        if opp_strong:
+            return None, sources_summary
+        if len(same_other) >= 1 or ss_side == sp_side:
+            extra = (" + " + " + ".join(same_other[:3])) if same_other else ""
+            w_str = ("%.1f%% win (n=%d)" % (sp_hit * 100, sp_n)) if sp_hit is not None and sp_n else "verified market gate"
+            return {
+                "headline": "ENTER LONG" if sp_side > 0 else "ENTER SHORT",
+                "reason": "Session Policy: %s (%s)%s" % (sp_act, w_str, extra),
+                "side": sp_side,
+                "hold": 5,
+                "record": {"hit": sp_hit or 0.892, "n": sp_n or 342, "lower": None, "pooled": True, "source": "session_policy"},
+                "source_tag": "session_policy",
+            }, sources_summary
+        return None, sources_summary
 
     if sp_act == "HOLD" and sp_side != 0:
-        same = [p["label"] for p in (long_p if sp_side > 0 else short_p) if p["key"] != "session_policy"]
-        extra = (" · aligned: " + ", ".join(same[:3])) if same else ""
+        same_list = long_p if sp_side > 0 else short_p
+        opp_list = short_p if sp_side > 0 else long_p
+        same_other = [p["label"] for p in same_list if p["key"] != "session_policy"]
+        opp_strong_rl_ss = [p for p in opp_list if p["strong"] and p["key"] in ("rl", "session_split")]
+        if len(opp_list) >= 2 or (opp_strong_rl_ss and not same_other):
+            return {
+                "headline": "EXIT",
+                "reason": "Session Policy HOLD overridden: independent models flipped opposite (%s)" % (
+                    ", ".join(p["label"] for p in opp_list[:3])
+                ),
+                "side": sp_side,
+                "hold": 1,
+                "record": {"hit": sp_hit or 0.892, "n": sp_n or 342, "lower": None, "pooled": True, "source": "session_policy"},
+                "source_tag": "session_policy",
+            }, sources_summary
+        extra = (" · aligned: " + ", ".join(same_other[:3])) if same_other else ""
         return {
             "headline": "HOLD",
             "reason": "Session Policy: holding %s%s" % ("LONG" if sp_side > 0 else "SHORT", extra),

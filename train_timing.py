@@ -1493,6 +1493,14 @@ def main():
                                                           else "nothing passed, timing_policy_session.json unchanged"))
     else:
         save_policy(params, gate)
+    if args.signal == "session" and use_by_market:
+        adopted_mkts = sorted(m for m, g in gates.items() if g.get("verdict") == "ADOPT")
+        kept_mkts = sorted(m for m, g in gates.items() if g.get("verdict") != "ADOPT")
+        tot_tr = sum(int(g.get("closed_trades", 0)) for g in gates.values())
+        print("[timing] by-market summary: ADOPT on %d/%d (%s) | KEEP_CHAMPION (HOLD) on %d/%d (%s) | total OOS trades=%d"
+              % (len(adopted_mkts), len(gates), ", ".join(adopted_mkts) or "none",
+                 len(kept_mkts), len(gates), ", ".join(kept_mkts) or "none", tot_tr))
+        return 0
     print(f"[timing] params: {params}")
     print(f"[timing] objective: {gate.get('objective', OBJECTIVE)}  "
           f"floor={gate.get('floor', 0.0):+.6f}")

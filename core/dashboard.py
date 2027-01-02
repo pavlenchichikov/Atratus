@@ -40,16 +40,78 @@ _HEAVY_SWR_FNS = frozenset({
 _LOW_RAM_CACHE_MAX = 14
 
 
-def trim_process_memory(min_gap_s: float = 45.0) -> None:
-    """Collect cyclic garbage and, in low-RAM mode on Windows, release idle working-set pages."""
+def process_commit_mb() -> float:
+    """Return process committed private virtual memory (MB) on Windows (RSS fallback elsewhere)."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class _PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                    ("PrivateUsage", ctypes.c_size_t),
+                ]
+
+            pmc = _PROCESS_MEMORY_COUNTERS_EX()
+            pmc.cb = ctypes.sizeof(pmc)
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = wintypes.HANDLE
+            h_proc = k32.GetCurrentProcess()
+            try:
+                fn = k32.K32GetProcessMemoryInfo
+            except AttributeError:
+                fn = ctypes.windll.psapi.GetProcessMemoryInfo
+            fn.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESS_MEMORY_COUNTERS_EX), wintypes.DWORD]
+            fn.restype = wintypes.BOOL
+            if fn(h_proc, ctypes.byref(pmc), pmc.cb):
+                return float(pmc.PrivateUsage) / (1024.0 * 1024.0)
+        else:
+            import resource
+
+            return float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) / 1024.0
+    except Exception:
+        pass
+    return 0.0
+
+
+def trim_process_memory(min_gap_s: float = 45.0, force: bool = False) -> None:
+    """Collect garbage, enforce virtual commit ceiling, and release idle Windows working-set pages."""
     import gc
+    import sys
 
     global _LAST_TRIM_TS
     gc.collect()
-    if os.environ.get("ATRATUS_LOW_RAM") != "1" or "PYTEST_CURRENT_TEST" in os.environ:
+    if "PYTEST_CURRENT_TEST" in os.environ:
         return
+    low_ram = os.environ.get("ATRATUS_LOW_RAM") == "1"
+    ceiling_mb = 1500.0 if low_ram else 2400.0
+    commit_mb = process_commit_mb()
+    over_ceiling = commit_mb > ceiling_mb
+    if not (force or low_ram or over_ceiling):
+        return
+    if over_ceiling or force:
+        _evict_low_ram_cache(max_entries=8 if over_ceiling else _LOW_RAM_CACHE_MAX)
+        torch_mod = sys.modules.get("torch")
+        if torch_mod is not None:
+            try:
+                cuda_mod = getattr(torch_mod, "cuda", None)
+                if cuda_mod is not None and cuda_mod.is_available():
+                    cuda_mod.empty_cache()
+            except Exception:
+                pass
+        gc.collect()
     now_m = time.monotonic()
-    if (now_m - _LAST_TRIM_TS) < min_gap_s:
+    if not force and not over_ceiling and (now_m - _LAST_TRIM_TS) < min_gap_s:
         return
     _LAST_TRIM_TS = now_m
     if os.name == "nt":

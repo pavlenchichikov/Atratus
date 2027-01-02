@@ -540,13 +540,10 @@ def _mark_pooled(sig, trend_rows, pattern_rows):
             if not r.get("proven"):
                 continue
             nw, hw = int(r.get("n") or 0), int(r.get("hits") or 0)
-            n1, h1 = int(r.get("n1") or 0), int(r.get("hits1") or 0)
-            if (
-                nw <= 0
-                or (hw / nw) < 0.72
-                or (n1 > 0 and (h1 / n1) < 0.70)
-                or (n1 == 0 and (nw < 2 or (hw / nw) < 0.75))
-            ):
+            # Pooled patterns already cleared Stage-2 BH-FDR (q <= 0.05), both-halves ATR edge,
+            # and the universe-wide 20-bar directional survival gate; only veto a specific asset
+            # when it has sufficient own sample showing persistent failure.
+            if nw >= 8 and (hw / nw) < 0.42:
                 r["proven"] = 0
 
 
