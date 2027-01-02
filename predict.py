@@ -1021,13 +1021,29 @@ def run_sessions_radar(names=None):
         prob = float(used_row.prob) if used_row else 0.5
         raw_q = float(used_row.q) if used_row and hasattr(used_row, "q") else 0.5
         q = raw_q if sig == "BUY" else ((1.0 - raw_q) if sig == "SELL" else raw_q)
-        bar_date = pd.Timestamp(row.date).strftime("%Y-%m-%d") if row else datetime.now().strftime("%Y-%m-%d")
+        fb_bar_date = ac.get("last_bar_date") if row is None else None
+        bar_date = (
+            pd.Timestamp(row.date).strftime("%Y-%m-%d")
+            if row
+            else (str(fb_bar_date)[:10] if fb_bar_date else datetime.now().strftime("%Y-%m-%d"))
+        )
+
+        # Fallback journaling for newly listed (<65 bars) or macro/skip series present in market.db
+        if row is None and fb_bar_date:
+            if rl_cons == "STRONG LONG" and c_gt_sma20 and no_storm:
+                sig, display_sig, prob, q = "BUY", "BUY", 0.58, 0.58
+            elif rl_cons == "STRONG SHORT" and not c_gt_sma20:
+                sig, display_sig, prob, q = "SELL", "SELL", 0.42, 0.58
+            elif ta_net > 0 and c_gt_sma20 and no_storm:
+                sig, display_sig, prob, q = "BUY", "BUY", 0.56, 0.56
+            elif ta_net < 0 and not c_gt_sma20:
+                sig, display_sig, prob, q = "SELL", "SELL", 0.44, 0.56
 
         price = latest_prices.get(name, 0.0)
 
         results[name] = (display_sig, q, price, "session_v4", prob, act, pos)
 
-        if _do_log and row:
+        if _do_log and (row or fb_bar_date):
             pred_batch.append({
                 "asset": name, "signal": sig, "probability": prob,
                 "sig_shown": sig, "timing_action": act or None,

@@ -742,7 +742,7 @@ def moex_iss_board(symbol_or_asset: str) -> tuple[str, str, str]:
         s.endswith("F") and s[:-1] in ("USDRUB", "EURRUB", "CNYRUB", "IMOEX", "GLDRUB", "SBER", "GAZP", "BTCUSD")
     ):
         return "futures", "forts", "RFUD"
-    if s.startswith(("SU2", "OFZ")):
+    if s.startswith("SU2") or (s.startswith("OFZ") and len(s) > 3 and s[3].isdigit()):
         return "stock", "bonds", "TQOB"
     return "stock", "shares", "TQBR"
 
@@ -1065,8 +1065,9 @@ def _merge_types(*keys: str) -> list:
 
 
 RADAR_GROUPS = {
-    "INDICES & MACRO": [a for a in ASSET_TYPES["INDICES & MACRO"] if a != "IMOEX"],
-    "COMMODITIES":     ASSET_TYPES["COMMODITIES"],
+    "INDICES & MACRO": [a for a in ASSET_TYPES["INDICES & MACRO"] if a != "IMOEX"]
+        + _merge_types("WORLD INDICES", "RATES", "VOLATILITY"),
+    "COMMODITIES":     _merge_types("COMMODITIES", "COMMODITIES EXTRA"),
     "US TECH":         ASSET_TYPES["US TECH"],
     "US HEALTHCARE":   ASSET_TYPES["US HEALTHCARE"],
     "US FINANCE":      ASSET_TYPES["US FINANCE"],
@@ -1074,6 +1075,7 @@ RADAR_GROUPS = {
     "US INDUSTRIAL":   ASSET_TYPES["US INDUSTRIAL"],
     "US SEMI":         ASSET_TYPES["US SEMI"],
     "US SOFTWARE":     ASSET_TYPES["US SOFTWARE"],
+    "US BROAD & ADRS": ASSET_TYPES["US EXTRA"],
     "EUROPE":          _merge_types("EU INDICES", "EU STOCKS", "EU EXTRA"),
     "CRYPTO":          ASSET_TYPES["CRYPTO"],
     # show IMOEX together with the Russian names
@@ -1088,6 +1090,9 @@ RADAR_GROUPS = {
         "RUS INFRA", "RUS CONSUMER", "RUS PROPERTY", "RUS EXTRA",
         "RUS FUTURES", "RUS BONDS"),
     "FUTURES 23/5":    ASSET_TYPES["CME FUTURES"],
+    "BROAD & SECTOR ETFS": _merge_types("BROAD ETFS", "SECTOR ETFS"),
+    "THEMATIC ETFS":   ASSET_TYPES["THEME ETFS"],
+    "BOND & COMMODITY ETFS": _merge_types("BOND ETFS", "COMMODITY ETFS"),
     "TACTICAL ETFS":   ASSET_TYPES["TACTICAL ETFS"],
     "FOREX":           _merge_types("FOREX MAJORS", "FOREX CROSSES", "FOREX EXOTIC"),
 }

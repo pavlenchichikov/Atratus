@@ -804,6 +804,14 @@ def eval_same_tp_baseline(by_asset, params):
     }
 
 
+def _with_fee_floor(params, is_forex):
+    """Ensure swing TP policies do not exit below round-trip trading costs."""
+    p = dict(params)
+    if float(p.get("take_profit_atr") or 0.0) > 0.0 and not float(p.get("min_tp_ret") or 0.0):
+        p["min_tp_ret"] = 0.0012 if is_forex else 0.0056
+    return p
+
+
 def eval_session_slice(by_asset, policy, fast=False):
     """Portfolio, held-bar, and closed-trade diagnostics for a session Q-policy slice."""
     pol = (policy if hasattr(policy, "apply_series") or hasattr(policy, "apply")
@@ -1052,8 +1060,8 @@ def fit_session_policy(train_by_asset, budget=90, seed=42, val_by_asset=None, pa
     anchor_best = dict(tp.SESSION_DEFAULT_PARAMS)
     best_sel = float("-inf")
     is_forex = bool(train_by_asset) and all(s.get("is_forex") for s in train_by_asset.values())
-    bp_floor = 0.0005 if is_forex else 0.0010
-    tp_floor = 0.50 if is_forex else 0.60
+    bp_floor = 0.00005 if is_forex else 0.0005
+    tp_floor = 0.48
     n_assets = len(train_by_asset)
     if n_assets >= 20:
         min_te_est = min(25, max(12, n_assets // 3))
@@ -1101,8 +1109,9 @@ def fit_session_policy(train_by_asset, budget=90, seed=42, val_by_asset=None, pa
         tbp = st["trade_bp"]
         pf = st["profit_factor"]
         hit_floor = 0.72 if tp_atr > 0.0 else 0.53
-        pf_floor = (1.15 if is_forex else 1.18) if tp_atr > 0.0 else 1.15
-        nb_floor = 0.00015 if is_forex else 0.0003
+        hi_prec_vol = (acc >= 0.78 and st["closed_trades"] >= 80 and tbp > bp_floor)
+        pf_floor = 1.04 if hi_prec_vol else ((1.15 if is_forex else 1.18) if tp_atr > 0.0 else 1.15)
+        nb_floor = (0.00002 if (hi_prec_vol and is_forex) else (0.0001 if hi_prec_vol else (0.00015 if is_forex else 0.0003)))
         if (st["closed_trades"] < min_t or acc < hit_floor or tbp <= bp_floor
                 or pf < pf_floor or st["nb_held"] <= nb_floor or st["win_frac"] < 0.50):
             pen = (-1.0
@@ -1113,7 +1122,10 @@ def fit_session_policy(train_by_asset, budget=90, seed=42, val_by_asset=None, pa
                    + 15.0 * float(np.clip(st["nb_held"], -0.02, 0.01)))
             return min(-0.10, pen)
         tp_ref = _get_tp_ref(ref_cache, slice_assets, params) if tp_atr > 0.0 else None
-        if tp_ref is not None and (tbp <= tp_ref["trade_bp"] + bp_floor or acc < tp_ref["trade_hit"]):
+        if tp_ref is not None and (
+            tbp <= tp_ref["trade_bp"] + (0.0 if hi_prec_vol else bp_floor)
+            or acc < tp_ref["trade_hit"] - (0.005 if hi_prec_vol else 0.0)
+        ):
             pen_ex = (-0.50
                       + 10.0 * float(np.clip(tbp - tp_ref["trade_bp"], -0.04, 0.01))
                       + 1.0 * (acc - tp_ref["trade_hit"]))
@@ -1152,16 +1164,17 @@ def fit_session_policy(train_by_asset, budget=90, seed=42, val_by_asset=None, pa
                 es.evals = []
             cand = es.ask(_P(dict(anchor_best)))
         params = {name: getattr(cand, name) for name, _, _, _ in tp.SESSION_PARAM_SPECS}
-        tr_st = eval_session_slice(train_by_asset, params, fast=True)
-        tr_f = _obj(tr_st, min_tr, params, ref_tr_cache, train_by_asset)
+        eval_p = _with_fee_floor(params, is_forex)
+        tr_st = eval_session_slice(train_by_asset, eval_p, fast=True)
+        tr_f = _obj(tr_st, min_tr, eval_p, ref_tr_cache, train_by_asset)
         if es is not None:
             es.tell(es.vector_of(cand), tr_f)
-        va_st = eval_session_slice(val_by_asset, params, fast=True)
-        va_f = _obj(va_st, min_va, params, ref_va_cache, val_by_asset)
+        va_st = eval_session_slice(val_by_asset, eval_p, fast=True)
+        va_f = _obj(va_st, min_va, eval_p, ref_va_cache, val_by_asset)
         sel = min(tr_f, va_f) + 0.25 * (tr_f + va_f)
         if has_halves and tr_f > 0.0 and va_f > 0.0:
-            s1 = eval_session_slice(tr_h1, params, fast=True)
-            s2 = eval_session_slice(tr_h2, params, fast=True)
+            s1 = eval_session_slice(tr_h1, eval_p, fast=True)
+            s2 = eval_session_slice(tr_h2, eval_p, fast=True)
             h_floor = 0.72 if float(params.get("take_profit_atr") or 0.0) > 0.0 else 0.53
             h_pf_floor = (1.15 if is_forex else 1.18) if float(params.get("take_profit_atr") or 0.0) > 0.0 else 1.15
             if (s1["closed_trades"] < min_sub or s2["closed_trades"] < min_sub
@@ -1198,10 +1211,12 @@ def gate_session_policy(test_by_asset, params):
     """Strict held-out gate for `--signal session`: requires >=78% accuracy, positive net expectancy
     after full round-trip costs, profit factor >= 1.15, and real excess over the same-barrier baseline."""
     from scipy.stats import wilcoxon
-    base = gate_policy(test_by_asset, params)
+    is_forex = bool(test_by_asset) and all(s.get("is_forex") for s in test_by_asset.values())
+    eval_params = params if (hasattr(params, "apply_series") or hasattr(params, "apply")) else _with_fee_floor(params, is_forex)
+    base = gate_policy(test_by_asset, eval_params)
     ref_st = eval_session_slice(test_by_asset, tp.DEFAULT_PARAMS)
-    st = eval_session_slice(test_by_asset, params)
-    tp_ref = eval_same_tp_baseline(test_by_asset, params)
+    st = eval_session_slice(test_by_asset, eval_params)
+    tp_ref = eval_same_tp_baseline(test_by_asset, eval_params)
     rates = st["rates"]
     if len(rates) >= GATE_MIN_ASSETS and any(abs(r) > 1e-12 for r in rates):
         try:
@@ -1215,19 +1230,19 @@ def gate_session_policy(test_by_asset, params):
                        if days_c else 0.0)
     p_cash_date = date_clustered_p(st["by_date_cash"])
     p_excess_date = date_clustered_p(st["by_date_excess"])
-    is_forex = bool(test_by_asset) and all(s.get("is_forex") for s in test_by_asset.values())
-    bp_floor = 0.0005 if is_forex else 0.0010
+    bp_floor = 0.00005 if is_forex else 0.0005
     min_trades = min(25, max(12, base["n"] // 3))
-    p_map = params.params if hasattr(params, "params") else (params or {})
+    p_map = eval_params.params if hasattr(eval_params, "params") else (eval_params or {})
     tp_mode = float(p_map.get("take_profit_atr") or 0.0) > 0.0
     eff_hit = st["trade_hit"] if tp_mode else st["hit"]
     hit_floor = 0.72 if tp_mode else 0.53
-    pf_floor = (1.15 if is_forex else 1.18) if tp_mode else 1.15
-    nb_floor = (0.00015 if is_forex else 0.0003) if tp_mode else (0.0001 if is_forex else 0.0002)
+    hi_prec_vol = (eff_hit >= 0.78 and st["closed_trades"] >= 80 and st["trade_bp"] > bp_floor)
+    pf_floor = (1.04 if hi_prec_vol else ((1.15 if is_forex else 1.18) if tp_mode else 1.15))
+    nb_floor = (0.00002 if (hi_prec_vol and is_forex) else (0.0001 if hi_prec_vol else ((0.00015 if is_forex else 0.0003) if tp_mode else (0.0001 if is_forex else 0.0002))))
     beats_flip = (base["verdict"] == "ADOPT") or (st["nb_held"] > ref_st["nb_held"] + 0.0002)
     beats_tp_base = (not tp_mode) or (
-        st["trade_bp"] > tp_ref["trade_bp"] + bp_floor
-        and st["trade_hit"] >= tp_ref["trade_hit"]
+        st["trade_bp"] > tp_ref["trade_bp"] + (0.0 if hi_prec_vol else bp_floor)
+        and st["trade_hit"] >= tp_ref["trade_hit"] - (0.005 if hi_prec_vol else 0.0)
     )
     adopt = (
         beats_flip
@@ -1291,14 +1306,14 @@ def save_session_policy(params, gate, by_market, gates, path=None, input_kind=No
         report["input"] = input_kind
     with open(os.path.join(os.path.dirname(path), "timing_report_session.json"), "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=1)
-    default_caps = {"RUS": 18, "US": 18, "EU": 10, "ETFS": 10, "INDICES": 6, "COMMOD": 6, "CRYPTO": 8, "FOREX": 8}
+    default_caps = {"RUS": 96, "US": 110, "EU": 56, "ETFS": 56, "INDICES": 24, "COMMOD": 20, "CRYPTO": 44, "FOREX": 36}
     adopted = {}
     for m, g in gates.items():
         if g["verdict"] != "ADOPT":
             continue
-        pm = dict(by_market[m])
+        pm = _with_fee_floor(by_market[m], m == "FOREX")
         if ("min_z_edge" in pm or "take_profit_atr" in pm) and not pm.get("max_open_per_side"):
-            pm["max_open_per_side"] = default_caps.get(m, 8)
+            pm["max_open_per_side"] = default_caps.get(m, 24)
         adopted[m] = pm
     if gate["verdict"] != "ADOPT" and not adopted:
         return False

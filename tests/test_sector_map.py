@@ -84,3 +84,18 @@ def test_the_radar_groups_and_the_sector_map_agree_about_russia():
     """Two lists of the same thing drift. The Russian sector and the MOEX radar
     group are the pair that already did."""
     assert set(SECTOR_MAP["Russia"]) == set(RADAR_GROUPS["MOEX"])
+
+
+def test_every_asset_in_the_map_belongs_to_a_radar_group():
+    """Assets absent from RADAR_GROUPS are dropped from /radar even when scored."""
+    covered = {a for members in RADAR_GROUPS.values() for a in members}
+    orphans = sorted(a for a in FULL_ASSET_MAP if a not in covered)
+    assert orphans == [], "%d assets missing from RADAR_GROUPS: %s" % (
+        len(orphans), ", ".join(orphans[:15]))
+
+
+def test_moex_iss_board_distinguishes_ofzs_stock_from_ofz_bonds():
+    from config import moex_iss_board
+
+    assert moex_iss_board("OFZS") == ("stock", "shares", "TQBR")
+    assert moex_iss_board("OFZ26238") == ("stock", "bonds", "TQOB")

@@ -507,8 +507,8 @@ def fetch_moex_smart(symbol, last_date):
 
     all_data = []
     net_failed = False  # distinguish "connection died" from "no new data"
-    # Download in chunks (in case the history is large)
-    for offset in [0, 500, 1000]:
+    # Download full multi-year MOEX history in 500-bar pages
+    for offset in range(0, 10000, 500):
         eng, mkt, brd = moex_iss_board(clean)
         url = (
             f"https://iss.moex.com/iss/engines/{eng}/markets/{mkt}/boards/{brd}/"
@@ -641,7 +641,7 @@ def fetch_moex_weekly(symbol, last_date):
 
     all_data = []
     cols = None
-    for offset in [0, 500, 1000, 1500]:
+    for offset in range(0, 10000, 500):
         eng, mkt, brd = moex_iss_board(clean)
         url = (
             f"https://iss.moex.com/iss/engines/{eng}/markets/{mkt}/boards/{brd}/"
@@ -1273,11 +1273,14 @@ def main(argv=None):
                 existing = {
                     r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
                 }
+                stale_cutoff = (datetime.now() - timedelta(days=45)).strftime("%Y-%m-%d")
                 for n, _s in assets:
                     tbl = _daily_table(n)
                     if tbl in existing:
-                        cnt = con.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0]
-                        if int(cnt or 0) >= 20:
+                        cnt, last_d = con.execute(
+                            f'SELECT COUNT(*), MAX(Date) FROM "{tbl}"'
+                        ).fetchone()
+                        if int(cnt or 0) >= 10 and str(last_d or "")[:10] >= stale_cutoff:
                             init_ok.add(n)
             finally:
                 con.close()

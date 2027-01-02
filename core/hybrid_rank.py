@@ -147,18 +147,18 @@ def bars_memo():
         _MEMO.bars = None
 
 
-def _bars(con, asset):
+def _bars(con, asset, min_bars=300):
     memo = getattr(_MEMO, "bars", None)
     if memo is not None:
-        key = (con.execute("PRAGMA database_list").fetchone()[2], asset)
+        key = (con.execute("PRAGMA database_list").fetchone()[2], asset, int(min_bars))
         if key not in memo:
-            memo[key] = _read_bars(con, asset)
+            memo[key] = _read_bars(con, asset, min_bars=min_bars)
         d = memo[key]
         return None if d is None else d.copy()     # callers add columns to the frame they get
-    return _read_bars(con, asset)
+    return _read_bars(con, asset, min_bars=min_bars)
 
 
-def _read_bars(con, asset):
+def _read_bars(con, asset, min_bars=300):
     from core.track_record import _table_name
     try:
         d = pd.read_sql('SELECT Date, open, high, low, close, volume FROM "%s"' % _table_name(asset), con)
@@ -167,7 +167,7 @@ def _read_bars(con, asset):
     d["Date"] = pd.to_datetime(d.Date.astype(str).str[:10])
     d = d.drop_duplicates("Date", keep="last").sort_values("Date")
     d = d[(d.Date.dt.weekday < 5) & (d.close > 0)].set_index("Date")
-    return d if len(d) >= 300 else None
+    return d if len(d) >= int(min_bars) else None
 
 
 def window(d, i):

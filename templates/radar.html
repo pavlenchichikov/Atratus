@@ -178,6 +178,78 @@ body.page-radar .action-btns .btn-mini {
     overflow-x: auto;
   }
 }
+
+/* Collapsible Radar group panels (native <details> + progressive ::details-content transition) */
+details.panel.group {
+  margin-bottom: 12px;
+}
+details.panel.group > summary.group-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+details.panel.group > summary.group-summary::-webkit-details-marker {
+  display: none;
+}
+details.panel.group > summary.group-summary::before {
+  content: "";
+  inline-size: 9px;
+  block-size: 9px;
+  flex-shrink: 0;
+  border-right: 2px solid var(--dim, #94a3b8);
+  border-bottom: 2px solid var(--dim, #94a3b8);
+  transform: rotate(-45deg);
+  margin-left: 2px;
+}
+details.panel.group[open] > summary.group-summary::before {
+  transform: rotate(45deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  details.panel.group > summary.group-summary::before {
+    transition: transform 0.18s ease;
+  }
+  details.panel.group::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+    transition: block-size 0.22s ease, content-visibility 0.22s ease;
+    transition-behavior: allow-discrete;
+  }
+}
+details.panel.group:not([open])::details-content {
+  block-size: 0;
+}
+.group-summary .group-title {
+  font-family: var(--head, "Barlow Condensed", sans-serif);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.group-summary .group-badges {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.group-pill {
+  font-family: var(--mono, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  opacity: 0.9;
+}
+.group-pill-buy { color: var(--buy, #10b981); }
+.group-pill-sell { color: var(--sell, #ef4444); }
+#radar-fold-all[aria-expanded="true"] .rf-expand,
+#radar-fold-all[aria-expanded="false"] .rf-collapse {
+  display: none;
+}
 </style>
 <div class="radar-page">
 
@@ -382,17 +454,27 @@ body.page-radar .action-btns .btn-mini {
     <button class="fbtn" data-f="ACTIVE">ACTIVE</button>
     <button class="fbtn" data-f="RL" data-pro-only>RL</button>
     <button class="fbtn" data-f="WAIT">WAIT</button>
+    <button type="button" class="fbtn" id="radar-fold-all" aria-expanded="true">
+      <span class="rf-expand" data-i18n-en="Expand all" data-i18n-ru="Развернуть все">Expand all</span>
+      <span class="rf-collapse" data-i18n-en="Collapse all" data-i18n-ru="Свернуть все">Collapse all</span>
+    </button>
     <a class="fbtn" href="/rl" data-pro-only>RL Hub</a>
   </div>
   <span class="sync mono" id="sync"></span>
 </div>
 
 {% for g in groups %}
-<section class="panel group fade">
-  <div class="panel-head">
-    <h2>{{ g.name }}</h2>
-    <span class="count mono">{{ g.rows | length }}</span>
-  </div>
+{% set _g_buy = g.rows | selectattr('signal', 'equalto', 'BUY') | list | length %}
+{% set _g_sell = g.rows | selectattr('signal', 'equalto', 'SELL') | list | length %}
+<details class="panel group fade" data-group="{{ g.name }}" open>
+  <summary class="panel-head group-summary">
+    <span class="group-title">{{ g.name }}</span>
+    <span class="group-badges">
+      {% if _g_buy %}<span class="group-pill group-pill-buy">{{ _g_buy }}B</span>{% endif %}
+      {% if _g_sell %}<span class="group-pill group-pill-sell">{{ _g_sell }}S</span>{% endif %}
+      <span class="count mono" data-group-count>{{ g.rows | length }}</span>
+    </span>
+  </summary>
   <div class="table-wrap" tabindex="0" role="region" aria-label="{{ g.name }}">
   <table class="grid" data-sortable>
     <thead>
@@ -493,15 +575,78 @@ body.page-radar .action-btns .btn-mini {
     </tbody>
   </table>
   </div>
-</section>
+</details>
 {% endfor %}
 
 <script>
 const q = document.getElementById('q');
 const btns = document.querySelectorAll('button.fbtn[data-f]');
+const foldAllBtn = document.getElementById('radar-fold-all');
+const FOLD_KEY = 'atratus_radar_collapsed';
 let sig = '';
+
+function loadCollapsedSet() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FOLD_KEY) || '[]');
+    return new Set(Array.isArray(raw) ? raw : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+function saveCollapsedSet(setObj) {
+  try { localStorage.setItem(FOLD_KEY, JSON.stringify([...setObj])); } catch (e) {}
+}
+function syncFoldAllBtn() {
+  if (!foldAllBtn) return;
+  const groups = [...document.querySelectorAll('details.panel.group')];
+  const visible = groups.filter(g => g.style.display !== 'none');
+  const pool = visible.length ? visible : groups;
+  const allOpen = pool.length > 0 && pool.every(g => g.open);
+  foldAllBtn.setAttribute('aria-expanded', allOpen ? 'true' : 'false');
+}
+(function initRadarFold() {
+  const isRu = (document.documentElement.lang || 'en').toLowerCase().startsWith('ru');
+  if (foldAllBtn) {
+    foldAllBtn.querySelectorAll('[data-i18n-en]').forEach(el => {
+      el.textContent = isRu ? el.dataset.i18nRu : el.dataset.i18nEn;
+    });
+  }
+  const collapsed = loadCollapsedSet();
+  document.querySelectorAll('details.panel.group').forEach(det => {
+    const name = det.dataset.group || '';
+    if (collapsed.has(name)) det.open = false;
+    det.addEventListener('toggle', () => {
+      const filtering = Boolean(q.value.trim() || sig);
+      if (!filtering) {
+        const cur = loadCollapsedSet();
+        if (det.open) cur.delete(name);
+        else cur.add(name);
+        saveCollapsedSet(cur);
+      }
+      syncFoldAllBtn();
+    });
+  });
+  if (foldAllBtn) {
+    foldAllBtn.addEventListener('click', () => {
+      const expand = foldAllBtn.getAttribute('aria-expanded') !== 'true';
+      const cur = loadCollapsedSet();
+      document.querySelectorAll('details.panel.group').forEach(det => {
+        const name = det.dataset.group || '';
+        det.open = expand;
+        if (expand) cur.delete(name);
+        else cur.add(name);
+      });
+      if (!q.value.trim() && !sig) saveCollapsedSet(cur);
+      syncFoldAllBtn();
+    });
+  }
+  syncFoldAllBtn();
+})();
+
 function apply() {
   const text = q.value.trim().toLowerCase();
+  const filtering = Boolean(text || sig);
+  const savedCollapsed = loadCollapsedSet();
   const wl = (window.AtratusWatchlist ? window.AtratusWatchlist.get() : []);
   document.querySelectorAll('tr[data-asset]').forEach(tr => {
     const asset = (tr.dataset.asset || '').toLowerCase();
@@ -519,10 +664,17 @@ function apply() {
     }
     tr.style.display = (okText && okSig) ? '' : 'none';
   });
-  document.querySelectorAll('section.group').forEach(sec => {
+  document.querySelectorAll('details.panel.group').forEach(sec => {
     const visible = sec.querySelectorAll('tr[data-asset]:not([style*="none"])').length;
     sec.style.display = visible ? '' : 'none';
+    const cnt = sec.querySelector('[data-group-count]');
+    if (cnt) cnt.textContent = String(visible);
+    if (visible) {
+      if (filtering) sec.open = true;
+      else sec.open = !savedCollapsed.has(sec.dataset.group || '');
+    }
   });
+  syncFoldAllBtn();
 }
 q.addEventListener('input', apply);
 btns.forEach(b => b.addEventListener('click', () => {

@@ -123,7 +123,7 @@ def inspect_asset_training_coverage(base_dir: str | Path | None = None) -> dict:
                     t = _table_name(a)
                     if t in tables:
                         cnt = con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
-                        if int(cnt or 0) >= 20:
+                        if int(cnt or 0) >= 10:
                             initialized.add(a)
                 if "prediction_log" in tables:
                     rows = con.execute(
@@ -180,6 +180,32 @@ def _normalize_assets_csv(raw: str) -> list[str]:
             seen.add(key)
             out.append(known[key])
     return out
+
+
+def _assets_with_min_bars(targets: list[str], base_dir: str | Path | None = None, min_bars: int = 260) -> list[str]:
+    root = Path(base_dir) if base_dir is not None else BASE_DIR
+    db_path = root / "market.db"
+    if not db_path.exists():
+        return list(targets)
+    keep: list[str] = []
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15.0)
+        try:
+            tables = {
+                r[0]
+                for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            for a in targets:
+                t = _table_name(a)
+                if t in tables:
+                    cnt = con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+                    if int(cnt or 0) >= min_bars:
+                        keep.append(a)
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return list(targets)
+    return keep
 
 
 def _chunked(items: list[str], size: int = CHUNK_SIZE) -> list[list[str]]:
@@ -282,6 +308,7 @@ def build_command_plan(
                 )
             )
 
+    level_targets = _assets_with_min_bars(targets, base_dir=base_dir, min_bars=260)
     for idx, chunk in enumerate(_chunked(targets), 1):
         csv = ",".join(chunk)
         tag = f" (batch {idx})" if len(targets) > CHUNK_SIZE else ""
@@ -304,16 +331,27 @@ def build_command_plan(
                     ["ta_scan_hourly.py", "--assets", csv],
                 )
             )
+    for idx, chunk in enumerate(_chunked(level_targets), 1):
+        csv = ",".join(chunk)
+        tag = f" (batch {idx})" if len(level_targets) > CHUNK_SIZE else ""
         steps.append(
             (
                 f"Calibrate Sniper ATR levels{tag} [{len(chunk)} assets]",
                 ["train_levels.py", "--assets", csv],
             )
         )
+    if sc == "assets" and len(targets) <= CHUNK_SIZE:
         steps.append(
             (
-                f"Score and log forecasts{tag} [{len(chunk)} assets]",
-                ["predict.py", "--assets", csv],
+                f"Score and log forecasts [{len(targets)} assets]",
+                ["predict.py", "--assets", ",".join(targets)],
+            )
+        )
+    else:
+        steps.append(
+            (
+                "Score and log full Radar forecasts",
+                ["predict.py"],
             )
         )
     return steps

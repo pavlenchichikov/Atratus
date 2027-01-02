@@ -269,7 +269,7 @@ def frames(db_path, market, start=None):
         for a, g in hr.members().items():
             if g != market:
                 continue
-            d = hr._bars(con, a)
+            d = hr._bars(con, a, min_bars=65 if start is not None else 300)
             if d is not None:
                 cols[a] = d[d.index >= start] if start is not None else d
     if not cols:
@@ -281,7 +281,9 @@ def frames(db_path, market, start=None):
     V = pd.DataFrame({a: d.volume * d.close for a, d in cols.items()}).reindex_like(C).where(lambda x: x > 0)
     H = pd.DataFrame({a: d.high for a, d in cols.items()}).reindex_like(C).where(lambda x: x > 0)
     L = pd.DataFrame({a: d.low for a, d in cols.items()}).reindex_like(C).where(lambda x: x > 0)
-    lr = lambda x: np.log(x).where(lambda v: v.abs() < 0.4)
+    def lr(x):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.log(x.where(x > 0)).where(lambda v: v.abs() < 0.4)
     C_prev = C.ffill(limit=3).shift(1)
     on, idr, r = lr(O / C_prev), lr(C / O), lr(C / C_prev)
     if market == "EU":
@@ -1071,8 +1073,9 @@ def extra_frames(p, db_path=None):
     xm = lambda X: X.sub(X.where(M).mean(axis=1), axis=0)
     roll = lambda X, n: X.rolling(n, min_periods=max(2, int(n * 0.8)))
     rng = (H - L).where(lambda v: v > 0)
-    hl = np.log(H / L).where(lambda v: (v >= 0) & (v < 0.5))
-    lv = np.log(V)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        hl = np.log((H / L).where((H > 0) & (L > 0))).where(lambda v: (v >= 0) & (v < 0.5))
+        lv = np.log(V.where(V > 0))
     liqz = lv - lv.rolling(20, min_periods=10).mean()
     vol20_raw = roll(r, 20).std()
     vol60_raw = roll(r, 60).std()
@@ -1854,8 +1857,12 @@ def _score_today_cache_key(db_path, meta):
     db_file = os.path.abspath(str(db_path or DB_PATH))
     bellwethers = ("sp500", "imoex", "btc", "eurusd", "gold", "dax")
     bar_sig = []
+    tbl_count = 0
     try:
         with closing(sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=10.0)) as con:
+            tbl_count = int(
+                con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0] or 0
+            )
             for tbl in bellwethers:
                 try:
                     row = con.execute(f'SELECT MAX(Date), COUNT(*) FROM "{tbl}"').fetchone()
@@ -1864,6 +1871,11 @@ def _score_today_cache_key(db_path, meta):
                     bar_sig.append((tbl, None, 0))
     except Exception:
         bar_sig.append(("fallback_mtime", round(os.path.getmtime(db_file), 3) if os.path.exists(db_file) else 0.0, 0))
+    try:
+        import config
+        map_len = len(config.FULL_ASSET_MAP)
+    except Exception:
+        map_len = 0
     meta_path = os.path.join(MODEL_DIR, "meta.json")
     try:
         meta_mt = round(os.path.getmtime(meta_path), 3) if os.path.exists(meta_path) else 0.0
@@ -1872,6 +1884,8 @@ def _score_today_cache_key(db_path, meta):
     return (
         db_file,
         tuple(bar_sig),
+        tbl_count,
+        map_len,
         dt.date.today().isoformat(),
         meta_mt,
         int((meta or {}).get("version", VERSION)),

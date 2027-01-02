@@ -96,3 +96,35 @@ def test_webapp_retrain_status_endpoint():
 
 def test_macos_hub_gui_compiles():
     py_compile.compile(str(REPO / "installer" / "macos" / "hub_gui.py"), doraise=True)
+
+
+def test_radar_renders_collapsible_groups_and_fold_toggle(tmp_path, monkeypatch):
+    import performance_tracker
+    from core import dashboard, experience, signal_noise, track_record
+
+    db = str(tmp_path / "market.db")
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE prediction_log ("
+        "date TEXT, asset TEXT, signal TEXT, probability REAL, "
+        "actual_next_ret REAL, correct INTEGER, cb_prob REAL, lstm_prob REAL)"
+    )
+    con.execute(
+        "INSERT INTO prediction_log VALUES "
+        "('2026-06-10','BTC','BUY',0.62,NULL,NULL,0.62,NULL)"
+    )
+    con.commit()
+    con.close()
+
+    monkeypatch.setattr(track_record, "DB_PATH", db)
+    monkeypatch.setattr(performance_tracker, "DB_PATH", db)
+    monkeypatch.setattr(performance_tracker, "_ENGINE", None)
+    monkeypatch.setattr(experience, "DB_PATH", db)
+    monkeypatch.setattr(signal_noise, "DB_PATH", db)
+    dashboard.cache_clear()
+
+    client = TestClient(webapp.app)
+    resp = client.get("/radar")
+    assert resp.status_code == 200
+    assert '<details class="panel group' in resp.text
+    assert 'id="radar-fold-all"' in resp.text

@@ -296,9 +296,13 @@ def fetch_asset(asset, http=None, since=None, db_path=None):
     sym = vendor_symbol(asset)
 
     if source_for(asset) == "moex":
-        # An index lives on a different board than a share. data_engine already
-        # special-cases IMOEX for the daily fetch; the same split applies here.
-        url = MOEX_INDEX_URL if asset == "IMOEX" else MOEX_URL
+        # Route IMOEX/RGBI (SNDX), FORTS perpetuals (RFUD), OFZ bonds (TQOB), and shares (TQBR).
+        import config
+        eng, mkt, brd = config.moex_iss_board(sym)
+        url = (
+            f"https://iss.moex.com/iss/engines/{eng}/markets/{mkt}/boards/{brd}/"
+            "securities/{sym}/candles.json?interval=60&from={start}&start={offset}"
+        )
         start = since or MOEX_START
         bars, offset = [], 0
         while True:

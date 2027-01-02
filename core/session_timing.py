@@ -474,7 +474,8 @@ def step(today, db_path=None, log=print, frames_by_market=None):
                                                   mkt_above_ma50=mkt_a50_now, mkt_above_ma200=mkt_a200_now,
                                                   mkt_breadth50=br50_now, breakout_ok=breakout_ok,
                                                   confirmed_signal=is_confirmed)
-                # Consensus-flip exit: do not leave stale HOLD open when >= 2 independent signals flip opposite
+                # Consensus-flip exit: when flip_margin >= 0.50 (swing TP/trail policy), only close on
+                # consensus flip once the position clears round-trip costs so it never panic-closes at a loss.
                 if prev_pos != 0 and act == "HOLD":
                     hq_cur = hyb_q_map.get(a_str)
                     rq_cur = rm_q_map.get(a_str)
@@ -487,7 +488,10 @@ def step(today, db_path=None, log=print, frames_by_market=None):
                         opp_votes += 1
                     if rq_cur is not None and ((prev_pos == 1 and rq_cur <= 0.20) or (prev_pos == -1 and rq_cur >= 0.80)):
                         opp_votes += 1
-                    if opp_votes >= 2:
+                    flip_m_cfg = float(pol.params.get("flip_margin") or 0.0)
+                    min_lock = max(2.2 * _cost(market), float(pol.params.get("min_tp_ret") or 0.0))
+                    allow_cf = (flip_m_cfg < 0.50) or (float(st2.get("seg_ret", 0.0)) >= min_lock)
+                    if opp_votes >= 2 and allow_cf:
                         act = "EXIT"
                         reason = "consensus_flip"
                         st2 = dict(tp.FRESH_STATE)
