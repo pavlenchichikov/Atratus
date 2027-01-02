@@ -70,6 +70,7 @@
       <button type="button" class="deriv-tab" data-dtab="futures">Futures (FORTS / Binance / CME)</button>
       <button type="button" class="deriv-tab" data-dtab="bonds">OFZ Bonds &amp; Curve</button>
       <button type="button" class="deriv-tab" data-dtab="statarb">StatArb &amp; Basis</button>
+      <button type="button" class="deriv-tab" data-dtab="reconcile">Fact Reconciliation</button>
     </div>
   </div>
 
@@ -224,6 +225,41 @@
           </tr>
         </thead>
         <tbody id="statarb-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- TAB 5: FACT RECONCILIATION -->
+  <div class="dtab-pane" id="pane-reconcile" style="display:none;">
+    <div class="deriv-controls mono">
+      <button type="button" id="deriv-reconcile-btn">Reconcile Fact Now</button>
+      <span class="dim" id="deriv-reconcile-status" style="font-size:12px;"></span>
+    </div>
+    <div class="deriv-kpis mono" id="reconcile-kpis"></div>
+
+    <h3 style="margin:6px 0 8px;">Option Strategies Fact Journal</h3>
+    <div class="live-table-wrap" style="margin-bottom:16px;">
+      <table class="grid mono">
+        <thead>
+          <tr>
+            <th>Date</th><th>Underlying</th><th>Expiry</th><th>Bias</th><th>Strategy</th>
+            <th>Premium</th><th>Spot Entry / Exit</th><th>PnL</th><th>ROI%</th><th>Status</th>
+          </tr>
+        </thead>
+        <tbody id="reconcile-opt-tbody"></tbody>
+      </table>
+    </div>
+
+    <h3 style="margin:10px 0 8px;">StatArb &amp; Basis Fact Journal</h3>
+    <div class="live-table-wrap">
+      <table class="grid mono">
+        <thead>
+          <tr>
+            <th>Date</th><th>Type</th><th>Pair / Spread</th><th>Signal</th>
+            <th>Z Entry / Exit</th><th>PnL (bp)</th><th>Reason</th><th>Status</th>
+          </tr>
+        </thead>
+        <tbody id="reconcile-sa-tbody"></tbody>
       </table>
     </div>
   </div>
@@ -409,6 +445,71 @@
     }
   }
 
+  function renderReconcile(d) {
+    if (!d) return;
+    var opt = d.options || {};
+    var sa = d.statarb || {};
+    var comb = d.combined || {};
+    var kpis = [
+      ["Options Win Rate", opt.win_rate_pct !== null && opt.win_rate_pct !== undefined ? fmt(opt.win_rate_pct, 1) + "%" : "-",
+        (opt.hits || 0) + "/" + (opt.closed || 0) + " expired · " + (opt.open || 0) + " open" + (opt.mean_roi_pct !== null && opt.mean_roi_pct !== undefined ? " · ROI " + (opt.mean_roi_pct >= 0 ? "+" : "") + fmt(opt.mean_roi_pct, 1) + "%" : "")],
+      ["StatArb Win Rate", sa.win_rate_pct !== null && sa.win_rate_pct !== undefined ? fmt(sa.win_rate_pct, 1) + "%" : "-",
+        (sa.hits || 0) + "/" + (sa.closed || 0) + " closed · " + (sa.open || 0) + " open" + (sa.mean_pnl_bp !== null && sa.mean_pnl_bp !== undefined ? " · " + (sa.mean_pnl_bp >= 0 ? "+" : "") + fmt(sa.mean_pnl_bp, 1) + " bp" : "")],
+      ["Combined Win Rate", comb.win_rate_pct !== null && comb.win_rate_pct !== undefined ? fmt(comb.win_rate_pct, 1) + "%" : "-",
+        (comb.hits || 0) + "/" + (comb.closed || 0) + " resolved · " + (comb.total || 0) + " logged"],
+    ];
+    document.getElementById("reconcile-kpis").innerHTML = kpis.map(function (k) {
+      return "<div class='deriv-kpi'><div class='lbl'>" + k[0] + "</div><div class='val'>" + k[1] + "</div><div class='sub'>" + k[2] + "</div></div>";
+    }).join("");
+
+    var oRows = d.option_rows || [];
+    document.getElementById("reconcile-opt-tbody").innerHTML = oRows.map(function (r) {
+      var pCls = r.pnl_per_unit > 0 ? "t-buy" : (r.pnl_per_unit < 0 ? "t-sell" : "dim");
+      var stChip = r.status === "EXPIRED"
+        ? (r.hit === 1 ? "<span class='chip t-buy'>HIT</span>" : "<span class='chip t-sell'>MISS</span>")
+        : "<span class='chip dim'>OPEN</span>";
+      return "<tr><td class='dim'>" + esc(r.logged_date) + "</td><td><b>" + esc(r.underlying) + "</b></td>"
+        + "<td class='dim'>" + esc(r.expiry) + "</td><td>" + esc(r.bias) + "</td><td>" + esc(r.strategy_name) + "</td>"
+        + "<td>" + esc(r.price_type) + " " + fmt(r.net_premium, 2) + "</td>"
+        + "<td class='dim'>" + fmt(r.spot_entry, 2) + " &rarr; " + (r.spot_exit ? fmt(r.spot_exit, 2) : "-") + "</td>"
+        + "<td class='" + pCls + "'>" + (r.pnl_per_unit !== null && r.pnl_per_unit !== undefined ? (r.pnl_per_unit >= 0 ? "+" : "") + fmt(r.pnl_per_unit, 2) : "-") + "</td>"
+        + "<td class='" + pCls + "'>" + (r.roi_pct !== null && r.roi_pct !== undefined ? (r.roi_pct >= 0 ? "+" : "") + fmt(r.roi_pct, 1) + "%" : "-") + "</td>"
+        + "<td>" + stChip + "</td></tr>";
+    }).join("") || "<tr><td colspan='10' class='dim'>No option strategies logged yet. Load any chain on Options &amp; GEX tab.</td></tr>";
+
+    var sRows = d.statarb_rows || [];
+    document.getElementById("reconcile-sa-tbody").innerHTML = sRows.map(function (r) {
+      var pCls = r.pnl_bp > 0 ? "t-buy" : (r.pnl_bp < 0 ? "t-sell" : "dim");
+      var stChip = r.status === "CLOSED"
+        ? (r.hit === 1 ? "<span class='chip t-buy'>HIT</span>" : "<span class='chip t-sell'>MISS</span>")
+        : "<span class='chip dim'>OPEN</span>";
+      return "<tr><td class='dim'>" + esc(r.logged_date) + "</td><td><span class='chip dim'>" + esc(r.kind) + "</span></td>"
+        + "<td><b>" + esc(r.pair) + "</b></td><td>" + esc(r.signal) + "</td>"
+        + "<td class='dim'>" + fmt(r.z_entry, 2) + "z &rarr; " + (r.z_exit !== null && r.z_exit !== undefined ? fmt(r.z_exit, 2) + "z" : "-") + "</td>"
+        + "<td class='" + pCls + "'>" + (r.pnl_bp !== null && r.pnl_bp !== undefined ? (r.pnl_bp >= 0 ? "+" : "") + fmt(r.pnl_bp, 1) : "-") + "</td>"
+        + "<td class='dim'>" + esc(r.exit_reason || "-") + "</td><td>" + stChip + "</td></tr>";
+    }).join("") || "<tr><td colspan='8' class='dim'>No actionable StatArb spreads logged yet (entry at |Z| &ge; 1.85).</td></tr>";
+
+    if (document.documentElement.lang === "ru" && window.applyAtratusI18n) {
+      window.applyAtratusI18n("ru", document.getElementById("pane-reconcile"));
+    }
+  }
+
+  async function loadReconcile(forcePost) {
+    var st = document.getElementById("deriv-reconcile-status");
+    if (forcePost && st) st.textContent = "Reconciling...";
+    try {
+      var res = await fetch("/api/derivatives/reconcile", { method: forcePost ? "POST" : "GET" });
+      if (!res.ok) return;
+      var d = await res.json();
+      renderReconcile(d);
+      if (st) st.textContent = "Updated " + (d.updated_at || "");
+    } catch (e) {
+      if (st) st.textContent = "Error: " + e;
+    }
+  }
+
+  document.getElementById("deriv-reconcile-btn").addEventListener("click", function () { loadReconcile(true); });
   document.getElementById("opt-load-btn").addEventListener("click", loadOptions);
   document.getElementById("opt-underlying").addEventListener("change", loadOptions);
   document.getElementById("opt-dte").addEventListener("change", loadOptions);
@@ -416,6 +517,7 @@
 
   loadOptions();
   loadOverview();
+  loadReconcile(false);
 })();
 </script>
 {% endblock %}

@@ -2052,9 +2052,19 @@ def page_derivatives(request: Request):
 
 @app.get("/api/derivatives/overview")
 def api_derivatives_overview(refresh: bool = False):
-    from core import derivatives_engine
+    from core import derivatives_engine, derivatives_reconcile
 
-    return derivatives_engine.get_derivatives_overview(force_refresh=bool(refresh))
+    data = derivatives_engine.get_derivatives_overview(force_refresh=bool(refresh))
+    try:
+        spreads = data.get("statarb") or []
+        derivatives_reconcile.log_statarb_signals(spreads, db_path=track_record.DB_PATH)
+        derivatives_reconcile.reconcile_statarb_signals(
+            db_path=track_record.DB_PATH,
+            current_spreads=spreads,
+        )
+    except Exception:
+        pass
+    return data
 
 
 @app.get("/api/options/chain/{underlying}")
@@ -2064,15 +2074,49 @@ def api_options_chain(
     venue: str = "auto",
     bias: str = "AUTO",
 ):
-    from core import options_engine
+    from core import derivatives_reconcile, options_engine
 
-    return options_engine.get_option_analytics(
+    data = options_engine.get_option_analytics(
         underlying=underlying,
         dte_target=dte,
         venue=venue,
         bias=bias,
         db_path=track_record.DB_PATH,
     )
+    try:
+        derivatives_reconcile.log_option_strategies(data, db_path=track_record.DB_PATH)
+        spot = data.get("spot")
+        overrides = {underlying.upper(): float(spot)} if spot else None
+        derivatives_reconcile.reconcile_option_strategies(
+            db_path=track_record.DB_PATH,
+            spot_overrides=overrides,
+        )
+    except Exception:
+        pass
+    return data
+
+
+@app.get("/api/derivatives/reconcile")
+def api_derivatives_reconcile_get():
+    from core import derivatives_reconcile
+
+    return derivatives_reconcile.get_derivatives_reconcile_summary(db_path=track_record.DB_PATH)
+
+
+@app.post("/api/derivatives/reconcile")
+def api_derivatives_reconcile_post():
+    from core import derivatives_engine, derivatives_reconcile
+
+    spreads = derivatives_engine.compute_statarb_spreads(db_path=track_record.DB_PATH)
+    logged_sa = derivatives_reconcile.log_statarb_signals(spreads, db_path=track_record.DB_PATH)
+    opt_res = derivatives_reconcile.reconcile_option_strategies(db_path=track_record.DB_PATH)
+    sa_res = derivatives_reconcile.reconcile_statarb_signals(
+        db_path=track_record.DB_PATH,
+        current_spreads=spreads,
+    )
+    summary = derivatives_reconcile.get_derivatives_reconcile_summary(db_path=track_record.DB_PATH)
+    summary["last_run"] = {"logged_statarb": logged_sa, "options": opt_res, "statarb": sa_res}
+    return summary
 
 
 def _start_live_rl_autolearn_daemon() -> None:

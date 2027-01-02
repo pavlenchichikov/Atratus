@@ -1125,6 +1125,15 @@ def run_sessions_radar(names=None):
         c0 = split_cards[0]
         print(f"  POLICY BREADTH: LONG {c0.get('LONG', 0)} | SHORT {c0.get('SHORT', 0)} | FLAT {c0.get('FLAT', 0)} (Total {c0.get('total', 0)})")
 
+    try:
+        from core import derivatives_engine, derivatives_reconcile
+        _sa_spreads = derivatives_engine.compute_statarb_spreads()
+        derivatives_reconcile.log_statarb_signals(_sa_spreads)
+        derivatives_reconcile.reconcile_option_strategies()
+        derivatives_reconcile.reconcile_statarb_signals(current_spreads=_sa_spreads)
+    except Exception as _dr_exc:
+        logger.debug("Derivatives fact reconciliation skipped: %s", _dr_exc)
+
     elapsed = time.time() - t0
     scanned = sum(counts.values())
     buy_s  = f"\033[92mBUY  {counts['BUY']:>2}{_RST}"

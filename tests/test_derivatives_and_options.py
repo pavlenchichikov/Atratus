@@ -202,3 +202,109 @@ def test_moex_iss_board_routing_and_webapp_derivatives_routes(monkeypatch):
     assert client.get("/options").status_code == 200
     assert client.get("/api/derivatives/overview").json()["updated_at"] == "test"
     assert client.get("/api/options/chain/BTC?dte=21").json()["underlying"] == "BTC"
+
+
+def test_derivatives_fact_reconciliation_options_and_statarb(tmp_path, monkeypatch):
+    from core import derivatives_reconcile as dr
+    from core import track_record
+
+    db = str(tmp_path / "deriv_rec.db")
+    with sqlite3.connect(db) as con:
+        con.execute('CREATE TABLE "spy" (Date TEXT, Close REAL)')
+        con.execute('INSERT INTO "spy" VALUES ("2027-01-10", 100.0)')
+        con.execute('INSERT INTO "spy" VALUES ("2027-01-20", 108.0)')
+        con.execute('CREATE TABLE "sber" (Date TEXT, Close REAL)')
+        con.execute('CREATE TABLE "sberp" (Date TEXT, Close REAL)')
+        con.execute('INSERT INTO "sber" VALUES ("2027-01-10", 300.0)')
+        con.execute('INSERT INTO "sberp" VALUES ("2027-01-10", 290.0)')
+        con.commit()
+
+    # 1. Option strategy logging (dedup) + expiry settlement
+    analytics = {
+        "underlying": "SPY",
+        "venue": "YAHOO",
+        "expiry": "2027-01-20",
+        "dte": 10.0,
+        "spot": 100.0,
+        "active_bias": "BULLISH",
+        "strategies": [
+            {
+                "name": "Bull Call Spread",
+                "price_type": "DEBIT",
+                "net_premium": 2.0,
+                "max_profit": 3.0,
+                "max_loss": 2.0,
+                "pop_pct": 58.0,
+                "legs": [
+                    {"action": "BUY", "qty": 1, "kind": "CALL", "strike": 100.0},
+                    {"action": "SELL", "qty": 1, "kind": "CALL", "strike": 105.0},
+                ],
+            }
+        ],
+    }
+    assert dr.log_option_strategies(analytics, db_path=db) == 1
+    assert dr.log_option_strategies(analytics, db_path=db) == 0  # deduplicated
+
+    # Before expiry -> OPEN with live MTM
+    res_open = dr.reconcile_option_strategies(
+        db_path=db, spot_overrides={"SPY": 104.0}, today_override="2027-01-15"
+    )
+    assert res_open["updated"] == 1 and res_open["settled"] == 0
+
+    # At expiry (SPY=108 >= 105) -> max payoff 5 - 2 debit = +3 (+150% ROI, HIT)
+    res_exp = dr.reconcile_option_strategies(db_path=db, today_override="2027-01-20")
+    assert res_exp["settled"] == 1
+
+    # 2. StatArb pair logging + mean-reversion close
+    spreads_open = [
+        {
+            "kind": "PAIR",
+            "pair": "SBER / SBERP",
+            "label": "MOEX Pref/Ord",
+            "beta": 1.0,
+            "z_score": 2.4,
+            "spread_bp": 220.0,
+            "half_life_d": 8.0,
+            "signal": "SHORT SBER / LONG SBERP",
+            "spot_a": 300.0,
+            "spot_b": 290.0,
+        }
+    ]
+    assert dr.log_statarb_signals(spreads_open, db_path=db) == 1
+    assert dr.log_statarb_signals(spreads_open, db_path=db) == 0  # max 1 open per pair
+
+    spreads_reverted = [
+        {
+            "pair": "SBER / SBERP",
+            "z_score": 0.2,
+            "spot_a": 294.0,  # -2% on short leg
+            "spot_b": 295.8,  # +2% on long leg -> profitable reversion
+        }
+    ]
+    res_sa = dr.reconcile_statarb_signals(
+        db_path=db, current_spreads=spreads_reverted, today_override="2027-01-15"
+    )
+    assert res_sa["closed"] == 1
+
+    summary = dr.get_derivatives_reconcile_summary(db_path=db)
+    assert summary["options"]["closed"] == 1
+    assert summary["options"]["hits"] == 1
+    assert summary["options"]["win_rate_pct"] == 100.0
+    assert summary["options"]["mean_roi_pct"] == 150.0
+    assert summary["statarb"]["closed"] == 1
+    assert summary["statarb"]["hits"] == 1
+    assert summary["statarb"]["mean_pnl_bp"] > 100.0
+    assert summary["combined"]["win_rate_pct"] == 100.0
+
+    # 3. WebUI API GET / POST
+    import webapp
+
+    monkeypatch.setattr(track_record, "DB_PATH", db)
+    monkeypatch.setattr(de, "compute_statarb_spreads", lambda **kw: [])
+    client = TestClient(webapp.app)
+    r_get = client.get("/api/derivatives/reconcile")
+    assert r_get.status_code == 200
+    assert r_get.json()["combined"]["closed"] == 2
+    r_post = client.post("/api/derivatives/reconcile")
+    assert r_post.status_code == 200
+    assert "last_run" in r_post.json()
