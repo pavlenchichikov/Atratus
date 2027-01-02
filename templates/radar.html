@@ -497,9 +497,10 @@ details.panel.group:not([open])::details-content {
     <tbody>
       {% for s in g.rows %}
       {% set _lbl = asset_label(s.asset) %}
+      {% set _lbl_ru = asset_label_ru(s.asset) %}
       {% set lv = levels_map.get(s.asset) if levels_map is defined and levels_map else None %}
-      <tr data-asset="{{ s.asset }}" data-label="{{ _lbl|lower }}" data-signal="{{ s.signal }}" data-actionable="{{ '1' if s.actionable else '0' }}" data-rl="{{ '1' if s.rl and s.rl.rank < 3 else '0' }}">
-        <td><button type="button" class="star-btn" data-asset="{{ s.asset }}" aria-pressed="false" aria-label="Toggle watchlist for {{ s.asset }}">☆</button><a class="asset-link" href="/asset/{{ s.asset }}">{{ s.asset }}</a><span class="chip-cat chip-cat-{{ s.cat }}">{{ s.cat }}</span>{% if _lbl %}<span class="asset-sub" title="{{ _lbl }}">{{ _lbl }}</span>{% endif %}</td>
+      <tr data-asset="{{ s.asset }}" data-label="{{ (_lbl ~ ' ' ~ _lbl_ru)|lower }}" data-signal="{{ s.signal }}" data-actionable="{{ '1' if s.actionable else '0' }}" data-rl="{{ '1' if s.rl and s.rl.rank < 3 else '0' }}">
+        <td><button type="button" class="star-btn" data-asset="{{ s.asset }}" aria-pressed="false" aria-label="Toggle watchlist for {{ s.asset }}">☆</button><a class="asset-link" href="/asset/{{ s.asset }}">{{ s.asset }}</a><span class="chip-cat chip-cat-{{ s.cat }}">{{ s.cat }}</span>{% if _lbl %}<span class="asset-sub" title="{{ _lbl }}" data-i18n-en="{{ _lbl }}" data-i18n-ru="{{ _lbl_ru }}">{{ _lbl }}</span>{% endif %}</td>
         <td class="c-sig">
           {% if s.action_badge %}
             {% if 'ENTER' in s.action_badge or 'HOLD' in s.action_badge %}

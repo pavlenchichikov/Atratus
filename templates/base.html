@@ -193,9 +193,9 @@
     </div>
   </div>
   <div id="ux-toast" class="ux-toast" role="status" aria-live="polite" hidden></div>
-  <script defer src="/static/js/fx.js?v=20261225"></script>
-  <script defer src="/static/js/ui_ux.js?v=20261225"></script>
-  <script defer src="/static/js/i18n.js?v=20261225"></script>
+  <script defer src="/static/js/fx.js?v=20270102"></script>
+  <script defer src="/static/js/ui_ux.js?v=20270102"></script>
+  <script defer src="/static/js/i18n.js?v=20270102"></script>
   <script>document.addEventListener("click", function (e) {
     document.querySelectorAll(".nav-more[open]").forEach(function (d) { if (!d.contains(e.target)) d.open = false; });
     const btn = e.target && e.target.closest && e.target.closest("button, .fbtn, .live-pin-chip, .tb-icon-btn");
@@ -272,7 +272,8 @@
       } catch (e) {}
       document.body.innerHTML =
         '<div style="display:flex;align-items:center;justify-content:center;min-height:100vh;font-family:system-ui,sans-serif;text-align:center;padding:24px;">' +
-        '<div><h1 style="margin:0 0 10px;font-size:1.6rem;">Atratus WebUI Stopped</h1>' +
+        '<div><h1 style="margin:0 0 10px;font-size:1.6rem;">' +
+        (isRu ? 'Atratus WebUI остановлен' : 'Atratus WebUI Stopped') + '</h1>' +
         '<p style="opacity:0.75;margin:0;">' +
         (isRu ? 'Сервер корректно остановлен, порт 8000 освобождён. Вкладку можно закрыть.' : 'Server shut down cleanly and port 8000 is released. You can close this tab.') +
         '</p></div></div>';

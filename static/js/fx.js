@@ -223,8 +223,9 @@
       cachedJson("/api/palette", 300000).then(function (d) {
         items = [];
         var labels = (d && d.labels) || {};
-        (d.pages || []).forEach(function (p) { items.push({ label: p[0], sub: "", url: p[1], tag: "page" }); });
-        (d.assets || []).forEach(function (a) { items.push({ label: a, sub: labels[a] || "", url: "/asset/" + a, tag: "asset" }); });
+        var labelsRu = (d && d.labels_ru) || {};
+        (d.pages || []).forEach(function (p) { items.push({ label: p[0], sub: "", sub_ru: "", url: p[1], tag: "page" }); });
+        (d.assets || []).forEach(function (a) { items.push({ label: a, sub: labels[a] || "", sub_ru: labelsRu[a] || labels[a] || "", url: "/asset/" + a, tag: "asset" }); });
         if (!pal.hidden) render(input.value);
       }).catch(function () { loaded = false; });
     }
@@ -238,19 +239,23 @@
       });
     }
     function render(q) {
+      var isRu = document.documentElement.lang === "ru";
       q = (q || "").trim().toLowerCase();
       var matches = items.filter(function (it) {
         if (!q) return true;
         return it.label.toLowerCase().indexOf(q) !== -1 ||
-          (it.sub && it.sub.toLowerCase().indexOf(q) !== -1);
+          (it.sub && it.sub.toLowerCase().indexOf(q) !== -1) ||
+          (it.sub_ru && it.sub_ru.toLowerCase().indexOf(q) !== -1);
       }).slice(0, 40);
       sel = 0;
       list.innerHTML = matches.map(function (it, i) {
-        var subHtml = it.sub ? ' <span class="pal-sub">' + escHtml(it.sub) + '</span>' : "";
+        var displaySub = isRu ? (it.sub_ru || it.sub) : it.sub;
+        var subHtml = displaySub ? ' <span class="pal-sub">' + escHtml(displaySub) + '</span>' : "";
         return '<li data-url="' + escHtml(it.url) + '" class="' + (i === 0 ? "sel" : "") + '">' +
           '<span class="pk">' + (it.tag === "asset" ? ">" : "#") + '</span>' +
           '<span>' + escHtml(it.label) + subHtml + '</span><span class="tag">' + it.tag + '</span></li>';
-      }).join("") || '<li class="tag" style="padding:12px">no match</li>';
+      }).join("") || '<li class="tag" style="padding:12px">' + (isRu ? 'ничего не найдено' : 'no match') + '</li>';
+      if (isRu && window.applyAtratusI18n) window.applyAtratusI18n("ru", list);
     }
     function move(dir) {
       var lis = list.querySelectorAll("li[data-url]");

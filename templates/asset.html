@@ -6,7 +6,8 @@
 <div class="asset-head fade">
   <div>
     {% set _albl = asset_label(asset) %}
-    <h1><button type="button" class="star-btn" data-asset="{{ asset }}" aria-pressed="false" aria-label="Toggle watchlist for {{ asset }}" style="font-size:20px; margin-right:6px;">☆</button>{{ asset }}{% if _albl %} <span class="dim" style="font-size:0.58em; font-weight:400;">{{ _albl }}</span>{% endif %}</h1>
+    {% set _albl_ru = asset_label_ru(asset) %}
+    <h1><button type="button" class="star-btn" data-asset="{{ asset }}" aria-pressed="false" aria-label="Toggle watchlist for {{ asset }}" style="font-size:20px; margin-right:6px;">☆</button>{{ asset }}{% if _albl %} <span class="dim" style="font-size:0.58em; font-weight:400;" data-i18n-en="{{ _albl }}" data-i18n-ru="{{ _albl_ru }}">{{ _albl }}</span>{% endif %}</h1>
     <span class="asset-meta mono">{{ ticker }}{% if group %} | {{ group }}{% endif %}</span>
     <span class="chip-cat chip-cat-{{ cat }}">{{ cat }}</span>
     <p><button class="fbtn" id="asset-scan-btn" title="Downloads fresh bars for this asset only and makes its forecast; the other assets wait for the full data update">Update data + forecast</button>

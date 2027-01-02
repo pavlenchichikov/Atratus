@@ -48,7 +48,6 @@
 </section>
 <script>
 (function() {
-  const ru = (document.documentElement.lang || "en").toLowerCase().startsWith("ru");
   const scopeEl = document.getElementById("rt-scope");
   const assetsEl = document.getElementById("rt-assets");
   const marketEl = document.getElementById("rt-market");
@@ -59,23 +58,39 @@
   let lastCov = null;
   let timer = null;
 
-  if (ru) {
-    document.getElementById("rt-title").textContent = "Обучение и выборочное переобучение моделей";
-    document.getElementById("rt-time-notice").innerHTML = "<strong>Важно о времени обучения:</strong> как первичная тренировка, так и последующее переобучение моделей занимают значительное время (обычно ~15–30 мин на CUDA GPU / ~40–90 мин на CPU для Core, ~45–120+ мин для Full). Чтобы не переучивать весь рынок, используйте режимы <strong>Только новые активы</strong>, <strong>Поактивно</strong> или <strong>Один рынок</strong>.";
-    document.getElementById("rt-lbl-total").textContent = "Всего активов";
-    document.getElementById("rt-lbl-init").textContent = "В базе (market.db)";
-    document.getElementById("rt-lbl-new").textContent = "Новые / без данных";
-    document.getElementById("rt-lbl-eta").textContent = "Оценка времени";
-    scopeEl.options[0].textContent = "Только новые активы (быстро)";
-    scopeEl.options[1].textContent = "Поактивно (указать тикеры)";
-    scopeEl.options[2].textContent = "Один рынок (Session Split + Timing)";
-    scopeEl.options[3].textContent = "Базовое переобучение (lite --force)";
-    scopeEl.options[4].textContent = "Полное переобучение (все модели + 1H RL)";
-    startBtn.textContent = "Запустить обучение / переобучение";
-    stopBtn.textContent = "Остановить";
+  function isRu() {
+    return (document.documentElement.lang || "en").toLowerCase().startsWith("ru");
+  }
+
+  function applyRetrainLang() {
+    const ru = isRu();
+    document.getElementById("rt-title").textContent = ru
+      ? "Обучение и выборочное переобучение моделей"
+      : "Model Training & Selective Retraining";
+    document.getElementById("rt-time-notice").innerHTML = ru
+      ? "<strong>Важно о времени обучения:</strong> как первичная тренировка, так и последующее переобучение моделей занимают значительное время (обычно ~15–30 мин на CUDA GPU / ~40–90 мин на CPU для базового набора, ~45–120+ мин для полного). Чтобы не переучивать весь рынок, используйте режимы <strong>Только новые активы</strong>, <strong>Поактивно</strong> или <strong>Один рынок</strong>."
+      : "<strong>Training duration note:</strong> both initial model training and subsequent retraining take significant time (typically ~15–30 min on CUDA GPU / ~40–90 min on CPU for Core, ~45–120+ min for Full). Use <strong>New assets only</strong>, <strong>Single / custom assets</strong>, or <strong>One market</strong> to avoid retraining the entire universe.";
+    document.getElementById("rt-lbl-total").textContent = ru ? "Всего активов" : "Total assets";
+    document.getElementById("rt-lbl-init").textContent = ru ? "В базе (market.db)" : "Initialized (market.db)";
+    document.getElementById("rt-lbl-new").textContent = ru ? "Новые / без данных" : "New / uninitialized";
+    document.getElementById("rt-lbl-eta").textContent = ru ? "Оценка времени" : "Estimated duration";
+    scopeEl.options[0].textContent = ru ? "Только новые активы (быстро)" : "New assets only (fast)";
+    scopeEl.options[1].textContent = ru ? "Поактивно (указать тикеры)" : "Single / custom assets (enter tickers)";
+    scopeEl.options[2].textContent = ru ? "Один рынок (Сессии + Тайминг)" : "One market (Session Split + Timing)";
+    scopeEl.options[3].textContent = ru ? "Базовое переобучение (быстрое)" : "Core retrain (lite --force)";
+    scopeEl.options[4].textContent = ru ? "Полное переобучение (все модели + 1H RL)" : "Full retrain (all models + 1H RL)";
+    startBtn.textContent = ru ? "Запустить обучение / переобучение" : "Start training / retraining";
+    stopBtn.textContent = ru ? "Остановить" : "Stop";
+    if (lastCov) {
+      document.getElementById("rt-hw-badge").textContent = lastCov.gpu_available
+        ? ("CUDA: " + lastCov.gpu_name)
+        : (ru ? "Режим CPU" : "CPU Mode");
+    }
+    syncInputs();
   }
 
   function syncInputs() {
+    const ru = isRu();
     const sc = scopeEl.value;
     assetsEl.style.display = sc === "assets" ? "" : "none";
     marketEl.style.display = sc === "market" ? "" : "none";
@@ -85,14 +100,17 @@
     }
   }
   scopeEl.addEventListener("change", syncInputs);
+  window.addEventListener("atratus:langchange", applyRetrainLang);
+  applyRetrainLang();
 
   async function poll() {
+    const ru = isRu();
     try {
       const r = await fetch("/api/models/retrain/status");
       if (!r.ok) return;
       const d = await r.json();
       lastCov = d;
-      document.getElementById("rt-hw-badge").textContent = d.gpu_available ? ("CUDA: " + d.gpu_name) : "CPU Mode";
+      document.getElementById("rt-hw-badge").textContent = d.gpu_available ? ("CUDA: " + d.gpu_name) : (ru ? "Режим CPU" : "CPU Mode");
       document.getElementById("rt-total").textContent = d.total_assets ?? "-";
       document.getElementById("rt-init").textContent = d.initialized_daily ?? "-";
       document.getElementById("rt-new").textContent = d.new_count ?? "-";
@@ -120,6 +138,7 @@
   }
 
   startBtn.addEventListener("click", async () => {
+    const ru = isRu();
     const sc = scopeEl.value;
     const payload = { scope: sc, assets: assetsEl.value.trim(), market: marketEl.value, lang: ru ? "ru" : "en" };
     if (sc === "assets" && !payload.assets) {
@@ -136,7 +155,7 @@
       });
       const d = await r.json();
       if (!r.ok) {
-        msgEl.textContent = d.detail || "Error";
+        msgEl.textContent = d.detail || (ru ? "Ошибка" : "Error");
         startBtn.disabled = false;
         return;
       }
@@ -149,7 +168,7 @@
 
   stopBtn.addEventListener("click", async () => {
     await fetch("/api/models/retrain/stop", { method: "POST" });
-    msgEl.textContent = ru ? "Остановлено" : "Stopped";
+    msgEl.textContent = isRu() ? "Остановлено" : "Stopped";
     poll();
   });
 

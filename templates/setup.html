@@ -423,9 +423,11 @@ html[data-theme="light"] .setup-log {
     stopBtn.style.display = running ? "inline-flex" : "none";
     stopBtn.textContent = ru ? "Остановить" : "Stop";
 
+    const stMapRu = { idle: "ожидание", done: "готово", completed: "готово", failed: "ошибка", running: "выполняется", stopped: "остановлено" };
+    const rawSt = (data.state && data.state.status) || "idle";
     document.getElementById("sw-run-meta").textContent = running
       ? ((ru ? "процесс PID " : "running PID ") + (data.pid || ""))
-      : ((data.state && data.state.status) || "idle");
+      : (ru ? (stMapRu[rawSt] || rawSt) : rawSt);
 
     if (typeof data.log_tail === "string" && data.log_tail.trim()) {
       const logEl = document.getElementById("sw-log");
@@ -470,6 +472,7 @@ html[data-theme="light"] .setup-log {
     await pollStatus();
   });
 
+  window.addEventListener("atratus:langchange", () => renderUI(lastData));
   const langBtn = document.getElementById("lang-btn");
   if (langBtn) {
     langBtn.addEventListener("click", () => setTimeout(() => renderUI(lastData), 40));

@@ -1781,7 +1781,594 @@
     "S/R Room & HAR q90": "Запас S/R и HAR q90",
     "Event Shield & Flow": "Щит событий и поток",
     "Calculating...": "Расчёт...",
-    "Set Entry & Stop in Portfolio to size risk.": "Задайте Вход и Стоп в Портфеле для расчёта риска."
+    "Set Entry & Stop in Portfolio to size risk.": "Задайте Вход и Стоп в Портфеле для расчёта риска.",
+
+    // ---- Base, Topbar, Settings & Navigation ----
+    "Performance": "Точность",
+    "Analytics": "Аналитика",
+    "Derivatives & Options": "Деривативы и опционы",
+    "Open Live 1m/1s Monitor": "Открыть Живой монитор 1m/1s",
+    "Display settings": "Настройки отображения",
+    "Theme": "Тема",
+    "Color theme": "Цветовая тема",
+    "Dark": "Тёмная",
+    "Light": "Светлая",
+    "System": "Системная",
+    "Visual style": "Стиль оформления",
+    "Clean": "Чистый",
+    "Terminal FX": "Эффекты терминала",
+    "Interface": "Интерфейс",
+    "Interface complexity": "Режим интерфейса",
+    "Simple": "Простой",
+    "Pro": "Профи",
+    "Switch between Simple and Pro views": "Переключить между Простым и Профи режимом",
+    "Setup": "Настройка",
+    "Setup Wizard →": "Мастер настройки →",
+    "Local time": "Местное время",
+    "⏻ Exit": "⏻ Выход",
+    "Exit WebUI": "Выход из WebUI",
+    "Shut down Atratus WebUI server": "Остановить сервер Atratus WebUI",
+    "Menu": "Меню",
+    "Mobile menu": "Мобильное меню",
+    "Search assets or pages": "Поиск активов или страниц",
+    "1,960+ assets": "1 960+ активов",
+    "engine Sessions + Universal RL": "движок Сессии + Universal RL",
+
+    // ---- Radar Groups & Onboarding ----
+    "US BROAD & ADRS": "США: ШИРОКИЙ РЫНОК И ADR",
+    "FUTURES 23/5": "ФЬЮЧЕРСЫ 23/5",
+    "BROAD & SECTOR ETFS": "ШИРОКИЕ И СЕКТОРНЫЕ ETF",
+    "THEMATIC ETFS": "ТЕМАТИЧЕСКИЕ ETF",
+    "BOND & COMMODITY ETFS": "ОБЛИГАЦИОННЫЕ И СЫРЬЕВЫЕ ETF",
+    "TACTICAL ETFS": "ТАКТИЧЕСКИЕ ETF",
+    "Open Setup Wizard →": "Открыть Мастер настройки →",
+    "Market history or core models are not initialized yet. Run the guided Setup Wizard to download data, train models, and populate Radar signals.":
+      "История рынков или базовые модели ещё не инициализированы. Запустите Мастер настройки для загрузки данных, обучения моделей и расчёта сигналов Радара.",
+    "No signals cached yet — click \"Daily Update\" in Atratus Hub or run a scan to populate signals. Accuracy fills in after a couple of days, once signals are reconciled with actual price moves.":
+      "Сигналы ещё не закэшированы — нажмите «Ежедневное обновление» в Atratus Hub или запустите скан. Точность появится через пару дней после сверки с фактом.",
+    "Accuracy fills in after a couple of days, once signals are reconciled with actual price moves.":
+      "Точность появится через пару дней после сверки сигналов с фактическим движением цены.",
+    "Star any ticker (★) to pin it to your Watchlist across Radar, Today, TA, and Live. Copy levels in one click or send them straight to your Portfolio.":
+      "Отметьте любой тикер звёздочкой (★), чтобы закрепить его в Избранном на Радаре, Сегодня, ТА и Лайве. Копируйте уровни в один клик или отправляйте в Портфель.",
+    "Trade levels (Entry zone / Stop / Target) for active BUY/SELL signals from the Sniper80 levels sheet.":
+      "Торговые уровни (Зона входа / Стоп / Цель) для активных сигналов ПОКУПКА/ПРОДАЖА из таблицы уровней Sniper80.",
+    "Use the topbar toggle to show only core columns (Asset, Signal, 30d trend, Levels, Actions) or unlock quant metrics (RL, Conviction, Taleb tail risk, HAR Range).":
+      "Используйте переключатель в шапке, чтобы оставить основные столбцы (Актив, Сигнал, тренд 30д, Уровни, Действия) или открыть квант-метрики (RL, Убеждённость, риск Талеба, HAR).",
+    "RL": "RL",
+    "| no data": "| нет данных",
+
+    // ---- Derivatives & Options Desk ----
+    "Derivatives, Options, Fixed Income & StatArb Desk": "Деск деривативов, опционов, облигаций и статарбитража",
+    "Futures (FORTS / Binance / CME)": "Фьючерсы (FORTS / Binance / CME)",
+    "Options & GEX": "Опционы и GEX",
+    "OFZ Bonds & Curve": "ОФЗ и кривая доходности",
+    "StatArb & Basis": "Статарбитраж и базис",
+    "MOEX FORTS — Active Front-Month Contracts": "MOEX FORTS — активные ближние контракты",
+    "MOEX FORTS — Perpetual Futures": "MOEX FORTS — вечные фьючерсы",
+    "Binance USDT-M Perpetuals — Funding & Basis": "Binance USDT-M бессрочные — фандинг и базис",
+    "ATM Option Chain & Dealer GEX Profile": "Доска опционов ATM и профиль дилерского GEX",
+    "Recommended Multi-Leg Option Strategies": "Рекомендуемые опционные стратегии",
+    "Load Chain & Strategies": "Загрузить доску и стратегии",
+    "Loading live exchange feeds…": "Загрузка биржевых потоков…",
+    "Loading": "Загрузка",
+    "Liquidations 5m: $0": "Ликвидации 5м: $0",
+    "Underlying": "Базовый актив",
+    "Target DTE": "Целевой DTE",
+    "Bias": "Уклон",
+    "AUTO (Model Signal)": "АВТО (сигнал модели)",
+    "NEUTRAL (Range)": "НЕЙТРАЛЬНЫЙ (диапазон)",
+    "VOL BREAKOUT": "ПРОБОЙ ВОЛАТИЛЬНОСТИ",
+    "Contract": "Контракт",
+    "Root": "Корень",
+    "Name": "Название",
+    "Last": "Последняя",
+    "Chg%": "Изм.%",
+    "Spot": "Спот",
+    "Mark": "Маркировка",
+    "Basis": "Базис",
+    "Basis (bp)": "Базис (б.п.)",
+    "Impl. Rate/y": "Вмен. ставка/г",
+    "Expiry (DTE)": "Экспирация (DTE)",
+    "IM (RUB)": "ГО (₽)",
+    "Lev": "Плечо",
+    "Vol (M RUB)": "Объём (млн ₽)",
+    "Vol (M USD)": "Объём (млн $)",
+    "Swap": "Своп",
+    "Fund 8h": "Фандинг 8ч",
+    "Fund Ann": "Фандинг год.",
+    "Spread (bp)": "Спред (б.п.)",
+    "Call OI": "Колл OI",
+    "Call IV": "Колл IV",
+    "Call Δ": "Колл Δ",
+    "Call Bid/Ask": "Колл Bid/Ask",
+    "STRIKE": "СТРАЙК",
+    "Put Bid/Ask": "Пут Bid/Ask",
+    "Put Δ": "Пут Δ",
+    "Put IV": "Пут IV",
+    "Put OI": "Пут OI",
+    "Net GEX": "Чистый GEX",
+    "Maturity": "Погашение",
+    "Duration (y)": "Дюрация (г)",
+    "Mod Dur": "Мод. дюр.",
+    "Coupon%": "Купон%",
+    "YTM%": "Доходн.%",
+    "Clean%": "Чист. цена%",
+    "DV01 / 100k": "DV01 / 100к",
+    "Pair / Spread": "Пара / спред",
+    "Category": "Категория",
+    "Z-Score": "Z-оценка",
+    "Corr": "Корр.",
+    "Hedge β": "Хедж β",
+    "Half-Life": "Полураспад",
+    "Type": "Тип",
+    "Si (USD/RUB)": "Si (USD/RUB)",
+    "RI (RTS)": "RI (РТС)",
+    "BR (Brent)": "BR (Нефть Brent)",
+    "ATM IV / HV20": "ATM IV / HV20",
+    "Active Bias": "Активный уклон",
+    "Call / Put Wall": "Стены Колл / Пут",
+    "Gamma Flip": "Переворот гаммы",
+    "Max Pain": "Макс. боль",
+    "Net Dealer GEX": "Чистый GEX дилеров",
+    "OI walls": "Стены OI",
+    "PCR (OI)": "PCR (OI)",
+    "Spot / Ref": "Спот / база",
+    "Uncapped": "Без лимита",
+    "CROWDED LONG CARRY": "ПЕРЕГРЕТЫЙ ЛОНГ-КЭРРИ",
+    "SHORT SQUEEZE RISK": "РИСК ШОРТ-СКВИЗА",
+    "MEAN REVERTED": "ВОЗВРАТ К СРЕДНЕМУ",
+    "derivatives": "деривативы",
+
+    // ---- Live Monitor (1m/1s) ----
+    "80% (Active Trading · 60-100+/hr)": "80% (Активная торговля · 60–100+/ч)",
+    "85% (High Precision · 60+/min)": "85% (Высокая точность · 60+/мин)",
+    "90% (Strict / Sniper)": "90% (Строгий / Снайпер)",
+    "95% (Ultra-Strict)": "95% (Ультра-строгий)",
+    "? How to trade with Live Monitor (Entry / Exit / Tracking)": "? Как торговать в Живом мониторе (Вход / Выход / Сопровождение)",
+    "(click to expand)": "(нажмите, чтобы раскрыть)",
+    "1. Where to enter:": "1. Где входить:",
+    "2. Stop-Loss & Take-Profit:": "2. Стоп-лосс и тейк-профит:",
+    "3. When to exit:": "3. Когда выходить:",
+    "4. One trade per asset & RL feedback:": "4. Одна сделка на актив и обучение RL:",
+    "Active Trades & Exit Monitor": "Активные сделки и монитор выходов",
+    "Active trades and exit monitor": "Активные сделки и монитор выходов",
+    "Open Trades — Dynamic RL Exit Monitor:": "Открытые сделки — динамический RL-монитор выходов:",
+    "+ Track": "+ Вести",
+    "+ Track Position": "+ Вести позицию",
+    "Track current asset in Active Trades & Exit Monitor": "Добавить текущий актив в Монитор выходов",
+    "Track this position in Exit Monitor": "Отслеживать позицию в Мониторе выходов",
+    "Clear Closed / All": "Очистить закрытые / все",
+    "My Trades": "Мои сделки",
+    "Asset Card →": "Карточка актива →",
+    "Auto-stream:": "Автопоток:",
+    "Feed": "Поток",
+    "WS IDLE": "WS ОЖИДАНИЕ",
+    "ADOPTED": "ПРИНЯТА",
+    "ANCHOR": "ЯКОРЬ",
+    "WATCH": "НАБЛЮДЕНИЕ",
+    "WAIT SPREAD": "ЖДАТЬ СПРЕД",
+    "PULLBACK HIT": "ОТКАТ ГОТОВ",
+    "TAKE PROFIT": "ТЕЙК-ПРОФИТ",
+    "TRAIL PROFIT": "ТРЕЙЛИНГ-ПРОФИТ",
+    "TAKE PROFIT / TRAIL PROFIT": "ТЕЙК-ПРОФИТ / ТРЕЙЛИНГ",
+    "EARLY SCRATCH": "РАННИЙ БЕЗУБЫТОК",
+    "BREAKEVEN STOP": "СТОП В БЕЗУБЫТОК",
+    "EARLY SCRATCH / BREAKEVEN": "РАННИЙ ВЫХОД / БЕЗУБЫТОК",
+    "STOP HIT": "СТОП-ЛОСС",
+    "TIME EXIT": "ВЫХОД ПО ВРЕМЕНИ",
+    "STOP HIT / TIME EXIT": "СТОП-ЛОСС / ПО ВРЕМЕНИ",
+    "HOLD POSITION": "ДЕРЖАТЬ ПОЗИЦИЮ",
+    "Fast Replay Train (1m Bars)": "Быстрое обучение на 1m барах",
+    "Fast 100x accelerated Online RL training on all stored 1m bars": "Ускоренное 100x обучение Online RL на всех сохранённых 1m барах",
+    "Trust-Region Online RL": "Trust-Region Online RL",
+    "Online RL policy state": "Состояние политики Online RL",
+    "Mistake-Driven RL Guards (Autonomous Local Loop · Hard-Negative 2.5×)": "RL-защита по ошибкам (автономный цикл · штраф 2.5×)",
+    "No markets or assets currently blocked by RL mistake memory.": "Сейчас нет рынков или активов, заблокированных памятью ошибок RL.",
+    "Awaiting evaluated outcomes to calibrate guards": "Ожидание сверенных исходов для калибровки защит",
+    "Bandit Arm": "Рука бандита",
+    "Bandit BUY Surge / Live": "Бандит: импульс ПОКУПКИ / Лайв",
+    "Bandit SELL Surge / Live": "Бандит: импульс ПРОДАЖИ / Лайв",
+    "Bandit Pullback Hit": "Бандит: откат готов",
+    "Bandit Wait / Hold": "Бандит: ожидание / удержание",
+    "Bandit Decision & Movement Log (persisted in intraday.db)": "Журнал решений бандита (сохраняется в intraday.db)",
+    "Bandit arm choices and transitions are logged automatically on live stream ticks.": "Выбор рук бандита и переходы логируются автоматически на тиках потока.",
+    "Live signals journal": "Журнал живых сигналов",
+    "Live signals are logged automatically as active EXECUTE NOW / PULLBACK HIT entries fire.": "Живые сигналы записываются автоматически при срабатывании ВХОД СЕЙЧАС / ОТКАТ ГОТОВ.",
+    "Intraday 1H Journal & Hourly Controls": "Журнал 1H интрадей и управление часовиками",
+    "Expand to load 1H hourly recommendation history.": "Разверните, чтобы загрузить историю часовых рекомендаций 1H.",
+    "Full 1H Archive →": "Полный 1H архив →",
+    "Reconcile 1H": "Сверить 1H",
+    "Update 1H bars": "Обновить 1H бары",
+    "All 1H outcomes": "Все 1H исходы",
+    "Pending 1H": "Ожидают 1H",
+    "1H Hit Rate": "Точность 1H",
+    "1H Mean Edge": "Ср. перевес 1H",
+    "Adapted Snell Thr": "Адапт. порог Снелла",
+    "Bid / Ask (Spr)": "Bid / Ask (Спред)",
+    "Caution Guard": "Охранник осторожности",
+    "Spread Guard": "Фильтр спреда",
+    "Entry (Zone)": "Вход (зона)",
+    "Entry Price": "Цена входа",
+    "Exit Command": "Команда выхода",
+    "Last Price": "Последняя цена",
+    "Live Action": "Живое действие",
+    "Live Price": "Текущая цена",
+    "Logged Signal / Exit": "Сигнал / выход",
+    "Mean Net PnL": "Ср. чистый PnL",
+    "Min Score / OFI": "Мин. скор / OFI",
+    "Mkt": "Рынок",
+    "OFI (Flow)": "OFI (поток)",
+    "OOS Gate": "OOS шлюз",
+    "OOS Hit": "OOS точн.",
+    "OOS Lift": "OOS прирост",
+    "PnL (bp / %)": "PnL (б.п. / %)",
+    "Reason": "Причина",
+    "Recorded (UTC)": "Записано (UTC)",
+    "Return (bp)": "Доход (б.п.)",
+    "Scope": "Область",
+    "Score / UCB": "Скор / UCB",
+    "Side · Horizon": "Сторона · Горизонт",
+    "Side · TF": "Сторона · ТФ",
+    "Snell Wait bp": "Ожид. Снелла б.п.",
+    "Stop / Target": "Стоп / Цель",
+    "Stop / Target (R:R)": "Стоп / Цель (R:R)",
+    "Time Left": "Осталось",
+    "VWAP (±1σ)": "VWAP (±1σ)",
+    "VWAP (Δz)": "VWAP (Δz)",
+    "VWAP / OFI W": "Веса VWAP / OFI",
+    "Verified": "Проверено",
+    "+15m PnL": "+15м PnL",
+    "+15m Price": "+15м Цена",
+    "+60m PnL": "+60м PnL",
+    "+60m Price": "+60м Цена",
+    "5m / Sess": "5м / Сессия",
+    "LONG / SHORT": "ЛОНГ / ШОРТ",
+    "US Equities (1m + Pre/Post)": "Акции США (1m + Пре/Пост)",
+    "EU Equities (1m)": "Акции ЕС (1m)",
+    "ETFs (1m + Pre/Post)": "ETF (1m + Пре/Пост)",
+    "FOREX (1m)": "Форекс (1m)",
+    "INDICES (1m)": "Индексы (1m)",
+    "COMMODITIES (1m)": "Сырьё (1m)",
+    "RUS (MOEX)": "РФ (МосБиржа)",
+    "US / Global": "США / Мир",
+    "INDICES": "ИНДЕКСЫ",
+    "COMMOD": "СЫРЬЁ",
+    "US": "США",
+    "EU": "ЕС",
+    "evaluated": "сверено",
+    "awaiting bar close": "ждёт закрытия бара",
+    "net bps per call": "чист. б.п. на сигнал",
+    "trade only": "торгуйте только",
+    "rows. Enter at": "строки. Входите по",
+    "(ideally inside": "(желательно внутри",
+    "). Check the horizon tag next to": "). Проверьте тег горизонта рядом с",
+    "immediately place bracket orders at the row’s exact": "сразу ставьте защитные заявки по точным уровням строки",
+    "levels (shown in": "уровни (показаны в",
+    "and drawn as dashed lines on the chart). Avoid trading when spread exceeds your": "и пунктиром на графике). Не входите, если спред превышает ваш",
+    "click": "нажмите",
+    "on any row you enter (or": "в нужной строке (или",
+    "on any signal row (or": "в строке сигнала (или",
+    "on the chart) to monitor live PnL, countdown, and exit commands.": "на графике), чтобы отслеживать живой PnL, таймер и команды выхода.",
+    "on the chart). Watch the": "на графике). Следите за панелью",
+    "panel right above the signals table for real-time exit commands:": "над таблицей сигналов для команд выхода в реальном времени:",
+    "(order flow flipped against trade),": "(поток ордеров развернулся против сделки),",
+    "the engine logs at most 1 open trade per asset and prevents duplicate entries at the same price. Click": "движок ведёт не более 1 открытой сделки на актив и блокирует дубли по той же цене. Нажмите",
+    "to evaluate closed outcomes and tighten thresholds automatically whenever accuracy drops below your Target Precision.": "чтобы сверить закрытые исходы и автоматически подтянуть пороги, если точность ниже целевой.",
+    "has the highest historical stability.": "имеет наивысшую историческую стабильность.",
+    "click any asset below to inspect 1s / 1m bars, VWAP & execution zones": "нажмите на любой актив ниже, чтобы открыть 1s / 1m бары, VWAP и зоны входа",
+    "— awaiting better VWAP fill or aligned flow": "— ожидание лучшей цены по VWAP или подтверждения потока",
+    "— close position immediately": "— немедленно закрыть позицию",
+    "— flow reversed or protect entry": "— разворот потока или защита входа",
+    "— pinned ticker streaming live quotes": "— закреплённый тикер с живыми котировками",
+    "— target reached or trail stop in profit": "— цель достигнута или трейлинг-стоп в прибыли",
+    "or": "или",
+    ", or": ", или",
+    ", and": ", и",
+    ", and the": ", и",
+    ", low": ", низкий",
+
+    // ---- Models, Setup, Correlations, Market, Risk, Portfolio, Intraday, Levels ----
+    "Model Training & Selective Retraining": "Обучение и выборочное переобучение моделей",
+    "Models & Selective Retraining (/models)": "Модели и выборочное переобучение (/models)",
+    "Total Assets": "Всего активов",
+    "Initialized (DB)": "В базе (market.db)",
+    "New / Pending": "Новые / ожидание",
+    "Est. Duration": "Оценка времени",
+    "Only New Assets": "Только новые активы",
+    "Only New Assets (fast incremental)": "Только новые активы (быстро)",
+    "Per-Asset": "Поактивно",
+    "Per-Asset (selected tickers)": "Поактивно (указать тикеры)",
+    "Single Market": "Один рынок",
+    "Single Market (Session Split + Timing)": "Один рынок (Сессии + Тайминг)",
+    "Core Retrain (setup_wizard lite --force)": "Базовое переобучение (lite --force)",
+    "Full Retrain (all models + 1H RL)": "Полное переобучение (все модели + 1H RL)",
+    "Start Training / Retraining": "Запустить обучение / переобучение",
+    "Note on training time:": "Важно о времени обучения:",
+    "Training time notice:": "О времени обучения:",
+    "Both initial model training and subsequent periodic retraining take noticeable time (typically ~15–30 min on CUDA GPU / ~40–90 min on CPU for Core, ~45–120+ min for Full). Use":
+      "Как первичная тренировка, так и последующее переобучение занимают значительное время (обычно ~15–30 мин на CUDA GPU / ~40–90 мин на CPU для базового набора, ~45–120+ мин для полного). Используйте",
+    "Both initial model training and subsequent retraining take noticeable time (longer on CPU than on CUDA GPU). For adding newly listed assets or updating one ticker/market without retraining everything, use":
+      "Как первичное обучение, так и последующее переобучение занимают заметное время (на CPU дольше, чем на CUDA GPU). Для добавления новых активов или обновления отдельного тикера/рынка без полного переобучения используйте",
+    "for fast incremental updates without retraining the entire universe.":
+      "для быстрого инкрементального обновления без переобучения всей вселенной.",
+    "checking...": "проверка...",
+    "First-Time Setup Wizard": "Мастер первичной настройки",
+    "Prepare market databases, train core models, and generate your first Radar signals in one click. Interrupted runs automatically resume from the last completed step.":
+      "Подготовка баз данных, обучение базовых моделей и расчёт первых сигналов Радара в один клик. При прерывании мастер продолжит с последнего шага.",
+    "Force re-run completed steps": "Перезапустить уже готовые шаги",
+    "Setup Steps": "Этапы настройки",
+    "Live Output Log": "Журнал выполнения",
+    "Start Setup": "Запустить настройку",
+    "Open Radar →": "Открыть Радар →",
+    "SETUP REQUIRED": "ТРЕБУЕТСЯ НАСТРОЙКА",
+    "CPU Mode": "Режим CPU",
+    "Waiting to start...": "Ожидание запуска...",
+    "idle": "ожидание",
+    "onboarding": "настройка",
+    "Average |correlation|": "Средняя |корреляция|",
+    "Average signed": "Средняя знаковая",
+    "Average |correlation| across key equities, rates, FX, commodities, crypto & volatility.": "Средняя абсолютная корреляция ключевых акций, ставок, валют, сырья, крипты и волатильности.",
+    "Correlation shifts (20d vs 60d)": "Сдвиги корреляций (20д к 60д)",
+    "Cross-asset correlation matrix grouped by asset class and a systemic-stress indicator. High average absolute correlation means assets are tightly coupled (risk-off); low correlation means the market is dispersed and diversification works.":
+      "Кросс-активная матрица корреляций по классам активов и индикатор системного стресса. Высокая корреляция означает синхронное падение (уход от риска); низкая — рынок диверсифицирован.",
+    "Grouped: Equities · Russia · Rates · FX · Commodities · Crypto · Vol": "Группы: Акции · РФ · Ставки · Валюты · Сырьё · Крипта · Волат.",
+    "Largest short-term regime changes across key pairs": "Крупнейшие краткосрочные сдвиги режимов по ключевым парам",
+    "Pair": "Пара",
+    "Shift": "Сдвиг",
+    "Credit & Yield Curve": "Кредит и кривая доходности",
+    "Credit HYG/IEF (20d)": "Кредит HYG/IEF (20д)",
+    "Crypto Liquidity & FNG": "Ликвидность крипты и FNG",
+    "Crypto FNG / Stables": "Крипто FNG / Стейблы",
+    "MOEX RVI & Liquidity": "MOEX RVI и ликвидность",
+    "MOEX RVI / RGBI": "MOEX RVI / RGBI",
+    "VIX Curve (9D / 3M)": "Кривая VIX (9D / 3M)",
+    "VIX9D / VIX3M": "VIX9D / VIX3M",
+    "Fear & Greed": "Страх и жадность",
+    "HYG/IEF 20d": "HYG/IEF 20д",
+    "credit spread": "кредитный спред",
+    "crypto sentiment": "крипто-настроение",
+    "USD ($)": "USD ($)",
+    "EUR (€)": "EUR (€)",
+    "RUB (₽)": "RUB (₽)",
+    "Rate:": "Курс:",
+    "Capital ($)": "Капитал ($)",
+    "Net PnL": "Чистый PnL",
+    "Open": "Открыта",
+    "[OPEN]": "[ОТКРЫТА]",
+    "S/R Room / HAR": "Запас S/R / HAR",
+    "tight vs HAR": "узко к HAR",
+    "all recorded setups": "все записанные сетапы",
+    "Entry / Stop / Target": "Вход / Стоп / Цель",
+    "Session Timing + 1H Snell RL + Sniper80 Levels": "Тайминг сессий + 1H Snell RL + уровни Sniper80",
+    "Snell expects better price": "Снелл ждёт лучшую цену",
+    "active intraday signals, 1H RL journal & hourly chart patterns": "активные внутридневные сигналы, журнал 1H RL и часовые паттерны",
+    "click \"Live 1m/1s\" for streaming chart": "нажмите «Лайв 1m/1s» для потокового графика",
+    "no hourly scan yet": "часового скана ещё не было",
+    "open multi-hour / session setups": "открытые сессионные сетапы",
+    "ready for immediate entry": "готовы к немедленному входу",
+    "the table above shows": "таблица выше показывает",
+    "updated": "обновлено",
+    "• Open Live 1m / 1s Monitor →": "• Открыть Живой монитор 1m / 1s →",
+    "— enter at market or inside the entry zone,": "— вход по рынку или в зоне входа,",
+    "— keep the open trade), and": "— удерживать открытую сделку), и",
+    "— place a limit order in the entry zone and wait for a pullback,": "— лимитный ордер в зоне входа на откате,",
+    "levels. Click": "уровни. Нажмите",
+    "DPG · DoubleIQL · 1H Stopping": "DPG · DoubleIQL · 1H остановка",
+
+    // ---- Asset, Performance, Sessions, Research, Analyst, TA, Strength ----
+    "Train / Calibrate asset": "Обучить / откалибровать актив",
+    "Downloads history, scans TA, calibrates Sniper ATR levels and scores this asset only (takes ~1–4 min)":
+      "Загружает историю, сканирует ТА, калибрует уровни Sniper ATR и оценивает только этот актив (~1–4 мин)",
+    "About probability p": "О вероятности p",
+    "Active production architecture: Cross-sectional session assembly predicting Overnight (close-to-open), Intraday (open-to-close), and Day (close-to-close) components. Direction and execution thresholds are governed by the session timing policy.":
+      "Активная продакшн-архитектура: кросс-секционный ансамбль сессий прогнозирует Ночь (закрытие–открытие), Интрадей (открытие–закрытие) и День (закрытие–закрытие). Направление и пороги задаёт политика тайминга.",
+    "Ensemble probability that the next session closes higher. Above the BUY threshold triggers BUY; below SELL triggers SELL.":
+      "Вероятность ансамбля, что следующая сессия закроется выше. Выше порога BUY — ПОКУПКА; ниже SELL — ПРОДАЖА.",
+    "No active signal yet for this asset.": "Для этого актива пока нет активного сигнала.",
+    "No entry zone or stop is drawn when there is no side to take.": "Зона входа и стоп не рисуются, когда нет направления.",
+    "Fired today: proven / not proven / suspended": "Сработали сегодня: подтверждён / не подтверждён / приостановлен",
+    "Levels: holds X% vs Y% placebo": "Уровни: удержание X% против Y% плацебо",
+    "Distance to nearest swing S/R barrier in R-multiples and stop adequacy vs HAR q90 range.": "Дистанция до ближайшего S/R уровня в R и запас стопа к диапазону HAR q90.",
+    "Scheduled Earnings/Ex-Div/Macro events and FINRA/Perp positioning flow.": "Календарь отчётности/дивидендов/макро и поток позиционирования FINRA/Perp.",
+    "Take-profit objective scaled to this asset's ATR; stop ratchets to breakeven and trails once the move arms.": "Цель тейк-профита по ATR актива; стоп переносится в безубыток и тралится после импульса.",
+    "Exit at, Sharpe, Buy and hold, Max DD": "Выход по, Шарп, Купи и держи, Макс. просадка",
+    "open / target hit / stopped out": "открыт / цель достигнута / стоп",
+    "with trend / against trend": "по тренду / против тренда",
+    "with trend": "по тренду",
+    "against trend": "против тренда",
+    "reward / risk": "доход / риск",
+    "risk limit": "лимит риска",
+    "measured target": "расчётная цель",
+    "entry": "вход",
+    "stop": "стоп",
+    "target": "цель",
+    "correct /": "верно /",
+    "h, n, Hit": "h, n, Точн.",
+    "All generations": "Все поколения",
+    "Mean Δ": "Средн. Δ",
+    "Median Δ": "Медиан. Δ",
+    "No campaign director cycles recorded yet.": "Циклы директора кампаний ещё не записаны.",
+    "no shadow data logged (expand)": "теневых данных ещё нет (развернуть)",
+    "Domain Skills (Playbooks)": "Доменные сценарии (плейбуки)",
+    "Description": "Описание",
+    "Markets": "Рынки",
+    "Skill": "Сценарий",
+    "Triggers": "Триггеры",
+    "MAE (ATR)": "MAE (ATR)",
+    "Reading:": "Чтение:",
+    "No playbooks found in": "Плейбуки не найдены в",
+    "Multi-engine calibrated confluence: unifies Session Split v4, Session Timing Policy, Hybrid Rank v2, Proven TA (BH-FDR), Model Rank, Guru Council, FINRA/Perp flow overlays, Volatility Term Structure & MOEX RVI/RGBI stress, Event & Dividend Calendar Shield, 1H Snell RL execution, and Rolling Drift Quarantine.":
+      "Калиброванный мульти-движковый конфлюенс: объединяет Session Split v4, политику тайминга сессий, Hybrid Rank v2, проверенный ТА (BH-FDR), ранг моделей, совет гуру, потоки FINRA/Perp, структуру волатильности и стресс MOEX RVI/RGBI, щит событий/дивидендов, 1H Snell RL и карантин дрейфа.",
+    "No session timing policy yet. Run the timing policy update in Atratus Hub; decisions are then logged by every data update.":
+      "Политика тайминга сессий ещё не рассчитана. Запустите обновление политики тайминга в Atratus Hub.",
+    "The timing policy fitted on this page's session probabilities, one parameter set per market that passed its held-out gate: filters entries by signal conviction, trend alignment, pullback depth, and volatility, and closes profitable swing positions when ATR-scaled take-profit targets hit. Closed-trade win rate and net return per completed round trip are tracked alongside daily held-bar accuracy and validated held-out OOF win rate.":
+      "Политика тайминга, обученная на вероятностях сессий (отдельный набор параметров на каждый рынок, прошедший out-of-sample фильтр): отбирает входы по уверенности, тренду, откату и волатильности, и фиксирует прибыль по ATR-тейк-профиту.",
+    "Below 20% a class has just sold off broadly. On 2006-2026 the following weeks ran stronger than usual (rebounds likelier), and shorts then lost the most, so no new short opens in US stocks, EU stocks and EU indices. It does not say the market goes up; it says a short is the wrong bet there.":
+      "Ниже 20% класс активов пережил массовую распродажу. На истории 2006–2026 последующие недели чаще давали отскок, а шорты несли наибольшие убытки, поэтому новые шорты в акциях США, ЕС и индексах ЕС блокируются.",
+    "Weekly sector returns (in percent) and rotation momentum.": "Недельная доходность секторов (в %) и моментум ротации.",
+    "Green is inflow, red is outflow. Best and worst asset in each sector over the period.": "Зелёный — приток, красный — отток. Лучший и худший актив сектора за период.",
+    "Sortable": "Сортировка",
+    "vs": "против",
+    "sd": "ст.откл.",
+    "% OOF": "% OOF",
+    "% live": "% лайв",
+    "±2 se": "±2 ст.ош.",
+    "last run finished; reload the page for the new proofs": "последний запуск завершён; обновите страницу для новых результатов",
+    "last update finished; reload the page for the new bars": "обновление завершено; обновите страницу для новых баров",
+
+    // ---- Complete Asset Card, Analyst & Performance Explanatory Notes ----
+    "(signals unchanged). If keeping only": "(сигналы без изменений). Если оставлять только",
+    ") or stayed inside ordinary daily noise (": ") или осталось внутри обычного дневного шума (",
+    ") to compute backtest vs live policy layer metrics.": ") для расчёта метрик бэктеста и лайва по слоям политики.",
+    ", before the session opens. Finished sessions are filled in when this page loads.": ", до открытия сессии. Завершённые сессии заполняются при загрузке страницы.",
+    ", while sub-hourly entry timing requires fresh": ", тогда как внутричасовой тайминг входа требует свежие",
+    "- domain skills are switched off globally.": "— доменные сценарии отключены глобально.",
+    "- the agent is switched off. Unset it to run.": "— агент отключён. Снимите переменную для запуска.",
+    ". Higher conviction lands LESS often.": ". Более высокая уверенность срабатывает РЕЖЕ.",
+    ". Higher conviction lands more often.": ". Более высокая уверенность срабатывает чаще.",
+    ". The table may look monotone and mean nothing at this sample; that is how a belief gets manufactured.":
+      ". Таблица может выглядеть монотонной на малой выборке, но не нести статистического смысла.",
+    "A TA signal drives the recommendation only when it is proven on this asset (both halves of its history, after the drift and costs, and after correcting for the number of tests) and has not stopped working live. Everything else here is information.":
+      "ТА-сигнал влияет на рекомендацию только если подтверждён на этом активе (в обеих половинах истории после комиссий, дрейфа и поправки на множественность тестов) и продолжает работать в лайве. Остальное — справочно.",
+    "A call on this horizon is about the whole period to the resolve date. A later run may revise it; the revision is marked and both are scored, so the analyst page shows whether revising made the calls more accurate.":
+      "Прогноз относится ко всему периоду до даты экспирации. Повторный прогон может пересмотреть оценку; пересмотр отмечается и оцениваются оба варианта.",
+    "A second opinion, formed without seeing the model's own call. It judges a direction and a conviction; the percentage beside it is what that judgment cell has historically been worth, not something the analyst asserted.":
+      "Второе мнение, сформированное без доступа к сигналу модели. Указаны направление и уверенность; процент рядом — историческая статистика этой ячейки, а не оценка аналитика.",
+    "After price reached the level, how often it bounced 0.5 ATR before closing 0.5 ATR through it, next to the same count for random levels at the same distance.":
+      "Как часто после касания уровня цена отскакивала на 0.5 ATR раньше, чем закрывалась на 0.5 ATR за ним — в сравнении со случайными уровнями на той же дистанции.",
+    "Appears once the payoff table (train_payoff.py) has been fitted.": "Появится после обучения матрицы выплат (train_payoff.py).",
+    "Average historical result of calls like this one (same direction and conviction), with the range 8 in 10 of them landed in.":
+      "Средний исторический результат аналогичных сигналов (то же направление и уверенность) и диапазон 8 из 10 исходов.",
+    "Average move of the next bar after the calls in the journal, whatever the call was. It describes the asset, not the model.":
+      "Среднее движение следующего бара после записей журнала независимо от сигнала. Характеризует актив, а не модель.",
+    "Average true range over 14 bars: this asset's ordinary bar-to-bar move (a day on D, an hour on 1H). Distances and results are in ATR so assets of any price compare.":
+      "Средний истинный диапазон за 14 баров (ATR): обычный ход актива за бар (день на D, час на 1H). Расстояния и результаты в ATR сопоставимы для любых цен.",
+    "CatBoost models' probability that this asset beats its group's average over the next 5 to 250 trading days. Their live record is on the Strength page: every logged call is checked against what happened.":
+      "Вероятность моделей CatBoost, что актив обгонит среднее своей группы за 5–250 торговых дней. Живая статистика — на странице «Сила тренда».",
+    "Click a pattern to draw it: its pivots, the breakout (the marker), the entry, the stop and the measured target. Bright = proven: across all assets (or its class) its trades beat random entries on bars of the same direction and size, in both halves of history. Grey dashed = recognised, but no better than chance. 1H shows hourly bars in the exchange's local time: its proofs come from the hourly scan (Intraday tab), its edges are in hourly ATR, and a candle marked (reversed) is the signal taken against the textbook reading.":
+      "Нажмите на паттерн, чтобы отрисовать его на графике: точки, пробой, вход, стоп и цель. Яркий — подтверждён на истории в обеих половинах лучше случайного входа; серый пунктир — распознан, но без подтверждённого перевеса. 1H — часовые бары по времени биржи.",
+    "Confidence is MAX(P(up), P(down)); for a SELL that is 1 minus the stated probability, not the probability itself, so bucketing on raw probability would read the SELL book backwards. A rising accuracy down this table would mean confidence carries information. On the sample measured so far it does not: the most confident bucket scores at or below the one beneath it, so a high stated confidence is not a reason to size up.":
+      "Уверенность = MAX(P(вверх), P(вниз)); для SELL это 1 − P. Рост точности вниз по таблице означает информативность уверенности; если верхний бакет не выше нижнего, завышать размер позиции не стоит.",
+    "Dashed lines: TA support and resistance levels within 3 ATR of the last close. Grey = not proven on this asset, blue = proven (price held there more often than at a random level at the same distance). Point at a line to see its name and price.":
+      "Пунктирные линии: уровни поддержки и сопротивления в пределах 3 ATR от закрытия. Серый — не подтверждён, синий — подтверждён (цена удерживалась чаще случайного уровня).",
+    "Each system is tested as a portfolio of its asset class: same risk per asset, costs on every entry and exit, both halves of history, against buy and hold of the same assets. A trend system is right on fewer than half of its trades and earns on the size of the winners, so its hit rate is not shown here.":
+      "Каждая система тестируется на портфеле своего класса: равный риск на актив, комиссии на вход и выход, обе половины истории против «купи и держи». Трендовые системы зарабатывают на размере выигрышей, а не на доле попаданий.",
+    "Exit if the price reaches this level against you. Measured in ATR so it is equally far, in this asset's own terms, on a quiet and on a wild name.":
+      "Выход при достижении этого уровня против позиции. Измеряется в ATR, поэтому одинаково масштабирован для спокойных и волатильных бумаг.",
+    "FLAT unless this asset's past ENTER decisions were right often enough over the holding period to clear the break-even accuracy after costs. EXIT is always shown.":
+      "ВНЕ РЫНКА, если прошлые входы по этому активу не перекрывают точку безубыточности с учётом комиссий. ВЫХОД показывается всегда.",
+    "Flat - no open position. Enter LONG on a BUY, SHORT on a SELL.":
+      "Вне рынка — открытой позиции нет. Вход в ЛОНГ по ПОКУПКЕ, в ШОРТ по ПРОДАЖЕ.",
+    "Hold while the signal stays BUY. Exit when it turns WAIT or SELL.":
+      "Удерживать, пока сигнал остаётся ПОКУПКА. Выход при смене на ОЖИДАНИЕ или ПРОДАЖА.",
+    "Hold while the signal stays SELL. Exit when it turns WAIT or BUY.":
+      "Удерживать, пока сигнал остаётся ПРОДАЖА. Выход при смене на ОЖИДАНИЕ или ПОКУПКА.",
+    "Entered on the latest bar.": "Вход на последнем баре.",
+    "Forecast from the mean range over the last 1, 5 and 22 days, fitted to 2022 and checked on 2023-2026: it tracked tomorrow's range better than ATR(14) (0.41 against 0.36; MOEX 0.51 against 0.43). The 1-in-10 band was exceeded on 9.6% of test days, 12% on MOEX (weekend sessions left out), and 15% on a MOEX Monday: the weekend widens it.":
+      "Прогноз диапазона HAR (1, 5 и 22 дня), обученный до 2022 и проверенный на 2023–2026: точнее ATR(14) (0.41 против 0.36; МосБиржа 0.51 против 0.43). Коридор 1-из-10 пробивался в 9.6% дней (12% на МосБирже, 15% в понедельник).",
+    "Four classic value-investing checklists applied to this company's fundamentals, each scored 0 to 2. An opinion from fixed rules, separate from the model; the analyst deliberately does not see it.":
+      "Четыре классических фундаментальных чек-листа (от 0 до 2 каждый). Независимая оценка по фиксированным правилам, отделённая от модели.",
+    "Horizon in bars; how many times the signal fired in history; the share of those times price was on the signal's side h bars later.":
+      "Горизонт в барах; число срабатываний в истории; доля случаев, когда цена через h баров оказалась в сторону сигнала.",
+    "Hourly odds appear once hourly bars and their calibration exist for this asset.":
+      "Часовые вероятности появятся после загрузки 1H баров и их калибровки для этого актива.",
+    "How far the price is likely to swing tomorrow, either way: a typical day covers this much. It says nothing about direction. Use it to judge whether a stop or a target is within an ordinary day's reach.":
+      "Ожидаемый размах движения цены завтра в любую сторону: столько проходит обычный день. О направлении не говорит — помогает оценить достижимость стопа и цели.",
+    "How many journal calls were right (green) and wrong (red). Calls still waiting for their next bar are not counted.":
+      "Сколько сигналов журнала сработали верно (зелёный) и ошибочно (красный). Ожидающие следующего бара не учитываются.",
+    "No judgment in this conviction cell has been scored yet, so the figure above is the class baseline and the conviction shown does not move it: a 1/5 and a 5/5 call in the same direction currently produce the same number. It becomes responsive once the cell has its own outcomes.":
+      "В этой ячейке уверенности ещё нет сверенных исходов, поэтому показан базовый уровень класса. Показатель станет адаптивным после накопления статистики.",
+    "No verdict yet - click Recalculate, or run": "Вердикта пока нет — нажмите «Пересчитать» или запустите",
+    "One call per asset answers four questions about the session that follows the last bar, and each is scored against its own baseline. Run it from the console menu,":
+      "Один вызов на актив отвечает на четыре вопроса о следующей сессии, каждый сверяется со своим бейзлайном. Запуск из консольного меню,",
+    "One judgment per eligible asset: the watchlist plus anything reporting earnings today. This spends money, one model call per asset, and it skips any asset whose dossier is unchanged since it was last judged.":
+      "Одна оценка на подходящий актив (избранное и отчитывающиеся сегодня). Активы с неизменённым досье пропускаются.",
+    "One row per daily call. From close: the bar it was computed from. For: the session it forecasts. p: probability of an up session. Day q / Night q / Intra q: cross-sectional session ranks (0..1) across the market for the day, overnight, and intraday targets. Timing: session timing policy action for that date. Actual: what that session then did. Move vs band: whether the realized price move exceeded this asset's 60-day noise band (":
+      "Одна строка на дневной сигнал. От закрытия: бар расчёта. Прогноз на: целевая сессия. p: вероятность роста. Day q / Night q / Intra q: ранги (0..1) по рынку. Тайминг: решение политики. Факт: реальное движение. Ход/шум: превысил ли ход 60-дневную полосу шума (",
+    "Only 1 day in 10 has a wider range than this. A stop beyond it survives all but the unusual days.":
+      "Лишь 1 день из 10 имеет более широкий диапазон. Стоп за этой границей переживает все обычные дни.",
+    "P(CB correct) logged per prediction while": "P(верно CB) записывается по каждому прогнозу при",
+    "Positions rebuilt from the journal: entered on a BUY or SELL, held while the signal stayed, closed when it changed. Return is from entry to exit, before costs.":
+      "Позиции восстановлены по журналу: вход по ПОКУПКЕ/ПРОДАЖЕ, удержание до смены сигнала. Доходность от входа до выхода без учёта комиссий.",
+    "Pure Markdown checklists in": "Чек-листы в формате Markdown в",
+    "Share of this asset's recent calls that got the next move's direction right, noise days included. 50% is a coin flip; with a few dozen calls, anything from about 40% to 60% can still be luck.":
+      "Доля недавних сигналов с верным направлением следующего бара (включая шум). 50% — монетка; на нескольких десятках сигналов 40–60% могут быть случайностью.",
+    "Stand aside means the analyst thinks this session is not worth trading, whatever the direction.":
+      "«Вне рынка» означает, что аналитик считает текущую сессию невыгодной для входа при любом направлении.",
+    "Suspended = proven in history, but its live hit rate over at least 30 events fell under the bar below; it is ignored until it recovers.":
+      "Приостановлен = подтверждён на истории, но живая точность за 30+ событий упала ниже порога; игнорируется до восстановления.",
+    "The agent states a conviction on every judgment and the card prints it. This asks whether a 4-of-5 call actually lands more often than a 2-of-5 one. Directional calls only: a `flat` call is a claim about the size of a move, not its sign.":
+      "Проверка, сбываются ли прогнозы с уверенностью 4/5 чаще, чем 2/5 (только направленные оценки, без боковика).",
+    "The analyst's call for the next session from its open to its close, the expected opening gap, and how wide the day should be.":
+      "Оценка аналитика на следующую сессию от открытия до закрытия, ожидаемый гэп и диапазон дня.",
+    "The analyst's own direction for this horizon. Conviction 1 is barely a lean, 5 the strongest. It never sees the model's call.":
+      "Собственное направление аналитика на этом горизонте (уверенность от 1 до 5), без доступа к сигналу модели.",
+    "The bar a hit rate must clear: the largest of 50%, the drift (how often price moved that way anyway) and the break-even hit rate after the round-trip cost.":
+      "Порог, который должна превысить точность: максимум из 50%, естественного дрейфа и безубыточной точности после комиссий.",
+    "The chance that today's price touches this level above the open at some point in the session. A touch, not a close there.":
+      "Вероятность, что цена в течение сессии коснётся этого уровня выше открытия (касание, не закрытие).",
+    "The chance that today's price touches this level below the open at some point in the session.":
+      "Вероятность, что цена в течение сессии коснётся этого уровня ниже открытия (касание, не закрытие).",
+    "The close that would flip the trend system; its risk- adjusted return after costs on the asset class, next to holding the same assets; the worst fall of the system / of buy and hold.":
+      "Цена закрытия для разворота трендовой системы; её доходность с учётом риска и комиссий против «купи и держи»; макс. просадка системы и индекса.",
+    "The direction is the model's; the expected payoff comes from what that side has historically earned in that cell. They are two unconnected mechanisms, and the card prints both, so a judgment can read \"LONG, expected payoff negative\". This splits the log on whether they agreed.":
+      "Направление задаёт модель, а ожидаемая выплата берётся из исторической статистики ячейки. Таблица разделяет журнал по их согласованности.",
+    "The edge: the average result of a trade from the breakout to its target or stop, minus a random entry on bars of the same trend and size, over all assets (or the asset's class), positive in both halves of history. \"No better than chance\" = the shape is recognised, the edge is not there.":
+      "Перевес: средний результат сделки от пробоя до цели/стопа за вычетом случайного входа в обеих половинах истории. «Не лучше случайности» — фигура найдена, но перевеса нет.",
+    "The last 15 calls, oldest on the left: green right, red wrong, grey not yet scored.":
+      "Последние 15 сигналов (старые слева): зелёный — верно, красный — ошибка, серый — ожидает проверки.",
+    "The last completed close the levels are computed from, and ATR(14): the average high-to-low range of the last 14 days, in price units.":
+      "Последнее закрытие для расчёта уровней и ATR(14): средний диапазон High–Low за 14 дней в единицах цены.",
+    "The pessimistic end (95% Wilson bound) of the hit rate on the latest 30% of history. Proven = this and the same bound on the older 70% both above Needs, after correcting for the number of signals tested.":
+      "Нижняя 95% граница Вильсона точности на последних 30% истории. Подтверждён — если границы обеих половин (70% и 30%) выше порога после поправки на число тестов.",
+    "The position the signals imply if every call were followed: LONG, SHORT or FLAT, since when, and its return so far. The ribbon below is its history, old to new.":
+      "Позиция при следовании всем сигналам: ЛОНГ, ШОРТ или ВНЕ РЫНКА, дата входа и текущая доходность. Лента ниже — история от старых к новым.",
+    "The same accuracy counting only days whose move was bigger than the noise band, so tiny moves do not decide it. The ± is the uncertainty: if the range includes 50%, there is no evidence of skill yet.":
+      "Та же точность только по дням с ходом больше полосы шума. ± — погрешность: если диапазон включает 50%, статистического перевеса пока нет.",
+    "The session's actual move from open to close, filled in after it closes.":
+      "Фактическое движение сессии от открытия до закрытия (заполняется после закрытия).",
+    "The session-split assembly's call on this asset for each part: overnight = this close to the next open, intraday = the next session, day = close to close. The side is the one that wins most often in this market for that part; the % is the assembly's rank toward it among the market's names (90% = more likely than 90% of them; below 50% the name is less likely than the market's middle one, so the row is dimmed). ★ = a strong call, the top or bottom tenth with the edge measured in history. Each call is scored on the next bar (BUY right when the move is up). Every asset's record is on the":
+      "Прогноз сессионного ансамбля по частям: ночь (закрытие–открытие), интрадей (следующая сессия), день (закрытие–закрытие). % — ранг актива на рынке (90% = выше 90% бумаг; ниже 50% строка приглушена). ★ = сильный сигнал (верхние/нижние 10% с подтверждённым перевесом). Общая статистика — на странице",
+    "The support or resistance the pattern broke; the triangle marks the breakout bar.":
+      "Поддержка или сопротивление, пробитое паттерном; треугольник отмечает бар пробоя.",
+    "The table below is the last 15 judgments across every asset, which is the wrong shape for the question a person arrives with. Pick a name to see what this agent has said about it and how those calls ended.":
+      "Ниже показаны 15 последних оценок по всем активам. Выберите конкретный тикер, чтобы увидеть историю оценок и их исходы.",
+    "The textbook measured move: the entry plus the shape's height in the breakout direction (a channel: one channel width; harmonics: 0.618 of the AD leg). A rule of thumb, not a forecast; whether it pays is what \"proven\" checks.":
+      "Классический расчётный ход: вход + высота фигуры в сторону пробоя (канал: ширина канала; гармоники: 0.618 от AD). Ориентир, а не прогноз; работоспособность проверяет статус «подтверждён».",
+    "What a long and a short position have historically earned per bar in situations like this one (the empirical payoff table). The 80% band: 8 bars in 10 landed inside it. Not a forecast of today's move.":
+      "Сколько лонг и шорт исторически приносили за бар в похожих ситуациях (эмпирическая матрица выплат). Коридор 80%: 8 из 10 баров попадали внутрь.",
+    "What price did after the breakout bar: touched the target, touched the stop (a bar that touched both counts as the stop), or neither yet. \"open (+1.2 ATR)\" is where a trade from the breakout close stands now.":
+      "Что сделала цена после пробоя: достигла цели, задела стоп (при касании обоих считается стоп) или ещё открыта.",
+    "What the price actually did over the horizon, once it has passed.":
+      "Фактическое движение цены за горизонт после его завершения.",
+    "Where the pattern is wrong: for most shapes the last swing on the other side of it. A close there means the breakout failed.":
+      "Точка отмены паттерна: обычно последний экстремум с обратной стороны. Закрытие там означает ложный пробой.",
+    "Where this asset's past year stands inside its group, ranked once a month. Historically the top third of each equity-like group beat the bottom third the next month; it says nothing about tomorrow. The":
+      "Позиция актива за последний год внутри своей группы (ранжирование раз в месяц). Исторически верхняя треть обгоняла нижнюю в следующем месяце. Страница",
+    "Where to place the entry: a limit order inside this band, capped on the adverse side so runaway gaps are not chased.":
+      "Зона для лимитного входа с ограничением сверху/снизу, чтобы не догонять ушедшую цену на гэпе.",
+    "Where today's volatility sits in this asset's own history, 0 to 100. High means unusually wild: the size is cut, and at the top no new entry is taken.":
+      "Текущая волатильность актива относительно его собственной истории (0–100). Высокий уровень снижает размер позиции, а на пике блокирует новые входы.",
+    "Whether the breakout goes the same way as price relative to its 200-bar average.":
+      "Совпадает ли направление пробоя с положением цены относительно 200-барной средней.",
+    "above (or run": "выше (или запустите",
+    "every horizon, with numbers and price levels, in the \"Model rank by horizon\" panel below":
+      "все горизонты с цифрами и ценами — в панели «Ранг модели по горизонтам» ниже",
+    "is the ensemble's probability that the session closes higher: above the BUY threshold it says BUY, below the SELL threshold SELL, in between WAIT. How far p sits from 0.5 has not predicted accuracy on the live log, so do not read a bigger p as a surer call.":
+      "— вероятность ансамбля, что сессия закроется выше: выше порога BUY — ПОКУПКА, ниже SELL — ПРОДАЖА, между ними ОЖИДАНИЕ.",
+    "is worth it.": "оправдано.",
+    "keeps the forward record.": "ведёт форвард-статистику.",
+    "lifts the acted-on accuracy over baseline with enough coverage, flipping to":
+      "поднимает точность выше базы при достаточном покрытии, переход на",
+    "not the analyst's own number: what this direction has been worth historically, so it can disagree with the call above":
+      "не оценка аналитика, а исторический результат этого направления — может расходиться с сигналом выше",
+    "read": "прочитать",
+    "selected automatically by market and dossier triggers (at most 2 per judgment, no code execution).":
+      "выбираются автоматически по рынку и триггерам досье (не более 2 на оценку, без исполнения кода).",
+    "share of this third that beat its group's mean": "доля этой трети, обогнавшая среднее группы",
+    "the finding: how much this third outran (or lagged) its group on average over the horizon, out of sample 2006-2026. Asset move = group move + this":
+      "вывод: насколько эта треть в среднем обгоняла (или отставала от) группы на истории 2006–2026.",
+    "then": "затем"
   };
 
   // Helper to translate composite RL/reason strings
@@ -2056,7 +2643,43 @@
     [/^(\d+\/\d+)\s*\(([+-]?[0-9.]+)\s*bp\)$/i, "$1 ($2 б.п.)"],
     [/^(\d+\/\d+)\s*·\s*OOF\s*([0-9.]+%)\s*·\s*(.+)$/i, "$1 · OOF $2 · $3"],
     [/^(\d+)\s+d$/i, "$1 д"],
-    [/^(\d+)\s+h$/i, "$1 ч"]
+    [/^(\d+)\s+h$/i, "$1 ч"],
+    [/^(\d+)\s+actionable of\s+(\d+)\s*·\s*Policy:\s*(\d+)L\s*\/\s*(\d+)S$/i, "$1 активных из $2 · Политика: $3Л / $4Ш"],
+    [/^First-Time Setup Required\s*\((\d+)\/(\d+)\s+Lite steps ready\)$/i, "Требуется первичная настройка ($1/$2 базовых шагов готово)"],
+    [/^Add \/ Open any of\s+(\d+)\s+assets\s*\(([^)]+)\)$/i, "Добавить / открыть любой из $1 активов ($2)"],
+    [/^All Open Signals\s*\((\d+)\)$/i, "Все открытые сигналы ($1)"],
+    [/^(\d+)\s+my trades\s*·\s*(\d+)\s+open$/i, "$1 моих сделок · $2 открыто"],
+    [/^(\d+)\s+active streams$/i, "$1 активн. потоков"],
+    [/^WS L1\/1s\s*\(([^)]+)\)$/i, "WS L1/1s ($1)"],
+    [/^(\d+)\s+logged\s*·\s*([0-9.]+)\/min\s*\(peak\s*([0-9.]+)\/m\)\s*·\s*(\d+)\/hr\s*·\s*60m\s*([+-]?[0-9.]+)\s*bp$/i,
+      "$1 записей · $2/мин (пик $3/м) · $4/ч · 60м $5 б.п."],
+    [/^(\d+)\s+hits\s*\/\s*(\d+)\s+closed\s*·\s*(\d+)\s+TP\s*·\s*(\d+)\s+SL$/i, "$1 попаданий / $2 закрыто · $3 TP · $4 SL"],
+    [/^UCB\s+([+-]?[0-9.]+)\s*\|\s*Snell Thr\s+([+-]?[0-9.]+)bp\s*\|\s*TP\s*x([0-9.]+)$/i, "UCB $1 | Порог Снелла $2 б.п. | TP x$3"],
+    [/^Liquidations 5m:\s*L\s*\$([^/]+)\/\s*S\s*\$(.+)$/i, "Ликвидации 5м: Лонг $$1 / Шорт $$2"],
+    [/^Feed load error:\s*(.+)$/i, "Ошибка загрузки потока: $1"],
+    [/^Updated\s+(.+)$/i, "Обновлено $1"],
+    [/^Training now\s*\((\d+)\s+workers\):\s*(.+)$/i, "Идёт обучение ($1 потоков): $2"],
+    [/^Key-pairs matrix\s*\((\d+)\s+trading days\)$/i, "Матрица ключевых пар ($1 торг. дней)"],
+    [/^Systemic stress\s*\((\d+)d\)$/i, "Системный стресс ($1д)"],
+    [/^RGBI 5d\s*([+-]?[0-9.]+%)\s*·\s*RUSFAR\s*([+-]?[0-9.]+%)$/i, "RGBI 5д $1 · RUSFAR $2"],
+    [/^Fear & Greed\s*·\s*Stables 30d\s*([+-]?[0-9.]+%)$/i, "Страх и жадность · Стейблы 30д $1"],
+    [/^HYG\/IEF 20d\s*·\s*10Y-3M\s*([+-]?[0-9.]+%)$/i, "HYG/IEF 20д · 10Y-3M $1"],
+    [/^10Y-3M\s*([+-]?[0-9.]+%)$/i, "10Y-3M $1"],
+    [/^30d flow\s*([+-]?[0-9.]+%)$/i, "Поток 30д $1"],
+    [/^SL\s+([0-9.,]+)$/i, "Стоп $1"],
+    [/^TP\s+([0-9.,]+)$/i, "Цель $1"],
+    [/^pol\s+([0-9.]+%)\s*\((\d+\/\d+)\)$/i, "пол. $1 ($2)"],
+    [/^Bar\s+(.+?)\s+UTC\s*·\s*(.+?)\s*·\s*([+-]?[0-9.]+)\s*bp$/i, "Бар $1 UTC · $2 · $3 б.п."],
+    [/^DPG\s+(.+?)\s*·\s*IQL\s+(.+?)\s*·\s*1H\s+(.+)$/i, function (_, a, b, c) {
+      return "DPG " + translateRLSnippet(a) + " · IQL " + translateRLSnippet(b) + " · 1H " + translateRLSnippet(c);
+    }],
+    [/^·\s*newest 1H bar\s+(.+)$/i, "· свежий 1H бар $1"],
+    [/^Sorted by\s+(.+)$/i, "Сортировка: $1"],
+    [/^last run did not finish\s*\(stopped at\s+(.+)\)$/i, "последний запуск не завершён (остановлен на $1)"],
+    [/^last run failed:\s*(.+)$/i, "ошибка последнего запуска: $1"],
+    [/^not started:\s*(.+)$/i, "не запущено: $1"],
+    [/^(\d+)\s+still open$/i, "$1 ещё открыты"],
+    [/^(\d+)\s+GB$/i, "$1 ГБ"]
   ];
 
   // Page title dictionary (before " - Atratus" or " | Atratus")
@@ -2066,6 +2689,9 @@
     "Sessions": "Сессии",
     "Universal RL": "Универсальный RL",
     "RL Recommendations": "Рекомендации RL",
+    "Live Monitor (1m/1s)": "Живой монитор (1m/1s)",
+    "Derivatives & Options": "Деривативы и опционы",
+    "Setup Wizard": "Мастер настройки",
     "Intraday": "Интрадей (1H)",
     "TA Scanner": "Скан теханализа",
     "Technical analysis": "Технический анализ",
@@ -2227,9 +2853,38 @@
     }
   }
 
+  function applyDataI18nPairs(root, lang) {
+    if (!root) return;
+    var list = [];
+    if (root.nodeType === 1 && root.hasAttribute && root.hasAttribute("data-i18n-en") && root.hasAttribute("data-i18n-ru")) {
+      list.push(root);
+    }
+    if (root.querySelectorAll) {
+      var found = root.querySelectorAll("[data-i18n-en][data-i18n-ru]");
+      for (var k = 0; k < found.length; k++) list.push(found[k]);
+    }
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      var target = lang === "ru" ? el.getAttribute("data-i18n-ru") : el.getAttribute("data-i18n-en");
+      if (target !== null && el.textContent !== target) {
+        el.textContent = target;
+      }
+      if (el.hasAttribute("title")) {
+        var curT = el.getAttribute("title");
+        var enVal = el.getAttribute("data-i18n-en");
+        var ruVal = el.getAttribute("data-i18n-ru");
+        if (curT === enVal || curT === ruVal) {
+          el.setAttribute("title", target);
+        }
+      }
+    }
+  }
+
   function walkAndTranslate(root, lang) {
     if (!root) return;
     if (root.nodeType === 1 && isProtectedElement(root)) return;
+
+    applyDataI18nPairs(root, lang);
 
     var walker = document.createTreeWalker(
       root,
@@ -2239,6 +2894,9 @@
           var p = node.parentElement;
           while (p && p !== root.parentElement) {
             if (isProtectedElement(p)) return NodeFilter.FILTER_REJECT;
+            if (p.hasAttribute && p.hasAttribute("data-i18n-en") && p.hasAttribute("data-i18n-ru")) {
+              return NodeFilter.FILTER_REJECT;
+            }
             p = p.parentElement;
           }
           if (!node.nodeValue || !node.nodeValue.trim()) {
@@ -2288,8 +2946,8 @@
     var btn = document.getElementById("lang-btn");
     if (!btn) return;
     var title = lang === "ru"
-      ? "Язык: Русский — нажмите, чтобы переключить на English"
-      : "Language: English — click to switch to Русский";
+      ? "Язык: Русский — нажмите, чтобы переключить на английский"
+      : "Language: English — click to switch to Russian";
     if (btn.getAttribute("title") !== title) {
       btn.setAttribute("title", title);
     }
