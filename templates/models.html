@@ -2,6 +2,161 @@
 {% block title %}Models - Atratus{% endblock %}
 {% block content %}
 
+<section class="panel fade" id="retrain-panel" style="margin-bottom: 16px;">
+  <div class="panel-head">
+    <h2 id="rt-title">Model Training &amp; Selective Retraining</h2>
+    <span class="dim mono" id="rt-hw-badge">checking...</span>
+  </div>
+  <div style="padding: 12px 16px; display: flex; flex-direction: column; gap: 12px;">
+    <div id="rt-time-notice" style="padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(245,158,11,0.45); background: rgba(245,158,11,0.10); font-size: 12.5px; line-height: 1.45;">
+      <strong>Note on training time:</strong> Both initial model training and subsequent periodic retraining take noticeable time (typically ~15–30 min on CUDA GPU / ~40–90 min on CPU for Core, ~45–120+ min for Full). Use <strong>Only New Assets</strong>, <strong>Per-Asset</strong>, or <strong>Single Market</strong> for fast incremental updates without retraining the entire universe.
+    </div>
+
+    <div class="statgrid" id="rt-stats">
+      <div class="stat"><span class="stat-label" id="rt-lbl-total">Total Assets</span><span class="stat-value mono" id="rt-total">-</span></div>
+      <div class="stat"><span class="stat-label" id="rt-lbl-init">Initialized (DB)</span><span class="stat-value mono t-buy" id="rt-init">-</span></div>
+      <div class="stat"><span class="stat-label" id="rt-lbl-new">New / Pending</span><span class="stat-value mono" id="rt-new" style="color:#f59e0b;">-</span></div>
+      <div class="stat"><span class="stat-label" id="rt-lbl-eta">Est. Duration</span><span class="stat-value mono" id="rt-eta">-</span></div>
+    </div>
+
+    <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+      <select id="rt-scope" style="padding:7px 10px; border-radius:6px; border:1px solid var(--border,#334155); background:var(--panel,#111827); color:inherit; font-family:var(--mono,monospace); font-size:12.5px;">
+        <option value="new">Only New Assets (fast incremental)</option>
+        <option value="assets">Per-Asset (selected tickers)</option>
+        <option value="market">Single Market (Session Split + Timing)</option>
+        <option value="core">Core Retrain (setup_wizard lite --force)</option>
+        <option value="full">Full Retrain (all models + 1H RL)</option>
+      </select>
+      <input id="rt-assets" type="text" placeholder="SBER,NVDA,BTC" style="display:none; min-width:210px; padding:7px 10px; border-radius:6px; border:1px solid var(--border,#334155); background:var(--panel,#111827); color:inherit; font-family:var(--mono,monospace); font-size:12.5px;">
+      <select id="rt-market" style="display:none; padding:7px 10px; border-radius:6px; border:1px solid var(--border,#334155); background:var(--panel,#111827); color:inherit; font-family:var(--mono,monospace); font-size:12.5px;">
+        <option value="RUS">RUS (MOEX)</option>
+        <option value="US">US</option>
+        <option value="EU">EU</option>
+        <option value="CRYPTO">CRYPTO</option>
+        <option value="COMMOD">COMMOD</option>
+        <option value="FOREX">FOREX</option>
+        <option value="INDICES">INDICES</option>
+        <option value="ETFS">ETFS</option>
+      </select>
+      <button type="button" id="rt-start-btn" class="fbtn" style="background:#10b981; color:#062118; font-weight:700; border-color:#10b981;">Start Training / Retraining</button>
+      <button type="button" id="rt-stop-btn" class="fbtn" style="display:none; background:#ef4444; color:#fff; border-color:#ef4444;">Stop</button>
+      <span id="rt-msg" class="mono dim" style="font-size:12px;"></span>
+    </div>
+
+    <pre id="rt-log" style="display:none; max-height:240px; overflow-y:auto; margin:0; padding:10px 12px; border-radius:8px; border:1px solid var(--border,#1f2937); background:#0b101b; color:#cbd5e1; font-family:var(--mono,monospace); font-size:11.5px; line-height:1.45; white-space:pre-wrap;"></pre>
+  </div>
+</section>
+<script>
+(function() {
+  const ru = (document.documentElement.lang || "en").toLowerCase().startsWith("ru");
+  const scopeEl = document.getElementById("rt-scope");
+  const assetsEl = document.getElementById("rt-assets");
+  const marketEl = document.getElementById("rt-market");
+  const startBtn = document.getElementById("rt-start-btn");
+  const stopBtn = document.getElementById("rt-stop-btn");
+  const msgEl = document.getElementById("rt-msg");
+  const logEl = document.getElementById("rt-log");
+  let lastCov = null;
+  let timer = null;
+
+  if (ru) {
+    document.getElementById("rt-title").textContent = "Обучение и выборочное переобучение моделей";
+    document.getElementById("rt-time-notice").innerHTML = "<strong>Важно о времени обучения:</strong> как первичная тренировка, так и последующее переобучение моделей занимают значительное время (обычно ~15–30 мин на CUDA GPU / ~40–90 мин на CPU для Core, ~45–120+ мин для Full). Чтобы не переучивать весь рынок, используйте режимы <strong>Только новые активы</strong>, <strong>Поактивно</strong> или <strong>Один рынок</strong>.";
+    document.getElementById("rt-lbl-total").textContent = "Всего активов";
+    document.getElementById("rt-lbl-init").textContent = "В базе (market.db)";
+    document.getElementById("rt-lbl-new").textContent = "Новые / без данных";
+    document.getElementById("rt-lbl-eta").textContent = "Оценка времени";
+    scopeEl.options[0].textContent = "Только новые активы (быстро)";
+    scopeEl.options[1].textContent = "Поактивно (указать тикеры)";
+    scopeEl.options[2].textContent = "Один рынок (Session Split + Timing)";
+    scopeEl.options[3].textContent = "Базовое переобучение (lite --force)";
+    scopeEl.options[4].textContent = "Полное переобучение (все модели + 1H RL)";
+    startBtn.textContent = "Запустить обучение / переобучение";
+    stopBtn.textContent = "Остановить";
+  }
+
+  function syncInputs() {
+    const sc = scopeEl.value;
+    assetsEl.style.display = sc === "assets" ? "" : "none";
+    marketEl.style.display = sc === "market" ? "" : "none";
+    if (lastCov && lastCov.eta_minutes && lastCov.eta_minutes[sc]) {
+      const e = lastCov.eta_minutes[sc];
+      document.getElementById("rt-eta").textContent = "~" + e.min + "–" + e.max + (ru ? " мин" : " min");
+    }
+  }
+  scopeEl.addEventListener("change", syncInputs);
+
+  async function poll() {
+    try {
+      const r = await fetch("/api/models/retrain/status");
+      if (!r.ok) return;
+      const d = await r.json();
+      lastCov = d;
+      document.getElementById("rt-hw-badge").textContent = d.gpu_available ? ("CUDA: " + d.gpu_name) : "CPU Mode";
+      document.getElementById("rt-total").textContent = d.total_assets ?? "-";
+      document.getElementById("rt-init").textContent = d.initialized_daily ?? "-";
+      document.getElementById("rt-new").textContent = d.new_count ?? "-";
+      syncInputs();
+      const running = Boolean(d.running);
+      startBtn.disabled = running;
+      scopeEl.disabled = running;
+      assetsEl.disabled = running;
+      marketEl.disabled = running;
+      stopBtn.style.display = running ? "" : "none";
+      if (d.log_tail) {
+        logEl.style.display = "";
+        logEl.textContent = d.log_tail;
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+      if (running) {
+        msgEl.textContent = (ru ? "Выполняется... PID " : "Running... PID ") + d.pid;
+        if (!timer) timer = setInterval(poll, 3000);
+      } else if (timer) {
+        clearInterval(timer);
+        timer = null;
+        msgEl.textContent = ru ? "Завершено" : "Idle / finished";
+      }
+    } catch (e) {}
+  }
+
+  startBtn.addEventListener("click", async () => {
+    const sc = scopeEl.value;
+    const payload = { scope: sc, assets: assetsEl.value.trim(), market: marketEl.value, lang: ru ? "ru" : "en" };
+    if (sc === "assets" && !payload.assets) {
+      msgEl.textContent = ru ? "Укажите хотя бы один тикер" : "Enter at least one ticker";
+      return;
+    }
+    startBtn.disabled = true;
+    msgEl.textContent = ru ? "Запуск..." : "Starting...";
+    try {
+      const r = await fetch("/api/models/retrain/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await r.json();
+      if (!r.ok) {
+        msgEl.textContent = d.detail || "Error";
+        startBtn.disabled = false;
+        return;
+      }
+      poll();
+    } catch (e) {
+      msgEl.textContent = ru ? "Ошибка запуска" : "Failed to start";
+      startBtn.disabled = false;
+    }
+  });
+
+  stopBtn.addEventListener("click", async () => {
+    await fetch("/api/models/retrain/stop", { method: "POST" });
+    msgEl.textContent = ru ? "Остановлено" : "Stopped";
+    poll();
+  });
+
+  poll();
+})();
+</script>
+
 {% set _sr_tot = session_record.total if session_record and session_record.total else none %}
 {% set _primary_acc = _sr_tot.acc if _sr_tot and _sr_tot.acc is not none else none %}
 {% set _m_dpg = (rl_status.meta or {}).get('dpg') or {} if rl_status else {} %}

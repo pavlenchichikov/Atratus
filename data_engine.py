@@ -1219,10 +1219,30 @@ def flat_bar_report(db_path, window=FLAT_BAR_WINDOW, share=FLAT_BAR_SHARE):
     return sorted(out, key=lambda x: -x[1])
 
 
-def main():
+def main(argv=None):
+    import argparse
+
     global _real_stdout
     _real_stdout = sys.stdout
     sys.stdout = _StdoutProxy()
+
+    ap = argparse.ArgumentParser(description="Atratus Data Engine")
+    ap.add_argument(
+        "--assets",
+        default=os.getenv("GTRADE_ASSETS", ""),
+        help="comma-separated asset keys to fetch (default: all assets)",
+    )
+    ap.add_argument(
+        "--new-only",
+        action="store_true",
+        help="fetch only assets missing from market.db or with fewer than 20 daily rows",
+    )
+    ap.add_argument(
+        "--fast",
+        action="store_true",
+        help="skip global preflight repair, macro/micro sweep, and full-universe analytics record",
+    )
+    args = ap.parse_args(argv)
 
     t_start = time.time()
     W = 60  # line width
@@ -1234,10 +1254,41 @@ def main():
     print('=' * W)
     print(route_status_line())
 
-    _preflight_repair(W)
+    if not args.fast:
+        _preflight_repair(W)
+    else:
+        print('  Fast mode: skipping preflight repair & global macro/analytics sweeps.')
 
     assets = list(FULL_ASSET_MAP.items())
+    if args.assets and args.assets.strip():
+        wanted = {t.strip().upper() for t in args.assets.split(",") if t.strip()}
+        assets = [(n, s) for n, s in assets if n.upper() in wanted]
+        print(f'  Filter  : --assets ({len(assets)} matched)')
+    if args.new_only:
+        import sqlite3
+        init_ok = set()
+        try:
+            con = sqlite3.connect(os.path.join(BASE_DIR, "market.db"), timeout=15.0)
+            try:
+                existing = {
+                    r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+                for n, _s in assets:
+                    tbl = _daily_table(n)
+                    if tbl in existing:
+                        cnt = con.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0]
+                        if int(cnt or 0) >= 20:
+                            init_ok.add(n)
+            finally:
+                con.close()
+        except Exception as exc:
+            print(f'  !! --new-only check fallback: {exc}')
+        assets = [(n, s) for n, s in assets if n not in init_ok]
+        print(f'  Filter  : --new-only ({len(assets)} uninitialized asset(s) to fetch)')
     total = len(assets)
+    if total == 0:
+        print('  >> Nothing to fetch (0 assets matched).')
+        return
 
     global _LAST_DATE_CACHE
     all_tbls = [_daily_table(n) for n, _ in assets] + [_daily_table(n) + "_weekly" for n, _ in assets]
@@ -1433,6 +1484,19 @@ def main():
         print(f"  >> {' | '.join(parts)}")
 
     _LAST_DATE_CACHE = None
+    if args.fast:
+        elapsed = time.time() - t_start
+        print()
+        print('=' * W)
+        print('  SUMMARY (FAST MODE)')
+        print('  ' + '-' * (W - 2))
+        print(f'  Daily   : {stats["ok"]} updated  |  {stats["uptodate"]} current  |  {stats["err"]} errors  |  +{stats["new_bars"]} bars')
+        print(f'  Weekly  : {w_ok} updated  |  {w_upd} current  |  {w_err} errors  |  +{w_bars} bars')
+        print(f'  Time    : {elapsed:.1f}s')
+        print('=' * W)
+        print()
+        return
+
     print()
     print('  BREADTH / FINRA / MOEX GAUGES (parallel)')
     print('  ' + '-' * (W - 2))

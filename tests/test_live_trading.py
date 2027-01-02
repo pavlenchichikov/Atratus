@@ -1676,7 +1676,7 @@ def test_v12_multi_horizon_scalp_matrix_breadth_unlock_and_velocity(tmp_path, mo
     assert tp5 < tp15 < tp60
     assert (100.0 - sl5) < (100.0 - sl15) < (100.0 - sl60)
 
-    # 4. Multi-horizon logging writes distinct 5m / 15m / 60m rows for the same asset in 1m bucket
+    # 4. Multi-horizon logging deduplicates same-asset fan-out rows in the same cycle to 1 best row (60m)
     #    and live_performance_summary exposes signals_1m, signals_per_min_5m, and signals_peak_1m
     db = str(tmp_path / "mh.db")
     mh_rows = [
@@ -1687,12 +1687,15 @@ def test_v12_multi_horizon_scalp_matrix_breadth_unlock_and_velocity(tmp_path, mo
         for h in (5, 15, 30, 60)
     ]
     n_ins = lt.record_live_signals(mh_rows, intraday_db=db)
-    assert n_ins == 4
+    assert n_ins == 1
+    with li.connect_intraday(db, ro=True) as con:
+        kept_h = con.execute("SELECT horizon_min FROM live_signals_log WHERE asset='BTC'").fetchone()
+    assert kept_h is not None and kept_h[0] == 60
     perf = lt.live_performance_summary(intraday_db=db)
-    assert perf["signals_1m"] == 4
-    assert perf["signals_5m"] == 4
-    assert perf["signals_per_min_5m"] >= 0.8
-    assert perf["signals_peak_1m"] == 4
+    assert perf["signals_1m"] == 1
+    assert perf["signals_5m"] == 1
+    assert perf["signals_per_min_5m"] >= 0.2
+    assert perf["signals_peak_1m"] == 1
 
     # 5. Pure-NumPy adjust_prob_for_horizon and exec_prob_threshold honor horizon_lr / horizon_thresholds
     meta_h = {
@@ -1718,3 +1721,121 @@ def test_v12_multi_horizon_scalp_matrix_breadth_unlock_and_velocity(tmp_path, mo
     cl_w = np.full(5, 100.25)
     ret5, hit5, _, tag5 = lro.simulate_dynamic_60m_exit(100.0, 1, "CRYPTO", 0.5, hi_w, lo_w, cl_w, horizon_min=5)
     assert hit5 == 1 and ret5 > 0.0 and tag5 in ("TP", "TRAIL_CAP", "TRAIL_TP", "CLOSE")
+
+
+def test_v13_open_trade_and_same_price_dedup_closed_loop_and_exits(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    import numpy as np
+
+    from core import live_rl_online as lro
+
+    monkeypatch.setattr(lro, "score_live_exec_prob", lambda _feat, tcn_prob=None: (None, None))
+
+    # 1. record_live_signals blocks re-entry while trade is open AND at unchanged price after close
+    db = str(tmp_path / "dedup_v13.db")
+    li.ensure_live_schema(db)
+    sig_row = {
+        "asset": "ETC", "market": "CRYPTO", "side": 1, "live_verdict": "EXECUTE NOW",
+        "exec_score": 87.0, "price": 4.46, "vwap": 4.44, "ofi": 0.32, "horizon_min": 60,
+    }
+    assert lt.record_live_signals([sig_row], intraday_db=db) == 1
+    # Immediate second attempt with same open trade -> blocked
+    assert lt.record_live_signals([{**sig_row, "price": 4.52, "horizon_min": 15}], intraday_db=db) == 0
+
+    # Mark that trade closed 15 minutes ago (> 12m cooldown) at entry_price=4.46; same-price re-entry (4.461 -> +2.2 bp < 6 bp) -> blocked!
+    t_15m = (datetime.now(UTC) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with li.connect_intraday(db, ro=False) as con:
+        con.execute("UPDATE live_signals_log SET recorded_at = ?, hit_60m = 0, ret_60m_bp = -10.0 WHERE asset = 'ETC'", (t_15m,))
+        con.commit()
+    assert lt.record_live_signals([{**sig_row, "price": 4.461, "horizon_min": 5}], intraday_db=db) == 0
+    # After price actually moves (+27 bp to 4.472) and cooldown elapsed -> allowed!
+    assert lt.record_live_signals([{**sig_row, "price": 4.472, "horizon_min": 5}], intraday_db=db) == 1
+
+    # 2. Closed-loop precision shortfall raises caution_score when live hit rate drops from 85% to 67%
+    X_c = np.column_stack([np.ones(40), np.zeros((40, 4))])
+    y_c = np.array([10.0 if i % 3 != 0 else -12.0 for i in range(40)], dtype=float)
+    h_c = np.array([1.0 if i % 3 != 0 else 0.0 for i in range(40)], dtype=float)
+    sc_c = np.full(40, 82.0)
+    of_c = np.full(40, 0.25)
+    pol_c = lro._derive_bounded_params(
+        "CRYPTO", X_c, y_c, h_c, scores=sc_c, ofi_signed=of_c, target_hit_pct=85.0,
+        live_hits=h_c, live_nets=y_c,
+    )
+    assert pol_c["caution_score"] >= 5.0
+
+    # 3. Target-aware MKT_SIDE guard throttles CRYPTO:LONG at ~57% (-5 bp) while sparing CRYPTO:SHORT at ~75%
+    now_dt = datetime.now(UTC)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    recs = []
+    for i in range(7):
+        ts_i = (now_dt - timedelta(minutes=80 - 10 * i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        win_l = 1.0 if i < 4 else 0.0
+        recs.append(("ETH", "CRYPTO", 1, 8.0 if win_l else -22.0, win_l, ts_i, ts_i))
+    for i in range(8):
+        ts_i = (now_dt - timedelta(minutes=80 - 9 * i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        win_s = 1.0 if i < 6 else 0.0
+        recs.append(("SOL", "CRYPTO", -1, 12.0 if win_s else -10.0, win_s, ts_i, ts_i))
+    g_rows, _, blk_s = lro._compute_mistake_guards(recs, now_iso, target_hit_pct=85.0)
+    g_map = {r[1]: r for r in g_rows if r[0] == "MKT_SIDE"}
+    assert g_map["CRYPTO:LONG"][9] == 1  # blocked
+    assert g_map["CRYPTO:SHORT"][9] == 0  # not blocked
+    assert blk_s == 1
+
+    # 4. Symmetric counter-trend LONG guard blocks catching falling knives in strong 60m downtrend
+    wed_utc = datetime(2026, 12, 30, 15, 0, tzinfo=UTC)
+    micro_fall = {
+        "price": 100.0, "vwap": 99.8, "vwap_z": 0.25, "ofi": 0.05, "ofi_3m": 0.04, "ofi_5m": 0.02,
+        "spread_bp": 2.0, "rsi_14m": 42.0, "ret_5m_bp": 1.0, "ret_15m_bp": -5.0, "ret_60m_bp": -65.0,
+        "bars_30m_count": 28, "swing_bp": 24.0,
+    }
+    v_ctl, _, r_ctl = lt.decide_live_execution(
+        1, "EXECUTE NOW", 0.0, micro_fall, confluence=2, market="CRYPTO",
+        enforce_session_hours=True, mkt_ret_15m_bp=2.0, mkt_ret_60m_bp=-40.0,
+        target_precision=85.0, now_utc=wed_utc,
+    )
+    assert v_ctl == "WAIT PULLBACK"
+    assert "downtrend" in r_ctl
+
+    # 5. Weekend CRYPTO chop offset & horizon floor clamp in exec_prob_threshold
+    meta_c = {
+        "calibrated_thresholds": {"80": 0.72, "85": 0.77},
+        "market_thresholds": {"CRYPTO": {"80": 0.74, "85": 0.79}},
+        "horizon_thresholds": {"5": {"80": 0.55, "85": 0.60}},
+    }
+    thr_wkd = lro.exec_prob_threshold("CRYPTO", 85.0, meta=meta_c, is_weekend=False, horizon_min=5)
+    thr_wkn = lro.exec_prob_threshold("CRYPTO", 85.0, meta=meta_c, is_weekend=True, horizon_min=5)
+    assert thr_wkd >= 0.765  # clamped against CRYPTO market floor (0.79 - 0.025)
+    assert thr_wkn > thr_wkd
+
+    # 6. Enriched evaluate_live_open_positions reports TAKE PROFIT / STOP HIT / TIME EXIT / HOLD
+    db_ox = str(tmp_path / "open_exits.db")
+    li.ensure_live_schema(db_ox)
+    t_now = datetime.now(UTC)
+    t_5m = (t_now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t_18m = (t_now - timedelta(minutes=18)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with li.connect_intraday(db_ox, ro=False) as con:
+        con.executemany(
+            "INSERT INTO live_signals_log "
+            "(bucket_ts, recorded_at, asset, market, side, verdict, exec_score, entry_price, stop_price, target_price, horizon_min) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            [
+                (t_5m, t_5m, "AAA", "CRYPTO", 1, "EXECUTE NOW", 86.0, 100.0, 99.0, 100.5, 60),
+                (t_5m, t_5m, "BBB", "CRYPTO", 1, "EXECUTE NOW", 86.0, 100.0, 99.0, 101.0, 60),
+                (t_18m, t_18m, "CCC", "CRYPTO", 1, "EXECUTE NOW", 86.0, 100.0, 99.0, 101.0, 15),
+                (t_5m, t_5m, "DDD", "CRYPTO", 1, "EXECUTE NOW", 86.0, 100.0, 99.0, 101.0, 60),
+            ],
+        )
+        con.commit()
+    mk_bar = lambda px: [{"ts": t_5m, "open": px, "high": px, "low": px, "close": px, "volume": 100.0, "buy_volume": 50.0, "trades": 5}]
+    ox_list = lt.evaluate_live_open_positions(
+        intraday_db=db_ox,
+        bars_1m_cache={"AAA": mk_bar(100.6), "BBB": mk_bar(98.9), "CCC": mk_bar(100.1), "DDD": mk_bar(100.1)},
+    )
+    ox_map = {x["asset"]: x for x in ox_list}
+    assert ox_map["AAA"]["exit_action"] == "TAKE PROFIT"
+    assert ox_map["BBB"]["exit_action"] == "STOP HIT"
+    assert ox_map["CCC"]["exit_action"] == "TIME EXIT"
+    assert ox_map["DDD"]["exit_action"] == "HOLD"
+    assert ox_map["DDD"]["horizon_tag"] == "60m"
+    assert ox_map["DDD"]["remaining_min"] > 50.0

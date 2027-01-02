@@ -10,7 +10,7 @@
 
 [**English**](README.md) | [Русский](README.ru.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
-**Multi-asset quantitative signal and execution-policy engine.** Covers **883 instruments across 35 market groups and 21 sectors** (US, European, and Russian equities, crypto, forex, commodities, global indices, rates, volatility, and ETFs) with cross-sectional session models, statistically validated technical analysis, continuous-action reinforcement learning, volatility-regime and tail-risk controls, and a bilingual (EN/RU) FastAPI dashboard. Signals and risk analytics only — execution remains manual.
+**Multi-asset quantitative signal and execution-policy engine.** Covers **1,969 live-verified instruments across 38 market groups and 22 sectors** (405 MOEX instruments including 63 FORTS perpetual futures and 31 OFZ/bond series; US, European, and APAC/LatAm equities & ADRs, crypto, forex crosses & exotics, commodities, global indices, CME 23/5 futures, rates, volatility, and broad/bond/theme/tactical leveraged ETFs) with cross-sectional session models, statistically validated technical analysis, continuous-action reinforcement learning, volatility-regime and tail-risk controls, and a bilingual (EN/RU) FastAPI dashboard. Signals and risk analytics only — execution remains manual.
 
 > **Disclaimer.** Atratus is a research and educational project. Its outputs are statistical model estimates, **not financial advice or a recommendation to buy or sell any security**. Markets involve substantial risk of loss. See [License & Disclaimer](#license--disclaimer).
 
@@ -46,7 +46,9 @@ Atratus separates directional forecasting from trade filtering, entry timing, an
 - **Universal Reinforcement Learning (`train_rl.py`, `core/timing_dpg.py`, `core/timing_iql.py`, `core/intraday_exec_rl.py`, `core/rl_recommendations.py`, `core/hourly_tracker.py`)**
   Coordinates three cross-market 1H policies across the full asset map: continuous Shreve-Soner no-trade bands (DPG), offline Double-IQL advantage/sizing estimates, and finite-horizon Snell Envelope optimal stopping (`EXECUTE NOW` vs `WAIT PULLBACK`), reconciled hourly in `hourly_recommendations_log`.
 - **Live Intraday Monitor & Mistake-Driven Online RL (`live_intraday.py`, `core/live_trading.py`, `core/live_rl_online.py`)**
-  Streams `1m` and `1s` bars plus L1 quotes (Binance, MOEX, Yahoo) with VWAP `±1σ`, Order Flow Imbalance (OFI), spread guard, and sub-hourly Snell execution scoring across up to **300 active assets** (`8–32` configurable parallel feed workers). Includes barrier-first TP/SL reconciliation, liquid-core session coverage, 20-minute causal bias buckets, contextual bandit logging, and autonomous mistake-driven Online RL (`--autolearn` 24/7 loop and fast `--bootstrap-rl` 1m Experience Replay).
+  Streams `1m` and `1s` bars plus L1 quotes (Binance, MOEX, Yahoo) with VWAP `±1σ`, Order Flow Imbalance (OFI), spread guard, single-trade deduplication per asset/direction, self-stabilizing online RL precision floors, and an **Active Trades & Exit Monitor** (`+ Track`) across up to **300 active assets** (`8–32` configurable parallel feed workers). Includes barrier-first TP/SL reconciliation, liquid-core session coverage, 20-minute causal bias buckets, contextual bandit logging, and autonomous mistake-driven Online RL (`--autolearn` 24/7 loop and fast `--bootstrap-rl` 1m Experience Replay).
+- **Derivatives, Perpetuals & Options Lab (`core/derivatives_engine.py`, `core/options_engine.py`)**
+  Tracks MOEX FORTS perpetual futures (`USDRUBF`, `EURRUBF`, `CNYRUBF`, `IMOEXF`, `GLDRUBF`, `BTCUSDF`, US equity perpetuals), Binance USDT-M perpetual funding/basis regimes, MOEX `TQOB` OFZ yield curve & DV01, and cointegrated StatArb basis spreads under `/derivatives` and `/options`.
 - **Analyst & Domain Skills (`analyst.py`, `core/analyst/`, `analyst_skills/`)**
   Structured dossier evaluation (solo or multi-specialist team) with modular Markdown **domain playbooks** in `analyst_skills/<slug>/SKILL.md` (`moex-equities`, `us-earnings`, `crypto-perps`, `macro-rate-day`, `tail-risk-veto`, plus custom user playbooks). Automatically selects up to 2 relevant playbooks per asset by market and event/volatility triggers (pure text, zero code execution; global toggle `GTRADE_ANALYST_SKILLS=0`), manageable via CLI (`analyst.py skills`), WebUI (`/analyst`), and the desktop launcher (`ANR` / `ANSK`).
 - **Confluence Engine (`core/confluence_engine.py`)**
@@ -78,7 +80,7 @@ python desktop_app.py
 | Area | Routes | Purpose |
 | --- | --- | --- |
 | **Live Signals** | `/`, `/radar`, `/today`, `/live`, `/asset/{name}` | Signal radar with active levels, daily action sheet (`Entry / Stop / Target + R:R`), real-time `1m/1s` Live RL monitor (configurable up to 300 streams & 32 threads, Bandit chart overlays, Telegram alerts), per-asset charts, intraday reach odds |
-| **Execution & Policies** | `/levels`, `/rl`, `/ta`, `/intraday`, `/sessions` | Sniper trade levels + live `level_log` reconciliation, 1H Universal RL (DPG/IQL/Snell), BH-FDR TA scanner, hourly fact log, session split |
+| **Execution & Policies** | `/levels`, `/rl`, `/derivatives`, `/options`, `/ta`, `/intraday`, `/sessions` | Sniper trade levels + live `level_log` reconciliation, 1H Universal RL (DPG/IQL/Snell), MOEX/Binance perpetuals, OFZ curve & StatArb, BH-FDR TA scanner, hourly fact log, session split |
 | **Portfolio & Risk** | `/portfolio`, `/risk`, `/whatif`, `/performance` | Open positions, diversification & sector heat, Taleb risk watchlist, what-if equity simulator, realized accuracy curves |
 | **Cross-Sectional & Macro** | `/market`, `/sectors`, `/strength`, `/hybrid`, `/correlations`, `/guru`, `/news` | Market regime, breadth, chronological sector heatmap, relative strength, hybrid rank, `20d/60d/120d` correlations & shifts, Guru Council, parallel RSS digest |
 | **Diagnostics & Research** | `/research`, `/analyst`, `/models`, `/experience`, `/setup` | Live vs holdout policy audit, analyst dossier log & domain skill toggles, model health, experiment archive, guided setup wizard |
@@ -152,7 +154,9 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-### First-Time Setup (Guided Wizard & Initial Model Training)
+### First-Time Setup (Guided Wizard & Selective Retraining)
+
+> **Important — Training Time Notice:** Both **initial model training** and **subsequent periodic retraining** are compute-intensive and **take significant time** (Core `lite`: typically ~15–30 min on CUDA GPU / ~40–90 min on CPU; Full: ~45–120+ min on GPU / ~2–4+ h on CPU; depends on hardware, disk speed, and network bandwidth). When you only add new tickers or want to refresh a single instrument or market, use the fast **selective retraining** options (`--scope new`, `--scope assets`, or `--scope market`) instead of retraining the entire 1,969-asset universe.
 
 Trained model weights (`models/`) and SQLite databases (`market.db`, `intraday.db`) are not bundled in Git or the desktop installers. Use the guided **First-Time Setup Wizard** to check your environment (Python, packages, CUDA GPU/CPU, free disk space), initialize default `.env` and JSON configs, download historical data, train models, and run the initial Radar forecast in one command — with automatic checkpointing (`_setup_state.json`) and resume on interruption:
 
@@ -160,19 +164,25 @@ Trained model weights (`models/`) and SQLite databases (`market.db`, `intraday.d
 # Inspect environment (Python, GPU/CPU, disk space) and current readiness
 python setup_wizard.py --check
 
-# Option A — Quick Start (Lite, ~15–20 min): daily history, Session Split v4, Vol Regime, Sniper Levels & first Radar forecast
+# Option A — Quick Start (Lite, ~15–30 min GPU / ~40–90 min CPU): daily history, Session Split v4, Vol Regime, Sniper Levels & first Radar forecast
 python setup_wizard.py --profile lite
 
-# Option B — Full Setup: complete stack including 1H history, OOF calibration, Hybrid Rank, Session Timing & 1H Universal RL
+# Option B — Full Setup (45–120+ min GPU / 2–4+ h CPU): complete stack including 1H history, OOF calibration, Hybrid Rank, Session Timing & 1H Universal RL
 python setup_wizard.py --profile full
 
 # Option C — Live Intraday RL only (~5 min): fast bootstrap for the 24/7 /live 1m/1s monitor
 python setup_wizard.py --profile live
+
+# Selective / incremental retraining (avoids retraining all 1,969 instruments)
+python retrain_models.py --status                       # Inspect DB coverage & GPU/CPU ETA
+python retrain_models.py --scope new                    # Fetch & calibrate only newly added assets
+python retrain_models.py --scope assets --assets SBER,GMKN,NVDA,BTC
+python retrain_models.py --scope market --market RUS    # Retrain Session Split + OOF + Timing for one market
 ```
 
-You can also run the same wizard visually:
-- **Desktop Hub (`AtratusHub.exe`)**: automatically displays a **First-Time Setup** banner on an uninitialized workspace and provides the **`[SETUP]` First-Time Setup Wizard** card at the top of *Daily Operations*.
-- **Web UI (`/setup`)**: launch `uvicorn webapp:app --port 8000` (or `python desktop_app.py`) and open `/setup` (an onboarding banner also appears automatically on `/radar` until initialization completes).
+You can also run both setup and selective retraining visually:
+- **Windows (`AtratusHub.exe` / `AtratusCli.exe`) & macOS (`Atratus.app` / `.dmg`)**: click **`[SETUP]` First-Time Setup Wizard** for initial onboarding, or **`[TRAIN]` Train / Retrain Models** in *Daily Operations* to pick *Only New Assets*, *Per-Asset*, *Single Market*, *Core*, *Full*, or *Coverage Status* with explicit time estimates.
+- **Web UI (`/setup`, `/models`, `/asset/{name}`)**: open `/setup` for initial onboarding, `/models` for the full **Model Training & Selective Retraining** panel with live log streaming, or click **Train / Calibrate asset** directly inside any asset card (`/asset/{name}`).
 
 <details>
 <summary>Manual step-by-step setup (advanced)</summary>
@@ -236,13 +246,14 @@ On macOS, open **`Atratus-macOS.dmg`** from [GitHub Releases](https://github.com
 
 | Command | Role |
 | --- | --- |
-| `python data_engine.py` | Incremental Yahoo Finance, MOEX ISS, and Binance quote updates + breadth, FINRA US+ETF short volume, MOEX macro/micro, CBOE/credit stress, CFTC Disagg/TFF + ECB yields, Binance OFI/perps, and event/dividend calendar (auto-backfills on first run) |
+| `python retrain_models.py --scope new\|assets\|market\|core\|full` | Selective & per-asset model training/retraining orchestrator (`--status` shows DB coverage & ETA; avoids retraining all 1,969 instruments) |
+| `python data_engine.py [--assets CSV] [--new-only] [--fast]` | Incremental Yahoo Finance, MOEX ISS, and Binance quote updates + breadth, FINRA, MOEX macro/micro, CBOE/credit, CFTC/ECB, Binance OFI/perps & events (`--new-only` / `--fast` for fast additions) |
 | `python intraday_fetch.py --top-up` | Incremental 1H OHLCV top-up into `intraday.db` + hourly RL fact reconciliation (`--reconcile-only` for reconciliation alone) |
 | `python predict.py` | Full-universe scoring, live-gate filtering, trade levels, and RL consensus |
 | `python performance_tracker.py` | Reconciles `prediction_log`, `level_log`, `recommendation_log`, and TA outcomes |
 | `python ta_scan.py` / `python ta_scan_hourly.py` | Runs Stage-2 BH-FDR technical pattern, level, and trend validation |
 | `python guru_report.py` / `python guru_tracker.py` | Fundamental value scoring (Lynch, Buffett, Graham, Munger) and 60-day track-record reconciliation |
-| `python -m core.session_split --train` | Monthly refit of Session Split v4 cross-sectional models across all 8 markets |
+| `python -m core.session_split --train [--market RUS,US]` | Monthly refit of Session Split v4 cross-sectional models across all 8 markets (or selected markets via `--market`) |
 | `python -m core.hybrid_rank --train` | Monthly refit of 5-day cross-sectional Hybrid Rank v2 (trees + Transformer/GRU) |
 | `python -m core.vol_regime --train` | Monthly refit of 5-day Volatility Regime v4 (`LightGBM + CatBoost + Huber` + 8 group specialists) |
 | `python train_levels.py` | Fits and out-of-sample gates Sniper ATR entry/stop/target level parameters |

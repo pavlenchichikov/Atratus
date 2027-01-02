@@ -89,11 +89,22 @@ ACTIONS: tuple[ActionItem, ...] = (
     ),
     ActionItem(
         "daily",
+        "TRAIN",
+        "Train / Retrain Models",
+        "Обучение / переобучение моделей",
+        "Train only new assets, selected tickers, a single market, or full universe (both initial and subsequent training take time).",
+        "Обучить только новые активы, отдельные тикеры, один рынок или всё сразу (первичное и повторное обучение занимают время).",
+        ("retrain_models.py", "--scope", "new"),
+        "TRAIN",
+        True,
+    ),
+    ActionItem(
+        "daily",
         "WU",
         "Web UI (Radar)",
         "Веб-интерфейс (Radar)",
-        "Interactive dashboard at http://127.0.0.1:8000 with 840+ assets, charts and levels.",
-        "Интерактивный дашборд на http://127.0.0.1:8000: 840+ активов, графики и уровни.",
+        "Interactive dashboard at http://127.0.0.1:8000 with 1,960+ assets, charts and levels.",
+        "Интерактивный дашборд на http://127.0.0.1:8000: 1 960+ активов, графики и уровни.",
         ("-m", "uvicorn", "webapp:app", "--host", "127.0.0.1", "--port", "8000"),
         "WEB",
         True,
@@ -1243,9 +1254,111 @@ class AtratusMacHub(tk.Tk):
             desc.pack(fill=tk.X, pady=(8, 0))
 
             for w in (card, top, badge, title, tag, desc):
-                w.bind("<Button-1>", lambda _e, it=item: self._launch_action(it))
+                w.bind("<Button-1>", lambda _e, it=item: self._on_card_click(it))
                 w.bind("<Enter>", lambda _e, f=card, t=top, d=desc, l=title: self._hover_card(f, t, d, l, True))
                 w.bind("<Leave>", lambda _e, f=card, t=top, d=desc, l=title: self._hover_card(f, t, d, l, False))
+
+    def _on_card_click(self, item: ActionItem) -> None:
+        if item.code == "TRAIN":
+            self._open_train_dialog(item)
+            return
+        self._launch_action(item)
+
+    def _open_train_dialog(self, item: ActionItem) -> None:
+        win = tk.Toplevel(self)
+        win.title(self._t("Train / Retrain Models", "Обучение и переобучение моделей"))
+        win.geometry("560x430")
+        win.resizable(False, False)
+        win.configure(bg=BG_CANVAS)
+        win.grab_set()
+
+        hdr = tk.Frame(win, bg=BG_CARD, padx=18, pady=12)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(
+            hdr,
+            text=self._t("Model Training & Selective Retraining", "Обучение и выборочное переобучение моделей"),
+            bg=BG_CARD, fg=TEXT_PRIMARY, font=("Helvetica", 13, "bold"),
+        ).pack(anchor="w")
+
+        warn = tk.Frame(win, bg="#2A2010", highlightbackground=ACCENT_AMBER, highlightthickness=1, padx=12, pady=10)
+        warn.pack(side=tk.TOP, fill=tk.X, padx=18, pady=(12, 8))
+        tk.Label(
+            warn,
+            text=self._t(
+                "Note: Both initial model training and subsequent periodic retraining take noticeable time (faster on GPU, slower on CPU). Pick New Assets, Per-Asset, or Single Market to avoid retraining everything.",
+                "Важно: как первичное обучение, так и последующее переобучение занимают значительное время. Выберите «Новые», «Поактивно» или «Один рынок», чтобы не переучивать все модели.",
+            ),
+            bg="#2A2010", fg="#FDE68A", font=("Helvetica", 10), justify=tk.LEFT, wraplength=490,
+        ).pack(anchor="w")
+
+        body = tk.Frame(win, bg=BG_CANVAS, padx=18, pady=8)
+        body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        scope_var = tk.StringVar(value="new")
+        assets_var = tk.StringVar(value="SBER,NVDA,BTC")
+        mkt_var = tk.StringVar(value="RUS")
+
+        scopes = [
+            ("new", self._t("Only New Assets (fast incremental)", "Только новые активы (быстро)")),
+            ("assets", self._t("Per-Asset (selected tickers)", "Поактивно (указать тикеры)")),
+            ("market", self._t("Single Market (Session Split + Timing)", "Один рынок (Session Split + Timing)")),
+            ("core", self._t("Core Retrain (setup_wizard lite --force)", "Базовое переобучение (lite --force)")),
+            ("full", self._t("Full Retrain (all models + 1H RL, slow)", "Полное переобучение (все модели + 1H RL, долго)")),
+            ("status", self._t("Check DB Coverage & ETA (--status)", "Проверить покрытие БД и время (--status)")),
+        ]
+        for val, lbl in scopes:
+            tk.Radiobutton(
+                body, text=lbl, value=val, variable=scope_var,
+                bg=BG_CANVAS, fg=TEXT_PRIMARY, selectcolor=BG_CARD,
+                activebackground=BG_CANVAS, activeforeground=TEXT_PRIMARY,
+                font=("Helvetica", 10), anchor="w", command=lambda: _sync_fields(),
+            ).pack(fill=tk.X, pady=2)
+
+        row_assets = tk.Frame(body, bg=BG_CANVAS)
+        tk.Label(row_assets, text=self._t("Tickers (CSV):", "Тикеры (через запятую):"), bg=BG_CANVAS, fg=TEXT_SECONDARY, font=("Helvetica", 10)).pack(side=tk.LEFT, padx=(0, 8))
+        tk.Entry(row_assets, textvariable=assets_var, bg=BG_INPUT, fg=TEXT_PRIMARY, insertbackground=TEXT_PRIMARY, relief=tk.FLAT, font=("Menlo", 11), width=28).pack(side=tk.LEFT)
+
+        row_mkt = tk.Frame(body, bg=BG_CANVAS)
+        tk.Label(row_mkt, text=self._t("Market:", "Рынок:"), bg=BG_CANVAS, fg=TEXT_SECONDARY, font=("Helvetica", 10)).pack(side=tk.LEFT, padx=(0, 8))
+        om = tk.OptionMenu(row_mkt, mkt_var, "RUS", "US", "EU", "CRYPTO", "COMMOD", "FOREX", "INDICES", "ETFS")
+        om.configure(bg=BG_INPUT, fg=TEXT_PRIMARY, highlightthickness=1, highlightbackground=BORDER_COL, relief=tk.FLAT)
+        om.pack(side=tk.LEFT)
+
+        def _sync_fields() -> None:
+            row_assets.pack_forget()
+            row_mkt.pack_forget()
+            sc = scope_var.get()
+            if sc == "assets":
+                row_assets.pack(fill=tk.X, pady=(8, 2))
+            elif sc == "market":
+                row_mkt.pack(fill=tk.X, pady=(8, 2))
+
+        _sync_fields()
+
+        ftr = tk.Frame(win, bg=BG_CARD, padx=18, pady=12)
+        ftr.pack(side=tk.BOTTOM, fill=tk.X)
+
+        def _start() -> None:
+            sc = scope_var.get()
+            if sc == "status":
+                args = ("retrain_models.py", "--status")
+            else:
+                args_list = ["retrain_models.py", "--scope", sc, "--lang", self.lang]
+                if sc == "assets":
+                    raw = assets_var.get().strip()
+                    if not raw:
+                        messagebox.showwarning(self._t("Tickers required", "Нужны тикеры"), self._t("Enter at least one ticker.", "Укажите хотя бы один тикер."), parent=win)
+                        return
+                    args_list.extend(["--assets", raw])
+                elif sc == "market":
+                    args_list.extend(["--market", mkt_var.get()])
+                args = tuple(args_list)
+            win.destroy()
+            dyn = ActionItem(item.cat, item.code, item.name_en, item.name_ru, item.desc_en, item.desc_ru, args, item.tag, item.is_simple)
+            self._launch_action(dyn)
+
+        RoundedButton(ftr, self._t("Start", "Запустить"), 128, 32, BG_CARD, ACCENT_EMERALD, ACCENT_EMERALD_HOVER, ACCENT_EMERALD, "#06140E", _start, radius=8, font=("Helvetica", 10, "bold")).pack(side=tk.RIGHT, padx=(8, 0))
+        RoundedButton(ftr, self._t("Cancel", "Отмена"), 96, 32, BG_CARD, "#1E293B", BG_CARD_HOVER, BORDER_COL, TEXT_SECONDARY, win.destroy, radius=8, font=("Helvetica", 10)).pack(side=tk.RIGHT)
 
     def _adv_read_json(self, rel_path: Path) -> dict:
         try:
@@ -1907,7 +2020,7 @@ class AtratusMacHub(tk.Tk):
             if any(p in joined for p in ("--llm ollama-cloud", "--llm claude", "--llm openai")):
                 return "read"
             return "local_llm"
-        if code in ("TR", "RL", "HYB", "SS", "VR", "TA", "TAH", "TP", "TL", "AR", "OPT", "BT", "WFO", "ML", "CAL", "RC", "OS") or "train_" in joined:
+        if code in ("TR", "TRAIN", "RL", "HYB", "SS", "VR", "TA", "TAH", "TP", "TL", "AR", "OPT", "BT", "WFO", "ML", "CAL", "RC", "OS") or "train_" in joined or "retrain_models.py" in joined:
             return "gpu_train"
         if code in ("2", "3", "4", "4H", "AL", "DF", "REPAIR", "SELF_UPDATE"):
             return "db_write"
@@ -2229,6 +2342,7 @@ class AtratusMacHub(tk.Tk):
             "D": "/market",
             "RL": "/rl",
             "RLS": "/rl",
+            "TRAIN": "/models",
             "AN": "/analyst",
             "ANB": "/analyst",
             "ANF": "/analyst",

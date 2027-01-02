@@ -1002,10 +1002,12 @@ def decide_live_execution(
         and (in_zone or (ret_5m_signed > 0.0 and ret_15m_signed >= 0.0))
     ) or (
         enforce_session_hours
-        and vwap_z >= 0.25
-        and ofi_signed >= 0.22
-        and ofi_5m_signed >= 0.12
-        and ret_5m_signed >= 0.0
+        and score >= 82.0
+        and vwap_z >= 0.35
+        and ofi_signed >= 0.26
+        and ofi_5m_signed >= 0.15
+        and ret_5m_signed > 0.0
+        and ret_15m_signed >= -4.0
     )
     asset_consec = int((asset_guard or {}).get("consec_losses") or 0)
     asset_bypass = (
@@ -1050,6 +1052,18 @@ def decide_live_execution(
                 "WAIT PULLBACK",
                 min(score, 62.0),
                 f"Counter-trend short guard in strong 60m uptrend (60m {asset_r60:+.0f} bp, mkt {mkt_r60:+.0f} bp)",
+            )
+
+    # Counter-trend long guard in strong 60m downtrends (prevents catching falling knives)
+    if enforce_session_hours and side > 0 and mkt_up in ("CRYPTO", "US", "RUS", "EU"):
+        asset_r60 = float(micro.get("ret_60m_bp") or 0.0)
+        mkt_r60 = float(mkt_ret_60m_bp or 0.0)
+        o3_chk = q * float(micro.get("ofi_3m") if micro.get("ofi_3m") is not None else ofi_5m_raw or ofi_raw)
+        if asset_r60 < -35.0 and mkt_r60 < -22.0 and not (vwap_z >= 0.55 and o3_chk >= 0.16 and ofi_5m_signed >= 0.12):
+            return (
+                "WAIT PULLBACK",
+                min(score, 62.0),
+                f"Counter-trend long guard in 60m downtrend (60m {asset_r60:+.0f} bp, mkt {mkt_r60:+.0f} bp)",
             )
 
     # Counter-trend fade & exhaustion climax guards (allow VWAP pullbacks once 3m flow turns)
@@ -1152,10 +1166,17 @@ def decide_live_execution(
                 now_utc=cur_dt,
                 horizon_min=h_eff,
             )
-            m_thr_eff = min(0.93, m_thr + 0.0035 * caution_score + 0.0020 * min(guard_pen, 10.0))
+            m_thr_eff = min(0.94, m_thr + 0.0055 * caution_score + 0.0025 * min(guard_pen, 12.0))
             o3_signed = q * o3_val
             bar_clv_signed = q * float(micro.get("bar_clv") or 0.0)
             micro_edge_signed = q * float(micro.get("micro_edge_bp") or 0.0)
+            caut_flow_ok = True
+            caut_vz_ok = True
+            if caution_score >= 2.0 and not zero_vol_feed:
+                caut_min_ofi = min(0.16, 0.02 + 0.012 * caution_score)
+                caut_min_vz = -0.12 + min(0.20, 0.020 * caution_score)
+                caut_flow_ok = max(o3_signed, ofi_5m_signed) >= caut_min_ofi
+                caut_vz_ok = vwap_z >= caut_min_vz
             min_vz_p = 0.12 if base_1h_decision == "WAIT PULLBACK" else (-0.16 if in_zone else -0.08)
             pullback_arm_ok = (vwap_z >= min_vz_p) and (
                 (ofi_signed >= 0.0 and ofi_5m_signed >= 0.01)
@@ -1180,6 +1201,8 @@ def decide_live_execution(
             )
             sanity_ok = (
                 (pullback_arm_ok or surge_arm_ok or inflection_arm_ok or lead_lag_arm_ok)
+                and caut_flow_ok
+                and caut_vz_ok
                 and (vwap_z >= -0.25)
                 and (-20.0 <= ret_5m_signed <= (24.0 if in_zone else 19.0))
                 and (rsi_s <= 72.0)
@@ -1575,8 +1598,6 @@ def record_live_signals(rows: list[dict], intraday_db: str | None = None) -> int
     now = datetime.now(UTC)
     b_min = (now.minute // b_step) * b_step
     bucket_ts = now.replace(minute=b_min, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
-    max_cool = max(HORIZON_COOLDOWN_MINUTES.values())
-    cutoff_max_cool = (now - timedelta(minutes=max_cool)).strftime("%Y-%m-%dT%H:%M:%SZ")
     now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     actionable = [
@@ -1589,11 +1610,38 @@ def record_live_signals(rows: list[dict], intraday_db: str | None = None) -> int
     if not actionable:
         return 0
 
-    actionable.sort(key=lambda x: (-float(x.get("exec_score") or 0.0), str(x.get("asset") or "")))
+    # One best actionable signal per asset per cycle (prefer highest horizon, then exec_score)
+    actionable.sort(
+        key=lambda x: (
+            -float(x.get("exec_score") or 0.0),
+            -int(x.get("horizon_min") or 60),
+            str(x.get("asset") or ""),
+        )
+    )
+    best_by_asset: dict[str, dict] = {}
+    for r in actionable:
+        a_up = str(r["asset"]).upper()
+        prev = best_by_asset.get(a_up)
+        if prev is None:
+            best_by_asset[a_up] = r
+        else:
+            prev_h = int(prev.get("horizon_min") or 60)
+            cur_h = int(r.get("horizon_min") or 60)
+            prev_sc = float(prev.get("exec_score") or 0.0)
+            cur_sc = float(r.get("exec_score") or 0.0)
+            if cur_h > prev_h and cur_sc >= prev_sc - 4.0:
+                best_by_asset[a_up] = r
+    actionable = sorted(
+        best_by_asset.values(),
+        key=lambda x: (-float(x.get("exec_score") or 0.0), str(x.get("asset") or "")),
+    )
 
     existing_ms: dict[tuple, int] = {}
     existing_bkeys: set[tuple[str, str]] = set()
-    recent_asset_h: dict[tuple[str, int], str] = {}
+    open_assets: set[str] = set()
+    recent_asset_info: dict[str, tuple[str, int, float, int]] = {}
+    open_cutoff = (now - timedelta(minutes=65)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent_cutoff = (now - timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
     with closing(li.connect_intraday(intraday_db, ro=True)) as con_r:
         try:
             cols_r = {r[1] for r in con_r.execute("PRAGMA table_info(live_signals_log)").fetchall()}
@@ -1608,38 +1656,94 @@ def record_live_signals(rows: list[dict], intraday_db: str | None = None) -> int
                 existing_bkeys.add((a_s, str(b_ex or bucket_ts)))
                 mk_k = (str(m_ex or "US").upper(), int(s_ex or 1), h_i)
                 existing_ms[mk_k] = existing_ms.get(mk_k, 0) + 1
-            for a_rc, h_rc, ts_rc in con_r.execute(
-                f"SELECT UPPER(asset), {h_sel}, MAX(recorded_at) FROM live_signals_log "
-                "WHERE recorded_at >= ? GROUP BY UPPER(asset), " + h_sel,
-                (cutoff_max_cool,),
+            for a_op, b_op, ts_op, h_op in con_r.execute(
+                f"SELECT UPPER(asset), bucket_ts, recorded_at, {h_sel} FROM live_signals_log "
+                "WHERE hit_60m IS NULL AND recorded_at >= ?",
+                (open_cutoff,),
             ):
-                if a_rc:
-                    recent_asset_h[(str(a_rc), int(h_rc or 60))] = str(ts_rc or "")
+                if not a_op or not ts_op:
+                    continue
+                h_open = int(h_op or 60)
+                if h_open == 60 and "#" in str(b_op or ""):
+                    try:
+                        h_open = int(str(b_op).split("#", 1)[1].rstrip("m"))
+                    except ValueError:
+                        h_open = 60
+                try:
+                    t_op = datetime.fromisoformat(str(ts_op))
+                    if t_op.tzinfo is None:
+                        t_op = t_op.replace(tzinfo=UTC)
+                    age_m = (now - t_op).total_seconds() / 60.0
+                except ValueError:
+                    continue
+                if age_m < float(h_open):
+                    open_assets.add(str(a_op))
+            for a_rc, ts_rc, s_rc, px_rc, h_rc, b_rc in con_r.execute(
+                f"SELECT UPPER(asset), recorded_at, side, entry_price, {h_sel}, bucket_ts "
+                "FROM live_signals_log WHERE recorded_at >= ? ORDER BY id DESC",
+                (recent_cutoff,),
+            ):
+                a_k = str(a_rc or "")
+                if not a_k or a_k in recent_asset_info:
+                    continue
+                h_i = int(h_rc or 60)
+                if h_i == 60 and "#" in str(b_rc or ""):
+                    try:
+                        h_i = int(str(b_rc).split("#", 1)[1].rstrip("m"))
+                    except ValueError:
+                        h_i = 60
+                recent_asset_info[a_k] = (
+                    str(ts_rc or ""),
+                    int(s_rc or 1),
+                    float(px_rc or 0.0),
+                    h_i,
+                )
         except sqlite3.Error:
             has_h = False
 
     to_insert = []
     for r in actionable:
         a_up = str(r["asset"]).upper()
+        if a_up in open_assets:
+            continue
         has_explicit_h = "horizon_min" in r and r.get("horizon_min") is not None
         h_m = int(r.get("horizon_min") or 60) if has_explicit_h else 60
         b_ts_row = bucket_ts if h_m == 60 else f"{bucket_ts}#{h_m}m"
         if (a_up, b_ts_row) in existing_bkeys:
             continue
-        cool_m = HORIZON_COOLDOWN_MINUTES.get(h_m, 2) if has_explicit_h else 2
-        prev_ts = recent_asset_h.get((a_up, h_m))
-        if prev_ts:
+        mkt_k = str(r.get("market") or "US").upper()
+        side_i = int(r["side"])
+        cur_px = float(r["price"])
+        prev_info = recent_asset_info.get(a_up)
+        if prev_info:
+            prev_ts, prev_side, prev_epx, prev_h = prev_info
+            cool_m = (
+                max(HORIZON_COOLDOWN_MINUTES.get(h_m, 2), min(12, max(3, prev_h // 4)))
+                if has_explicit_h
+                else 2
+            )
             cut_h = (now - timedelta(minutes=cool_m)).strftime("%Y-%m-%dT%H:%M:%SZ")
             if prev_ts >= cut_h:
                 continue
-        mkt_k = str(r.get("market") or "US").upper()
-        side_i = int(r["side"])
+            if prev_side == side_i and prev_epx > 0.0:
+                try:
+                    p_dt = datetime.fromisoformat(prev_ts)
+                    if p_dt.tzinfo is None:
+                        p_dt = p_dt.replace(tzinfo=UTC)
+                    prev_age_m = (now - p_dt).total_seconds() / 60.0
+                except ValueError:
+                    prev_age_m = 999.0
+                min_move_bp = 2.5 if mkt_k == "FOREX" else 6.0
+                move_bp = abs(cur_px / prev_epx - 1.0) * 10000.0
+                if prev_age_m <= 35.0 and move_bp < min_move_bp:
+                    continue
         ms_key = (mkt_k, side_i, h_m)
         mkt_cap = MARKET_BUCKET_SIGNAL_CAP.get(mkt_k, MAX_SIGNALS_PER_MARKET_SIDE_HOUR)
         if existing_ms.get(ms_key, 0) >= mkt_cap:
             continue
         existing_bkeys.add((a_up, b_ts_row))
-        recent_asset_h[(a_up, h_m)] = now_iso
+        open_assets.add(a_up)
+        recent_asset_info[a_up] = (now_iso, side_i, cur_px, h_m)
         existing_ms[ms_key] = existing_ms.get(ms_key, 0) + 1
         to_insert.append((
             b_ts_row,
@@ -1649,7 +1753,7 @@ def record_live_signals(rows: list[dict], intraday_db: str | None = None) -> int
             side_i,
             r["live_verdict"],
             float(r.get("exec_score") or 70.0),
-            float(r["price"]),
+            cur_px,
             float(r["vwap"]),
             r.get("ofi"),
             r.get("wait_adv_bp"),
@@ -2445,7 +2549,7 @@ def evaluate_live_open_positions(
     quotes_map: dict[str, dict] | None = None,
     limit: int = 24,
 ) -> list[dict]:
-    """Evaluate active open live signals for Early Scratch or Momentum Trailing exits."""
+    """Evaluate active open live signals for TP, SL, Time Exit, Early Scratch, or Trailing exits."""
     target = intraday_db or li.INTRADAY_DB
     if not os.path.exists(target):
         return []
@@ -2456,11 +2560,14 @@ def evaluate_live_open_positions(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_signals_log'"
             ).fetchone():
                 return []
+            cols_o = {r[1] for r in con.execute("PRAGMA table_info(live_signals_log)").fetchall()}
+            h_sel = "COALESCE(horizon_min, 60)" if "horizon_min" in cols_o else "60"
+            v_sel = "verdict" if "verdict" in cols_o else "'EXECUTE NOW'"
             open_rows = con.execute(
-                "SELECT id, recorded_at, asset, market, side, entry_price, target_price, stop_price "
+                f"SELECT id, bucket_ts, recorded_at, asset, market, side, entry_price, target_price, stop_price, {h_sel}, {v_sel} "
                 "FROM live_signals_log WHERE hit_60m IS NULL AND recorded_at >= ? "
                 "ORDER BY id DESC LIMIT ?",
-                (cutoff, int(limit)),
+                (cutoff, int(limit) * 3),
             ).fetchall()
         except sqlite3.Error:
             return []
@@ -2468,39 +2575,66 @@ def evaluate_live_open_positions(
     if not open_rows:
         return []
     now_dt = datetime.now(UTC)
+    seen_assets: set[str] = set()
     out: list[dict] = []
-    for sid, rec_at, asset, mkt, side, epx, tp_px, sl_px in open_rows:
+    for sid, b_ts, rec_at, asset, mkt, side, epx, tp_px, sl_px, h_raw, verdict_raw in open_rows:
         a_up = str(asset or "").upper()
+        if not a_up or a_up in seen_assets:
+            continue
         epx_f = float(epx or 0.0)
         if epx_f <= 0.0:
             continue
+        h_min = int(h_raw or 60)
+        if h_min == 60 and "#" in str(b_ts or ""):
+            try:
+                h_min = int(str(b_ts).split("#", 1)[1].rstrip("m"))
+            except ValueError:
+                h_min = 60
+        try:
+            t_rec = datetime.fromisoformat(str(rec_at))
+            if t_rec.tzinfo is None:
+                t_rec = t_rec.replace(tzinfo=UTC)
+            age_m = max(0.0, (now_dt - t_rec).total_seconds() / 60.0)
+        except ValueError:
+            age_m = 0.0
+        if age_m > float(h_min) + 5.0:
+            continue
+        seen_assets.add(a_up)
         b1m = (bars_1m_cache or {}).get(a_up) or li.load_bars(a_up, timeframe="1m", limit=40, db_path=target)
         q_row = (quotes_map or {}).get(a_up)
         micro = compute_microstructure(b1m, [], q_row, side=int(side or 1))
         cur_px = float(micro.get("price") or epx_f)
         q = 1.0 if int(side or 1) >= 0 else -1.0
         unr_bp = round(q * (cur_px / epx_f - 1.0) * 10000.0, 1)
-        try:
-            age_m = max(0.0, (now_dt - datetime.fromisoformat(str(rec_at))).total_seconds() / 60.0)
-        except ValueError:
-            age_m = 0.0
         o3_s = q * float(micro.get("ofi_3m") or 0.0)
         o5_s = q * float(micro.get("ofi_5m") or 0.0)
 
-        tp_bp = abs(float(tp_px) / epx_f - 1.0) * 10000.0 if (tp_px and float(tp_px) > 0) else 15.0
-        sl_bp = abs(epx_f / float(sl_px) - 1.0) * 10000.0 if (sl_px and float(sl_px) > 0) else 45.0
+        tp_f = float(tp_px) if (tp_px and float(tp_px) > 0) else None
+        sl_f = float(sl_px) if (sl_px and float(sl_px) > 0) else None
+        tp_bp = abs(tp_f / epx_f - 1.0) * 10000.0 if tp_f else 15.0
+        sl_bp = abs(epx_f / sl_f - 1.0) * 10000.0 if sl_f else 45.0
+        rem_m = round(max(0.0, float(h_min) - age_m), 1)
 
         action = "HOLD"
-        reason = f"Age {age_m:.0f}m | OFI3 {o3_s:+.2f}"
-        if age_m >= 4.0 and unr_bp <= -0.18 * sl_bp and o3_s <= -0.18 and o5_s <= -0.12:
+        reason = f"{rem_m:.0f}m left | OFI3 {o3_s:+.2f}"
+        if (tp_f is not None and ((q > 0 and cur_px >= tp_f) or (q < 0 and cur_px <= tp_f))) or unr_bp >= tp_bp:
+            action = "TAKE PROFIT"
+            reason = f"Target reached ({unr_bp:+.1f} bp >= {tp_bp:.1f} bp) — close position"
+        elif (sl_f is not None and ((q > 0 and cur_px <= sl_f) or (q < 0 and cur_px >= sl_f))) or unr_bp <= -sl_bp:
+            action = "STOP HIT"
+            reason = f"Stop-loss breached ({unr_bp:+.1f} bp <= -{sl_bp:.1f} bp) — exit immediately"
+        elif age_m >= float(h_min):
+            action = "TIME EXIT"
+            reason = f"Horizon {h_min}m expired ({unr_bp:+.1f} bp) — close at market"
+        elif age_m >= max(2.0, 0.12 * float(h_min)) and unr_bp <= -0.18 * sl_bp and o3_s <= -0.18 and o5_s <= -0.12:
             action = "EARLY SCRATCH"
             reason = f"Flow broke against trade (OFI3 {o3_s:+.2f}, OFI5 {o5_s:+.2f}) — cut before SL"
-        elif unr_bp >= 0.78 * tp_bp and o3_s >= 0.16 and o5_s >= 0.10:
+        elif unr_bp >= 0.75 * tp_bp and o3_s >= 0.14 and o5_s >= 0.08:
             action = "TRAIL PROFIT"
             reason = f"Strong momentum pressing TP ({unr_bp:+.1f} bp, OFI3 {o3_s:+.2f}) — trail stop"
-        elif age_m >= 32.0 and unr_bp >= 0.0 and unr_bp <= 0.35 * tp_bp:
+        elif (age_m >= 0.55 * float(h_min) and 0.0 <= unr_bp <= 0.35 * tp_bp) or unr_bp >= 0.50 * tp_bp:
             action = "BREAKEVEN STOP"
-            reason = f"Late trade ({age_m:.0f}m) — move stop to breakeven"
+            reason = f"Move stop to entry ({epx_f:.5g}) to protect capital ({rem_m:.0f}m left)"
 
         out.append({
             "id": sid,
@@ -2508,14 +2642,33 @@ def evaluate_live_open_positions(
             "market": mkt or "US",
             "side": int(side or 1),
             "side_label": "LONG" if int(side or 1) > 0 else "SHORT",
+            "verdict": str(verdict_raw or "EXECUTE NOW"),
+            "horizon_min": h_min,
+            "horizon_tag": f"{h_min}m",
             "entry_price": epx_f,
+            "stop_price": sl_f,
+            "target_price": tp_f,
             "price": cur_px,
             "unrealized_bp": unr_bp,
             "age_min": round(age_m, 1),
+            "remaining_min": rem_m,
+            "ofi_3m": round(o3_s, 2),
+            "recorded_at": str(rec_at or ""),
             "exit_action": action,
             "reason": reason,
         })
-    out.sort(key=lambda x: (0 if x["exit_action"] == "EARLY SCRATCH" else (1 if x["exit_action"] == "TRAIL PROFIT" else 2), -abs(x["unrealized_bp"])))
+        if len(out) >= int(limit):
+            break
+    prio = {
+        "STOP HIT": 0,
+        "TAKE PROFIT": 1,
+        "TIME EXIT": 2,
+        "EARLY SCRATCH": 3,
+        "TRAIL PROFIT": 4,
+        "BREAKEVEN STOP": 5,
+        "HOLD": 6,
+    }
+    out.sort(key=lambda x: (prio.get(x["exit_action"], 9), -abs(x["unrealized_bp"])))
     return out
 
 
@@ -3390,18 +3543,23 @@ def build_live_board(
             "last_ts": micro.get("ts") or r.get("last_ts") or "",
         })
 
-        # Multi-horizon scalp matrix (5m, 15m, 30m) on every active liquid asset
+        # Multi-horizon scalp fallback (30m -> 15m -> 5m): emit AT MOST ONE row per asset.
+        # Keep the higher-accuracy 60m row whenever 60m is already actionable; otherwise pick
+        # the single highest-scoring actionable sub-horizon and replace the waiting 60m row.
         if (
             multi_horizon
             and not os.getenv("PYTEST_CURRENT_TEST")
+            and verdict not in ("EXECUTE NOW", "PULLBACK HIT", "TAKE PROFIT NEAR", "STOP BREACHED", "HOLD POSITION")
             and len(b1m) >= 15
             and r.get("side_label") != "WATCH"
             and px > 0
             and micro.get("vwap")
         ):
             s_cur_h = int(r["side"] or 1)
-            side_cands_h = (s_cur_h,) if verdict in ("EXECUTE NOW", "PULLBACK HIT") else (s_cur_h, -s_cur_h)
-            for h_m in (5, 15, 30):
+            side_cands_h = (s_cur_h, -s_cur_h)
+            best_sub: dict | None = None
+            best_sub_key: tuple[float, int] | None = None
+            for h_m in (30, 15, 5):
                 for s_h in side_cands_h:
                     mc_h = micro if s_h == s_cur_h else compute_microstructure(b1m, b1s, q_row, side=s_h)
                     if mc_h["price"] <= 0 or not mc_h.get("vwap"):
@@ -3449,63 +3607,69 @@ def build_live_board(
                         horizon_min=h_m,
                     )
                     if v_h in ("EXECUTE NOW", "PULLBACK HIT"):
-                        if v_h == "EXECUTE NOW":
-                            counts["execute_now"] += 1
-                        else:
-                            counts["pullback_hit"] += 1
-                        rr_h = None
-                        risk_h = abs(mc_h["price"] - sl_h)
-                        rew_h = abs(tp_h - mc_h["price"])
-                        if risk_h > 1e-9:
-                            rr_h = round(rew_h / risk_h, 2)
-                        enriched.append({
-                            **r,
-                            "side": s_h,
-                            "side_label": s_lbl_h,
-                            "consensus": f"SCALP {h_m}m",
-                            "horizon_min": h_m,
-                            "horizon_tag": f"{h_m}m",
-                            "entry_low": elo_h,
-                            "entry_high": ehi_h,
-                            "stop": sl_h,
-                            "target": tp_h,
-                            "price": mc_h["price"],
-                            "bid": mc_h.get("bid"),
-                            "ask": mc_h.get("ask"),
-                            "spread_bp": mc_h.get("spread_bp", 0.0),
-                            "vwap": mc_h.get("vwap"),
-                            "vwap_z": mc_h.get("vwap_z", 0.0),
-                            "ofi": mc_h.get("ofi", 0.0),
-                            "ofi_1m": mc_h.get("ofi_1m", 0.0),
-                            "ofi_1s": mc_h.get("ofi_1s"),
-                            "obi": mc_h.get("obi"),
-                            "micro_edge_bp": mc_h.get("micro_edge_bp", 0.0),
-                            "vpin": mc_h.get("vpin", 0.0),
-                            "ws_live": bool(mc_h.get("ws_live")),
-                            "lead_lag_bp": ll_h.get("lag_gap_bp", 0.0),
-                            "lead_driver": ll_h.get("leader", ""),
-                            "rsi_14m": mc_h.get("rsi_14m", 50.0),
-                            "ret_5m_bp": mc_h.get("ret_5m_bp", 0.0),
-                            "ret_15m_bp": mc_h.get("ret_15m_bp", 0.0),
-                            "ret_session_bp": mc_h.get("ret_session_bp", 0.0),
-                            "wait_adv_bp": live_wait_bp if s_h == s_cur_h else 0.0,
-                            "online_q_bp": online_q_bp if s_h == s_cur_h else 0.0,
-                            "online_status": (mkt_pol or {}).get("status", "ANCHOR"),
-                            "bandit_arm": f"SCALP_{h_m}M",
-                            "bandit_action": f"{'BUY' if s_h > 0 else 'SELL'}_{h_m}M",
-                            "bandit_ucb": round(sc_h, 1),
-                            "bandit_snell_thr": bandit["snell_thr_bp"],
-                            "bandit_tp_mult": 1.0,
-                            "pinned": bool(r.get("pinned")),
-                            "live_verdict": v_h,
-                            "exec_score": sc_h,
-                            "reason": rsn_h,
-                            "rr": rr_h,
-                            "dist_entry_bp": dist_entry_bp,
-                            "feed_tf": mc_h.get("feed_tf", "1m"),
-                            "last_ts": mc_h.get("ts") or r.get("last_ts") or "",
-                        })
-                        break
+                        cand_key = (round(float(sc_h), 1), h_m)
+                        if best_sub_key is None or cand_key > best_sub_key:
+                            best_sub_key = cand_key
+                            rr_h = None
+                            risk_h = abs(mc_h["price"] - sl_h)
+                            rew_h = abs(tp_h - mc_h["price"])
+                            if risk_h > 1e-9:
+                                rr_h = round(rew_h / risk_h, 2)
+                            best_sub = {
+                                **r,
+                                "side": s_h,
+                                "side_label": s_lbl_h,
+                                "consensus": f"SCALP {h_m}m",
+                                "horizon_min": h_m,
+                                "horizon_tag": f"{h_m}m",
+                                "entry_low": elo_h,
+                                "entry_high": ehi_h,
+                                "stop": sl_h,
+                                "target": tp_h,
+                                "price": mc_h["price"],
+                                "bid": mc_h.get("bid"),
+                                "ask": mc_h.get("ask"),
+                                "spread_bp": mc_h.get("spread_bp", 0.0),
+                                "vwap": mc_h.get("vwap"),
+                                "vwap_z": mc_h.get("vwap_z", 0.0),
+                                "ofi": mc_h.get("ofi", 0.0),
+                                "ofi_1m": mc_h.get("ofi_1m", 0.0),
+                                "ofi_1s": mc_h.get("ofi_1s"),
+                                "obi": mc_h.get("obi"),
+                                "micro_edge_bp": mc_h.get("micro_edge_bp", 0.0),
+                                "vpin": mc_h.get("vpin", 0.0),
+                                "ws_live": bool(mc_h.get("ws_live")),
+                                "lead_lag_bp": ll_h.get("lag_gap_bp", 0.0),
+                                "lead_driver": ll_h.get("leader", ""),
+                                "rsi_14m": mc_h.get("rsi_14m", 50.0),
+                                "ret_5m_bp": mc_h.get("ret_5m_bp", 0.0),
+                                "ret_15m_bp": mc_h.get("ret_15m_bp", 0.0),
+                                "ret_session_bp": mc_h.get("ret_session_bp", 0.0),
+                                "wait_adv_bp": live_wait_bp if s_h == s_cur_h else 0.0,
+                                "online_q_bp": online_q_bp if s_h == s_cur_h else 0.0,
+                                "online_status": (mkt_pol or {}).get("status", "ANCHOR"),
+                                "bandit_arm": f"SCALP_{h_m}M",
+                                "bandit_action": f"{'BUY' if s_h > 0 else 'SELL'}_{h_m}M",
+                                "bandit_ucb": round(sc_h, 1),
+                                "bandit_snell_thr": bandit["snell_thr_bp"],
+                                "bandit_tp_mult": 1.0,
+                                "pinned": bool(r.get("pinned")),
+                                "live_verdict": v_h,
+                                "exec_score": sc_h,
+                                "reason": rsn_h,
+                                "rr": rr_h,
+                                "dist_entry_bp": dist_entry_bp,
+                                "feed_tf": mc_h.get("feed_tf", "1m"),
+                                "last_ts": mc_h.get("ts") or r.get("last_ts") or "",
+                            }
+            if best_sub is not None:
+                if counts["wait_pullback"] > 0:
+                    counts["wait_pullback"] -= 1
+                if best_sub["live_verdict"] == "EXECUTE NOW":
+                    counts["execute_now"] += 1
+                else:
+                    counts["pullback_hit"] += 1
+                enriched[-1] = best_sub
 
     # Sort: PULLBACK HIT & EXECUTE NOW at the very top by exec_score!
     v_order = {

@@ -43,22 +43,23 @@
   <!-- Quick Guide & Settings Drawers -->
   <div style="display:flex; flex-direction:column; gap:8px; margin-top:14px;">
     <details id="live-guide-drawer" class="live-drawer">
-      <summary class="mono" style="cursor:pointer; font-weight:600; font-size:0.88em;">? How to use Live Monitor</summary>
+      <summary class="mono" style="cursor:pointer; font-weight:600; font-size:0.88em;">? How to trade with Live Monitor (Entry / Exit / Tracking)</summary>
       <div class="live-drawer-body">
         <div class="live-guide-steps">
-          <div><b>1. Pick any asset ({{ all_assets|length }} tickers):</b> enter a ticker in <i>Add / Open Asset</i> below (or click a popular quick-chip like <code>SBER</code>, <code>BTC</code>, <code>NVDA</code>) to pin it to your Live Watchlist and immediately open its <code>1s / 1m</code> chart.</div>
-          <div><b>2. Inspect microstructure:</b> click any row in the table to load its live candlesticks, <code>VWAP</code>, order flow (<code>OFI</code>), bid-ask spread, and <code>Snell Wait bp</code> timing advantage.</div>
-          <div><b>3. Configure Settings:</b> open <i>Live Monitor Settings</i> to adjust auto-refresh interval, default timeframe (<code>1m / 1s</code>), chart depth, spread guard threshold, Online RL toggle, chart overlays, and audio alerts.</div>
-          <div><b>4. Reconcile &amp; Adapt:</b> every <code>EXECUTE NOW</code> / <code>PULLBACK HIT</code> is logged and reconciled at <code>+15m / +60m</code>. Use <i>Reconcile &amp; Step Online RL Now</i> below to verify outcomes and adapt Trust-Region thresholds.</div>
+          <div><b>1. Where to enter:</b> trade only <code>EXECUTE NOW</code> or <code>PULLBACK HIT</code> rows. Enter at <i>Last Price</i> (ideally inside <i>Entry Zone</i>). Check the horizon tag next to <code>LONG / SHORT</code> (<code>5m / 15m / 30m / 60m</code>) &mdash; <code>60m</code> has the highest historical stability.</div>
+          <div><b>2. Stop-Loss &amp; Take-Profit:</b> immediately place bracket orders at the row&rsquo;s exact <i>Stop</i> and <i>Target</i> levels (shown in <code>Stop / Target (R:R)</code> and drawn as dashed lines on the chart). Avoid trading when spread exceeds your <i>Spread Guard</i>.</div>
+          <div><b>3. When to exit:</b> click <b>+ Track</b> on any row you enter (or <b>+ Track Position</b> on the chart). Watch the <i>Active Trades &amp; Exit Monitor</i> panel right above the signals table for real-time exit commands: <code>TAKE PROFIT</code>, <code>STOP HIT</code>, <code>EARLY SCRATCH</code> (order flow flipped against trade), <code>TRAIL PROFIT</code>, <code>BREAKEVEN STOP</code>, or <code>TIME EXIT</code>.</div>
+          <div><b>4. One trade per asset &amp; RL feedback:</b> the engine logs at most 1 open trade per asset and prevents duplicate entries at the same price. Click <i>Reconcile &amp; Step Online RL Now</i> to evaluate closed outcomes and tighten thresholds automatically whenever accuracy drops below your Target Precision.</div>
         </div>
         <div class="live-verdict-legend mono">
           <span><b class="t-buy">EXECUTE NOW</b> &mdash; immediate intraday fill approved</span>
           <span><b class="t-buy">PULLBACK HIT</b> &mdash; retracement into entry zone confirmed</span>
-          <span><b class="dim">WAIT PULLBACK</b> &mdash; Snell expects a better fill inside the hour</span>
+          <span><b class="dim">WAIT PULLBACK</b> &mdash; awaiting better VWAP fill or aligned flow</span>
           <span><b class="t-sell">WAIT SPREAD</b> &mdash; bid-ask spread exceeds your Spread Guard</span>
-          <span><b style="color:#eab308;">TAKE PROFIT NEAR</b> &mdash; price approaching target level</span>
-          <span><b class="t-sell">STOP BREACHED</b> &mdash; protective stop level crossed</span>
-          <span><b style="color:#38bdf8;">WATCH</b> &mdash; pinned ticker streaming live quotes (no active daily entry)</span>
+          <span><b class="t-buy">TAKE PROFIT / TRAIL PROFIT</b> &mdash; target reached or trail stop in profit</span>
+          <span><b style="color:#f59e0b;">EARLY SCRATCH / BREAKEVEN</b> &mdash; flow reversed or protect entry</span>
+          <span><b class="t-sell">STOP HIT / TIME EXIT</b> &mdash; close position immediately</span>
+          <span><b style="color:#38bdf8;">WATCH</b> &mdash; pinned ticker streaming live quotes</span>
         </div>
       </div>
     </details>
@@ -240,6 +241,7 @@
         <button type="button" class="fbtn" data-tf="1s">1s (Ticks)</button>
         <button type="button" class="fbtn active" data-tf="1m">1m (Minutes)</button>
       </div>
+      <button type="button" class="fbtn mono" id="live-chart-track-btn" style="font-size:0.84em; border-color:rgba(56,189,248,0.55); color:#38bdf8; font-weight:600;" title="Track current asset in Active Trades &amp; Exit Monitor">+ Track Position</button>
       <a id="live-open-card" href="#" class="fbtn mono" style="text-decoration:none; font-size:0.85em;">Asset Card &rarr;</a>
     </div>
   </div>
@@ -255,20 +257,55 @@
   </div>
 </section>
 
+<!-- Active Trades & Live Exit Monitor (User-Tracked + Open System Signals) -->
+<section class="panel fade" id="my-trades-panel" style="padding-bottom:12px;">
+  <div class="panel-head" style="flex-wrap:wrap; gap:8px;">
+    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+      <h2 style="margin:0;">Active Trades &amp; Exit Monitor</h2>
+      <span class="chip mono" id="my-trades-count-badge" style="font-size:0.8em; color:#38bdf8; border-color:rgba(56,189,248,0.4);">0 my trades &middot; {{ board.open_exits|length if board.open_exits else 0 }} open</span>
+    </div>
+    <div class="filters" id="my-trades-tabs">
+      <button type="button" class="fbtn active" data-ttab="mine">My Trades</button>
+      <button type="button" class="fbtn" data-ttab="open">All Open Signals ({{ board.open_exits|length if board.open_exits else 0 }})</button>
+      <button type="button" class="fbtn" id="my-trades-clear-btn" style="font-size:0.8em; color:#94a3b8;">Clear Closed / All</button>
+    </div>
+  </div>
+  <div class="live-table-wrap" tabindex="0" role="region" aria-label="Active trades and exit monitor">
+    <table class="grid mono" id="my-trades-table">
+      <thead>
+        <tr>
+          <th>Asset</th>
+          <th>Side &middot; Horizon</th>
+          <th>Entry (Zone)</th>
+          <th>Live Price</th>
+          <th>PnL (bp / %)</th>
+          <th>Stop / Target</th>
+          <th>Time Left</th>
+          <th>Exit Command</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="my-trades-tbody">
+        <tr><td colspan="9" class="empty">Click <b>+ Track</b> on any signal row (or <b>+ Track Position</b> on the chart) to monitor live PnL, countdown, and exit commands.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
 <!-- Live Execution Signals Table -->
 <section class="panel fade">
   <div class="panel-head">
-    <h2>Real-Time Intraday Signals &amp; Microstructure Execution</h2>
+    <h2 id="live-board-caption">Real-Time Intraday Signals &amp; Microstructure Execution</h2>
     <span class="dim mono" id="live-row-count">{{ board.rows|length }} active streams</span>
   </div>
 
-  <div class="live-table-wrap">
+  <div class="live-table-wrap" tabindex="0" role="region" aria-labelledby="live-board-caption">
     <table class="grid mono" id="live-board-table">
       <thead>
         <tr>
           <th>Asset</th>
           <th>Mkt</th>
-          <th>Side</th>
+          <th>Side &middot; TF</th>
           <th>Live Action</th>
           <th>Bandit Arm</th>
           <th>Score</th>
@@ -289,11 +326,12 @@
           <td>
             <button type="button" class="pin-star-btn" data-pin="{{ r.asset }}" title="Pin / Unpin" style="background:none; border:none; cursor:pointer; padding:0 4px 0 0; color:{{ '#eab308' if r.pinned else '#64748b' }}; font-size:1.05em;">{{ '★' if r.pinned else '☆' }}</button>
             <b style="color:var(--fg,var(--text));">{{ r.asset }}</b>
+            <button type="button" class="track-trade-btn" data-track="{{ r.asset }}" title="Track this position in Exit Monitor">+ Track</button>
           </td>
           <td class="dim">{{ r.market }}</td>
           <td>
-            {% if r.side > 0 %}<span class="t-buy"><b>{{ r.side_label }}</b></span>
-            {% elif r.side < 0 %}<span class="t-sell"><b>{{ r.side_label }}</b></span>
+            {% if r.side > 0 %}<span class="t-buy"><b>{{ r.side_label }}</b></span> <span class="horizon-pill">{{ r.horizon_tag or ((r.horizon_min or 60)|string ~ 'm') }}</span>
+            {% elif r.side < 0 %}<span class="t-sell"><b>{{ r.side_label }}</b></span> <span class="horizon-pill">{{ r.horizon_tag or ((r.horizon_min or 60)|string ~ 'm') }}</span>
             {% else %}<span class="dim"><b>WATCH</b></span>{% endif %}
           </td>
           <td>
@@ -367,7 +405,7 @@
   </div>
 
   <!-- Per-Market Trust-Region RL Policy State -->
-  <div class="live-table-wrap" style="margin-bottom:16px;">
+  <div class="live-table-wrap" tabindex="0" role="region" aria-label="Online RL policy state">
     <table class="grid mono" id="online-rl-table">
       <thead>
         <tr>
@@ -455,14 +493,14 @@
     </div>
   </div>
 
-  <div class="live-table-wrap">
+  <div class="live-table-wrap" tabindex="0" role="region" aria-label="Live signals journal">
     <table class="grid mono" id="live-journal-table">
       <thead>
         <tr>
           <th>Recorded (UTC)</th>
           <th>Asset</th>
           <th>Mkt</th>
-          <th>Side</th>
+          <th>Side &middot; TF</th>
           <th>Verdict</th>
           <th>Entry Price</th>
           <th>+15m Price</th>
@@ -479,7 +517,7 @@
             <td class="dim">{{ j.recorded_at }}</td>
             <td><a class="asset-link" href="/asset/{{ j.asset }}"><b>{{ j.asset }}</b></a></td>
             <td class="dim">{{ j.market }}</td>
-            <td><span class="{{ 't-buy' if j.side > 0 else 't-sell' }}"><b>{{ j.side_label }}</b></span></td>
+            <td><span class="{{ 't-buy' if j.side > 0 else 't-sell' }}"><b>{{ j.side_label }}</b></span> <span class="horizon-pill">{{ j.horizon_tag or ((j.horizon_min or 60)|string ~ 'm') }}</span></td>
             <td>{{ j.verdict }}</td>
             <td>{{ "%.5g"|format(j.entry_price) }}</td>
             <td>{% if j.price_15m %}{{ "%.5g"|format(j.price_15m) }}{% else %}<span class="dim">-</span>{% endif %}</td>
@@ -765,7 +803,56 @@
   }
   .live-table-wrap {
     overflow-x: hidden;
+    max-block-size: min(560px, 78vh);
+    overflow-y: auto;
     width: 100%;
+    container-type: inline-size;
+  }
+  .live-table-wrap table thead {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: var(--panel, #111827);
+  }
+  .horizon-pill {
+    display: inline-block;
+    font-size: 9.5px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    border: 1px solid rgba(148,163,184,0.35);
+    color: var(--dim, #94a3b8);
+    margin-left: 2px;
+    vertical-align: middle;
+  }
+  .track-trade-btn {
+    margin-left: 5px;
+    padding: 1px 5px;
+    font-size: 9.5px;
+    font-family: inherit;
+    border-radius: 4px;
+    border: 1px solid rgba(56,189,248,0.45);
+    background: rgba(56,189,248,0.08);
+    color: #38bdf8;
+    cursor: pointer;
+    vertical-align: middle;
+  }
+  .track-trade-btn:hover { background: rgba(56,189,248,0.22); }
+  .track-trade-btn.is-tracked {
+    border-color: rgba(34,197,94,0.65);
+    background: rgba(34,197,94,0.14);
+    color: #22c55e;
+    font-weight: 700;
+  }
+  #my-trades-table {
+    width: 100%;
+    table-layout: auto;
+    font-size: 11.5px;
+  }
+  #my-trades-table th,
+  #my-trades-table td {
+    padding: 5px 6px;
+    white-space: nowrap;
+    vertical-align: middle;
   }
   #live-board-table,
   #online-rl-table,
@@ -851,6 +938,7 @@
 (function() {
   const SETTINGS_KEY = 'atratus_live_settings_v5';
   const PINNED_KEY = 'atratus_live_pinned_v1';
+  const MY_TRADES_KEY = 'atratus_live_my_trades_v1';
   const ALL_ASSETS_SET = new Set(Array.from(document.querySelectorAll('#live-all-assets option')).map(o => o.value.toUpperCase()));
 
   const DEFAULT_SETTINGS = {
@@ -914,6 +1002,219 @@
 
   let settings = loadSettings();
   let pinnedAssets = loadPinned();
+  let myTrades = loadMyTrades();
+  let activeTradeTab = 'mine';
+  let latestRowsByAsset = {};
+  let latestOpenExits = {{ (board.open_exits or []) | tojson }};
+  let alertedExitKeys = new Set();
+
+  function loadMyTrades() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(MY_TRADES_KEY) || '[]');
+      return Array.isArray(raw) ? raw.filter(t => t && t.asset && Number(t.entry_price) > 0) : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveMyTrades() {
+    try { localStorage.setItem(MY_TRADES_KEY, JSON.stringify(myTrades)); } catch (e) {}
+  }
+
+  function isAssetTracked(sym) {
+    const up = String(sym || '').toUpperCase();
+    return myTrades.some(t => t.asset === up);
+  }
+
+  function computeExitState(tr, liveRow, openExit) {
+    const px = Number((liveRow && liveRow.price) || (openExit && openExit.price) || tr.entry_price || 0);
+    const epx = Number(tr.entry_price || px);
+    const side = Number(tr.side || 1) >= 0 ? 1 : -1;
+    const hMin = Number(tr.horizon_min || 60);
+    const openedMs = tr.opened_at ? Date.parse(tr.opened_at) : Date.now();
+    const ageMin = Math.max(0, (Date.now() - (isNaN(openedMs) ? Date.now() : openedMs)) / 60000);
+    const remMin = Math.max(0, hMin - ageMin);
+    const pnlBp = epx > 0 ? side * ((px / epx) - 1) * 10000 : 0;
+    const pnlPct = pnlBp / 100;
+    const slPx = tr.stop ? Number(tr.stop) : null;
+    const tpPx = tr.target ? Number(tr.target) : null;
+    const tpBp = (tpPx && epx > 0) ? Math.abs(tpPx / epx - 1) * 10000 : 15;
+    const slBp = (slPx && epx > 0) ? Math.abs(epx / slPx - 1) * 10000 : 45;
+    const o3s = (openExit && openExit.ofi_3m != null)
+      ? Number(openExit.ofi_3m)
+      : (liveRow && liveRow.ofi != null ? side * Number(liveRow.ofi) : 0);
+
+    let cmd = 'HOLD';
+    let cls = 'dim';
+    let reason = `${Math.round(remMin)}m left`;
+    if ((tpPx && ((side > 0 && px >= tpPx) || (side < 0 && px <= tpPx))) || pnlBp >= tpBp) {
+      cmd = 'TAKE PROFIT — EXIT NOW'; cls = 't-buy'; reason = 'Target price reached';
+    } else if ((slPx && ((side > 0 && px <= slPx) || (side < 0 && px >= slPx))) || pnlBp <= -slBp) {
+      cmd = 'STOP HIT — EXIT NOW'; cls = 't-sell'; reason = 'Protective stop crossed';
+    } else if (ageMin >= hMin) {
+      cmd = 'TIME EXIT — CLOSE NOW'; cls = 't-sell'; reason = `Horizon ${hMin}m expired`;
+    } else if (openExit && openExit.exit_action === 'EARLY SCRATCH') {
+      cmd = 'EARLY SCRATCH — EXIT NOW'; cls = 't-sell'; reason = openExit.reason || 'Flow reversed against trade';
+    } else if (ageMin >= Math.max(2, 0.12 * hMin) && pnlBp <= -0.18 * slBp && o3s <= -0.18) {
+      cmd = 'EARLY SCRATCH — EXIT NOW'; cls = 't-sell'; reason = `Flow flipped (OFI ${o3s.toFixed(2)})`;
+    } else if (pnlBp >= 0.75 * tpBp && o3s >= 0.14) {
+      cmd = 'TRAIL PROFIT'; cls = 't-buy'; reason = 'Strong momentum — raise stop to lock gain';
+    } else if ((ageMin >= 0.55 * hMin && pnlBp >= 0 && pnlBp <= 0.35 * tpBp) || pnlBp >= 0.50 * tpBp) {
+      cmd = 'BREAKEVEN STOP'; cls = ''; reason = `Move stop to entry (${fmtNum(epx)})`;
+    }
+    return { px, pnlBp, pnlPct, ageMin, remMin, cmd, cls, reason };
+  }
+
+  function trackTradeFromRow(row) {
+    if (!row || !row.asset || !(Number(row.price) > 0)) return;
+    const up = String(row.asset).toUpperCase();
+    const existingIdx = myTrades.findIndex(t => t.asset === up);
+    if (existingIdx >= 0) {
+      myTrades.splice(existingIdx, 1);
+      saveMyTrades();
+      renderActiveTrades();
+      syncTrackButtons();
+      return;
+    }
+    myTrades.unshift({
+      asset: up,
+      market: row.market || 'US',
+      side: Number(row.side || 1) >= 0 ? 1 : -1,
+      side_label: Number(row.side || 1) >= 0 ? 'LONG' : 'SHORT',
+      horizon_min: Number(row.horizon_min || 60),
+      entry_price: Number(row.price),
+      entry_low: row.entry_low || null,
+      entry_high: row.entry_high || null,
+      stop: row.stop || null,
+      target: row.target || null,
+      opened_at: new Date().toISOString()
+    });
+    if (myTrades.length > 30) myTrades = myTrades.slice(0, 30);
+    saveMyTrades();
+    if (!pinnedAssets.includes(up)) {
+      pinnedAssets.unshift(up);
+      savePinned();
+      renderPinnedBar();
+    }
+    activeTradeTab = 'mine';
+    document.querySelectorAll('#my-trades-tabs button[data-ttab]').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-ttab') === 'mine');
+    });
+    renderActiveTrades();
+    syncTrackButtons();
+  }
+
+  function syncTrackButtons() {
+    document.querySelectorAll('#live-board-tbody .track-trade-btn').forEach(btn => {
+      const sym = (btn.getAttribute('data-track') || '').toUpperCase();
+      const on = isAssetTracked(sym);
+      btn.classList.toggle('is-tracked', on);
+      btn.textContent = on ? '✓ Open' : '+ Track';
+    });
+    const chartBtn = document.getElementById('live-chart-track-btn');
+    if (chartBtn && selectedAsset) {
+      const on = isAssetTracked(selectedAsset);
+      chartBtn.textContent = on ? `✓ Tracking ${selectedAsset}` : `+ Track ${selectedAsset}`;
+      chartBtn.style.borderColor = on ? 'rgba(34,197,94,0.65)' : 'rgba(56,189,248,0.55)';
+      chartBtn.style.color = on ? '#22c55e' : '#38bdf8';
+    }
+  }
+
+  function renderActiveTrades() {
+    const tbody = document.getElementById('my-trades-tbody');
+    const badge = document.getElementById('my-trades-count-badge');
+    const openTabBtn = document.querySelector('#my-trades-tabs button[data-ttab="open"]');
+    const openList = Array.isArray(latestOpenExits) ? latestOpenExits : [];
+    const openMap = {};
+    openList.forEach(o => { if (o && o.asset) openMap[String(o.asset).toUpperCase()] = o; });
+    if (badge) badge.textContent = `${myTrades.length} my trades · ${openList.length} open`;
+    if (openTabBtn) openTabBtn.textContent = `All Open Signals (${openList.length})`;
+    if (!tbody) return;
+
+    const sourceList = activeTradeTab === 'open' ? openList.map(o => ({
+      asset: o.asset,
+      market: o.market,
+      side: o.side,
+      side_label: o.side_label,
+      horizon_min: o.horizon_min || 60,
+      entry_price: o.entry_price,
+      entry_low: null,
+      entry_high: null,
+      stop: o.stop_price || null,
+      target: o.target_price || null,
+      opened_at: o.recorded_at || '',
+      _sysOpen: o
+    })) : myTrades;
+
+    if (!sourceList.length) {
+      tbody.innerHTML = activeTradeTab === 'open'
+        ? '<tr><td colspan="9" class="empty">No active open signals awaiting horizon close right now.</td></tr>'
+        : '<tr><td colspan="9" class="empty">Click <b>+ Track</b> on any signal row (or <b>+ Track Position</b> on the chart) to monitor live PnL, countdown, and exit commands.</td></tr>';
+      return;
+    }
+
+    let playExitAlert = false;
+    tbody.innerHTML = sourceList.map(tr => {
+      const aUp = String(tr.asset || '').toUpperCase();
+      const st = computeExitState(tr, latestRowsByAsset[aUp], tr._sysOpen || openMap[aUp]);
+      const isUrgent = st.cmd.includes('EXIT NOW') || st.cmd.includes('CLOSE NOW');
+      if (activeTradeTab === 'mine' && isUrgent) {
+        const ek = `${aUp}:${st.cmd}:${tr.opened_at}`;
+        if (!alertedExitKeys.has(ek)) { alertedExitKeys.add(ek); playExitAlert = true; }
+      }
+      const sideCls = Number(tr.side || 1) > 0 ? 't-buy' : 't-sell';
+      const pnlCls = st.pnlBp > 0 ? 't-buy' : (st.pnlBp < 0 ? 't-sell' : 'dim');
+      const zoneTxt = (tr.entry_low && tr.entry_high) ? ` <span class="dim">(${fmtNum(tr.entry_low)}–${fmtNum(tr.entry_high)})</span>` : '';
+      const slTpTxt = (tr.stop || tr.target)
+        ? `<span class="t-sell">${tr.stop ? fmtNum(tr.stop) : '-'}</span> / <span class="t-buy">${tr.target ? fmtNum(tr.target) : '-'}</span>`
+        : '<span class="dim">-</span>';
+      const colCmd = st.cls === 't-buy' ? '#22c55e' : (st.cls === 't-sell' ? '#ef4444' : (st.cmd === 'BREAKEVEN STOP' ? '#f59e0b' : '#94a3b8'));
+      const actBtn = activeTradeTab === 'mine'
+        ? `<button type="button" class="fbtn my-trade-close-btn" data-close-trade="${aUp}" style="padding:1px 6px; font-size:10px;">Close &times;</button>`
+        : `<button type="button" class="track-trade-btn ${isAssetTracked(aUp) ? 'is-tracked' : ''}" data-track-open="${aUp}">${isAssetTracked(aUp) ? '✓ Open' : '+ Track'}</button>`;
+      return `<tr class="my-trade-row" data-open-chart="${aUp}" style="cursor:pointer;">
+        <td><b>${aUp}</b> <span class="dim" style="font-size:10px;">${tr.market || ''}</span></td>
+        <td><span class="${sideCls}"><b>${tr.side_label || (tr.side > 0 ? 'LONG' : 'SHORT')}</b></span> <span class="horizon-pill">${tr.horizon_min || 60}m</span></td>
+        <td><b>${fmtNum(tr.entry_price)}</b>${zoneTxt}</td>
+        <td><b>${fmtNum(st.px)}</b></td>
+        <td class="${pnlCls}"><b>${st.pnlBp >= 0 ? '+' : ''}${st.pnlBp.toFixed(1)} bp</b> <span class="dim">(${st.pnlPct >= 0 ? '+' : ''}${st.pnlPct.toFixed(2)}%)</span></td>
+        <td>${slTpTxt}</td>
+        <td>${st.remMin > 0 ? `${Math.ceil(st.remMin)}m / ${tr.horizon_min || 60}m` : `<span class="t-sell">0m (exp)</span>`}</td>
+        <td><span class="chip" style="color:${colCmd}; border-color:${colCmd}; font-weight:${isUrgent ? '700' : '600'};" title="${String(st.reason || '').replace(/"/g, '&quot;')}">${st.cmd}</span></td>
+        <td>${actBtn}</td>
+      </tr>`;
+    }).join('');
+    if (playExitAlert && settings.soundAlert) playAlertTone();
+
+    tbody.querySelectorAll('tr.my-trade-row').forEach(rowEl => {
+      rowEl.addEventListener('click', function(ev) {
+        if (ev.target && (ev.target.classList.contains('my-trade-close-btn') || ev.target.classList.contains('track-trade-btn'))) return;
+        const sym = this.getAttribute('data-open-chart');
+        if (sym) { selectedAsset = sym; applyRowFilters(); loadLiveChart(sym, selectedTf, true); }
+      });
+    });
+    tbody.querySelectorAll('.my-trade-close-btn').forEach(btn => {
+      btn.addEventListener('click', function(ev) {
+        ev.stopPropagation();
+        const sym = (this.getAttribute('data-close-trade') || '').toUpperCase();
+        myTrades = myTrades.filter(t => t.asset !== sym);
+        saveMyTrades();
+        renderActiveTrades();
+        syncTrackButtons();
+      });
+    });
+    tbody.querySelectorAll('[data-track-open]').forEach(btn => {
+      btn.addEventListener('click', function(ev) {
+        ev.stopPropagation();
+        const sym = (this.getAttribute('data-track-open') || '').toUpperCase();
+        const o = openMap[sym];
+        if (o) trackTradeFromRow({
+          asset: o.asset, market: o.market, side: o.side, horizon_min: o.horizon_min || 60,
+          price: o.price || o.entry_price, stop: o.stop_price, target: o.target_price
+        });
+      });
+    });
+  }
 
   const urlAsset = (new URLSearchParams(window.location.search).get('asset') || '').trim().toUpperCase();
   if (urlAsset && ALL_ASSETS_SET.has(urlAsset) && !pinnedAssets.includes(urlAsset)) {
@@ -962,6 +1263,7 @@
     if (a && pxEl) prevPrices[a] = parseFloat(pxEl.getAttribute('data-px') || '0');
     if (a && (v === 'EXECUTE NOW' || v === 'PULLBACK HIT')) seenExecKeys.add(a + ':' + v);
   });
+  ({{ (board.rows or []) | tojson }}).forEach(r => { if (r && r.asset) latestRowsByAsset[String(r.asset).toUpperCase()] = r; });
 
   function playAlertTone() {
     try {
@@ -1140,6 +1442,7 @@
       tr.addEventListener('click', function() {
         selectedAsset = this.getAttribute('data-asset');
         applyRowFilters();
+        syncTrackButtons();
         loadLiveChart(selectedAsset, selectedTf, true);
       });
     });
@@ -1147,6 +1450,14 @@
       btn.addEventListener('click', function(ev) {
         ev.stopPropagation();
         togglePinAsset(this.getAttribute('data-pin'));
+      });
+    });
+    document.querySelectorAll('#live-board-tbody .track-trade-btn').forEach(btn => {
+      btn.addEventListener('click', function(ev) {
+        ev.stopPropagation();
+        const sym = (this.getAttribute('data-track') || '').toUpperCase();
+        const row = latestRowsByAsset[sym];
+        if (row) trackTradeFromRow(row);
       });
     });
   }
@@ -1464,14 +1775,18 @@
       }
       const oxBar = document.getElementById('live-open-exits-bar');
       const oxChips = document.getElementById('live-open-exits-chips');
+      latestOpenExits = b.open_exits || [];
       if (oxBar && oxChips) {
-        const oxList = b.open_exits || [];
+        const oxList = latestOpenExits;
         if (oxList.length) {
           oxBar.style.display = '';
           oxChips.innerHTML = oxList.slice(0, 14).map(ox => {
-            const col = ox.exit_action === 'EARLY SCRATCH' ? '#ef4444' : (ox.exit_action === 'TRAIL PROFIT' ? '#22c55e' : '#94a3b8');
+            const col = (ox.exit_action === 'EARLY SCRATCH' || ox.exit_action === 'STOP HIT' || ox.exit_action === 'TIME EXIT')
+              ? '#ef4444'
+              : ((ox.exit_action === 'TRAIL PROFIT' || ox.exit_action === 'TAKE PROFIT') ? '#22c55e' : (ox.exit_action === 'BREAKEVEN STOP' ? '#f59e0b' : '#94a3b8'));
             const bp = `${ox.unrealized_bp >= 0 ? '+' : ''}${Number(ox.unrealized_bp || 0).toFixed(1)}`;
-            return `<span class="chip" style="color:${col}; border-color:rgba(148,163,184,0.35);" title="${String(ox.reason || '').replace(/"/g, '&quot;')}">${ox.exit_action}: ${ox.asset} ${ox.side_label} (${bp} bp, ${Math.round(ox.age_min || 0)}m)</span>`;
+            const remTxt = ox.remaining_min != null ? `${Math.ceil(Number(ox.remaining_min))}m left` : `${Math.round(ox.age_min || 0)}m`;
+            return `<span class="chip" style="color:${col}; border-color:rgba(148,163,184,0.35);" title="${String(ox.reason || '').replace(/"/g, '&quot;')}">${ox.exit_action}: ${ox.asset} ${ox.side_label} ${ox.horizon_tag || ((ox.horizon_min || 60) + 'm')} (${bp} bp, ${remTxt})</span>`;
           }).join('');
         } else {
           oxBar.style.display = 'none';
@@ -1483,6 +1798,8 @@
       document.getElementById('live-kpi-hold').innerHTML = `${b.counts.hold} / <span>${b.counts.alerts}</span>`;
 
       let newExecAlert = false;
+      latestRowsByAsset = {};
+      (b.rows || []).forEach(r => { if (r && r.asset) latestRowsByAsset[String(r.asset).toUpperCase()] = r; });
       const tbody = document.getElementById('live-board-tbody');
       const html = (b.rows || []).map(r => {
         const oldPx = prevPrices[r.asset];
@@ -1494,9 +1811,11 @@
           seenExecKeys.add(k);
         }
         const isPin = !!(r.pinned || pinnedAssets.includes(r.asset));
+        const isTrk = isAssetTracked(r.asset);
+        const hTag = r.horizon_tag || ((r.horizon_min || 60) + 'm');
         const sideHtml = r.side > 0
-          ? `<span class="t-buy"><b>${r.side_label}</b></span>`
-          : (r.side < 0 ? `<span class="t-sell"><b>${r.side_label}</b></span>` : '<span class="dim"><b>WATCH</b></span>');
+          ? `<span class="t-buy"><b>${r.side_label}</b></span> <span class="horizon-pill">${hTag}</span>`
+          : (r.side < 0 ? `<span class="t-sell"><b>${r.side_label}</b></span> <span class="horizon-pill">${hTag}</span>` : '<span class="dim"><b>WATCH</b></span>');
         const ba = (r.bid && r.ask) ? `${fmtNum(r.bid)}/${fmtNum(r.ask)} (${Number(r.spread_bp || 0).toFixed(1)}bp)` : '-';
         const vw = r.vwap ? `${fmtNum(r.vwap)} <span class="${r.vwap_z >= 0 ? 't-buy' : 't-sell'}">(${r.vwap_z >= 0 ? '+' : ''}${Number(r.vwap_z).toFixed(1)}z)</span>` : '<span class="dim">-</span>';
         const ofiCls = (r.side * r.ofi) > 0.08 ? 't-buy' : ((r.side * r.ofi) < -0.08 ? 't-sell' : 'dim');
@@ -1510,6 +1829,7 @@
           <td>
             <button type="button" class="pin-star-btn" data-pin="${r.asset}" title="Pin / Unpin" style="background:none; border:none; cursor:pointer; padding:0 4px 0 0; color:${isPin ? '#eab308' : '#64748b'}; font-size:1.05em;">${isPin ? '&#9733;' : '&#9734;'}</button>
             <b style="color:var(--fg,var(--text));">${r.asset}</b>
+            <button type="button" class="track-trade-btn ${isTrk ? 'is-tracked' : ''}" data-track="${r.asset}" title="Track this position in Exit Monitor">${isTrk ? '✓ Open' : '+ Track'}</button>
           </td>
           <td class="dim">${r.market}</td>
           <td>${sideHtml}</td>
@@ -1535,6 +1855,8 @@
       }
       bindRowClicks();
       applyRowFilters();
+      syncTrackButtons();
+      renderActiveTrades();
       renderJournalAndPolicies(b);
       if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, selectedTf === '1s');
     } catch (e) {
@@ -1622,7 +1944,7 @@
             <td class="dim">${j.recorded_at}</td>
             <td><a class="asset-link" href="/asset/${j.asset}"><b>${j.asset}</b></a></td>
             <td class="dim">${j.market}</td>
-            <td><span class="${j.side > 0 ? 't-buy' : 't-sell'}"><b>${j.side_label}</b></span></td>
+            <td><span class="${j.side > 0 ? 't-buy' : 't-sell'}"><b>${j.side_label}</b></span> <span class="horizon-pill">${j.horizon_tag || ((j.horizon_min || 60) + 'm')}</span></td>
             <td>${j.verdict}</td>
             <td>${fmtNum(j.entry_price)}</td>
             <td>${j.price_15m ? fmtNum(j.price_15m) : '<span class="dim">-</span>'}</td>
@@ -1947,10 +2269,46 @@
     });
   }
 
+  const chartTrackBtn = document.getElementById('live-chart-track-btn');
+  if (chartTrackBtn) {
+    chartTrackBtn.addEventListener('click', function() {
+      if (!selectedAsset) return;
+      const row = latestRowsByAsset[selectedAsset.toUpperCase()];
+      if (row) {
+        trackTradeFromRow(row);
+      } else {
+        const o = (latestOpenExits || []).find(x => String(x.asset || '').toUpperCase() === selectedAsset.toUpperCase());
+        if (o) trackTradeFromRow({
+          asset: o.asset, market: o.market, side: o.side, horizon_min: o.horizon_min || 60,
+          price: o.price || o.entry_price, stop: o.stop_price, target: o.target_price
+        });
+      }
+    });
+  }
+  document.querySelectorAll('#my-trades-tabs button[data-ttab]').forEach(btn => {
+    btn.addEventListener('click', function() {
+      document.querySelectorAll('#my-trades-tabs button[data-ttab]').forEach(b => b.classList.remove('active'));
+      this.classList.add('active');
+      activeTradeTab = this.getAttribute('data-ttab') || 'mine';
+      renderActiveTrades();
+    });
+  });
+  const clearTradesBtn = document.getElementById('my-trades-clear-btn');
+  if (clearTradesBtn) {
+    clearTradesBtn.addEventListener('click', function() {
+      myTrades = [];
+      saveMyTrades();
+      renderActiveTrades();
+      syncTrackButtons();
+    });
+  }
+
   syncSettingsUI();
   renderPinnedBar();
   syncQuickChipActive();
   bindRowClicks();
+  syncTrackButtons();
+  renderActiveTrades();
   applyRowFilters();
   if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
   setTimeout(function() { refreshBoard({ liveFetch: true }); }, 80);

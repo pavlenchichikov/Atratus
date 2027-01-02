@@ -394,16 +394,33 @@ def _derive_bounded_params(
     row["min_ofi_thr"] = round(min(float(min_o), 0.06), 3)
     row["oos_hit_pct"] = round(float(cal_hit), 1)
 
-    # Circuit-breaker caution guard tracks ONLY actual live outcomes (never synthetic replay rows)
+    # Closed-loop precision-floor controller tracks ONLY actual live outcomes (never synthetic replay rows).
+    # Combines acute losing-streak circuit breaker with proportional precision shortfall tightening.
     lh = live_hits if live_hits is not None else np.empty(0, dtype=float)
     ln = live_nets if live_nets is not None else np.empty(0, dtype=float)
     recent_n = min(len(lh), 12)
+    acute_caution = 0.0
     if recent_n >= 3:
         rec_hit = float(np.mean(lh[-recent_n:]))
         rec_net = float(np.mean(ln[-recent_n:]))
         if (recent_n >= 3 and rec_hit < 0.35 and rec_net < -5.0) or (recent_n >= 6 and rec_hit < 0.50 and rec_net < -2.0):
             max_caut = 6.0 if len(lh) < MIN_VER_SWITCH_SAMPLES else 12.0
-            row["caution_score"] = round(float(np.clip((-rec_net) * 0.35 + (0.55 - rec_hit) * 14.0, 3.0, max_caut)), 1)
+            acute_caution = float(np.clip((-rec_net) * 0.35 + (0.55 - rec_hit) * 14.0, 3.0, max_caut))
+    prec_caution = 0.0
+    target_frac = float(target_hit_pct) / 100.0
+    gap_roll = 0.0
+    gap_fast = 0.0
+    if len(lh) >= 6:
+        roll_n = min(len(lh), 45)
+        gap_roll = max(0.0, target_frac - float(np.mean(lh[-roll_n:])))
+    if len(lh) >= 4:
+        fast_n = min(len(lh), 12)
+        gap_fast = max(0.0, (target_frac - 0.03) - float(np.mean(lh[-fast_n:])))
+    eff_gap = max(gap_roll, 0.75 * gap_fast)
+    if eff_gap > 0.01:
+        net_drag = max(0.0, -float(np.mean(ln[-min(len(ln), 12):]))) if len(ln) > 0 else 0.0
+        prec_caution = float(np.clip(eff_gap * 48.0 + net_drag * 0.20, 0.0, 14.0))
+    row["caution_score"] = round(max(acute_caution, prec_caution), 1)
 
     if n < MIN_FIT_SAMPLES:
         return row
@@ -440,7 +457,7 @@ def _derive_bounded_params(
         oos_lift >= 0.0
         and (adap_mean >= base_mean or corr_term > 0.0)
         and adap_mean > 0.0
-        and row["caution_score"] < 4.0
+        and acute_caution < 4.0
     ):
         theta_full = _fit_ridge_trust_region(X, y_net_bp, cluster_weights=cluster_weights)
         max_snell_up = 4.0 if row["oos_hit_pct"] >= target_hit_pct else 0.0
@@ -568,6 +585,7 @@ def _compute_mistake_guards(
     records: list[tuple],
     now_iso: str,
     cf_healed: set[tuple[str, str]] | None = None,
+    target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
 ) -> tuple[list[tuple], int, int]:
     """Build time-decaying per-asset and per-(market, side) soft throttle guards.
 
@@ -649,6 +667,14 @@ def _compute_mistake_guards(
                         penalty = 12.0
                         reason = f"Strict throttle (high-OFI only, auto-resets in {max(0.5, ttl_hours - age_hours):.1f}h): {n_hits}/{n_ev} ({hr_pct:.0f}%, {mean_bp:+.1f} bp)"
                         n_blk_sides += 1
+                    elif n_ev >= 6 and hr_pct < max(52.0, float(target_hit_pct) - 18.0) and mean_bp < -0.5:
+                        blocked = 1
+                        penalty = 10.0
+                        reason = f"Precision throttle ({hr_pct:.0f}% vs {target_hit_pct:.0f}% target, auto-resets in {max(0.5, ttl_hours - age_hours):.1f}h): {n_hits}/{n_ev} ({mean_bp:+.1f} bp)"
+                        n_blk_sides += 1
+                    elif n_ev >= 5 and (hr_pct < max(58.0, float(target_hit_pct) - 10.0) or mean_bp < 0.0):
+                        penalty = round(float(np.clip((float(target_hit_pct) - hr_pct) * 0.38, 3.0, 9.0)), 1)
+                        reason = f"Side caution ({hr_pct:.0f}% vs {target_hit_pct:.0f}% target, {mean_bp:+.1f} bp)"
                     elif n_ev >= 4 and hr_pct < 50.0 and mean_bp < 0.0:
                         penalty = 6.0
                         reason = f"Side caution: {hr_pct:.0f}% ({mean_bp:+.1f} bp)"
@@ -854,32 +880,34 @@ def exec_prob_threshold(
     tp = float(target_precision)
     mkt_up = str(market or "US").upper()
     h_m = int(horizon_min or 60)
-    used_market_curve = False
-    used_horizon_curve = False
+
+    def _interp_curve(curve: dict) -> float:
+        key_exact = str(round(tp))
+        if key_exact in curve:
+            return float(curve[key_exact])
+        pts = sorted((float(k), float(v)) for k, v in curve.items())
+        return float(np.interp(tp, [p[0] for p in pts], [p[1] for p in pts]))
+
     h_map = (meta or {}).get("horizon_thresholds") if isinstance(meta, dict) else None
     mkt_map = (meta or {}).get("market_thresholds") if isinstance(meta, dict) else None
-    if h_m < 60 and isinstance(h_map, dict) and isinstance(h_map.get(str(h_m)), dict) and h_map[str(h_m)]:
-        ct = h_map[str(h_m)]
-        used_horizon_curve = True
-    elif isinstance(mkt_map, dict) and isinstance(mkt_map.get(mkt_up), dict) and mkt_map[mkt_up]:
-        ct = mkt_map[mkt_up]
-        used_market_curve = True
-    elif meta and isinstance(meta.get("calibrated_thresholds"), dict):
-        ct = meta["calibrated_thresholds"]
-    else:
-        ct = None
+    used_market_curve = bool(isinstance(mkt_map, dict) and isinstance(mkt_map.get(mkt_up), dict) and mkt_map[mkt_up])
+    used_horizon_curve = bool(h_m < 60 and isinstance(h_map, dict) and isinstance(h_map.get(str(h_m)), dict) and h_map[str(h_m)])
 
-    if ct is not None:
-        key_exact = str(round(tp))
-        if key_exact in ct:
-            base_thr = float(ct[key_exact])
-        else:
-            pts = sorted((float(k), float(v)) for k, v in ct.items())
-            base_thr = float(np.interp(tp, [p[0] for p in pts], [p[1] for p in pts]))
+    if used_market_curve:
+        mkt_thr = _interp_curve(mkt_map[mkt_up])
+    elif meta and isinstance(meta.get("calibrated_thresholds"), dict) and meta["calibrated_thresholds"]:
+        mkt_thr = _interp_curve(meta["calibrated_thresholds"])
     else:
         anchors_tp = [75.0, 80.0, 85.0, 90.0]
         anchors_th = [0.710, 0.735, 0.760, 0.815]
-        base_thr = float(np.interp(tp, anchors_tp, anchors_th))
+        mkt_thr = float(np.interp(tp, anchors_tp, anchors_th))
+
+    if used_horizon_curve:
+        h_thr = _interp_curve(h_map[str(h_m)])
+        # Never let a sub-horizon curve bypass the market's calibrated risk floor
+        base_thr = max(h_thr, mkt_thr - 0.025) if used_market_curve else h_thr
+    else:
+        base_thr = mkt_thr
 
     if not used_market_curve and not used_horizon_curve and mkt_up in ("RUS", "EU") and not (
         isinstance(mkt_map, dict) and mkt_up in mkt_map
@@ -887,6 +915,8 @@ def exec_prob_threshold(
         base_thr += 0.012
     if mkt_up == "RUS" and is_weekend:
         base_thr += 0.035
+    if mkt_up == "CRYPTO" and is_weekend:
+        base_thr += 0.024 if h_m <= 15 else 0.016
 
     if now_utc is not None:
         mins_utc = int(now_utc.hour) * 60 + int(now_utc.minute)
@@ -897,7 +927,7 @@ def exec_prob_threshold(
         elif mkt_up in ("US", "INDICES") and (14 * 60 + 30 <= mins_utc <= 14 * 60 + 42):
             base_thr += 0.018  # NY cash open auction guard
 
-    lo_clip = 0.52 if used_horizon_curve else 0.65
+    lo_clip = 0.64
     return round(float(np.clip(base_thr, lo_clip, 0.94)), 4)
 
 
@@ -2484,6 +2514,24 @@ def update_online_rl_policies(
             "ORDER BY id DESC LIMIT 4000"
         ).fetchall()
         rows = list(reversed(rows))
+        # Deduplicate legacy multi-horizon fan-out rows sharing the same base bucket,
+        # asset, side, and entry price so correlated duplicates cannot skew RL updates.
+        dedup_rows: list[tuple] = []
+        seen_live_fanout: dict[tuple, int] = {}
+        for rr in rows:
+            a_d = str(rr[0] or "").upper()
+            s_d = int(rr[2] or 1)
+            px_d = round(float(rr[4] or 0.0), 8)
+            b_raw = str(rr[13] or rr[12] or "")
+            b_base = b_raw.split("#", 1)[0][:16]
+            is_base_60 = "#" not in b_raw
+            dk = (a_d, s_d, b_base, px_d)
+            if dk not in seen_live_fanout:
+                seen_live_fanout[dk] = len(dedup_rows)
+                dedup_rows.append(rr)
+            elif is_base_60:
+                dedup_rows[seen_live_fanout[dk]] = rr
+        rows = dedup_rows
         # Use synthetic replay strictly as a cold-start / low-sample prior so raw candidate bars
         # never dilute the newest 30% live OOS gate once enough real live outcomes exist.
         replay_budget = max(0, 3000 - len(rows))
@@ -2599,7 +2647,9 @@ def update_online_rl_policies(
         fitted[m_key] = mp
 
     cf_healed = _load_cf_healed_keys(target, now_dt)
-    guard_rows, n_blk_assets, n_blk_sides = _compute_mistake_guards(mistake_records, now_iso, cf_healed=cf_healed)
+    guard_rows, n_blk_assets, n_blk_sides = _compute_mistake_guards(
+        mistake_records, now_iso, cf_healed=cf_healed, target_hit_pct=target_hit_pct
+    )
     for arm_key, vals in sorted(arm_records.items()):
         rec_vals = vals[-120:]
         n_ev_a = len(rec_vals)
@@ -2896,7 +2946,7 @@ def score_online_q_residual(
 
 
 def latest_live_signals_journal(limit: int = 80, intraday_db: str | None = None) -> list[dict]:
-    """Fetch recent rows from `live_signals_log` for the `/live` fact-reconciliation table."""
+    """Fetch recent rows from `live_signals_log`, collapsing legacy multi-horizon duplicates."""
     target = intraday_db or li.INTRADAY_DB
     if not os.path.exists(target):
         return []
@@ -2904,45 +2954,70 @@ def latest_live_signals_journal(limit: int = 80, intraday_db: str | None = None)
         if not _has_table(con, "live_signals_log"):
             return []
         try:
+            cols_j = {r[1] for r in con.execute("PRAGMA table_info(live_signals_log)").fetchall()}
+            h_sel = "COALESCE(horizon_min, 60)" if "horizon_min" in cols_j else "60"
             rows = con.execute(
-                "SELECT id, recorded_at, asset, market, side, verdict, exec_score, "
+                "SELECT id, bucket_ts, recorded_at, asset, market, side, verdict, exec_score, "
                 "entry_price, vwap, ofi, wait_adv_bp, stop_price, target_price, "
-                "price_15m, ret_15m_bp, hit_15m, price_60m, ret_60m_bp, hit_60m "
+                f"price_15m, ret_15m_bp, hit_15m, price_60m, ret_60m_bp, hit_60m, {h_sel} "
                 "FROM live_signals_log ORDER BY id DESC LIMIT ?",
-                (int(limit),),
+                (int(limit) * 3,),
             ).fetchall()
         except sqlite3.Error:
             return []
 
-    out = []
+    out: list[dict] = []
+    seen_pos: dict[tuple, int] = {}
     for r in rows:
-        h15, h60 = r[15], r[18]
-        # Primary outcome prefers +60m when closed, otherwise +15m, otherwise pending
+        b_ts_r = str(r[1] or "")
+        h_m = int(r[20] or 60)
+        if h_m == 60 and "#" in b_ts_r:
+            try:
+                h_m = int(b_ts_r.split("#", 1)[1].rstrip("m"))
+            except ValueError:
+                h_m = 60
+        dk = (
+            str(r[3] or "").upper(),
+            int(r[5] or 1),
+            b_ts_r.split("#", 1)[0][:16] if b_ts_r else str(r[2] or "")[:16],
+            round(float(r[8] or 0.0), 8),
+        )
+        h15, h60 = r[16], r[19]
         hit_primary = h60 if h60 is not None else h15
-        out.append({
+        item = {
             "id": r[0],
-            "recorded_at": (r[1] or "")[:19].replace("T", " "),
-            "asset": r[2],
-            "market": r[3] or "US",
-            "side": int(r[4] or 1),
-            "side_label": "LONG" if int(r[4] or 1) > 0 else "SHORT",
-            "verdict": r[5],
-            "exec_score": round(float(r[6] or 0.0), 1),
-            "entry_price": float(r[7] or 0.0),
-            "vwap": float(r[8]) if r[8] is not None else None,
-            "ofi": float(r[9]) if r[9] is not None else None,
-            "wait_adv_bp": float(r[10]) if r[10] is not None else None,
-            "stop_price": float(r[11]) if r[11] is not None else None,
-            "target_price": float(r[12]) if r[12] is not None else None,
-            "price_15m": float(r[13]) if r[13] is not None else None,
-            "ret_15m_bp": round(float(r[14]), 1) if r[14] is not None else None,
+            "recorded_at": (r[2] or "")[:19].replace("T", " "),
+            "asset": r[3],
+            "market": r[4] or "US",
+            "side": int(r[5] or 1),
+            "side_label": "LONG" if int(r[5] or 1) > 0 else "SHORT",
+            "horizon_min": h_m,
+            "horizon_tag": f"{h_m}m",
+            "verdict": r[6],
+            "exec_score": round(float(r[7] or 0.0), 1),
+            "entry_price": float(r[8] or 0.0),
+            "vwap": float(r[9]) if r[9] is not None else None,
+            "ofi": float(r[10]) if r[10] is not None else None,
+            "wait_adv_bp": float(r[11]) if r[11] is not None else None,
+            "stop_price": float(r[12]) if r[12] is not None else None,
+            "target_price": float(r[13]) if r[13] is not None else None,
+            "price_15m": float(r[14]) if r[14] is not None else None,
+            "ret_15m_bp": round(float(r[15]), 1) if r[15] is not None else None,
             "hit_15m": h15,
-            "price_60m": float(r[16]) if r[16] is not None else None,
-            "ret_60m_bp": round(float(r[17]), 1) if r[17] is not None else None,
+            "price_60m": float(r[17]) if r[17] is not None else None,
+            "ret_60m_bp": round(float(r[18]), 1) if r[18] is not None else None,
             "hit_60m": h60,
             "outcome": "hits" if hit_primary == 1 else ("misses" if hit_primary == 0 else "pending"),
-        })
-    return out
+        }
+        prev_idx = seen_pos.get(dk)
+        if prev_idx is None:
+            seen_pos[dk] = len(out)
+            out.append(item)
+        elif h_m > int(out[prev_idx]["horizon_min"]):
+            out[prev_idx] = item
+        if len(out) >= int(limit) * 2:
+            break
+    return out[: int(limit)]
 
 
 # ---------------------------------------------------------------------------

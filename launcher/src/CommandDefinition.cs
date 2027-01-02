@@ -76,10 +76,16 @@ namespace Atratus.Launcher
                     "Проверка ПК и GPU, создание конфигов, загрузка истории, обучение базовых моделей и первый прогноз (с автопродолжением)",
                     "setup_wizard.py --profile lite", "SETUP", false, "base", true),
 
+                new CommandItem("daily", "Daily Operations", "Главные операции", "TRAIN",
+                    "Train / Retrain Models (Selective)", "Обучение и переобучение моделей",
+                    "Train only new assets, selected tickers, a single market, or full universe (note: both initial & subsequent training take time)",
+                    "Обучить только новые активы, отдельные тикеры, один рынок или всё сразу (первичное и повторное обучение занимают время)",
+                    "retrain_models.py --scope new", "TRAIN", false, "torch_gpu", true),
+
                 new CommandItem("daily", "Daily Operations", "Главные операции", "WU",
                     "Web UI (FastAPI Radar)", "Веб-интерфейс (WebUI Radar)",
-                    "Interactive web dashboard at http://127.0.0.1:8000: 840+ asset cards, radar, price levels & status",
-                    "Интерактивный радар в браузере (порт 8000): карточки 840+ активов, графики, уровни цен и живой статус",
+                    "Interactive web dashboard at http://127.0.0.1:8000: 1,960+ asset cards, radar, price levels & status",
+                    "Интерактивный радар в браузере (порт 8000): карточки 1 960+ активов, графики, уровни цен и живой статус",
                     "-m uvicorn webapp:app --port 8000", "WEB", true, "base", true),
 
                 new CommandItem("daily", "Daily Operations", "Главные операции", "DT",

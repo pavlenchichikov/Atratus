@@ -3496,6 +3496,127 @@ def api_setup_stop():
     return {"stopped": False}
 
 
+_RETRAIN_LOCK = threading.Lock()
+_RETRAIN_PROC = None
+_RETRAIN_META: dict = {}
+_RETRAIN_LOG_FILE = "_retrain_models.log"
+
+
+def _retrain_is_running() -> tuple[bool, int | None]:
+    global _RETRAIN_PROC
+    with _RETRAIN_LOCK:
+        if _RETRAIN_PROC is not None:
+            if _RETRAIN_PROC.poll() is None:
+                return True, _RETRAIN_PROC.pid
+            _RETRAIN_PROC = None
+            try:
+                dashboard.cache_clear()
+                _clear_html_cache()
+            except Exception:
+                pass
+        return False, None
+
+
+def _read_retrain_log_tail(max_lines: int = 100) -> str:
+    log_path = os.path.join(BASE_DIR, _RETRAIN_LOG_FILE)
+    if not os.path.exists(log_path):
+        return ""
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+        return "\n".join(lines[-max_lines:])
+    except Exception:
+        return ""
+
+
+@app.get("/api/models/retrain/status")
+def api_models_retrain_status():
+    import retrain_models
+
+    cov = retrain_models.inspect_asset_training_coverage(BASE_DIR)
+    running, pid = _retrain_is_running()
+    cov["running"] = running
+    cov["pid"] = pid
+    cov["active"] = dict(_RETRAIN_META) if running else {}
+    cov["log_tail"] = _read_retrain_log_tail()
+    return cov
+
+
+def _spawn_retrain_process(scope: str, assets: str, market: str, lang: str) -> dict:
+    global _RETRAIN_PROC, _RETRAIN_META
+    import subprocess
+    import sys
+
+    with _RETRAIN_LOCK:
+        if _RETRAIN_PROC is not None and _RETRAIN_PROC.poll() is None:
+            return {"started": False, "running": True, "pid": _RETRAIN_PROC.pid}
+        log_path = os.path.join(BASE_DIR, _RETRAIN_LOG_FILE)
+        cmd = [
+            sys.executable,
+            os.path.join(BASE_DIR, "retrain_models.py"),
+            "--scope",
+            scope,
+            "--lang",
+            lang,
+        ]
+        if scope == "assets":
+            cmd.extend(["--assets", assets])
+        elif scope == "market":
+            cmd.extend(["--market", market])
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        with open(log_path, "w", encoding="utf-8") as log_fh:
+            _RETRAIN_PROC = subprocess.Popen(
+                cmd,
+                cwd=BASE_DIR,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                env=env,
+            )
+        _RETRAIN_META = {"scope": scope, "assets": assets, "market": market, "lang": lang}
+        return {"started": True, "running": True, "pid": _RETRAIN_PROC.pid, "scope": scope}
+
+
+@app.post("/api/models/retrain/start")
+async def api_models_retrain_start(request: Request):
+    import retrain_models
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    scope = str(body.get("scope") or "new").strip().lower()
+    if scope not in retrain_models.VALID_SCOPES:
+        raise HTTPException(400, f"Invalid retrain scope: {scope}")
+    assets = str(body.get("assets") or "").strip()
+    market = str(body.get("market") or "RUS").strip().upper()
+    if scope == "assets" and not assets:
+        raise HTTPException(400, "Please provide at least one asset ticker for per-asset training.")
+    if scope == "market" and market not in retrain_models.VALID_MARKETS:
+        raise HTTPException(400, f"Invalid market: {market}")
+    lang = "ru" if str(body.get("lang") or "en").lower().startswith("ru") else "en"
+    return _spawn_retrain_process(scope, assets, market, lang)
+
+
+@app.post("/api/models/retrain/stop")
+def api_models_retrain_stop():
+    global _RETRAIN_PROC
+    with _RETRAIN_LOCK:
+        if _RETRAIN_PROC is not None and _RETRAIN_PROC.poll() is None:
+            try:
+                _RETRAIN_PROC.terminate()
+                _RETRAIN_PROC.wait(timeout=5)
+            except Exception:
+                try:
+                    _RETRAIN_PROC.kill()
+                except Exception:
+                    pass
+            _RETRAIN_PROC = None
+            return {"stopped": True}
+    return {"stopped": False}
+
+
 @app.get("/api/guru")
 def api_guru():
     return {"verdicts": dashboard.guru_latest(),

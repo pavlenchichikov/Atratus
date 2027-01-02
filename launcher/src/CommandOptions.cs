@@ -109,7 +109,7 @@ namespace Atratus.Launcher
     {
         private static readonly HashSet<string> ConfigurableIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "SETUP", "3", "RL", "LIVE", "AL",
+            "SETUP", "TRAIN", "3", "4", "RL", "LIVE", "AL",
             "HY", "VR", "SS", "PF", "W5",
             "ANR", "ANA", "ANI", "ANM", "ANH", "ANS", "ANSK",
             "TA",
@@ -247,6 +247,45 @@ namespace Atratus.Launcher
                     OptionKind.Bool, "false",
                     "Force re-downloading / retraining even if artifacts already exist",
                     "Принудительно переобучить и пересчитать уже готовые этапы"));
+            }
+            else if (id == "TRAIN")
+            {
+                CommandOption scope = new CommandOption("scope", "Training / Retraining Scope", "Режим обучения / переобучения", OptionKind.Choice, "new",
+                    "Note: Both initial training and subsequent retraining take significant time (GPU is faster than CPU). Choose New/Per-Asset/Market for fast updates.",
+                    "Важно: и первичное, и повторное обучение занимают время (GPU быстрее CPU). Для быстрого обновления выберите «Новые», «Поактивно» или «Один рынок».");
+                scope.Choices = new List<OptionChoice>
+                {
+                    new OptionChoice("new", "Only New Assets (fast incremental)", "Только новые активы (быстро)"),
+                    new OptionChoice("assets", "Per-Asset (selected tickers)", "Поактивно (указать тикеры)"),
+                    new OptionChoice("market", "Single Market (Session Split + Timing)", "Один рынок (Session Split + Timing)"),
+                    new OptionChoice("core", "Core Retrain (setup_wizard lite --force)", "Базовое переобучение (lite --force)"),
+                    new OptionChoice("full", "Full Retrain (all models + 1H RL, slow)", "Полное переобучение (все модели + 1H RL, долго)"),
+                    new OptionChoice("status", "Check Coverage & ETA (--status)", "Проверить покрытие БД и оценку времени")
+                };
+                opts.Add(scope);
+
+                CommandOption trAssets = new CommandOption("assets", "Asset Tickers (comma-separated)", "Тикеры активов (через запятую)", OptionKind.Text, "SBER,NVDA,BTC",
+                    "e.g. SBER,GMKN,DOMRF,NVDA,BTC",
+                    "напр. SBER,GMKN,DOMRF,NVDA,BTC");
+                trAssets.VisibleWhenKey = "scope";
+                trAssets.VisibleWhenValues = new string[] { "assets" };
+                opts.Add(trAssets);
+
+                CommandOption trMkt = new CommandOption("market", "Market", "Рынок", OptionKind.Choice, "RUS");
+                trMkt.Choices = new List<OptionChoice>
+                {
+                    new OptionChoice("RUS", "RUS (MOEX equities, FORTS, OFZ)", "RUS (MOEX акции, FORTS, ОФЗ)"),
+                    new OptionChoice("US", "US equities & ADRs", "US (акции США и ADR)"),
+                    new OptionChoice("EU", "EU equities", "EU (Европа)"),
+                    new OptionChoice("CRYPTO", "CRYPTO", "CRYPTO (криптовалюты)"),
+                    new OptionChoice("COMMOD", "COMMOD (commodities)", "COMMOD (сырьё)"),
+                    new OptionChoice("FOREX", "FOREX", "FOREX (валюты)"),
+                    new OptionChoice("INDICES", "INDICES", "INDICES (индексы)"),
+                    new OptionChoice("ETFS", "ETFS", "ETFS (биржевые фонды)")
+                };
+                trMkt.VisibleWhenKey = "scope";
+                trMkt.VisibleWhenValues = new string[] { "market" };
+                opts.Add(trMkt);
             }
             else if (id == "ANR")
             {
@@ -501,6 +540,13 @@ namespace Atratus.Launcher
                     new OptionChoice("train", "Refit models on GPU (--train, monthly)", "Переобучить модели на GPU (--train, раз в мес.)")
                 };
                 opts.Add(act);
+
+                CommandOption ssMkt = new CommandOption("market", "Markets filter (blank = all 8)", "Фильтр рынков (пусто = все 8)", OptionKind.Text, "",
+                    "e.g. RUS or US,CRYPTO (leave blank for all)",
+                    "напр. RUS или US,CRYPTO (пусто = все рынки)");
+                ssMkt.VisibleWhenKey = "action";
+                ssMkt.VisibleWhenValues = new string[] { "train" };
+                opts.Add(ssMkt);
             }
             else if (id == "RL")
             {
@@ -621,6 +667,11 @@ namespace Atratus.Launcher
                 jobs.VisibleWhenKey = "action";
                 jobs.VisibleWhenValues = new string[] { "daily", "hourly" };
                 opts.Add(jobs);
+
+                CommandOption taAssets = new CommandOption("assets", "Assets filter (optional, CSV)", "Фильтр активов (опц., через запятую)", OptionKind.Text, "");
+                taAssets.VisibleWhenKey = "action";
+                taAssets.VisibleWhenValues = new string[] { "daily", "hourly" };
+                opts.Add(taAssets);
             }
             else if (id == "PF")
             {
@@ -652,7 +703,16 @@ namespace Atratus.Launcher
             {
                 opts.Add(new CommandOption("jobs", "Parallel Processes (GTRADE_PREDICT_JOBS)", "Параллельных процессов (GTRADE_PREDICT_JOBS)", OptionKind.Text, "",
                     "Blank = auto default", "Пусто = автоматически"));
+                opts.Add(new CommandOption("assets", "Assets filter (optional, CSV)", "Фильтр активов (опц., через запятую)", OptionKind.Text, "",
+                    "Blank = all assets (e.g. SBER,NVDA,BTC)", "Пусто = все активы (напр. SBER,NVDA,BTC)"));
                 opts.Add(new CommandOption("update", "Update market data first (--update)", "Сначала обновить котировки (--update)", OptionKind.Bool, "false"));
+            }
+            else if (id == "4")
+            {
+                opts.Add(new CommandOption("assets", "Assets filter (optional, CSV)", "Фильтр активов (опц., через запятую)", OptionKind.Text, "",
+                    "Blank = all assets (e.g. SBER,GMKN,NVDA)", "Пусто = все активы"));
+                opts.Add(new CommandOption("new_only", "Only missing/new assets (--new-only)", "Только новые активы (--new-only)", OptionKind.Bool, "false"));
+                opts.Add(new CommandOption("fast", "Fast mode: skip global macro/repair (--fast)", "Быстрый режим (--fast)", OptionKind.Bool, "false"));
             }
             else if (id == "TP")
             {
@@ -667,6 +727,10 @@ namespace Atratus.Launcher
             else if (id == "TL" || id == "SZ")
             {
                 opts.Add(new CommandOption("budget", "Search Iterations", "Итераций поиска", OptionKind.Text, "300"));
+                if (id == "TL")
+                {
+                    opts.Add(new CommandOption("assets", "Assets filter (optional, CSV)", "Фильтр активов (опц., через запятую)", OptionKind.Text, ""));
+                }
             }
             else if (id == "DR")
             {
@@ -848,6 +912,31 @@ namespace Atratus.Launcher
                 spec.Arguments = sb.ToString();
                 spec.Env = "base";
             }
+            else if (id == "TRAIN")
+            {
+                string sc = Val(values, "scope", "new");
+                string langTr = Loc.CurrentLanguage == AppLanguage.RU ? "ru" : "en";
+                if (sc == "status")
+                {
+                    spec.Arguments = "retrain_models.py --status";
+                    spec.Env = "base";
+                }
+                else
+                {
+                    StringBuilder sbTr = new StringBuilder("retrain_models.py --scope " + sc + " --lang " + langTr);
+                    if (sc == "assets")
+                    {
+                        string trA = Val(values, "assets", "SBER,NVDA,BTC");
+                        if (!string.IsNullOrEmpty(trA)) sbTr.Append(" --assets ").Append(QuoteIfNeeded(trA));
+                    }
+                    else if (sc == "market")
+                    {
+                        sbTr.Append(" --market ").Append(Val(values, "market", "RUS"));
+                    }
+                    spec.Arguments = sbTr.ToString();
+                    spec.Env = (sc == "new" || sc == "assets") ? "base" : "torch_gpu";
+                }
+            }
             else if (id == "HY")
             {
                 string act = Val(values, "action", "record");
@@ -883,7 +972,10 @@ namespace Atratus.Launcher
                 string act = Val(values, "action", "record");
                 if (act == "train")
                 {
-                    spec.Arguments = "-m core.session_split --train";
+                    StringBuilder ssSb = new StringBuilder("-m core.session_split --train");
+                    string ssMkt = Val(values, "market");
+                    if (!string.IsNullOrEmpty(ssMkt)) ssSb.Append(" --market ").Append(QuoteIfNeeded(ssMkt));
+                    spec.Arguments = ssSb.ToString();
                     spec.Env = "torch_gpu";
                 }
                 else if (act == "show")
@@ -969,6 +1061,8 @@ namespace Atratus.Launcher
                     if (!string.IsNullOrEmpty(alpha)) spec.EnvVars["GTRADE_TA_ALPHA"] = alpha;
                     string jobs = Val(values, "jobs");
                     if (!string.IsNullOrEmpty(jobs)) spec.EnvVars["GTRADE_TA_JOBS"] = jobs;
+                    string taA = Val(values, "assets");
+                    if (!string.IsNullOrEmpty(taA)) spec.Arguments = spec.Arguments + " --assets " + QuoteIfNeeded(taA);
                 }
             }
             else if (id == "PF")
@@ -998,9 +1092,21 @@ namespace Atratus.Launcher
             }
             else if (id == "3")
             {
-                spec.Arguments = IsTrue(values, "update") ? "predict.py --update" : "predict.py";
+                StringBuilder p3 = new StringBuilder(IsTrue(values, "update") ? "predict.py --update" : "predict.py");
+                string p3a = Val(values, "assets");
+                if (!string.IsNullOrEmpty(p3a)) p3.Append(" --assets ").Append(QuoteIfNeeded(p3a));
+                spec.Arguments = p3.ToString();
                 string jobs = Val(values, "jobs");
                 if (!string.IsNullOrEmpty(jobs)) spec.EnvVars["GTRADE_PREDICT_JOBS"] = jobs;
+            }
+            else if (id == "4")
+            {
+                StringBuilder p4 = new StringBuilder("data_engine.py");
+                string p4a = Val(values, "assets");
+                if (!string.IsNullOrEmpty(p4a)) p4.Append(" --assets ").Append(QuoteIfNeeded(p4a));
+                if (IsTrue(values, "new_only")) p4.Append(" --new-only");
+                if (IsTrue(values, "fast")) p4.Append(" --fast");
+                spec.Arguments = p4.ToString();
             }
             else if (id == "TP")
             {
@@ -1022,8 +1128,12 @@ namespace Atratus.Launcher
             }
             else if (id == "TL")
             {
+                StringBuilder tlSb = new StringBuilder("train_levels.py");
                 string b = Val(values, "budget");
-                spec.Arguments = string.IsNullOrEmpty(b) ? "train_levels.py" : ("train_levels.py --budget " + b);
+                if (!string.IsNullOrEmpty(b)) tlSb.Append(" --budget ").Append(b);
+                string tlA = Val(values, "assets");
+                if (!string.IsNullOrEmpty(tlA)) tlSb.Append(" --assets ").Append(QuoteIfNeeded(tlA));
+                spec.Arguments = tlSb.ToString();
             }
             else if (id == "SZ")
             {

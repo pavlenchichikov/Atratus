@@ -2976,13 +2976,15 @@ def main(argv=None):
     ap.add_argument("--record", action="store_true")
     ap.add_argument("--oof", action="store_true", help="walk-forward day history for train_timing --signal session")
     ap.add_argument("--oof-overnight", action="store_true", help="walk-forward overnight history for session timing")
+    ap.add_argument("--market", default="", help="comma-separated markets to train/OOF (e.g. RUS,US)")
     a = ap.parse_args(argv)
+    mkts = [m.strip().upper() for m in a.market.split(",") if m.strip()] if a.market else None
     if a.train:
-        train()
+        train(markets=mkts)
     if a.oof:
-        build_oof()
+        build_oof(markets=mkts)
     if a.oof_overnight:
-        build_oof_overnight()
+        build_oof_overnight(markets=mkts)
     if a.record:
         day, n = record()
         print("  %s: %d calls logged" % (day, n) if n else "  today already logged (or no calls)")

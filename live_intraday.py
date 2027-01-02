@@ -293,10 +293,14 @@ def classify_feed(asset: str) -> tuple[str, str, str]:
     cme_set = set(getattr(config, "ASSET_TYPES", {}).get("CME FUTURES", ()))
     if asset in cme_set:
         sym = config.FULL_ASSET_MAP.get(asset, asset)
-        if asset in ("EUR_F", "JPY_F", "GBP_F", "AUD_F"):
+        if asset in ("EUR_F", "JPY_F", "GBP_F", "AUD_F", "CAD_F", "CHF_F", "NZD_F", "MXN_F"):
             res = ("yahoo", sym, "FOREX")
         elif asset in ("ZN_F", "ZB_F", "ZF_F", "ZT_F"):
             res = ("yahoo", sym, "ETFS")
+        elif asset in ("BTC_F", "ETH_F"):
+            res = ("yahoo", sym, "CRYPTO")
+        elif asset in ("SIL_F", "MCL_F", "MHG_F"):
+            res = ("yahoo", sym, "COMMOD")
         else:
             res = ("yahoo", sym, "INDICES")
         _CLASSIFY_FEED_CACHE[asset] = res

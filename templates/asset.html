@@ -12,7 +12,9 @@
     <p><button class="fbtn" id="asset-scan-btn" title="Downloads fresh bars for this asset only and makes its forecast; the other assets wait for the full data update">Update data + forecast</button>
       <span id="asset-scan-msg" class="mono"></span>
       <button class="fbtn" id="intraday-refresh-btn" title="Downloads fresh hourly bars for this asset only and recomputes its intraday levels">Update hourly + intraday levels</button>
-      <span id="intraday-refresh-msg" class="mono"></span></p>
+      <span id="intraday-refresh-msg" class="mono"></span>
+      <button class="fbtn" id="asset-train-btn" title="Downloads history, scans TA, calibrates Sniper ATR levels and scores this asset only (takes ~1–4 min)">Train / Calibrate asset</button>
+      <span id="asset-train-msg" class="mono"></span></p>
   </div>
   {% if current %}
   <div class="asset-signal">
@@ -1394,6 +1396,30 @@ if (intradayBtn) {
       msg.textContent = 'Update failed - try again.';
     } finally {
       intradayBtn.disabled = false;
+    }
+  });
+}
+
+const trainAssetBtn = document.getElementById('asset-train-btn');
+if (trainAssetBtn) {
+  trainAssetBtn.addEventListener('click', async function () {
+    const msg = document.getElementById('asset-train-msg');
+    trainAssetBtn.disabled = true;
+    msg.textContent = 'Starting per-asset training (takes ~1–4 min)...';
+    try {
+      const ru = (document.documentElement.lang || 'en').toLowerCase().startsWith('ru');
+      const r = await fetch('/api/models/retrain/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: 'assets', assets: ASSET, lang: ru ? 'ru' : 'en' })
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || 'failed');
+      msg.innerHTML = (d.started ? 'Started' : 'Already running') + ' (PID ' + (d.pid || '-') + ') — <a href="/models">follow live log</a>';
+    } catch (e) {
+      msg.textContent = 'Failed to start training.';
+    } finally {
+      trainAssetBtn.disabled = false;
     }
   });
 }
