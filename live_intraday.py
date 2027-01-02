@@ -246,12 +246,20 @@ def _default_http(url: str, timeout=(4, 10)):
     return net.http_get(url, route="auto", retries=1, timeout=timeout)
 
 
+_CRYPTO_SYM_MAP_CACHE: dict[str, str] | None = None
+_CLASSIFY_FEED_CACHE: dict[str, tuple[str, str, str]] = {}
+
+
 def crypto_symbol_map() -> dict[str, str]:
     """Map Atratus CRYPTO asset tickers (e.g. BTC) to Binance USDT pair (e.g. BTCUSDT)."""
+    global _CRYPTO_SYM_MAP_CACHE
+    if _CRYPTO_SYM_MAP_CACHE is not None:
+        return _CRYPTO_SYM_MAP_CACHE
     try:
         import crypto_perp_fetch
 
-        return dict(crypto_perp_fetch.crypto_symbols())
+        _CRYPTO_SYM_MAP_CACHE = dict(crypto_perp_fetch.crypto_symbols())
+        return _CRYPTO_SYM_MAP_CACHE
     except Exception:
         import config
 
@@ -261,30 +269,43 @@ def crypto_symbol_map() -> dict[str, str]:
             base = raw.replace("-USD", "").replace("USD", "").upper()
             if base:
                 out[a] = f"{base}USDT"
+        _CRYPTO_SYM_MAP_CACHE = out
         return out
 
 
 def classify_feed(asset: str) -> tuple[str, str, str]:
     """Return `(feed_source, vendor_symbol, market_group)` for an asset."""
+    cached = _CLASSIFY_FEED_CACHE.get(asset)
+    if cached is not None:
+        return cached
     import config
 
     c_map = crypto_symbol_map()
     if asset in c_map:
-        return "binance", c_map[asset], "CRYPTO"
+        res = ("binance", c_map[asset], "CRYPTO")
+        _CLASSIFY_FEED_CACHE[asset] = res
+        return res
     if asset in getattr(config, "MOEX_ASSETS", ()):
-        return "moex", config.FULL_ASSET_MAP.get(asset, asset), "RUS"
+        res = ("moex", config.FULL_ASSET_MAP.get(asset, asset), "RUS")
+        _CLASSIFY_FEED_CACHE[asset] = res
+        return res
 
     cme_set = set(getattr(config, "ASSET_TYPES", {}).get("CME FUTURES", ()))
     if asset in cme_set:
         sym = config.FULL_ASSET_MAP.get(asset, asset)
         if asset in ("EUR_F", "JPY_F", "GBP_F", "AUD_F"):
-            return "yahoo", sym, "FOREX"
-        if asset in ("ZN_F", "ZB_F", "ZF_F", "ZT_F"):
-            return "yahoo", sym, "ETFS"
-        return "yahoo", sym, "INDICES"
+            res = ("yahoo", sym, "FOREX")
+        elif asset in ("ZN_F", "ZB_F", "ZF_F", "ZT_F"):
+            res = ("yahoo", sym, "ETFS")
+        else:
+            res = ("yahoo", sym, "INDICES")
+        _CLASSIFY_FEED_CACHE[asset] = res
+        return res
     tact_set = set(getattr(config, "ASSET_TYPES", {}).get("TACTICAL ETFS", ()))
     if asset in tact_set:
-        return "yahoo", config.FULL_ASSET_MAP.get(asset, asset), "ETFS"
+        res = ("yahoo", config.FULL_ASSET_MAP.get(asset, asset), "ETFS")
+        _CLASSIFY_FEED_CACHE[asset] = res
+        return res
 
     mkt = "US"
     try:
@@ -305,7 +326,9 @@ def classify_feed(asset: str) -> tuple[str, str, str]:
             mkt = "INDICES"
         elif "ETF" in cat:
             mkt = "ETFS"
-    return "yahoo", config.FULL_ASSET_MAP.get(asset, asset), mkt
+    res = ("yahoo", config.FULL_ASSET_MAP.get(asset, asset), mkt)
+    _CLASSIFY_FEED_CACHE[asset] = res
+    return res
 
 
 # ---------------------------------------------------------------------------

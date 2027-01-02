@@ -2534,3 +2534,104 @@ th[aria-sort="descending"] .sort-btn::after {
     gap: 5px;
   }
 }
+
+/* ---- Tactile Button Feedback & Loading States (Desktop + WebUI) ---- */
+.fbtn,
+button.fbtn,
+.tb-icon-btn,
+.lang-switch-btn,
+.mode-toggle,
+.seg-group button,
+.live-quick-btn,
+.live-pin-chip,
+.topbar nav a {
+  transition: transform 0.08s ease, background-color 0.14s ease, border-color 0.14s ease,
+              box-shadow 0.14s ease, color 0.14s ease, opacity 0.12s ease;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.fbtn:not(select):not(input):hover,
+.tb-icon-btn:hover,
+.live-quick-btn:hover {
+  border-color: rgba(227, 162, 58, 0.55);
+  background: rgba(227, 162, 58, 0.09);
+  box-shadow: 0 0 0 1px rgba(227, 162, 58, 0.18);
+}
+
+.fbtn:not(select):not(input):active,
+.tb-icon-btn:active,
+.lang-switch-btn:active,
+.mode-toggle:active,
+.seg-group button:active,
+.live-quick-btn:active,
+.live-pin-chip:active,
+.topbar nav a:active,
+.btn-pressed {
+  transform: translateY(1px) scale(0.96) !important;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.42), 0 0 0 2px rgba(227, 162, 58, 0.42) !important;
+  border-color: var(--amber) !important;
+}
+
+html[data-theme="light"] .fbtn:not(select):not(input):active,
+html[data-theme="light"] .tb-icon-btn:active,
+html[data-theme="light"] .btn-pressed {
+  box-shadow: inset 0 2px 5px rgba(15, 23, 42, 0.2), 0 0 0 2px rgba(217, 119, 6, 0.35) !important;
+}
+
+@keyframes btnSpin {
+  to { transform: rotate(360deg); }
+}
+
+.btn-busy {
+  position: relative;
+  opacity: 0.88;
+  cursor: progress !important;
+  border-color: var(--amber) !important;
+  box-shadow: 0 0 10px rgba(227, 162, 58, 0.25) !important;
+}
+
+.btn-busy::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: btnSpin 0.65s linear infinite;
+}
+
+/* Instant navigation progress bar for Desktop & WebUI tab/card clicks */
+#nav-progress-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 2.5px;
+  width: 0%;
+  z-index: 9999;
+  background: linear-gradient(90deg, var(--amber), var(--cyan, #38bdf8));
+  box-shadow: 0 0 8px rgba(227, 162, 58, 0.65);
+  opacity: 0;
+  pointer-events: none;
+  transition: width 0.22s ease-out, opacity 0.18s ease;
+}
+
+#nav-progress-bar.active {
+  opacity: 1;
+  width: 78%;
+}
+
+/* Below-the-fold layout/paint isolation for complex dashboard pages */
+main > .panel:nth-of-type(n+3) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 380px;
+}
+
+@supports not (content-visibility: auto) {
+  main > .panel:nth-of-type(n+3) {
+    contain: layout style paint;
+  }
+}

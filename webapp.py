@@ -247,7 +247,7 @@ async def _warm_html_on_loop(tier1_flag: threading.Event, all_done_flag: threadi
 
 
 _ASSET_POOL = ThreadPoolExecutor(
-    max_workers=(2 if os.environ.get("ATRATUS_LOW_RAM") == "1" else 4),
+    max_workers=(4 if os.environ.get("ATRATUS_LOW_RAM") == "1" else 6),
     thread_name_prefix="asset-panel",
 )
 
@@ -287,7 +287,7 @@ async def _lifespan(_app):
 app = FastAPI(title="Atratus", lifespan=_lifespan)
 
 _CACHED_HTML_PATHS = frozenset({
-    "/", "/radar", "/today", "/sessions", "/rl", "/intraday", "/hybrid",
+    "/", "/radar", "/today", "/live", "/sessions", "/rl", "/intraday", "/hybrid",
     "/strength", "/guru", "/performance", "/models", "/news", "/levels",
     "/portfolio", "/ta", "/analyst", "/market", "/risk", "/research",
     "/experience", "/sectors", "/correlations", "/whatif", "/derivatives", "/options",
@@ -297,6 +297,7 @@ _HTML_CACHE: dict[tuple[str, str], tuple[float, tuple, bytes, bytes | None]] = {
 _HTML_REFRESHING: set[tuple[str, str]] = set()
 _HTML_CACHE_TTL = 3600.0
 _HTML_ASSET_TTL = 900.0
+_HTML_LIVE_TTL = 20.0
 
 
 _ACCESSOR_HTML_PATHS: dict[str, tuple[str, ...]] = {
@@ -411,7 +412,7 @@ async def _html_page_cache_middleware(request: Request, call_next):
         else:
             sig = (db_mt,)
         key = (path, request.url.query)
-        ttl = _HTML_ASSET_TTL if is_asset_card else _HTML_CACHE_TTL
+        ttl = _HTML_LIVE_TTL if path == "/live" else (_HTML_ASSET_TTL if is_asset_card else _HTML_CACHE_TTL)
         accepts_gzip = "gzip" in (request.headers.get("accept-encoding") or "").lower()
         now = time.time()
         hit = None if is_swr_refresh else _HTML_CACHE.get(key)
@@ -505,11 +506,20 @@ templates.env.filters["hms"] = _hms
 app.mount("/static", CachedStaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
 
 
+_JSON_FILE_CACHE: dict[str, tuple[float, object]] = {}
+
+
 def _load_json(path, default):
     if os.path.exists(path):
         try:
+            mt = os.path.getmtime(path)
+            hit = _JSON_FILE_CACHE.get(path)
+            if hit is not None and hit[0] == mt:
+                return hit[1]
             with open(path, encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+            _JSON_FILE_CACHE[path] = (mt, data)
+            return data
         except (OSError, json.JSONDecodeError):
             return default
     return default
@@ -1517,14 +1527,36 @@ def today_page(request: Request, cat: str = "all", source: str = "all",
         lv_map = dashboard.levels_by_asset(db_path=track_record.DB_PATH) or {}
     except Exception:
         lv_map = {}
+    try:
+        ef_maps = dashboard.event_flow_maps(track_record.DB_PATH) or {}
+    except Exception:
+        ef_maps = {}
+    try:
+        import event_calendar_fetch as _ecf
+    except Exception:
+        _ecf = None
+    ev_all = ef_maps.get("events") or {}
+    finra_all = ef_maps.get("finra") or {}
+    perp_all = ef_maps.get("perp") or {}
     for t in tickets:
-        bar = last.get(t["asset"])
+        a_key = t["asset"]
+        bar = last.get(a_key)
         t["now"] = recommendation.intraday_state(t, [bar]) if bar else None
-        ef = dashboard.event_and_flow_for_asset(t["asset"], t.get("cat"))
-        t["event_risk"] = (ef.get("event") or {}).get("event_risk", "NONE")
-        t["event_note"] = (ef.get("event") or {}).get("note", "")
-        t["pead_window"] = bool((ef.get("event") or {}).get("pead_window", False))
-        t["flow_tag"] = ef.get("flow_tag", "")
+        a_up = str(a_key or "").upper()
+        ev = _ecf.event_for_asset(a_up, str(t.get("cat") or "").upper(), ev_all) if _ecf else {}
+        t["event_risk"] = (ev or {}).get("event_risk", "NONE")
+        t["event_note"] = (ev or {}).get("note", "")
+        t["pead_window"] = bool((ev or {}).get("pead_window", False))
+        f_info = finra_all.get(a_up)
+        p_info = perp_all.get(a_up)
+        if f_info:
+            t["flow_tag"] = f"FINRA {f_info.get('crowding', 'NEUTRAL')} (z={f_info.get('z60', 0):+.1f}, sr={f_info.get('short_ratio', 0)*100:.0f}%)"
+        elif p_info:
+            fr_bp = p_info.get("funding_daily_bp")
+            fr_s = f"{fr_bp:+.1f}bp" if fr_bp is not None else "n/a"
+            t["flow_tag"] = f"PERP {p_info.get('crowding', 'NEUTRAL')} (fund {fr_s}, OI5d {p_info.get('oi_chg5_pct', 0):+.1f}%)"
+        else:
+            t["flow_tag"] = ""
         lv = lv_map.get(t["asset"])
         if lv:
             if t.get("entry_low") is None and lv.get("entry_low") is not None:
@@ -2107,6 +2139,8 @@ def asset_page(request: Request, name: str):
         raise HTTPException(404, f"Unknown asset: {name}")
     fut_ta = _ASSET_POOL.submit(dashboard.ta_asset_panel, name)
     fut_intra = _ASSET_POOL.submit(dashboard.intraday_for_asset, name)
+    fut_hourly = _ASSET_POOL.submit(dashboard.hourly_for_asset, name)
+    fut_guru = _ASSET_POOL.submit(dashboard.guru_for_asset, name)
     track = track_record.asset_track(name, limit=60)
     acc = track_record.asset_accuracy(name)
     # What this confidence has been worth here, rather than the confidence
@@ -2428,7 +2462,7 @@ def asset_page(request: Request, name: str):
         "thr": thr,
         "quality": quality,
         "markers_json": json.dumps(markers),
-        "guru": dashboard.guru_for_asset(name),
+        "guru": _safe_future(fut_guru, None),
         "intraday": _safe_future(fut_intra, {"status": "unavailable", "session": None,
                                              "upper": None, "lower": None, "cutoff": None}),
         "clean_acc": ((dashboard.signal_noise() or {}).get("per_asset") or {}).get(name),
@@ -2447,7 +2481,7 @@ def asset_page(request: Request, name: str):
         "rl": dashboard.rl_for_asset(name),
         "rl_status": dashboard.rl_status(),
         "rl_acc": dashboard.rl_accuracy(track_record.DB_PATH),
-        "hourly": dashboard.hourly_for_asset(name),
+        "hourly": _safe_future(fut_hourly, None),
     })
 
 

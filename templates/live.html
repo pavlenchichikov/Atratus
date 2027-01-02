@@ -665,6 +665,7 @@
   if (topupBtn) {
     topupBtn.addEventListener('click', async () => {
       topupBtn.disabled = true;
+      topupBtn.classList.add('btn-busy');
       if (msgEl) msgEl.textContent = 'starting 1H top-up...';
       try {
         const r = await fetch('/api/intraday/topup', {method: 'POST'});
@@ -672,6 +673,7 @@
         if (msgEl) msgEl.textContent = d.started ? '1H top-up running in background' : (d.why || 'already running');
       } finally {
         topupBtn.disabled = false;
+        topupBtn.classList.remove('btn-busy');
       }
     });
   }
@@ -680,6 +682,7 @@
   if (recBtn) {
     recBtn.addEventListener('click', async () => {
       recBtn.disabled = true;
+      recBtn.classList.add('btn-busy');
       if (msgEl) msgEl.textContent = 'reconciling 1H...';
       try {
         const r = await fetch('/api/intraday/reconcile', {method: 'POST'});
@@ -688,6 +691,7 @@
         await loadHourly();
       } finally {
         recBtn.disabled = false;
+        recBtn.classList.remove('btn-busy');
       }
     });
   }
@@ -928,6 +932,24 @@
   let hasInitialBoard = false;
   let timerId = null;
   let busy = false;
+  let boardAbortCtrl = null;
+  let chartAbortCtrl = null;
+
+  function setBtnBusy(el, isBusy) {
+    if (!el) return;
+    el.classList.toggle('btn-busy', !!isBusy);
+    el.setAttribute('aria-busy', isBusy ? 'true' : 'false');
+    if (el.tagName === 'BUTTON') el.disabled = !!isBusy;
+  }
+
+  function syncQuickChipActive() {
+    document.querySelectorAll('#live-quick-chips .live-quick-btn').forEach(b => {
+      b.classList.toggle('active', (b.getAttribute('data-quick') || '').toUpperCase() === selectedAsset);
+    });
+    document.querySelectorAll('#live-pinned-bar .live-pin-chip').forEach(c => {
+      c.classList.toggle('active', (c.getAttribute('data-open-pin') || '').toUpperCase() === selectedAsset);
+    });
+  }
 
   const chartDom = document.getElementById('live-echarts');
   const chart = (window.echarts && chartDom) ? window.echarts.init(chartDom) : null;
@@ -1040,8 +1062,10 @@
     }
     selectedAsset = sym;
     renderPinnedBar();
+    syncQuickChipActive();
+    applyRowFilters();
     loadLiveChart(selectedAsset, selectedTf, true);
-    refreshBoard();
+    refreshBoard({ liveFetch: false, userInitiated: true });
     return true;
   }
 
@@ -1050,7 +1074,8 @@
     pinnedAssets = pinnedAssets.filter(x => x !== sym);
     savePinned();
     renderPinnedBar();
-    refreshBoard();
+    syncQuickChipActive();
+    refreshBoard({ liveFetch: false, userInitiated: true });
   }
 
   function togglePinAsset(rawSym) {
@@ -1127,36 +1152,69 @@
   }
 
   let chartBusy = false;
+  let chartReqSeq = 0;
+
+  async function _fetchAndRenderChart(asset, tf, refresh, seq, signal) {
+    const titleEl = document.getElementById('live-chart-title');
+    const metaEl = document.getElementById('live-chart-meta');
+    const barsParam = parseInt(settings.bars || 180, 10);
+    const resp = await fetch(
+      `/api/live/chart/${encodeURIComponent(asset)}?tf=${encodeURIComponent(tf)}&refresh=${refresh ? 1 : 0}&bars=${barsParam}`,
+      { signal }
+    );
+    if (!resp.ok || seq !== chartReqSeq) return;
+    const d = await resp.json();
+    if (seq !== chartReqSeq) return;
+    document.querySelectorAll('#live-tf-btns button').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-tf') === d.timeframe);
+    });
+    if (titleEl) titleEl.textContent = `${d.asset} (${d.market} · ${d.timeframe})`;
+    const mc = d.micro || {};
+    const bars = d.bars || [];
+    if (metaEl) {
+      if (!bars.length) {
+        metaEl.textContent = `No ${d.timeframe} bars returned yet (market closed or feed idle) | Last: ${fmtNum(mc.price)}`;
+      } else {
+        metaEl.textContent = `Last: ${fmtNum(mc.price)} | VWAP: ${fmtNum(mc.vwap)} (${(mc.vwap_z >= 0 ? '+' : '') + (mc.vwap_z || 0)}z) | OFI: ${(mc.ofi >= 0 ? '+' : '') + (mc.ofi || 0)} | RSI-14m: ${mc.rsi_14m || 50} | Spread: ${mc.spread_bp || 0} bp`;
+      }
+    }
+    if (!bars.length) {
+      chart.clear();
+      return;
+    }
+    _drawChartPayload(d, bars);
+  }
+
   async function loadLiveChart(asset, tf, refresh) {
     if (!asset || !chart) return;
     if (chartBusy && !refresh) return;
+    if (chartAbortCtrl) {
+      try { chartAbortCtrl.abort(); } catch (e) {}
+    }
+    chartAbortCtrl = new AbortController();
+    const mySeq = ++chartReqSeq;
     chartBusy = true;
     const titleEl = document.getElementById('live-chart-title');
-    const metaEl = document.getElementById('live-chart-meta');
     const cardLink = document.getElementById('live-open-card');
     if (cardLink) cardLink.href = '/asset/' + encodeURIComponent(asset);
+    if (titleEl) titleEl.textContent = `${asset} (${tf})...`;
+    syncQuickChipActive();
+    document.querySelectorAll('#live-tf-btns button').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-tf') === tf);
+    });
     try {
-      const barsParam = parseInt(settings.bars || 180, 10);
-      const resp = await fetch(`/api/live/chart/${encodeURIComponent(asset)}?tf=${encodeURIComponent(tf)}&refresh=${refresh ? 1 : 0}&bars=${barsParam}`);
-      if (!resp.ok) return;
-      const d = await resp.json();
-      document.querySelectorAll('#live-tf-btns button').forEach(b => {
-        b.classList.toggle('active', b.getAttribute('data-tf') === d.timeframe);
-      });
-      if (titleEl) titleEl.textContent = `${d.asset} (${d.market} · ${d.timeframe})`;
-      const mc = d.micro || {};
-      const bars = d.bars || [];
-      if (metaEl) {
-        if (!bars.length) {
-          metaEl.textContent = `No ${d.timeframe} bars returned yet (market closed or feed idle) | Last: ${fmtNum(mc.price)}`;
-        } else {
-          metaEl.textContent = `Last: ${fmtNum(mc.price)} | VWAP: ${fmtNum(mc.vwap)} (${(mc.vwap_z >= 0 ? '+' : '') + (mc.vwap_z || 0)}z) | OFI: ${(mc.ofi >= 0 ? '+' : '') + (mc.ofi || 0)} | RSI-14m: ${mc.rsi_14m || 50} | Spread: ${mc.spread_bp || 0} bp`;
-        }
+      // Optimistic two-stage load: paint local cached bars in <25ms, then live-update in background
+      await _fetchAndRenderChart(asset, tf, false, mySeq, chartAbortCtrl.signal);
+      if (refresh && mySeq === chartReqSeq) {
+        _fetchAndRenderChart(asset, tf, true, mySeq, chartAbortCtrl.signal).catch(() => {});
       }
-      if (!bars.length) {
-        chart.clear();
-        return;
-      }
+    } catch (e) {
+    } finally {
+      if (mySeq === chartReqSeq) chartBusy = false;
+    }
+  }
+
+  function _drawChartPayload(d, bars) {
       const xData = bars.map(b => b.ts.slice(11, 19));
       const fullTs = bars.map(b => b.ts);
       const ohlc = bars.map(b => [b.open, b.close, b.low, b.high]);
@@ -1360,22 +1418,31 @@
         ],
         series: series
       }, true);
-    } catch (e) {
-    } finally {
-      chartBusy = false;
-    }
   }
 
-  async function refreshBoard() {
-    if (busy) return;
+  let boardReqSeq = 0;
+  async function refreshBoard(opts) {
+    const o = (opts && typeof opts === 'object' && !(opts instanceof Event)) ? opts : {};
+    const liveFetch = (o.liveFetch !== undefined) ? !!o.liveFetch : true;
+    const userInitiated = !!o.userInitiated;
+    const triggerBtn = o.triggerBtn || null;
+    if (busy) {
+      if (!userInitiated) return;
+      if (boardAbortCtrl) {
+        try { boardAbortCtrl.abort(); } catch (e) {}
+      }
+    }
+    boardAbortCtrl = new AbortController();
+    const mySeq = ++boardReqSeq;
     busy = true;
+    if (triggerBtn) setBtnBusy(triggerBtn, true);
     const dot = document.getElementById('live-pulse-dot');
     if (dot) dot.style.opacity = '0.35';
     try {
       const mkt = document.getElementById('live-market-select').value || 'ALL';
       const qs = new URLSearchParams({
         market: mkt,
-        refresh: '1',
+        refresh: liveFetch ? '1' : '0',
         limit: String(settings.limit || 180),
         workers: String(settings.workers || 24),
         max_spread_bp: String(settings.maxSpreadBp || 45),
@@ -1383,9 +1450,10 @@
         target_precision: String(settings.targetPrecision || 80)
       });
       if (pinnedAssets.length) qs.set('assets', pinnedAssets.join(','));
-      const resp = await fetch('/api/live/board?' + qs.toString());
-      if (!resp.ok) return;
+      const resp = await fetch('/api/live/board?' + qs.toString(), { signal: boardAbortCtrl.signal });
+      if (!resp.ok || mySeq !== boardReqSeq) return;
       const b = await resp.json();
+      if (mySeq !== boardReqSeq) return;
       document.getElementById('live-updated-label').textContent = 'UTC ' + (b.updated_at || '');
       const wsBadge = document.getElementById('live-ws-badge');
       if (wsBadge && b.ws_status) {
@@ -1471,8 +1539,11 @@
       if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, selectedTf === '1s');
     } catch (e) {
     } finally {
-      if (dot) dot.style.opacity = '1';
-      busy = false;
+      if (triggerBtn) setBtnBusy(triggerBtn, false);
+      if (mySeq === boardReqSeq) {
+        if (dot) dot.style.opacity = '1';
+        busy = false;
+      }
     }
   }
 
@@ -1600,7 +1671,7 @@
   if (bootBtn) {
     bootBtn.addEventListener('click', async function() {
       const stEl = document.getElementById('live-reconcile-state');
-      bootBtn.disabled = true;
+      setBtnBusy(bootBtn, true);
       if (stEl) stEl.textContent = 'Running 1m Experience Replay training...';
       try {
         const resp = await fetch(`/api/live/bootstrap_rl?target_precision=${encodeURIComponent(settings.targetPrecision || 80)}`, { method: 'POST' });
@@ -1617,7 +1688,7 @@
         }
       } catch (e) {
       } finally {
-        bootBtn.disabled = false;
+        setBtnBusy(bootBtn, false);
       }
     });
   }
@@ -1626,7 +1697,7 @@
   if (recBtn) {
     recBtn.addEventListener('click', async function() {
       const stEl = document.getElementById('live-reconcile-state');
-      recBtn.disabled = true;
+      setBtnBusy(recBtn, true);
       if (stEl) stEl.textContent = 'Reconciling & stepping Online RL...';
       try {
         const resp = await fetch(`/api/live/reconcile?target_precision=${encodeURIComponent(settings.targetPrecision || 80)}`, { method: 'POST' });
@@ -1643,7 +1714,7 @@
         }
       } catch (e) {
       } finally {
-        recBtn.disabled = false;
+        setBtnBusy(recBtn, false);
       }
     });
   }
@@ -1729,14 +1800,14 @@
   document.getElementById('set-limit').addEventListener('change', function() {
     settings.limit = parseInt(this.value, 10) || 180;
     saveSettings();
-    refreshBoard();
+    refreshBoard({ liveFetch: false, userInitiated: true });
   });
   const setWorkersEl = document.getElementById('set-workers');
   if (setWorkersEl) {
     setWorkersEl.addEventListener('change', function() {
       settings.workers = Math.max(2, Math.min(32, parseInt(this.value, 10) || 24));
       saveSettings();
-      refreshBoard();
+      refreshBoard({ liveFetch: false, userInitiated: true });
     });
   }
   document.getElementById('set-spread').addEventListener('change', function() {
@@ -1744,12 +1815,12 @@
     settings.maxSpreadBp = v;
     this.value = String(v);
     saveSettings();
-    refreshBoard();
+    refreshBoard({ liveFetch: false, userInitiated: true });
   });
   document.getElementById('set-online-rl').addEventListener('change', function() {
     settings.onlineRl = (this.value === '1');
     saveSettings();
-    refreshBoard();
+    refreshBoard({ liveFetch: false, userInitiated: true });
   });
   const tpEl = document.getElementById('set-target-prec');
   if (tpEl) {
@@ -1757,7 +1828,9 @@
       settings.targetPrecision = parseInt(this.value, 10) || 80;
       saveSettings();
       const stEl = document.getElementById('live-reconcile-state');
-      if (stEl) stEl.textContent = `Recalibrating Online RL (target ${settings.targetPrecision}%)...`;
+      if (stEl) stEl.textContent = `Applying target ${settings.targetPrecision}%...`;
+      // Instant local board re-score (<60ms) while Online RL recalibrates asynchronously
+      refreshBoard({ liveFetch: false, userInitiated: true });
       try {
         const resp = await fetch(`/api/live/reconcile?target_precision=${encodeURIComponent(settings.targetPrecision)}`, { method: 'POST' });
         if (resp.ok) {
@@ -1770,10 +1843,10 @@
             learning_log: data.learning_log,
             journal: data.journal
           });
+          refreshBoard({ liveFetch: false, userInitiated: true });
         }
       } catch (e) {
       }
-      refreshBoard();
     });
   }
   async function sendLiveToTelegram(force) {
@@ -1823,7 +1896,10 @@
   });
   const sendTgBtn = document.getElementById('set-send-tg');
   if (sendTgBtn) {
-    sendTgBtn.addEventListener('click', function() { sendLiveToTelegram(true); });
+    sendTgBtn.addEventListener('click', async function() {
+      setBtnBusy(sendTgBtn, true);
+      try { await sendLiveToTelegram(true); } finally { setBtnBusy(sendTgBtn, false); }
+    });
   }
   document.getElementById('set-reset-btn').addEventListener('click', function() {
     settings = { ...DEFAULT_SETTINGS };
@@ -1831,13 +1907,14 @@
     saveSettings();
     syncSettingsUI();
     scheduleStream();
-    refreshBoard();
+    refreshBoard({ liveFetch: false, userInitiated: true });
   });
   document.getElementById('set-clear-pins').addEventListener('click', function() {
     pinnedAssets = [];
     savePinned();
     renderPinnedBar();
-    refreshBoard();
+    syncQuickChipActive();
+    refreshBoard({ liveFetch: false, userInitiated: true });
   });
 
   document.querySelectorAll('#live-verdict-filters button').forEach(btn => {
@@ -1859,15 +1936,24 @@
     });
   });
 
-  document.getElementById('live-market-select').addEventListener('change', refreshBoard);
-  document.getElementById('live-refresh-btn').addEventListener('click', refreshBoard);
+  document.getElementById('live-market-select').addEventListener('change', function() {
+    applyRowFilters();
+    refreshBoard({ liveFetch: false, userInitiated: true });
+  });
+  const refreshBtn = document.getElementById('live-refresh-btn');
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', function() {
+      refreshBoard({ liveFetch: true, userInitiated: true, triggerBtn: refreshBtn });
+    });
+  }
 
   syncSettingsUI();
   renderPinnedBar();
+  syncQuickChipActive();
   bindRowClicks();
   applyRowFilters();
   if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
-  setTimeout(refreshBoard, 60);
+  setTimeout(function() { refreshBoard({ liveFetch: true }); }, 80);
   document.addEventListener('atratus:theme', function() {
     if (selectedAsset) loadLiveChart(selectedAsset, selectedTf, false);
   });

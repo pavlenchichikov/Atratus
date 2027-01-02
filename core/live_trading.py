@@ -2207,6 +2207,75 @@ def _synthesize_intraday_levels(bars_1m: list[dict], price: float, side: int) ->
     return {"entry_low": e_lo, "entry_high": e_hi, "stop": stop, "target": target}
 
 
+_DAILY_PIN_BIAS_CACHE: dict[str, object] = {"sig": None, "map": {}}
+
+
+def _load_daily_pin_bias_map(db_path: str | None = None) -> dict[str, tuple[int, int, float, str]]:
+    """Bulk-load latest daily `(side, confluence, sig_strength, source_tag)` per asset once per market.db mtime."""
+    mdb = db_path or li.MARKET_DB
+    if not mdb or not os.path.exists(mdb):
+        return {}
+    try:
+        sig = (os.path.abspath(mdb), os.path.getmtime(mdb))
+    except OSError:
+        return {}
+    if _DAILY_PIN_BIAS_CACHE["sig"] == sig:
+        return _DAILY_PIN_BIAS_CACHE["map"]  # type: ignore[return-value]
+    out: dict[str, tuple[int, int, float, str]] = {}
+    try:
+        from pathlib import Path
+
+        uri = Path(mdb).resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as con:
+            tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "session_timing_log" in tbls:
+                for a, pos_v, act_v in con.execute(
+                    "SELECT t.asset, t.pos, t.action FROM session_timing_log t "
+                    "JOIN (SELECT asset, MAX(date) AS md FROM session_timing_log GROUP BY asset) m "
+                    "ON t.asset = m.asset AND t.date = m.md "
+                    "WHERE t.pos != 0 AND (t.action LIKE 'ENTER%' OR t.action = 'HOLD')"
+                ):
+                    s_i = 1 if int(pos_v) > 0 else -1
+                    is_ent = str(act_v or "").startswith("ENTER")
+                    out[str(a)] = (s_i, 3 if is_ent else 2, 0.72 if is_ent else 0.60, "SESSIONS")
+            if "session_split_all" in tbls:
+                for a, sd_v, st_v in con.execute(
+                    "SELECT s.asset, s.side, s.strong FROM session_split_all s "
+                    "JOIN (SELECT asset, MAX(date) AS md FROM session_split_all WHERE target = 'day' GROUP BY asset) m "
+                    "ON s.asset = m.asset AND s.date = m.md "
+                    "WHERE s.target = 'day' AND s.side IN ('BUY', 'SELL')"
+                ):
+                    a_s = str(a)
+                    if a_s in out:
+                        continue
+                    s_i = 1 if str(sd_v).upper() == "BUY" else -1
+                    is_st = int(st_v or 0) == 1
+                    out[a_s] = (s_i, 3 if is_st else 2, 0.75 if is_st else 0.58, "SESSIONS")
+            if "prediction_log" in tbls:
+                for a, sig_v, prob_v in con.execute(
+                    "SELECT p.asset, p.signal, p.probability FROM prediction_log p "
+                    "JOIN (SELECT asset, MAX(date) AS md FROM prediction_log GROUP BY asset) m "
+                    "ON p.asset = m.asset AND p.date = m.md"
+                ):
+                    a_s = str(a)
+                    if a_s in out:
+                        continue
+                    sig_s, prob = str(sig_v or ""), float(prob_v or 0.5)
+                    if sig_s == "BUY":
+                        out[a_s] = (1, 2, max(0.55, prob), "DAILY")
+                    elif sig_s == "SELL":
+                        out[a_s] = (-1, 2, max(0.55, 1.0 - prob), "DAILY")
+                    elif prob >= 0.54:
+                        out[a_s] = (1, 1, prob, "PROB+")
+                    elif prob <= 0.46:
+                        out[a_s] = (-1, 1, 1.0 - prob, "PROB-")
+    except Exception:
+        pass
+    _DAILY_PIN_BIAS_CACHE["sig"] = sig
+    _DAILY_PIN_BIAS_CACHE["map"] = out
+    return out
+
+
 def _synthesize_pinned_signal(
     asset: str,
     market: str,
@@ -2229,65 +2298,16 @@ def _synthesize_pinned_signal(
     except Exception:
         lv = {}
 
-    # 1. Check latest calibrated Sessions signal (timing + session_split) before legacy prediction_log
+    # 1. Check latest calibrated Sessions signal (timing + session_split) from bulk mtime-cached map
     if lv.get("side") in ("BUY", "SELL"):
         side = 1 if lv["side"] == "BUY" else -1
         confluence = 2
         sig_strength = 0.55
         source_tag = "LEVELS"
     else:
-        try:
-            mdb = db_path or li.MARKET_DB
-            if os.path.exists(mdb):
-                from pathlib import Path
-
-                uri = Path(mdb).resolve().as_uri() + "?mode=ro"
-                with closing(sqlite3.connect(uri, uri=True, timeout=5)) as con:
-                    tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-                    if "session_timing_log" in tbls:
-                        st_r = con.execute(
-                            "SELECT pos, action FROM session_timing_log "
-                            "WHERE asset = ? AND pos != 0 AND (action LIKE 'ENTER%' OR action = 'HOLD') "
-                            "ORDER BY date DESC LIMIT 1",
-                            (asset,),
-                        ).fetchone()
-                        if st_r:
-                            side = 1 if int(st_r[0]) > 0 else -1
-                            is_ent = str(st_r[1] or "").startswith("ENTER")
-                            confluence = 3 if is_ent else 2
-                            sig_strength = 0.72 if is_ent else 0.60
-                            source_tag = "SESSIONS"
-                    if side == 0 and "session_split_all" in tbls:
-                        ss_r = con.execute(
-                            "SELECT side, strong FROM session_split_all "
-                            "WHERE asset = ? AND target = 'day' AND side IN ('BUY', 'SELL') "
-                            "ORDER BY date DESC LIMIT 1",
-                            (asset,),
-                        ).fetchone()
-                        if ss_r:
-                            side = 1 if str(ss_r[0]).upper() == "BUY" else -1
-                            is_st = int(ss_r[1] or 0) == 1
-                            confluence = 3 if is_st else 2
-                            sig_strength = 0.75 if is_st else 0.58
-                            source_tag = "SESSIONS"
-                    if side == 0 and "prediction_log" in tbls:
-                        row = con.execute(
-                            "SELECT signal, probability FROM prediction_log "
-                            "WHERE asset = ? ORDER BY date DESC LIMIT 1",
-                            (asset,),
-                        ).fetchone()
-                        if row:
-                            sig_s, prob = str(row[0] or ""), float(row[1] or 0.5)
-                            if sig_s == "BUY":
-                                side, confluence, sig_strength, source_tag = 1, 2, max(0.55, prob), "DAILY"
-                            elif sig_s == "SELL":
-                                side, confluence, sig_strength, source_tag = -1, 2, max(0.55, 1.0 - prob), "DAILY"
-                            elif prob >= 0.54:
-                                side, confluence, sig_strength, source_tag = 1, 1, prob, "PROB+"
-                            elif prob <= 0.46:
-                                side, confluence, sig_strength, source_tag = -1, 1, 1.0 - prob, "PROB-"
-        except Exception:
-            pass
+        bias_row = _load_daily_pin_bias_map(db_path).get(asset)
+        if bias_row is not None:
+            side, confluence, sig_strength, source_tag = bias_row
 
     # 2. Intraday live microstructure bias (VWAP pullback discount + aligned 3m/5m/15m flow)
     ofi_1m = float(micro.get("ofi_1m") if micro.get("ofi_1m") is not None else (micro.get("ofi") or 0.0))

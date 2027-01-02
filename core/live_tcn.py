@@ -34,20 +34,29 @@ _TCN_CACHE: dict[str, object] = {"sig": None, "model": None}
 
 
 def _causal_conv1d_np(X: np.ndarray, W: np.ndarray, b: np.ndarray, dilation: int = 1) -> np.ndarray:
-    """Exact causal 1D convolution `(N, C_in, L) * (C_out, C_in, K) -> (N, C_out, L)`."""
+    """Exact causal 1D convolution `(N, C_in, L) * (C_out, C_in, K) -> (N, C_out, L)` via BLAS matmul."""
     n, c_in, length = X.shape
     c_out, _ci, k_sz = W.shape
     if k_sz == 1:
-        out = np.einsum("nct,oc->not", X, W[:, :, 0], optimize=True)
-        return out + b[None, :, None]
+        # (C_out, C_in) @ (N, C_in, L) -> (N, C_out, L) without einsum_path overhead
+        w0 = W[:, :, 0]
+        if n == 1:
+            return (w0 @ X[0])[None, :, :] + b[None, :, None]
+        return np.matmul(w0, X) + b[None, :, None]
     pad = (k_sz - 1) * int(dilation)
     X_pad = np.zeros((n, c_in, length + pad), dtype=np.float32)
     X_pad[:, :, pad:] = X
     out = np.broadcast_to(b[None, :, None], (n, c_out, length)).astype(np.float32, copy=True)
+    if n == 1:
+        xp0 = X_pad[0]
+        o0 = out[0]
+        for k in range(k_sz):
+            start = k * int(dilation)
+            o0 += W[:, :, k] @ xp0[:, start : start + length]
+        return out
     for k in range(k_sz):
         start = k * int(dilation)
-        sl = X_pad[:, :, start : start + length]
-        out += np.einsum("nct,oc->not", sl, W[:, :, k], optimize=True)
+        out += np.matmul(W[:, :, k], X_pad[:, :, start : start + length])
     return out
 
 
