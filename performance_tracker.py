@@ -585,19 +585,6 @@ def update_actuals():
                 nh, nl = hs[j], ls[j]
                 if signal == "WAIT" or (m_ver == "session_v4" and t_act == "HOLD"):
                     correct = None
-                elif m_ver == "session_v4" and nh is not None and nl is not None and nh > nl:
-                    lo_i = max(0, pos - 19)
-                    atr_est = 0.012
-                    if pos > lo_i:
-                        diffs = [abs(cs[k + 1] - cs[k]) / cs[k] for k in range(lo_i, pos) if cs[k] > 0]
-                        if diffs:
-                            atr_est = max(0.0025, sum(diffs) / len(diffs))
-                    up_exc = (nh - today_close) / today_close
-                    dn_exc = (today_close - nl) / today_close
-                    if signal == "BUY":
-                        correct = 1 if (ret > 0 or (up_exc >= 0.35 * atr_est and dn_exc < 3.0 * atr_est)) else 0
-                    else:
-                        correct = 1 if (ret < 0 or (dn_exc >= 0.35 * atr_est and up_exc < 3.0 * atr_est)) else 0
                 elif signal == "BUY":
                     correct = 1 if ret > 0 else 0
                 else:
@@ -640,17 +627,6 @@ def update_actuals():
 
             if signal == "WAIT" or (m_ver == "session_v4" and t_act == "HOLD"):
                 correct = None
-            elif m_ver == "session_v4" and nh is not None and nl is not None and nh > nl:
-                c_slice = df["close"].iloc[max(0, pos - 20) : pos + 1].astype(float)
-                atr_est = float(c_slice.pct_change().abs().mean()) if len(c_slice) > 1 else 0.012
-                if not (atr_est > 0.0025):
-                    atr_est = 0.012
-                up_exc = (nh - today_close) / today_close
-                dn_exc = (today_close - nl) / today_close
-                if signal == "BUY":
-                    correct = 1 if (ret > 0 or (up_exc >= 0.35 * atr_est and dn_exc < 3.0 * atr_est)) else 0
-                else:
-                    correct = 1 if (ret < 0 or (dn_exc >= 0.35 * atr_est and up_exc < 3.0 * atr_est)) else 0
             elif signal == "BUY":
                 correct = 1 if ret > 0 else 0
             else:  # SELL

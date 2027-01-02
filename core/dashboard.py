@@ -2019,7 +2019,19 @@ def health():
         pass
     try:
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        info["models"] = len(glob.glob(os.path.join(root, "models", "*_cb.cbm")))
+        mdir = os.path.join(root, "models")
+        active_pats = (
+            os.path.join(mdir, "session_split", "*.pkl"),
+            os.path.join(mdir, "session_split", "*.pt"),
+            os.path.join(mdir, "session_split", "*.txt"),
+            os.path.join(mdir, "hybrid_rank", "*.pkl"),
+            os.path.join(mdir, "hybrid_rank", "*.pt"),
+            os.path.join(mdir, "rl", "*.pt"),
+            os.path.join(mdir, "vol_regime", "*.pkl"),
+            os.path.join(mdir, "vol_regime", "*.txt"),
+            os.path.join(mdir, "*_cb.cbm"),
+        )
+        info["models"] = sum(len(glob.glob(p)) for p in active_pats)
     except Exception:
         pass
     return info

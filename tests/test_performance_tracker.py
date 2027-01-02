@@ -691,3 +691,45 @@ def test_range_summary_splits_call_accuracy_by_forecast_regime(tmp_path, monkeyp
     assert (by["wide"]["n"], by["wide"]["acc"]) == (2, 1.0)    # WAIT is not a call
     assert (by["normal"]["n"], by["calm"]["n"]) == (1, 1)
     assert s["n"] == 5 and s["over_typical"] == 1.0 and s["over_q90"] == 0.0
+
+
+def test_update_actuals_scores_session_v4_strictly_close_to_close(tmp_path, monkeypatch):
+    """A BUY that closes red must never be marked correct=1 even if intraday High spiked."""
+    import performance_tracker as pt
+
+    db = str(tmp_path / "strict.db")
+    monkeypatch.setattr(pt, "DB_PATH", db)
+    monkeypatch.setattr(pt, "_ENGINE", None)
+    pt._prepare()
+
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE rosn (Date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL)")
+    con.executemany(
+        "INSERT INTO rosn VALUES (?,?,?,?,?,?)",
+        [
+            ("2026-12-28", 100.0, 101.0, 99.0, 100.0, 1000),
+            # High spikes +2% intraday, but closes red (-0.5%)
+            ("2026-12-29", 100.0, 102.0, 99.2, 99.5, 1000),
+            # Low drops -2% intraday, but closes green (+0.6%)
+            ("2026-12-30", 99.5, 100.5, 97.5, 100.1, 1000),
+        ],
+    )
+    con.execute(
+        "INSERT INTO prediction_log (date, asset, signal, probability, model_version, timing_action) "
+        "VALUES ('2026-12-28', 'ROSN', 'BUY', 0.62, 'session_v4', 'ENTER LONG')"
+    )
+    con.execute(
+        "INSERT INTO prediction_log (date, asset, signal, probability, model_version, timing_action) "
+        "VALUES ('2026-12-29', 'ROSN', 'SELL', 0.38, 'session_v4', 'ENTER SHORT')"
+    )
+    con.commit()
+    con.close()
+
+    pt.update_actuals()
+    con = sqlite3.connect(db)
+    rows = con.execute(
+        "SELECT date, signal, actual_next_ret, correct FROM prediction_log ORDER BY date"
+    ).fetchall()
+    con.close()
+    assert rows[0][1] == "BUY" and rows[0][2] < 0 and rows[0][3] == 0
+    assert rows[1][1] == "SELL" and rows[1][2] > 0 and rows[1][3] == 0
