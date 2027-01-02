@@ -384,8 +384,8 @@ def _derive_bounded_params(
     min_s, min_o, cal_hit = _calibrate_target_thresholds(
         cal_sc, cal_of, cal_h, target_hit_pct=target_hit_pct, market=market
     )
-    row["min_score_thr"] = round(float(min_s), 1)
-    row["min_ofi_thr"] = round(float(min_o), 3)
+    row["min_score_thr"] = round(min(float(min_s), 78.0), 1)
+    row["min_ofi_thr"] = round(min(float(min_o), 0.06), 3)
     row["oos_hit_pct"] = round(float(cal_hit), 1)
 
     # Circuit-breaker caution guard tracks ONLY actual live outcomes (never synthetic replay rows)
@@ -804,19 +804,58 @@ MKT_ID_MAP = {
 _EXEC_PROB_CACHE: dict[str, object] = {"sig": None, "cb": None, "lgb": None, "lr": None}
 
 
+def adjust_prob_for_horizon(
+    p_base: float,
+    feat_vec: list[float] | np.ndarray | None,
+    horizon_min: int,
+    meta: dict | None,
+) -> float:
+    """Blend base 60m probability with a horizon-specific pure-NumPy logistic head when calibrated."""
+    h_m = int(horizon_min or 60)
+    if h_m >= 60 or not isinstance(meta, dict):
+        return float(p_base)
+    hlr_map = meta.get("horizon_lr")
+    if not isinstance(hlr_map, dict):
+        return float(p_base)
+    h_cfg = hlr_map.get(str(h_m))
+    if not isinstance(h_cfg, dict) or feat_vec is None:
+        return float(p_base)
+    try:
+        X_sub = np.asarray(feat_vec, dtype=np.float64).ravel()[1:]
+        coef = np.asarray(h_cfg["coef"], dtype=np.float64)
+        mu = np.asarray(h_cfg["scaler_mean"], dtype=np.float64)
+        sc = np.asarray(h_cfg["scaler_scale"], dtype=np.float64)
+        if len(X_sub) != len(coef):
+            return float(p_base)
+        sc = np.where(sc > 1e-12, sc, 1.0)
+        z = float(np.clip(np.dot((X_sub - mu) / sc, coef) + float(h_cfg["intercept"]), -30.0, 30.0))
+        p_h = 1.0 / (1.0 + math.exp(-z))
+        w_h = float(h_cfg.get("blend_w_h", 0.65))
+        return float(np.clip(w_h * p_h + (1.0 - w_h) * float(p_base), 0.0, 1.0))
+    except Exception:
+        return float(p_base)
+
+
 def exec_prob_threshold(
     market: str,
     target_precision: float = DEFAULT_TARGET_PRECISION_PCT,
     meta: dict | None = None,
     is_weekend: bool = False,
     now_utc: datetime | None = None,
+    horizon_min: int = 60,
 ) -> float:
-    """Resolve calibrated probability threshold for `market` and `target_precision`."""
+    """Resolve calibrated probability threshold for `market`, `horizon_min`, and `target_precision`."""
     tp = float(target_precision)
     mkt_up = str(market or "US").upper()
+    h_m = int(horizon_min or 60)
     used_market_curve = False
+    used_horizon_curve = False
+    h_map = (meta or {}).get("horizon_thresholds") if isinstance(meta, dict) else None
     mkt_map = (meta or {}).get("market_thresholds") if isinstance(meta, dict) else None
-    if isinstance(mkt_map, dict) and isinstance(mkt_map.get(mkt_up), dict) and mkt_map[mkt_up]:
+    if h_m < 60 and isinstance(h_map, dict) and isinstance(h_map.get(str(h_m)), dict) and h_map[str(h_m)]:
+        ct = h_map[str(h_m)]
+        used_horizon_curve = True
+    elif isinstance(mkt_map, dict) and isinstance(mkt_map.get(mkt_up), dict) and mkt_map[mkt_up]:
         ct = mkt_map[mkt_up]
         used_market_curve = True
     elif meta and isinstance(meta.get("calibrated_thresholds"), dict):
@@ -836,7 +875,7 @@ def exec_prob_threshold(
         anchors_th = [0.710, 0.735, 0.760, 0.815]
         base_thr = float(np.interp(tp, anchors_tp, anchors_th))
 
-    if not used_market_curve and mkt_up in ("RUS", "EU"):
+    if not used_market_curve and not used_horizon_curve and mkt_up in ("RUS", "EU"):
         base_thr += 0.012
     if mkt_up == "RUS" and is_weekend:
         base_thr += 0.035
@@ -850,7 +889,8 @@ def exec_prob_threshold(
         elif mkt_up in ("US", "INDICES") and (14 * 60 + 30 <= mins_utc <= 14 * 60 + 42):
             base_thr += 0.018  # NY cash open auction guard
 
-    return round(float(np.clip(base_thr, 0.65, 0.94)), 4)
+    lo_clip = 0.52 if used_horizon_curve else 0.65
+    return round(float(np.clip(base_thr, lo_clip, 0.94)), 4)
 
 
 def simulate_dynamic_60m_exit(
@@ -865,10 +905,12 @@ def simulate_dynamic_60m_exit(
     ofi5_w: np.ndarray | None = None,
     peff_entry: float = 0.5,
     tp_mult: float = 1.0,
+    horizon_min: int = 60,
 ) -> tuple[float, int, float, str]:
-    """Simulate causal dynamic 60m exit with Early Scratch, Breakeven Ratchet, and Momentum Runner.
+    """Simulate causal dynamic exit with Early Scratch, Breakeven Ratchet, and Momentum Runner.
 
-    Returns `(ret_60m_bp, hit_60m_01, exit_price, exit_tag)`.
+    Supports sub-hourly scalp horizons (`5`, `15`, `30`, `60` minutes).
+    Returns `(ret_bp, hit_01, exit_price, exit_tag)`.
     """
     n_w = len(cl_w)
     if px <= 0.0 or n_w == 0:
@@ -876,13 +918,30 @@ def simulate_dynamic_60m_exit(
 
     q = 1.0 if int(side) >= 0 else -1.0
     mkt_up = str(mkt or "US").upper()
+    h_m = int(horizon_min or 60)
     fric_bp = MARKET_FRICTION_BP.get(mkt_up, 3.0)
-    min_tp_floor = 4.0 if mkt_up == "FOREX" else 6.5
-    min_sl_floor = 0.0018 if mkt_up == "FOREX" else 0.0035
-    sw_frac = max(float(swing) / px, 0.0007 if mkt_up == "FOREX" else 0.0015)
+    is_fx = mkt_up == "FOREX"
+    if h_m <= 5:
+        tp_scale_h, sl_scale_h = 0.48, 0.72
+        fric_mult, min_tp_floor, min_sl_floor = 1.15, (2.8 if is_fx else 4.5), (0.0014 if is_fx else 0.0026)
+        scratch_hi, be_start = 3, 4
+    elif h_m <= 15:
+        tp_scale_h, sl_scale_h = 0.68, 0.84
+        fric_mult, min_tp_floor, min_sl_floor = 1.35, (3.3 if is_fx else 5.5), (0.0016 if is_fx else 0.0030)
+        scratch_hi, be_start = 8, 10
+    elif h_m <= 30:
+        tp_scale_h, sl_scale_h = 0.84, 0.93
+        fric_mult, min_tp_floor, min_sl_floor = 1.50, (3.8 if is_fx else 6.0), (0.0017 if is_fx else 0.0033)
+        scratch_hi, be_start = 15, 18
+    else:
+        tp_scale_h, sl_scale_h = 1.0, 1.0
+        fric_mult, min_tp_floor, min_sl_floor = 1.60, (4.0 if is_fx else 6.5), (0.0018 if is_fx else 0.0035)
+        scratch_hi, be_start = 24, 32
 
-    tp_d = float(np.clip(0.50 * sw_frac * float(np.clip(tp_mult, 0.75, 1.35)), max(fric_bp * 1.6, min_tp_floor) / 10000.0, 0.016))
-    sl_d = float(np.clip(2.05 * sw_frac, min_sl_floor, 0.035))
+    sw_frac = max(float(swing) / px, 0.0007 if is_fx else 0.0015)
+
+    tp_d = float(np.clip(0.50 * tp_scale_h * sw_frac * float(np.clip(tp_mult, 0.75, 1.35)), max(fric_bp * fric_mult, min_tp_floor) / 10000.0, 0.016))
+    sl_d = float(np.clip(2.05 * sl_scale_h * sw_frac, min_sl_floor, 0.035))
     runner_cap = float(np.clip(1.65 * sw_frac, tp_d * 1.35, 0.028))
     trail_gap = float(np.clip(0.30 * sw_frac, 0.0005, 0.008))
 
@@ -945,15 +1004,15 @@ def simulate_dynamic_60m_exit(
                 continue
             return round(tp_d * 10000.0, 2), 1, targ_px, "TP"
 
-        # 4. Early scratch when order flow breaks hard against an underwater entry (min 4..24)
-        if 4 <= t <= 24 and ofi3_w is not None and (-0.55 * sl_d <= cl_ret <= -0.18 * sl_d):
+        # 4. Early scratch when order flow breaks hard against an underwater entry
+        if 4 <= t <= scratch_hi and ofi3_w is not None and (-0.55 * sl_d <= cl_ret <= -0.18 * sl_d):
             prev_cl = float(cl_w[max(0, t - 5)])
             mom5_s = q * (cl_v / max(prev_cl, 1e-12) - 1.0)
             if o3_s <= -0.18 and o5_s <= -0.12 and mom5_s <= -0.0004:
                 return round(cl_ret * 10000.0, 2), (1 if cl_ret > 0.0 else 0), cl_v, "SCRATCH"
 
-        # 5. Late breakeven ratchet (after 32m if trade reached >= 60% of TP1)
-        if t >= 32 and max_fav_ret >= 0.60 * tp_d:
+        # 5. Late breakeven ratchet (if trade reached >= 60% of TP1)
+        if t >= be_start and max_fav_ret >= 0.60 * tp_d:
             be_active = True
         if be_active and adv_ret <= 0.00005:
             return 0.5, 1, px * (1.0 + q * 0.00005), "BE_STOP"
@@ -1145,13 +1204,17 @@ def _calibrate_prob_cutoff_on_oos(
     target_pct: float,
     min_cnt: int = 20,
     apply_mkt_offset: bool = True,
+    b_step: int = 1,
+    min_thr_override: float | None = None,
 ) -> tuple[float, float, int]:
-    """Select the lowest cutoff that reaches `target_pct` OOS hit rate on 5m-deduplicated trades."""
-    min_thr_guard = {75.0: 0.68, 80.0: 0.71, 85.0: 0.735, 90.0: 0.795}.get(round(target_pct), 0.73)
+    """Select the lowest cutoff that reaches `target_pct` OOS hit rate on deduplicated trades."""
+    default_guard = {75.0: 0.62, 80.0: 0.66, 85.0: 0.70, 90.0: 0.76}.get(round(target_pct), 0.68)
+    min_thr_guard = float(min_thr_override) if min_thr_override is not None else default_guard
     target_req = float(target_pct)
     best_found = None
     best_fallback = (-1.0, 0.76, 0)
-    for thr in np.arange(0.68, 0.925, 0.005):
+    grid_lo = min(0.55, min_thr_guard) if min_thr_override is not None else 0.62
+    for thr in np.arange(grid_lo, 0.935, 0.0025):
         seen_a: dict[str, tuple[str, int]] = {}
         seen_ms: dict[tuple[str, int, tuple[str, int]], int] = {}
         hits = 0
@@ -1163,7 +1226,7 @@ def _calibrate_prob_cutoff_on_oos(
                 continue
             ts_i = ts_va[idx]
             b_idx = int(ts_i[11:13]) * 60 + int(ts_i[14:16])
-            bk = (ts_i[:10], b_idx // 5)
+            bk = (ts_i[:10], b_idx // max(1, int(b_step)))
             a_u = assets_va[idx]
             if seen_a.get(a_u) == bk:
                 continue
@@ -1178,9 +1241,9 @@ def _calibrate_prob_cutoff_on_oos(
             continue
         hr = 100.0 * hits / cnt
         if hr > best_fallback[0]:
-            best_fallback = (hr, float(round(thr, 3)), cnt)
+            best_fallback = (hr, float(round(thr, 4)), cnt)
         if hr >= target_req and thr >= min_thr_guard:
-            best_found = (float(round(thr, 3)), round(hr, 2), cnt)
+            best_found = (float(round(thr, 4)), round(hr, 2), cnt)
             break
     if best_found is not None:
         return best_found
@@ -1201,6 +1264,7 @@ def fit_live_exec_prob_model(
     p_tcn_walk: np.ndarray | None = None,
     tcn_meta: dict | None = None,
     champion_gate: bool = False,
+    horizon_hits: dict[int, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, dict]:
     """Chronologically validate and fit the 4-head LR + CatBoost + LightGBM (+ TCN) ensemble."""
     from catboost import CatBoostClassifier
@@ -1240,16 +1304,16 @@ def fit_live_exec_prob_model(
     sc_va = StandardScaler()
     X_tr_lr = sc_va.fit_transform(X_clean[:split, 1:])
     X_va_lr = sc_va.transform(X_clean[split:, 1:])
-    lr_va = LogisticRegression(C=0.05, max_iter=500)
+    lr_va = LogisticRegression(C=0.25, max_iter=500)
     lr_va.fit(X_tr_lr, y_hit[:split], sample_weight=sw_tr)
     p_lr_tr = lr_va.predict_proba(X_tr_lr)[:, 1]
     p_lr_va = lr_va.predict_proba(X_va_lr)[:, 1]
 
     cb_va = CatBoostClassifier(
-        iterations=260,
-        depth=4,
-        learning_rate=0.035,
-        l2_leaf_reg=14.0,
+        iterations=340,
+        depth=5,
+        learning_rate=0.038,
+        l2_leaf_reg=10.0,
         random_seed=42,
         thread_count=2,
         verbose=0,
@@ -1262,12 +1326,12 @@ def fit_live_exec_prob_model(
     p_va = w_lr * p_lr_va + w_cb * p_cb_va
     if has_lgb and LGBMClassifier is not None:
         lgb_va = LGBMClassifier(
-            n_estimators=220,
-            max_depth=4,
-            num_leaves=12,
-            learning_rate=0.035,
-            reg_lambda=14.0,
-            min_child_samples=40,
+            n_estimators=300,
+            max_depth=5,
+            num_leaves=22,
+            learning_rate=0.038,
+            reg_lambda=10.0,
+            min_child_samples=35,
             random_state=42,
             n_jobs=1,
             verbose=-1,
@@ -1308,7 +1372,7 @@ def fit_live_exec_prob_model(
         m_idx = [k for k, mv in enumerate(va_mkts) if str(mv).upper() == m_u]
         if len(m_idx) < 40:
             continue
-        w_m = len(m_idx) / (len(m_idx) + 180.0)
+        w_m = len(m_idx) / (len(m_idx) + 240.0)
         p_m = p_va[m_idx]
         y_m = va_y[m_idx]
         ts_m = [va_ts[k] for k in m_idx]
@@ -1328,25 +1392,66 @@ def fit_live_exec_prob_model(
                 eb_thr = w_m * float(raw_m_thr) + (1.0 - w_m) * g_thr
             else:
                 eb_thr = g_thr
-            eb_thr = float(np.clip(eb_thr, g_thr - 0.025, g_thr + 0.060))
+            eb_thr = float(np.clip(eb_thr, g_thr - 0.025, g_thr + 0.035))
             if prev_t > 0.0:
                 eb_thr = max(eb_thr, prev_t + 0.005)
-            m_dict[k_tp] = round(float(np.clip(eb_thr, 0.65, 0.94)), 4)
+            m_dict[k_tp] = round(float(np.clip(eb_thr, 0.62, 0.94)), 4)
             prev_t = m_dict[k_tp]
         market_thrs[m_u] = m_dict
+
+    # Fit fast horizon-specific pure-NumPy logistic heads & OOS-calibrated cutoffs (5m, 15m, 30m)
+    horizon_lr: dict[str, dict] = {}
+    horizon_thrs: dict[str, dict[str, float]] = {}
+    oos_by_horizon: dict[str, dict] = {}
+    if isinstance(horizon_hits, dict):
+        for h_m, y_h_raw in sorted(horizon_hits.items()):
+            y_h = np.asarray(y_h_raw, dtype=np.int32)
+            if len(y_h) != n or int(np.sum(y_h[:split])) < 20 or int(np.sum(y_h[:split] == 0)) < 20:
+                continue
+            lr_h_va = LogisticRegression(C=0.15, max_iter=400)
+            lr_h_va.fit(X_tr_lr, y_h[:split], sample_weight=sw_tr)
+            p_h_va = 0.65 * lr_h_va.predict_proba(X_va_lr)[:, 1] + 0.35 * p_va
+            h_dict: dict[str, float] = {}
+            h_oos: dict[str, dict] = {}
+            prev_ht = 0.0
+            for tp in (75.0, 80.0, 85.0, 90.0):
+                k_tp = str(int(tp))
+                ht, hhr, hcnt = _calibrate_prob_cutoff_on_oos(
+                    p_h_va, y_h[split:], va_ts, va_assets, va_mkts, va_sides,
+                    target_pct=tp, min_cnt=20, apply_mkt_offset=False, b_step=1,
+                    min_thr_override=0.55,
+                )
+                if prev_ht > 0.0:
+                    ht = max(ht, prev_ht + 0.005)
+                h_dict[k_tp] = round(float(np.clip(ht, 0.55, 0.94)), 4)
+                h_oos[k_tp] = {"oos_hit_pct": hhr, "oos_n": hcnt}
+                prev_ht = h_dict[k_tp]
+            horizon_thrs[str(int(h_m))] = h_dict
+            oos_by_horizon[str(int(h_m))] = h_oos
+            sc_h_f = StandardScaler()
+            X_h_f = sc_h_f.fit_transform(X_clean[:, 1:])
+            lr_h_f = LogisticRegression(C=0.15, max_iter=400)
+            lr_h_f.fit(X_h_f, y_h, sample_weight=sw_all)
+            horizon_lr[str(int(h_m))] = {
+                "blend_w_h": 0.65,
+                "coef": [round(float(v), 6) for v in lr_h_f.coef_[0]],
+                "intercept": round(float(lr_h_f.intercept_[0]), 6),
+                "scaler_mean": [round(float(v), 6) for v in sc_h_f.mean_],
+                "scaler_scale": [round(float(v), 6) for v in sc_h_f.scale_],
+            }
 
     p_walk = np.concatenate([p_tr, p_va])
 
     # 2. Fit final serving ensemble on full verified sample
     sc_full = StandardScaler()
     X_full_lr = sc_full.fit_transform(X_clean[:, 1:])
-    lr_full = LogisticRegression(C=0.05, max_iter=500)
+    lr_full = LogisticRegression(C=0.25, max_iter=500)
     lr_full.fit(X_full_lr, y_hit, sample_weight=sw_all)
     cb_full = CatBoostClassifier(
-        iterations=260,
-        depth=4,
-        learning_rate=0.035,
-        l2_leaf_reg=14.0,
+        iterations=340,
+        depth=5,
+        learning_rate=0.038,
+        l2_leaf_reg=10.0,
         random_seed=42,
         thread_count=2,
         verbose=0,
@@ -1355,12 +1460,12 @@ def fit_live_exec_prob_model(
     lgb_full = None
     if has_lgb and LGBMClassifier is not None:
         lgb_full = LGBMClassifier(
-            n_estimators=220,
-            max_depth=4,
-            num_leaves=12,
-            learning_rate=0.035,
-            reg_lambda=14.0,
-            min_child_samples=40,
+            n_estimators=300,
+            max_depth=5,
+            num_leaves=22,
+            learning_rate=0.038,
+            reg_lambda=10.0,
+            min_child_samples=35,
             random_state=42,
             n_jobs=1,
             verbose=-1,
@@ -1387,7 +1492,10 @@ def fit_live_exec_prob_model(
         "scaler_scale": [round(float(v), 6) for v in sc_full.scale_],
         "calibrated_thresholds": cal_thrs,
         "market_thresholds": market_thrs,
+        "horizon_thresholds": horizon_thrs,
+        "horizon_lr": horizon_lr,
         "oos_by_target": oos_stats,
+        "oos_by_horizon": oos_by_horizon,
         "oos_brier": oos_brier,
         "oos_hit_pct": tp_stat["oos_hit_pct"],
         "oos_n": tp_stat["oos_n"],
@@ -1401,10 +1509,13 @@ def fit_live_exec_prob_model(
                 prev_brier = float(prev_meta.get("oos_brier") or 1.0)
                 prev_hit = float(prev_meta.get("oos_hit_pct") or 0.0)
                 prev_n = int(prev_meta.get("n_samples") or 0)
+                prev_n85 = int(((prev_meta.get("oos_by_target") or {}).get("85") or {}).get("oos_n") or 0)
+                cur_n85 = int((oos_stats.get("85") or {}).get("oos_n") or 0)
                 degraded = (
                     (oos_brier > prev_brier + 0.008)
                     or (float(tp_stat["oos_hit_pct"]) < prev_hit - 1.5)
                     or (int(n) < int(prev_n * 0.65))
+                    or (prev_n85 >= 40 and cur_n85 < int(prev_n85 * 0.70) and oos_brier > prev_brier - 0.003)
                 )
                 if degraded:
                     prev_meta["last_live_eval_count"] = int(last_live_eval_count)
@@ -1727,15 +1838,16 @@ def bootstrap_replay_from_bars(
                 if mkt in ("RUS", "EU") and conv != 0 and (conv > 0) != (cand_s > 0):
                     continue
                 qc = float(cand_s)
-                if has_peers and (qc * mk15 < -2.5 or qc * mk60 < -4.0):
+                if has_peers and (qc * mk15 < -4.0 and qc * mk60 < -8.0):
                     continue
                 if qc * r15 < -10.0 and qc * r5 < -3.0 and qc * o15 < 0.12:
                     continue
                 vz_c = float(np.clip(-qc * (px - vw) / vwap_std[i], -4.0, 4.0))
                 rsi_s = rsi if cand_s > 0 else (100.0 - rsi)
-                std_setup = (vz_c >= -0.04 and qc * o5 >= 0.04 and qc * o15 >= 0.02)
-                pb_inflect = (vz_c >= 0.28 and qc * o3 >= 0.08 and qc * o5 >= 0.04 and qc * o15 >= -0.05)
-                if vz_c <= 2.35 and (std_setup or pb_inflect) and rsi_s <= 68.0 and -16.0 <= qc * r5 <= 15.0:
+                std_setup = (vz_c >= -0.06 and qc * o5 >= 0.02 and qc * o15 >= 0.0)
+                pb_inflect = (vz_c >= 0.20 and qc * o3 >= 0.04 and qc * o5 >= 0.02 and qc * o15 >= -0.08)
+                surge_setup = (-0.22 <= vz_c < -0.06 and qc * o3 >= 0.05 and qc * o5 >= 0.03)
+                if vz_c <= 2.35 and (std_setup or pb_inflect or surge_setup) and rsi_s <= 71.0 and -18.0 <= qc * r5 <= 18.0:
                     tier = 2 if (has_peers or abs(conv) >= 2) else 1
                     cand_X.append([
                         1.0 if el_m <= 45.0 else 0.0,
@@ -1849,6 +1961,9 @@ def bootstrap_replay_from_bars(
     pos_indices: list[int] = []
     pos_feats: list[list[float]] = []
     pos_hits: list[int] = []
+    pos_h5: list[int] = []
+    pos_h15: list[int] = []
+    pos_h30: list[int] = []
     pos_ts: list[str] = []
     pos_assets: list[str] = []
     pos_mkts: list[str] = []
@@ -1890,13 +2005,22 @@ def bootstrap_replay_from_bars(
         targ_px = px * (1.0 + q * tp_d)
 
         r60_out, h60_out, p60_raw, exit_tag = simulate_dynamic_60m_exit(
-            px, side, mkt, swing, hi_w, lo_w, cl_w, o3_w, o5_w, peff_entry=peff
+            px, side, mkt, swing, hi_w, lo_w, cl_w, o3_w, o5_w, peff_entry=peff, horizon_min=60
         )
         p60_out = _round_live_px(p60_raw)
 
         outcome_map[idx_c] = (r15_out, h15_out, r60_out, h60_out, p60_out, stop_px, targ_px, exit_tag)
 
         if tier >= 1:
+            _, h5_d, _, _ = simulate_dynamic_60m_exit(
+                px, side, mkt, swing, hi_w[:5], lo_w[:5], cl_w[:5], o3_w[:5], o5_w[:5], peff_entry=peff, horizon_min=5
+            )
+            _, h15_d, _, _ = simulate_dynamic_60m_exit(
+                px, side, mkt, swing, hi_w[:15], lo_w[:15], cl_w[:15], o3_w[:15], o5_w[:15], peff_entry=peff, horizon_min=15
+            )
+            _, h30_d, _, _ = simulate_dynamic_60m_exit(
+                px, side, mkt, swing, hi_w[:30], lo_w[:30], cl_w[:30], o3_w[:30], o5_w[:30], peff_entry=peff, horizon_min=30
+            )
             pos_indices.append(idx_c)
             pos_feats.append(build_live_exec_feature_vec(
                 mkt, side, vz, o3, o5, o15, o30, bar_clv,
@@ -1909,6 +2033,9 @@ def bootstrap_replay_from_bars(
                 include_extended=True,
             ))
             pos_hits.append(h60_out)
+            pos_h5.append(h5_d)
+            pos_h15.append(h15_d)
+            pos_h30.append(h30_d)
             pos_ts.append(ts_i)
             pos_assets.append(asset.upper())
             pos_mkts.append(mkt)
@@ -1981,6 +2108,11 @@ def bootstrap_replay_from_bars(
             p_tcn_walk=p_tcn_walk,
             tcn_meta=tcn_meta,
             champion_gate=champion_gate,
+            horizon_hits={
+                5: np.asarray(pos_h5, dtype=np.int32),
+                15: np.asarray(pos_h15, dtype=np.int32),
+                30: np.asarray(pos_h30, dtype=np.int32),
+            },
         )
         if prob_meta.get("champion_kept") and tcn_backup_bytes is not None:
             try:
@@ -2011,7 +2143,7 @@ def bootstrap_replay_from_bars(
     exit_tag_counts: dict[str, int] = {}
     used_assets_set: set[str] = set()
     now_eval_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    b_min = max(5, int(LIVE_BUCKET_MINUTES))
+    b_min = max(1, int(LIVE_BUCKET_MINUTES))
 
     for idx_c in indexed_meta:
         if idx_c not in outcome_map:
@@ -2188,8 +2320,8 @@ def bootstrap_replay_from_bars(
 def maybe_online_refit_exec_prob_model(
     intraday_db: str | None = None,
     target_hit_pct: float = DEFAULT_TARGET_PRECISION_PCT,
-    min_new_live: int = 25,
-    min_gap_min: float = 15.0,
+    min_new_live: int = 80,
+    min_gap_min: float = 30.0,
 ) -> bool:
     """Incrementally refit the 3-head execution probability ensemble as new live trades close."""
     target = intraday_db or li.INTRADAY_DB
@@ -2228,8 +2360,8 @@ def maybe_online_refit_exec_prob_model(
         return False
     bootstrap_replay_from_bars(
         intraday_db=target,
-        step_bars=2,
-        max_per_asset=240,
+        step_bars=1,
+        max_per_asset=750,
         target_hit_pct=target_hit_pct,
         rebuild_live_log=False,
         fit_prob_model=True,

@@ -36,7 +36,7 @@
       <span class="stat-value mono {{ 't-buy' if primary_hr >= 65 else '' }}" id="live-kpi-perf">
         {% if board.perf.eval_60m > 0 %}{{ board.perf.hit_rate_60m }}%{% elif board.perf.eval_15m > 0 %}{{ board.perf.hit_rate_15m }}%{% else %}LIVE{% endif %}
       </span>
-      <span class="stat-sub mono" id="live-kpi-perf-sub">{{ board.perf.total }} logged &middot; {{ board.perf.signals_1h|default(0) }}/hr (24h: {{ board.perf.signals_24h|default(0) }}) &middot; 60m {{ "%+.1f"|format(board.perf.mean_60m_bp) }} bp</span>
+      <span class="stat-sub mono" id="live-kpi-perf-sub">{{ board.perf.total }} logged &middot; {{ board.perf.signals_per_min_5m|default(0) }}/min (peak {{ board.perf.signals_peak_1m|default(0) }}/m) &middot; {{ board.perf.signals_1h|default(0) }}/hr &middot; 60m {{ "%+.1f"|format(board.perf.mean_60m_bp) }} bp</span>
     </div>
   </div>
 
@@ -104,10 +104,12 @@
               <option value="160">160 assets</option>
               <option value="180">180 assets</option>
               <option value="200">200 assets</option>
-              <option value="220" selected>220 assets</option>
+              <option value="220">220 assets</option>
               <option value="240">240 assets</option>
-              <option value="300">300 assets</option>
+              <option value="300" selected>300 assets</option>
               <option value="360">360 assets</option>
+              <option value="450">450 assets</option>
+              <option value="600">600 assets</option>
             </select>
           </label>
           <label class="live-set-item">
@@ -136,7 +138,7 @@
             <select id="set-target-prec" class="fbtn mono">
               <option value="95">95% (Ultra-Strict)</option>
               <option value="90">90% (Strict / Sniper)</option>
-              <option value="85">85% (High Precision)</option>
+              <option value="85">85% (High Precision &middot; 60+/min)</option>
               <option value="80" selected>80% (Active Trading &middot; 60-100+/hr)</option>
               <option value="75">75% (High Volume)</option>
             </select>
@@ -851,7 +853,7 @@
     intervalMs: 5000,
     tf: '1m',
     bars: 180,
-    limit: 220,
+    limit: 300,
     workers: 24,
     maxSpreadBp: 45,
     onlineRl: true,
@@ -1489,8 +1491,9 @@
       const hrMain = b.perf.eval_60m > 0 ? (b.perf.hit_rate_60m + '%') : (b.perf.eval_15m > 0 ? (b.perf.hit_rate_15m + '%') : 'LIVE');
       if (pfEl) pfEl.textContent = hrMain;
       if (pfSub) {
-        const velTxt = (b.perf.signals_1h !== undefined) ? ` · ${b.perf.signals_1h}/hr (24h: ${b.perf.signals_24h || 0})` : '';
-        pfSub.textContent = `${b.perf.total} logged${velTxt} · 60m ${(b.perf.mean_60m_bp >= 0 ? '+' : '') + Number(b.perf.mean_60m_bp || 0).toFixed(1)} bp`;
+        const minTxt = (b.perf.signals_per_min_5m !== undefined) ? ` · ${b.perf.signals_per_min_5m}/min (peak ${b.perf.signals_peak_1m || 0}/m)` : '';
+        const velTxt = (b.perf.signals_1h !== undefined) ? ` · ${b.perf.signals_1h}/hr` : '';
+        pfSub.textContent = `${b.perf.total} logged${minTxt}${velTxt} · 60m ${(b.perf.mean_60m_bp >= 0 ? '+' : '') + Number(b.perf.mean_60m_bp || 0).toFixed(1)} bp`;
       }
     }
     if (b.online_rl) {

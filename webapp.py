@@ -1847,7 +1847,7 @@ def _get_live_target_precision(intraday_db: str | None = None) -> float:
         logs = live_rl_online.latest_learning_log(limit=1, intraday_db=intraday_db)
         if logs and logs[0].get("target_hit_pct"):
             logged_tp = float(logs[0]["target_hit_pct"])
-            if 65.0 <= logged_tp <= 86.0:
+            if 65.0 <= logged_tp <= 95.0:
                 _LIVE_TARGET_PRECISION_STATE["val"] = logged_tp
                 return logged_tp
     except Exception:
@@ -1859,7 +1859,7 @@ def _get_live_target_precision(intraday_db: str | None = None) -> float:
 def api_live_board(
     market: str = "ALL",
     refresh: int = 1,
-    limit: int = 220,
+    limit: int = 300,
     assets: str = "",
     max_spread_bp: float = 45.0,
     online_rl: int = 1,
@@ -1876,7 +1876,7 @@ def api_live_board(
     ][:15]
     return live_trading.build_live_board(
         market=None if market.upper() == "ALL" else market.upper(),
-        limit=max(1, min(360, int(limit))),
+        limit=max(1, min(600, int(limit))),
         refresh_feeds=(bool(refresh) and not in_pytest),
         db_path=track_record.DB_PATH,
         pinned_assets=pinned,
@@ -1907,7 +1907,7 @@ def api_live_telegram_send(
     ][:15]
     board = live_trading.build_live_board(
         market=None if market.upper() == "ALL" else market.upper(),
-        limit=max(1, min(360, int(limit))),
+        limit=max(1, min(600, int(limit))),
         refresh_feeds=False,
         db_path=track_record.DB_PATH,
         pinned_assets=pinned,
@@ -2043,7 +2043,7 @@ def api_options_chain(
 
 
 def _start_live_rl_autolearn_daemon() -> None:
-    """Background loop that starts the WS hub, rotates open-market 1m scans, reconciles outcomes, and updates Online RL every 32s."""
+    """Background loop that starts the WS hub, sweeps open 1m feeds every 6s, reconciles outcomes, and updates Online RL."""
     if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("ATRATUS_NO_LIVE_DAEMON") == "1":
         return
 
@@ -2057,29 +2057,33 @@ def _start_live_rl_autolearn_daemon() -> None:
         except Exception:
             pass
 
+        tick_i = 0
         while True:
             try:
-                time.sleep(32.0)
+                time.sleep(6.0)
+                tick_i += 1
                 target_intra = live_trading._resolve_intraday_db(track_record.DB_PATH)
                 if not os.path.exists(target_intra):
                     continue
                 tp_cur = _get_live_target_precision(target_intra)
                 idle_s = time.time() - float(live_trading._LIVE_BOARD_CACHE.get("ts") or 0.0)
-                if idle_s >= 24.0:
+                if idle_s >= 4.5:
                     is_low_ram = os.environ.get("ATRATUS_LOW_RAM") == "1"
                     live_trading.build_live_board(
-                        limit=(120 if is_low_ram else 220),
+                        limit=(240 if is_low_ram else 340),
                         refresh_feeds=True,
                         db_path=track_record.DB_PATH,
                         target_precision=tp_cur,
-                        workers=(12 if is_low_ram else 24),
+                        workers=(22 if is_low_ram else 28),
+                        include_1s=False,
                     )
-                li.refresh_pending_signal_assets(db_path=target_intra, max_assets=28)
-                rec = live_trading.reconcile_live_signals(intraday_db=target_intra, target_hit_pct=tp_cur)
-                if rec > 0:
-                    live_rl_online.update_online_rl_policies(intraday_db=target_intra, target_hit_pct=tp_cur)
-                li.prune_old_intraday_data(db_path=target_intra)
-                dashboard.trim_process_memory(min_gap_s=60.0)
+                if tick_i % 3 == 0:
+                    li.refresh_pending_signal_assets(db_path=target_intra, max_assets=28)
+                    rec = live_trading.reconcile_live_signals(intraday_db=target_intra, target_hit_pct=tp_cur)
+                    if rec > 0:
+                        live_rl_online.update_online_rl_policies(intraday_db=target_intra, target_hit_pct=tp_cur)
+                    li.prune_old_intraday_data(db_path=target_intra)
+                    dashboard.trim_process_memory(min_gap_s=60.0)
             except Exception:
                 pass
 

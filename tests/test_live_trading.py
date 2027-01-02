@@ -1588,3 +1588,133 @@ def test_v11_leader_veto_zero_vol_flow_rollover_and_champion_gate(tmp_path, monk
     assert m_chal.get("champion_kept") is True
     assert (p_dir / "cb.cbm").read_bytes() == cb_bytes_before
     assert m_champ["n_samples"] == n_good
+
+
+def test_v12_multi_horizon_scalp_matrix_breadth_unlock_and_velocity(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    import numpy as np
+
+    from core import live_rl_online as lro
+
+    monkeypatch.setattr(lro, "score_live_exec_prob", lambda _feat, tcn_prob=None: (None, None))
+
+    # 1. Mixed-sign market breadth (pullback inside 60m trend) does NOT deadlock LONG or SHORT
+    wed_utc = datetime(2026, 12, 30, 15, 0, tzinfo=UTC)
+    micro_long = {
+        "price": 100.0,
+        "vwap": 99.6,
+        "vwap_z": 0.55,
+        "ofi": 0.30,
+        "ofi_3m": 0.28,
+        "ofi_5m": 0.25,
+        "spread_bp": 2.0,
+        "rsi_14m": 50.0,
+        "ret_5m_bp": 4.0,
+        "ret_15m_bp": 6.0,
+        "ret_60m_bp": 18.0,
+        "bars_30m_count": 25,
+        "swing_bp": 20.0,
+    }
+    v_mixed, _, _ = lt.decide_live_execution(
+        1, "EXECUTE NOW", 0.0, micro_long, confluence=3, market="US",
+        enforce_session_hours=True, mkt_ret_15m_bp=-8.0, mkt_ret_60m_bp=30.0,
+        target_precision=85.0, now_utc=wed_utc,
+    )
+    assert v_mixed == "EXECUTE NOW"
+
+    # Both 15m and 60m opposing still vetoes on market breadth
+    v_opp, _, r_opp = lt.decide_live_execution(
+        1, "EXECUTE NOW", 0.0, micro_long, confluence=3, market="US",
+        enforce_session_hours=True, mkt_ret_15m_bp=-8.0, mkt_ret_60m_bp=-15.0,
+        target_precision=85.0, now_utc=wed_utc,
+    )
+    assert v_opp == "WAIT PULLBACK"
+    assert "breadth" in r_opp
+
+    # 2. Counter-trend short guard blocks shorting CRYPTO inside strong 60m uptrend without breakdown flow
+    micro_short = {
+        "price": 100.0,
+        "vwap": 100.2,
+        "vwap_z": 0.45,
+        "ofi": -0.05,
+        "ofi_3m": -0.04,
+        "ofi_5m": -0.03,
+        "spread_bp": 2.0,
+        "rsi_14m": 48.0,
+        "ret_5m_bp": -1.0,
+        "ret_15m_bp": 2.0,
+        "ret_60m_bp": 65.0,
+        "bars_30m_count": 28,
+        "swing_bp": 24.0,
+    }
+    v_ct, _, r_ct = lt.decide_live_execution(
+        -1, "EXECUTE NOW", 0.0, micro_short, confluence=2, market="CRYPTO",
+        enforce_session_hours=True, mkt_ret_15m_bp=-2.0, mkt_ret_60m_bp=40.0,
+        target_precision=85.0, now_utc=wed_utc,
+    )
+    assert v_ct == "WAIT PULLBACK"
+    assert "uptrend" in r_ct
+
+    # 3. Horizon-scaled barriers tighten TP/SL monotonically from 60m down to 5m
+    bars_1m = [
+        {
+            "ts": f"2026-12-30T14:{i:02d}:00Z",
+            "open": 100.0,
+            "high": 100.10,
+            "low": 99.90,
+            "close": 100.02,
+            "volume": 500.0,
+            "buy_volume": 320.0,
+            "trades": 20,
+        }
+        for i in range(20)
+    ]
+    _, _, sl5, tp5 = lt._compute_live_scalp_barriers(bars_1m, 100.0, 1, market="CRYPTO", horizon_min=5)
+    _, _, sl15, tp15 = lt._compute_live_scalp_barriers(bars_1m, 100.0, 1, market="CRYPTO", horizon_min=15)
+    _, _, sl60, tp60 = lt._compute_live_scalp_barriers(bars_1m, 100.0, 1, market="CRYPTO", horizon_min=60)
+    assert tp5 < tp15 < tp60
+    assert (100.0 - sl5) < (100.0 - sl15) < (100.0 - sl60)
+
+    # 4. Multi-horizon logging writes distinct 5m / 15m / 60m rows for the same asset in 1m bucket
+    #    and live_performance_summary exposes signals_1m, signals_per_min_5m, and signals_peak_1m
+    db = str(tmp_path / "mh.db")
+    mh_rows = [
+        {
+            "asset": "BTC", "market": "CRYPTO", "side": 1, "live_verdict": "EXECUTE NOW",
+            "exec_score": 88.0, "price": 100.0, "vwap": 99.6, "ofi": 0.25, "horizon_min": h,
+        }
+        for h in (5, 15, 30, 60)
+    ]
+    n_ins = lt.record_live_signals(mh_rows, intraday_db=db)
+    assert n_ins == 4
+    perf = lt.live_performance_summary(intraday_db=db)
+    assert perf["signals_1m"] == 4
+    assert perf["signals_5m"] == 4
+    assert perf["signals_per_min_5m"] >= 0.8
+    assert perf["signals_peak_1m"] == 4
+
+    # 5. Pure-NumPy adjust_prob_for_horizon and exec_prob_threshold honor horizon_lr / horizon_thresholds
+    meta_h = {
+        "calibrated_thresholds": {"75": 0.68, "80": 0.72, "85": 0.78, "90": 0.82},
+        "horizon_thresholds": {"5": {"75": 0.60, "80": 0.65, "85": 0.71, "90": 0.77}},
+        "horizon_lr": {
+            "5": {
+                "blend_w_h": 0.65,
+                "coef": [0.5] + [0.0] * 25,
+                "intercept": 1.2,
+                "scaler_mean": [0.0] * 26,
+                "scaler_scale": [1.0] * 26,
+            }
+        },
+    }
+    fv = [0.0] + [1.0] + [0.0] * 25
+    p5 = lro.adjust_prob_for_horizon(0.70, fv, 5, meta_h)
+    assert p5 > 0.70
+    assert lro.exec_prob_threshold("CRYPTO", 85.0, meta=meta_h, horizon_min=5) == 0.71
+    # Check simulate_dynamic_60m_exit accepts horizon_min=5 cleanly
+    hi_w = np.full(5, 100.35)
+    lo_w = np.full(5, 99.95)
+    cl_w = np.full(5, 100.25)
+    ret5, hit5, _, tag5 = lro.simulate_dynamic_60m_exit(100.0, 1, "CRYPTO", 0.5, hi_w, lo_w, cl_w, horizon_min=5)
+    assert hit5 == 1 and ret5 > 0.0 and tag5 in ("TP", "TRAIL_CAP", "TRAIL_TP", "CLOSE")
